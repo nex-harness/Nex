@@ -6638,7 +6638,8 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
 
       render(<App />);
 
-      // 1. Renamed SSH runner `M4` matches `ssh_mac`; open SSH edit modal
+      // 1. Renamed SSH runner `M4` matches `ssh_mac`; expand SSH dropdown and open SSH edit modal
+      fireEvent.click(screen.getByTestId('ssh-menu-toggle-ssh_mac'));
       expect(screen.getByTestId('ssh-deploy-ssh_mac')).toBeTruthy();
       fireEvent.click(screen.getByTestId('ssh-edit-ssh_mac'));
       expect(screen.getByTestId('ssh-host-input')).toBeTruthy();

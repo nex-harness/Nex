@@ -25,6 +25,7 @@ import {
   Plus,
   RefreshCw,
   Server,
+  Settings,
   Shield,
   ShieldCheck,
   Square,
@@ -874,63 +875,102 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
   const renderSshActionButtons = (t: (typeof sshTargets)[number], isOnline: boolean, linkedRunner: RunnerRecord) => {
     const busy = busyById[t.id];
     const logOpen = Boolean(expandedLogs[t.id]);
+    const menuKey = `ssh-${t.id}`;
+    const menuOpen = openMenuKey === menuKey;
     return (
       <>
-        <button
-          type="button"
-          data-testid={`ssh-test-${t.id}`}
-          disabled={Boolean(busy)}
-          onClick={() => void runTargetAction(t, 'test')}
-          className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-card px-2.5 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
+        <div
+          ref={menuOpen ? menuContainerRef : undefined}
+          className="relative inline-flex"
         >
-          {busy === 'test' ? <LoaderCircle className="size-3 animate-spin" /> : <Wifi className="size-3" />}
-          <span>{formatMsg(locale, 'runners.test')}</span>
-        </button>
-        <button
-          type="button"
-          data-testid={`ssh-deploy-${t.id}`}
-          disabled={Boolean(busy)}
-          onClick={() => void runTargetAction(t, 'deploy')}
-          className="inline-flex h-7 items-center gap-1 rounded-md bg-foreground px-2.5 text-ui-xs font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50"
-        >
-          {busy === 'deploy' ? (
-            <LoaderCircle className="size-3 animate-spin" />
-          ) : t.install_mode === 'remote_install' ? (
-            <CloudDownload className="size-3" />
-          ) : (
-            <Play className="size-3" />
-          )}
-          <span>
-            {busy === 'deploy'
-              ? formatMsg(locale, 'runners.deploying')
-              : t.install_mode === 'remote_install'
-                ? formatMsg(locale, 'runners.remoteInstall')
-                : formatMsg(locale, 'runners.scpDeploy')}
-          </span>
-        </button>
-        {isOnline && (
           <button
             type="button"
+            data-testid={`ssh-menu-toggle-${t.id}`}
             disabled={Boolean(busy)}
-            onClick={() => void runTargetAction(t, 'stop')}
-            title={formatMsg(locale, 'runners.stopRemoteRunner')}
-            className="flex size-7 items-center justify-center rounded-md border border-border text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground disabled:opacity-50"
-          >
-            {busy === 'stop' ? <LoaderCircle className="size-3 animate-spin" /> : <Square className="size-3" />}
-          </button>
-        )}
-        {t.last_log && (
-          <button
-            type="button"
-            onClick={() => setExpandedLogs((p) => ({ ...p, [t.id]: !p[t.id] }))}
-            title={formatMsg(locale, 'runners.toggleLogs')}
-            className={`flex size-7 items-center justify-center rounded-md transition-colors hover:bg-hover ${
-              logOpen ? 'bg-selected text-foreground' : 'text-foreground-subtlest hover:text-foreground'
+            onClick={() => setOpenMenuKey(menuOpen ? null : menuKey)}
+            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-ui-xs font-medium transition-colors disabled:opacity-50 ${
+              menuOpen
+                ? 'border-foreground/30 bg-selected text-foreground'
+                : 'border-border bg-card text-foreground-subtle hover:bg-hover hover:text-foreground'
             }`}
           >
-            <Terminal className="size-3.5" />
+            {busy ? <LoaderCircle className="size-3 animate-spin" /> : <Terminal className="size-3" />}
+            <span>SSH</span>
+            <ChevronDown className={`size-3 transition-transform ${menuOpen ? 'rotate-180' : ''}`} />
           </button>
-        )}
+          {menuOpen && (
+            <div
+              data-testid={`ssh-menu-${t.id}`}
+              className="absolute right-0 top-full z-30 mt-1 w-44 rounded-lg border border-border bg-popover p-1 shadow-lg"
+            >
+              <button
+                type="button"
+                data-testid={`ssh-test-${t.id}`}
+                disabled={Boolean(busy)}
+                onClick={() => {
+                  setOpenMenuKey(null);
+                  void runTargetAction(t, 'test');
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ui-xs text-foreground transition-colors hover:bg-hover disabled:opacity-50"
+              >
+                <Wifi className="size-3.5 text-foreground-subtle" />
+                <span>{formatMsg(locale, 'runners.test')}</span>
+              </button>
+              <button
+                type="button"
+                data-testid={`ssh-deploy-${t.id}`}
+                disabled={Boolean(busy)}
+                onClick={() => {
+                  setOpenMenuKey(null);
+                  void runTargetAction(t, 'deploy');
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ui-xs text-foreground transition-colors hover:bg-hover disabled:opacity-50"
+              >
+                {t.install_mode === 'remote_install' ? (
+                  <CloudDownload className="size-3.5 text-foreground-subtle" />
+                ) : (
+                  <Play className="size-3.5 text-foreground-subtle" />
+                )}
+                <span>
+                  {busy === 'deploy'
+                    ? formatMsg(locale, 'runners.deploying')
+                    : t.install_mode === 'remote_install'
+                      ? formatMsg(locale, 'runners.remoteInstall')
+                      : formatMsg(locale, 'runners.scpDeploy')}
+                </span>
+              </button>
+              {isOnline && (
+                <button
+                  type="button"
+                  disabled={Boolean(busy)}
+                  onClick={() => {
+                    setOpenMenuKey(null);
+                    void runTargetAction(t, 'stop');
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ui-xs text-foreground transition-colors hover:bg-hover disabled:opacity-50"
+                >
+                  <Square className="size-3.5 text-foreground-subtle" />
+                  <span>{formatMsg(locale, 'runners.stopRemoteRunner')}</span>
+                </button>
+              )}
+              {t.last_log && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenuKey(null);
+                    setExpandedLogs((p) => ({ ...p, [t.id]: !p[t.id] }));
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-ui-xs transition-colors hover:bg-hover ${
+                    logOpen ? 'bg-selected font-medium text-foreground' : 'text-foreground'
+                  }`}
+                >
+                  <Terminal className="size-3.5 text-foreground-subtle" />
+                  <span>{formatMsg(locale, 'runners.toggleLogs')}</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
         <button
           type="button"
           data-testid={`ssh-edit-${t.id}`}
@@ -939,7 +979,7 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
           title={formatMsg(locale, 'runners.editSshServer')}
           className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground"
         >
-          <Pencil className="size-3.5" />
+          <Settings className="size-3.5" />
         </button>
       </>
     );
@@ -1375,7 +1415,7 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
                       title={formatMsg(locale, 'runners.editRunnerSettings')}
                       className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground"
                     >
-                      <Pencil className="size-3.5" />
+                      <Settings className="size-3.5" />
                     </button>
                   )}
                   {(r.id === 'run_desktop_embedded' || r.status === 'online') && (
