@@ -5906,10 +5906,15 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       expect(screen.getByTestId('sidebar-runner-pill-run_mac')).toBeTruthy();
       expect(screen.getByTestId('sidebar-runner-pill-run_hk')).toBeTruthy();
 
-      // 2. Unread session is promoted into Active & Unread section with runner · workspace context
+      // 2. Unread session stays in-place (not auto-promoted/jumping) and is accessible via the Active rail filter
+      expect(screen.queryByTestId('sidebar-active-section')).toBeNull();
+      expect(screen.getByTestId('sidebar-active-badge').textContent).toBe('1');
+      fireEvent.click(screen.getByTestId('sidebar-runner-pill-active'));
       const activeSec = screen.getByTestId('sidebar-active-section');
       expect(activeSec.textContent).toContain('HK Proxy Test');
       expect(activeSec.textContent).toContain('hk · docs');
+      // Return to All view
+      fireEvent.click(screen.getByTestId('sidebar-runner-pill-all'));
 
       // 3. Alpha (10 days old) auto-collapses because index >= 2 and not active, while Nex-v3 & Zeta stay expanded
       const alphaGroup = screen.getByTestId('project-group-run_mac::/Users/tylinux/Projects/Alpha');

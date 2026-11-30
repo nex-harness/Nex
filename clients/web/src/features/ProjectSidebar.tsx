@@ -1,4 +1,5 @@
 import {
+  Activity,
   Archive,
   ArrowLeft,
   ArrowRight,
@@ -9,6 +10,7 @@ import {
   CirclePlus,
   CloudOff,
   Folder,
+  Layers,
   PanelLeftClose,
   Pencil,
   Pin,
@@ -136,6 +138,17 @@ interface RunnerTab {
   name: string;
   status: 'online' | 'offline';
   hasAttention: boolean;
+  attentionCount: number;
+}
+
+function runnerShortLabel(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return '?';
+  if (trimmed.length <= 4) return trimmed;
+  // Prefer uppercase/digit tokens or first 3 chars
+  const compact = trimmed.replace(/[^a-zA-Z0-9\u4e00-\u9fa5]/g, '');
+  if (compact.length <= 4) return compact || trimmed.slice(0, 3);
+  return compact.slice(0, 3);
 }
 
 type SessionIndicatorState = 'awaiting' | 'running' | 'error' | 'unread' | 'idle';
@@ -310,6 +323,7 @@ export function ProjectSidebar() {
         name: r.name || r.hostname || r.id,
         status: r.status,
         hasAttention: false,
+        attentionCount: 0,
       });
     }
     for (const s of sessions) {
@@ -317,13 +331,17 @@ export function ProjectSidebar() {
       const existing = map.get(s.runner_id);
       const attn = isSessionAttention(s);
       if (existing) {
-        if (attn) existing.hasAttention = true;
+        if (attn) {
+          existing.hasAttention = true;
+          existing.attentionCount += 1;
+        }
       } else {
         map.set(s.runner_id, {
           id: s.runner_id,
           name: s.runner_id,
           status: 'offline',
           hasAttention: attn,
+          attentionCount: attn ? 1 : 0,
         });
       }
     }
@@ -333,15 +351,24 @@ export function ProjectSidebar() {
     });
   }, [runners, sessions, streams, unreadSessionIds]);
 
+  const totalAttentionCount = useMemo(
+    () => sessions.reduce((acc, s) => acc + (isSessionAttention(s) ? 1 : 0), 0),
+    [sessions, streams, unreadSessionIds],
+  );
+
   const effectiveRunnerFilter =
-    selectedRunnerFilter !== 'all' && runnerTabs.some((r) => r.id === selectedRunnerFilter)
-      ? selectedRunnerFilter
-      : 'all';
+    selectedRunnerFilter === 'active'
+      ? 'active'
+      : selectedRunnerFilter !== 'all' && runnerTabs.some((r) => r.id === selectedRunnerFilter)
+        ? selectedRunnerFilter
+        : 'all';
 
   const filteredSessions = useMemo(() => {
     const tokens = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return sessions.filter((s) => {
-      if (effectiveRunnerFilter !== 'all' && s.runner_id !== effectiveRunnerFilter) {
+      if (effectiveRunnerFilter === 'active') {
+        if (!isSessionAttention(s)) return false;
+      } else if (effectiveRunnerFilter !== 'all' && s.runner_id !== effectiveRunnerFilter) {
         return false;
       }
       if (tokens.length === 0) return true;
@@ -349,19 +376,16 @@ export function ProjectSidebar() {
       const haystack = `${s.title} ${s.workspace_path || ''} ${rName} ${s.runner_id}`.toLowerCase();
       return tokens.every((tok) => haystack.includes(tok));
     });
-  }, [sessions, search, runnerById, effectiveRunnerFilter]);
+  }, [sessions, search, runnerById, effectiveRunnerFilter, streams, unreadSessionIds]);
 
   const attentionSessions = useMemo(() => {
-    return filteredSessions
-      .filter((s) => !pinnedSessionIds[s.id] && isSessionAttention(s))
-      .sort((a, b) => (b.last_active_at || b.updated_at) - (a.last_active_at || a.updated_at));
-  }, [filteredSessions, pinnedSessionIds, streams, unreadSessionIds]);
-
-  const attentionIdSet = useMemo(() => new Set(attentionSessions.map((s) => s.id)), [attentionSessions]);
+    if (effectiveRunnerFilter !== 'active') return [];
+    return [...filteredSessions].sort((a, b) => (b.last_active_at || b.updated_at) - (a.last_active_at || a.updated_at));
+  }, [filteredSessions, effectiveRunnerFilter]);
 
   const pinnedSessions = useMemo(
-    () => filteredSessions.filter((s) => pinnedSessionIds[s.id]),
-    [filteredSessions, pinnedSessionIds],
+    () => (effectiveRunnerFilter === 'active' ? [] : filteredSessions.filter((s) => pinnedSessionIds[s.id])),
+    [filteredSessions, pinnedSessionIds, effectiveRunnerFilter],
   );
 
   const groups = useMemo<ProjectGroup[]>(() => {
@@ -369,7 +393,7 @@ export function ProjectSidebar() {
     for (const sess of filteredSessions) {
       const key = `${sess.runner_id}::${sess.workspace_path || ''}`;
       const ts = sess.last_active_at || sess.updated_at || sess.created_at || 0;
-      const hiddenFromGroup = Boolean(pinnedSessionIds[sess.id] || attentionIdSet.has(sess.id));
+      const hiddenFromGroup = Boolean(pinnedSessionIds[sess.id]);
       let grp = map.get(key);
       if (!grp) {
         const runnerMeta = runnerById.get(sess.runner_id);
@@ -399,11 +423,11 @@ export function ProjectSidebar() {
       if (b.latestAt !== a.latestAt) return b.latestAt - a.latestAt;
       return a.name.localeCompare(b.name) || a.runnerName.localeCompare(b.runnerName);
     });
-  }, [filteredSessions, pinnedSessionIds, attentionIdSet, runnerById]);
+  }, [filteredSessions, pinnedSessionIds, runnerById]);
 
   const recentBuckets = useMemo(() => {
     const items = filteredSessions
-      .filter((s) => !pinnedSessionIds[s.id] && !attentionIdSet.has(s.id))
+      .filter((s) => !pinnedSessionIds[s.id])
       .sort((a, b) => (b.last_active_at || b.updated_at) - (a.last_active_at || a.updated_at));
 
     const now = new Date();
@@ -432,12 +456,12 @@ export function ProjectSidebar() {
       }
     }
     return buckets.filter((b) => b.sessions.length > 0);
-  }, [filteredSessions, pinnedSessionIds, attentionIdSet, locale]);
+  }, [filteredSessions, pinnedSessionIds, locale]);
 
   const formatSessionContext = (sess: SessionRecord): string => {
     const wsLeaf = sess.workspace_path ? projectLeaf(sess.workspace_path, '') : '';
     const rName = runnerById.get(sess.runner_id)?.name || sess.runner_id || '';
-    if (effectiveRunnerFilter !== 'all') {
+    if (effectiveRunnerFilter !== 'all' && effectiveRunnerFilter !== 'active') {
       return wsLeaf;
     }
     return [rName, wsLeaf].filter(Boolean).join(' · ');
@@ -653,7 +677,10 @@ export function ProjectSidebar() {
           </span>
           <div className="flex shrink-0 items-center">
             {collapsed && group.sessions.length > 0 && (
-              <span className="px-1 text-ui-xs tabular-nums text-foreground-subtlest group-hover:hidden">
+              <span className="flex items-center gap-1 px-1 text-ui-xs tabular-nums text-foreground-subtlest group-hover:hidden">
+                {group.sessions.some((s) => isSessionAttention(s)) && (
+                  <span className="size-1.5 rounded-full bg-success animate-pulse" />
+                )}
                 {group.sessions.length}
               </span>
             )}
@@ -706,6 +733,7 @@ export function ProjectSidebar() {
   };
 
   const taskListLabel = formatMsg(locale, 'sidebar.taskList');
+  const showLeftRail = runnerTabs.length > 1 || totalAttentionCount > 0;
 
   return (
     <aside
@@ -739,6 +767,110 @@ export function ProjectSidebar() {
           <PanelLeftClose className="size-3.5" />
         </button>
       </div>
+
+      {/* Body: Left Icon Rail (All / Active / Runners) + Main Session List */}
+      <div className="flex min-h-0 flex-1">
+        {showLeftRail && (
+          <nav
+            data-testid="sidebar-runner-filter"
+            aria-label={formatMsg(locale, 'sidebar.allRunners')}
+            className="nex-no-scrollbar flex w-[50px] shrink-0 flex-col items-center gap-1.5 overflow-y-auto border-r border-border/60 bg-sidebar/60 px-1.5 py-2"
+          >
+            {/* All Chats */}
+            <button
+              type="button"
+              data-testid="sidebar-runner-pill-all"
+              title={formatMsg(locale, 'sidebar.allRunners')}
+              onClick={() => setSelectedRunnerFilter('all')}
+              className={`relative flex size-9 shrink-0 flex-col items-center justify-center rounded-xl transition-all ${
+                effectiveRunnerFilter === 'all'
+                  ? 'bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)] ring-1 ring-border-hover'
+                  : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
+              }`}
+            >
+              <Layers className="size-4" />
+            </button>
+
+            {/* Active / Unread Filter */}
+            <button
+              type="button"
+              data-testid="sidebar-runner-pill-active"
+              title={formatMsg(locale, 'sidebar.activeSection')}
+              onClick={() => setSelectedRunnerFilter(effectiveRunnerFilter === 'active' ? 'all' : 'active')}
+              className={`relative flex size-9 shrink-0 flex-col items-center justify-center rounded-xl transition-all ${
+                effectiveRunnerFilter === 'active'
+                  ? 'bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)] ring-1 ring-border-hover'
+                  : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
+              }`}
+            >
+              <Activity className={`size-4 ${totalAttentionCount > 0 ? 'text-success' : ''}`} />
+              {totalAttentionCount > 0 && (
+                <span
+                  data-testid="sidebar-active-badge"
+                  className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-brand-blue px-1 text-[10px] font-semibold leading-none text-white tabular-nums"
+                >
+                  {totalAttentionCount > 99 ? '99+' : totalAttentionCount}
+                </span>
+              )}
+            </button>
+
+            {runnerTabs.length > 1 && <div className="my-0.5 h-px w-6 shrink-0 bg-border/70" />}
+
+            {/* Runner Rail Tiles */}
+            {runnerTabs.length > 1 &&
+              runnerTabs.map((rt) => {
+                const active = effectiveRunnerFilter === rt.id;
+                const tint = getRunnerTint(rt.id, rt.status, runnerBadgeStyle);
+                return (
+                  <button
+                    key={rt.id}
+                    type="button"
+                    data-testid={`sidebar-runner-pill-${rt.id}`}
+                    title={rt.name}
+                    onClick={() => setSelectedRunnerFilter(active ? 'all' : rt.id)}
+                    className={`relative flex size-9 shrink-0 items-center justify-center rounded-xl px-1 text-[10.5px] leading-none ring-1 transition-all ${
+                      active ? `font-semibold ${tint.active}` : `font-medium ${tint.idle}`
+                    }`}
+                  >
+                    <span className="truncate">{runnerShortLabel(rt.name)}</span>
+                    <span
+                      className={`absolute bottom-0.5 right-0.5 size-1.5 rounded-full ring-1 ring-sidebar ${
+                        rt.status === 'online'
+                          ? rt.hasAttention
+                            ? 'animate-pulse bg-success'
+                            : 'bg-success'
+                          : 'bg-foreground-subtlest/50'
+                      }`}
+                    />
+                    {rt.attentionCount > 0 && (
+                      <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-brand-blue px-0.5 text-[9px] font-semibold leading-none text-white tabular-nums">
+                        {rt.attentionCount > 9 ? '9+' : rt.attentionCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+
+            <div className="flex-1" />
+
+            {/* Settings anchored at bottom of Rail */}
+            <button
+              type="button"
+              data-testid="sidebar-settings-btn"
+              onClick={() => (mainView === 'settings' ? closeSettings() : handleOpenSettings())}
+              title={formatMsg(locale, mainView === 'settings' ? 'workspace.backToWorkspace' : 'settings.title')}
+              className={`flex size-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
+                mainView === 'settings'
+                  ? 'bg-selected text-foreground'
+                  : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
+              }`}
+            >
+              <Settings className="size-4" />
+            </button>
+          </nav>
+        )}
+
+        <div className="flex min-w-0 flex-1 flex-col">
 
       {/* Primary Navigation */}
       <div className="shrink-0 space-y-0.5 px-2 pb-2.5">
@@ -870,53 +1002,6 @@ export function ProjectSidebar() {
         </div>
       </div>
 
-      {/* Runner Filter Chips (auto-shown when 2+ runners exist) */}
-      {runnerTabs.length > 1 && (
-        <div
-          data-testid="sidebar-runner-filter"
-          className="nex-no-scrollbar mx-2.5 mb-2 flex shrink-0 flex-wrap items-center gap-1.5"
-        >
-          <button
-            type="button"
-            data-testid="sidebar-runner-pill-all"
-            onClick={() => setSelectedRunnerFilter('all')}
-            className={`rounded-md px-2 py-0.5 text-[11.5px] transition-all ${
-              effectiveRunnerFilter === 'all'
-                ? 'bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-border-hover'
-                : 'bg-background/45 text-foreground-subtle ring-1 ring-border/60 hover:bg-background/80 hover:text-foreground'
-            }`}
-          >
-            {formatMsg(locale, 'sidebar.allRunners')}
-          </button>
-          {runnerTabs.map((rt) => {
-            const active = effectiveRunnerFilter === rt.id;
-            const tint = getRunnerTint(rt.id, rt.status, runnerBadgeStyle);
-            return (
-              <button
-                key={rt.id}
-                type="button"
-                data-testid={`sidebar-runner-pill-${rt.id}`}
-                onClick={() => setSelectedRunnerFilter(active ? 'all' : rt.id)}
-                className={`inline-flex max-w-[120px] items-center gap-1.5 rounded-md px-2 py-0.5 text-[11.5px] ring-1 transition-all ${
-                  active ? `font-medium ${tint.active}` : tint.idle
-                }`}
-              >
-                <span
-                  className={`size-1.5 shrink-0 rounded-full ${
-                    rt.status === 'online'
-                      ? rt.hasAttention
-                        ? 'animate-pulse bg-success'
-                        : 'bg-success'
-                      : 'bg-foreground-subtlest/50'
-                  }`}
-                />
-                <span className="truncate">{rt.name}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-
       {searchOpen && (
         <div className="nex-popover-down mx-3 mb-1 flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-surface px-2">
           <Search className="size-3 shrink-0 text-foreground-subtlest" />
@@ -942,74 +1027,84 @@ export function ProjectSidebar() {
 
       {/* Task Sections */}
       <div className="flex-1 space-y-3 overflow-y-auto px-2 py-1">
-        {attentionSessions.length > 0 && (
-          <div data-testid="sidebar-active-section" className="space-y-0.5">
-            <div className="px-2 pb-1 text-ui-xs font-medium text-foreground-subtlest">
-              {formatMsg(locale, 'sidebar.activeSection')}
-            </div>
-            {attentionSessions.map((s) => renderSessionRow(s, false, formatSessionContext(s)))}
-          </div>
-        )}
-
-        {pinnedSessions.length > 0 && (
-          <div className="space-y-0.5">
-            <div className="px-2 pb-1 text-ui-xs font-medium text-foreground-subtlest">
-              {formatMsg(locale, 'taskList.pinnedSection')}
-            </div>
-            {pinnedSessions.map(renderPinnedRow)}
-          </div>
-        )}
-
-        {groupMode === 'recent' ? (
-          recentBuckets.length === 0 ? (
-            attentionSessions.length === 0 &&
-            pinnedSessions.length === 0 && (
-              <div className="px-3 py-6 text-center text-ui-sm text-foreground-subtlest">
-                {formatMsg(locale, 'taskList.noTasks')}
-              </div>
-            )
-          ) : (
-            <div data-testid="sidebar-recent-view" className="space-y-3">
-              {recentBuckets.map((bucket) => (
-                <div key={bucket.key} className="space-y-0.5">
-                  <div className="px-2 pb-0.5 text-ui-xs font-medium text-foreground-subtlest">
-                    {bucket.label}
-                  </div>
-                  {bucket.sessions.map((s) => renderSessionRow(s, false, formatSessionContext(s)))}
-                </div>
-              ))}
-            </div>
-          )
-        ) : groups.length === 0 ? (
-          attentionSessions.length === 0 &&
-          pinnedSessions.length === 0 && (
+        {effectiveRunnerFilter === 'active' ? (
+          attentionSessions.length === 0 ? (
             <div className="px-3 py-6 text-center text-ui-sm text-foreground-subtlest">
               {formatMsg(locale, 'taskList.noTasks')}
             </div>
+          ) : (
+            <div data-testid="sidebar-active-section" className="space-y-0.5">
+              <div className="px-2 pb-1 text-ui-xs font-medium text-foreground-subtlest">
+                {formatMsg(locale, 'sidebar.activeSection')}
+              </div>
+              {attentionSessions.map((s) => renderSessionRow(s, false, formatSessionContext(s)))}
+            </div>
           )
         ) : (
-          <div className="space-y-1">
-            {(attentionSessions.length > 0 || pinnedSessions.length > 0) && (
-              <div className="px-2 pb-0.5 text-ui-xs font-medium text-foreground-subtlest">
-                {formatMsg(locale, 'sidebar.projects')}
+          <>
+            {pinnedSessions.length > 0 && (
+              <div className="space-y-0.5">
+                <div className="px-2 pb-1 text-ui-xs font-medium text-foreground-subtlest">
+                  {formatMsg(locale, 'taskList.pinnedSection')}
+                </div>
+                {pinnedSessions.map(renderPinnedRow)}
               </div>
             )}
-            {groups.map((grp, idx) => renderGroup(grp, idx))}
-          </div>
+
+            {groupMode === 'recent' ? (
+              recentBuckets.length === 0 ? (
+                pinnedSessions.length === 0 && (
+                  <div className="px-3 py-6 text-center text-ui-sm text-foreground-subtlest">
+                    {formatMsg(locale, 'taskList.noTasks')}
+                  </div>
+                )
+              ) : (
+                <div data-testid="sidebar-recent-view" className="space-y-3">
+                  {recentBuckets.map((bucket) => (
+                    <div key={bucket.key} className="space-y-0.5">
+                      <div className="px-2 pb-0.5 text-ui-xs font-medium text-foreground-subtlest">
+                        {bucket.label}
+                      </div>
+                      {bucket.sessions.map((s) => renderSessionRow(s, false, formatSessionContext(s)))}
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : groups.length === 0 ? (
+              pinnedSessions.length === 0 && (
+                <div className="px-3 py-6 text-center text-ui-sm text-foreground-subtlest">
+                  {formatMsg(locale, 'taskList.noTasks')}
+                </div>
+              )
+            ) : (
+              <div className="space-y-1">
+                {pinnedSessions.length > 0 && (
+                  <div className="px-2 pb-0.5 text-ui-xs font-medium text-foreground-subtlest">
+                    {formatMsg(locale, 'sidebar.projects')}
+                  </div>
+                )}
+                {groups.map((grp, idx) => renderGroup(grp, idx))}
+              </div>
+            )}
+          </>
         )}
       </div>
 
-      {/* Minimal Footer */}
-      <div className="flex h-11 shrink-0 items-center justify-end px-3">
-        <button
-          type="button"
-          data-testid="sidebar-settings-btn"
-          onClick={() => (mainView === 'settings' ? closeSettings() : handleOpenSettings())}
-          title={formatMsg(locale, mainView === 'settings' ? 'workspace.backToWorkspace' : 'settings.title')}
-          className="flex size-7 items-center justify-center rounded-lg text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
-        >
-          <Settings className="size-4" />
-        </button>
+      {/* Minimal Footer (only when left rail is hidden) */}
+      {!showLeftRail && (
+        <div className="flex h-11 shrink-0 items-center justify-end px-3">
+          <button
+            type="button"
+            data-testid="sidebar-settings-btn"
+            onClick={() => (mainView === 'settings' ? closeSettings() : handleOpenSettings())}
+            title={formatMsg(locale, mainView === 'settings' ? 'workspace.backToWorkspace' : 'settings.title')}
+            className="flex size-7 items-center justify-center rounded-lg text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+          >
+            <Settings className="size-4" />
+          </button>
+        </div>
+      )}
+        </div>
       </div>
     </aside>
   );
