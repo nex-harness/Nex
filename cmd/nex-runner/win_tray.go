@@ -23,28 +23,32 @@ import (
 var trayIconBytes []byte
 
 var (
-	modUser32  = windows.NewLazySystemDLL("user32.dll")
-	modShell32 = windows.NewLazySystemDLL("shell32.dll")
+	modUser32   = windows.NewLazySystemDLL("user32.dll")
+	modShell32  = windows.NewLazySystemDLL("shell32.dll")
+	modKernel32 = windows.NewLazySystemDLL("kernel32.dll")
 
-	procRegisterClassExW  = modUser32.NewProc("RegisterClassExW")
-	procCreateWindowExW   = modUser32.NewProc("CreateWindowExW")
-	procDefWindowProcW    = modUser32.NewProc("DefWindowProcW")
-	procDestroyWindow     = modUser32.NewProc("DestroyWindow")
-	procPostMessageW      = modUser32.NewProc("PostMessageW")
-	procPostQuitMessage   = modUser32.NewProc("PostQuitMessage")
-	procGetMessageW       = modUser32.NewProc("GetMessageW")
-	procTranslateMessage  = modUser32.NewProc("TranslateMessage")
-	procDispatchMessageW  = modUser32.NewProc("DispatchMessageW")
-	procCreatePopupMenu   = modUser32.NewProc("CreatePopupMenu")
-	procDestroyMenu       = modUser32.NewProc("DestroyMenu")
-	procAppendMenuW       = modUser32.NewProc("AppendMenuW")
-	procTrackPopupMenu    = modUser32.NewProc("TrackPopupMenu")
-	procGetCursorPos      = modUser32.NewProc("GetCursorPos")
-	procSetForegroundWin  = modUser32.NewProc("SetForegroundWindow")
-	procLoadImageW        = modUser32.NewProc("LoadImageW")
-	procLoadIconW         = modUser32.NewProc("LoadIconW")
-	procDestroyIcon       = modUser32.NewProc("DestroyIcon")
-	procShellNotifyIconW  = modShell32.NewProc("Shell_NotifyIconW")
+	procRegisterClassExW       = modUser32.NewProc("RegisterClassExW")
+	procCreateWindowExW        = modUser32.NewProc("CreateWindowExW")
+	procDefWindowProcW         = modUser32.NewProc("DefWindowProcW")
+	procDestroyWindow          = modUser32.NewProc("DestroyWindow")
+	procPostMessageW           = modUser32.NewProc("PostMessageW")
+	procPostQuitMessage        = modUser32.NewProc("PostQuitMessage")
+	procGetMessageW            = modUser32.NewProc("GetMessageW")
+	procTranslateMessage       = modUser32.NewProc("TranslateMessage")
+	procDispatchMessageW       = modUser32.NewProc("DispatchMessageW")
+	procCreatePopupMenu        = modUser32.NewProc("CreatePopupMenu")
+	procDestroyMenu            = modUser32.NewProc("DestroyMenu")
+	procAppendMenuW            = modUser32.NewProc("AppendMenuW")
+	procTrackPopupMenu         = modUser32.NewProc("TrackPopupMenu")
+	procGetCursorPos           = modUser32.NewProc("GetCursorPos")
+	procSetForegroundWin       = modUser32.NewProc("SetForegroundWindow")
+	procShowWindow             = modUser32.NewProc("ShowWindow")
+	procLoadImageW             = modUser32.NewProc("LoadImageW")
+	procLoadIconW              = modUser32.NewProc("LoadIconW")
+	procDestroyIcon            = modUser32.NewProc("DestroyIcon")
+	procShellNotifyIconW       = modShell32.NewProc("Shell_NotifyIconW")
+	procGetConsoleWindow       = modKernel32.NewProc("GetConsoleWindow")
+	procGetConsoleProcessList  = modKernel32.NewProc("GetConsoleProcessList")
 )
 
 const (
@@ -159,6 +163,7 @@ func startWindowsTray(ctx context.Context, cancel context.CancelFunc, node *runn
 		node:    node,
 		rawArgs: append([]string(nil), rawArgs...),
 	}
+	hideOwnConsoleIfStandalone()
 	ready := make(chan struct{})
 	go host.runLoop(ready)
 	select {
@@ -166,6 +171,23 @@ func startWindowsTray(ctx context.Context, cancel context.CancelFunc, node *runn
 	case <-time.After(2 * time.Second):
 	}
 	return host.Cleanup
+}
+
+// hideOwnConsoleIfStandalone hides the Windows console window when nex-runner owns it
+// exclusively (e.g. launched via Scheduled Task or double-click) so only the system tray
+// icon is shown, while keeping console output visible when run interactively inside a
+// PowerShell / cmd terminal.
+func hideOwnConsoleIfStandalone() {
+	hwnd, _, _ := procGetConsoleWindow.Call()
+	if hwnd == 0 {
+		return
+	}
+	var pids [4]uint32
+	count, _, _ := procGetConsoleProcessList.Call(uintptr(unsafe.Pointer(&pids[0])), uintptr(len(pids)))
+	if count == 1 {
+		const swHide = 0
+		procShowWindow.Call(hwnd, swHide)
+	}
 }
 
 func (h *windowsTrayHost) runLoop(ready chan<- struct{}) {

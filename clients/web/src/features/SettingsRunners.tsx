@@ -372,8 +372,17 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
     runnerAuth?.require_auth && runnerAuth?.pairing_secret
       ? `?token=${encodeURIComponent(runnerAuth.pairing_secret)}`
       : '';
+  const [winInstallAdmin, setWinInstallAdmin] = useState(false);
   const joinCmd = `./nex-runner -name "My-Linux-Box" -server ${wsProto}://${wsHost}/ws/runner${tokenSnippet}`;
-  const winInstallCmd = `irm "${httpOrigin}/api/v1/runners/install.ps1${tokenQuery}" | iex`;
+  const winQueryParams = [
+    runnerAuth?.require_auth && runnerAuth?.pairing_secret
+      ? `token=${encodeURIComponent(runnerAuth.pairing_secret)}`
+      : '',
+    winInstallAdmin ? 'admin=1' : '',
+  ]
+    .filter(Boolean)
+    .join('&');
+  const winInstallCmd = `irm "${httpOrigin}/api/v1/runners/install.ps1${winQueryParams ? `?${winQueryParams}` : ''}" | iex`;
   const unixInstallCmd = `curl -fsSL "${httpOrigin}/api/v1/runners/install.sh${tokenQuery}" | sh`;
   const [copiedKey, setCopiedKey] = useState<'win' | 'unix' | null>(null);
 
@@ -1577,8 +1586,20 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
                 </div>
 
                 <div className="space-y-1">
-                  <div className="text-ui-xs text-foreground-subtle">
-                    {formatMsg(locale, 'runners.oneLinerWindows')}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-ui-xs text-foreground-subtle">
+                      {formatMsg(locale, 'runners.oneLinerWindows')}
+                    </div>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-ui-xs text-foreground-subtle select-none">
+                      <input
+                        type="checkbox"
+                        data-testid="runner-win-install-admin-toggle"
+                        checked={winInstallAdmin}
+                        onChange={(e) => setWinInstallAdmin(e.target.checked)}
+                        className="size-3.5 accent-brand-blue"
+                      />
+                      <span>{formatMsg(locale, 'runners.winInstallAsAdmin')}</span>
+                    </label>
                   </div>
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2">
                     <code data-testid="runner-win-install-cmd" className="truncate font-mono text-ui-xs text-foreground">

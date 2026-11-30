@@ -1191,6 +1191,7 @@ export const enUS = {
   "runners.speedtest": "Speed test",
   "runners.badgeColorLabel": "Sidebar color",
   "runners.badgeColorAuto": "Auto",
+  "runners.winInstallAsAdmin": "Run as Administrator by default",
   "runners.speedtesting": "Testing…",
   "runners.speedtestResult": "RTT {rtt}ms · Jitter {jitter}ms · ↓ {down} Mbps · ↑ {up} Mbps",
   "runners.speedtestRttOnly": "RTT {rtt}ms · Jitter {jitter}ms (update runner for throughput test)",

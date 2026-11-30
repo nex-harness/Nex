@@ -68,6 +68,12 @@ func (s *Server) handleRunnerInstallPS1(w http.ResponseWriter, r *http.Request) 
 	escPS := func(v string) string {
 		return strings.ReplaceAll(v, "'", "''")
 	}
+	wantAdmin := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("admin")), "1") ||
+		strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("admin")), "true")
+	adminLiteral := "$false"
+	if wantAdmin {
+		adminLiteral = "$true"
+	}
 
 	script := fmt.Sprintf(`$ErrorActionPreference = 'Stop'
 $InstallDir = Join-Path $env:LOCALAPPDATA 'Nex'
@@ -76,6 +82,7 @@ $DataDir = Join-Path $env:USERPROFILE '.nex-runner'
 $ServerWS = '%s'
 $DownloadURL = '%s'
 $RunnerToken = '%s'
+$WantAdmin = %s
 
 Write-Host "==> Installing Nex Runner into $InstallDir ..." -ForegroundColor Cyan
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
@@ -94,28 +101,43 @@ if ($RunnerToken) {
 }
 
 $IsAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if ($IsAdmin) {
-    Write-Host "==> Registering Windows Service (Admin) ..." -ForegroundColor Cyan
-    & $BinPath service stop 2>$null | Out-Null
-    & $BinPath service uninstall 2>$null | Out-Null
-    $SvcInstallArgs = @('service', 'install', '-server', $ServerWS, '-data-dir', $DataDir, '-no-uac')
-    if ($RunnerToken) {
-        $SvcInstallArgs += @('-token', $RunnerToken)
-    }
-    & $BinPath @SvcInstallArgs
-    & $BinPath service start
-} else {
-    Write-Host "==> Registering Scheduled Task (Current User Logon, no UAC) ..." -ForegroundColor Cyan
+if ($WantAdmin -and -not $IsAdmin) {
+    Write-Host "==> Elevating to Administrator (UAC) to register elevated tray auto-start ..." -ForegroundColor Cyan
+    $TaskLines = @(
+        '$ErrorActionPreference = ''Stop''',
+        '$TaskName = ''NexRunner''',
+        ('$Action = New-ScheduledTaskAction -Execute ''' + $BinPath.Replace('''', '''''') + ''' -Argument ''' + $RunnerArgs.Replace('''', '''''') + ''''),
+        ('$Trigger = New-ScheduledTaskTrigger -AtLogOn -User ''' + $env:USERNAME.Replace('''', '''''') + ''''),
+        ('$Principal = New-ScheduledTaskPrincipal -UserId ''' + $env:USERNAME.Replace('''', '''''') + ''' -LogonType Interactive -RunLevel Highest'),
+        '$Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 3650) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)',
+        'Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Principal $Principal -Settings $Settings -Force | Out-Null',
+        'Start-ScheduledTask -TaskName $TaskName'
+    )
+    $TmpPs1 = Join-Path $env:TEMP 'nex-runner-elevate.ps1'
+    Set-Content -Path $TmpPs1 -Value ($TaskLines -join [Environment]::NewLine) -Encoding UTF8
+    Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $TmpPs1)
+    Remove-Item -Path $TmpPs1 -Force -ErrorAction SilentlyContinue
+} elseif ($IsAdmin) {
+    Write-Host "==> Registering Elevated Scheduled Task (Tray + Admin, auto-restart) ..." -ForegroundColor Cyan
     $TaskName = 'NexRunner'
     $Action = New-ScheduledTaskAction -Execute $BinPath -Argument $RunnerArgs
     $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-    $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 3650) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+    $Principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
+    $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 3650) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
+    Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Principal $Principal -Settings $Settings -Force | Out-Null
+    Start-ScheduledTask -TaskName $TaskName
+} else {
+    Write-Host "==> Registering Scheduled Task (Current User Logon, tray-only, auto-restart) ..." -ForegroundColor Cyan
+    $TaskName = 'NexRunner'
+    $Action = New-ScheduledTaskAction -Execute $BinPath -Argument $RunnerArgs
+    $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+    $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 3650) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
     Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Force | Out-Null
-    Start-Process -FilePath $BinPath -ArgumentList $RunnerArgs -WindowStyle Hidden
+    Start-ScheduledTask -TaskName $TaskName
 }
 
-Write-Host "==> Nex Runner installed and started! Check Settings -> Runners in Nex." -ForegroundColor Green
-`, escPS(wsURL), escPS(dlURL), escPS(tok))
+Write-Host "==> Nex Runner installed and started in system tray! Check Settings -> Runners in Nex." -ForegroundColor Green
+`, escPS(wsURL), escPS(dlURL), escPS(tok), adminLiteral)
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
