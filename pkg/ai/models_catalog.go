@@ -34,9 +34,10 @@ type ModelMeta struct {
 	DisplayName       string            `json:"display_name"`
 	Type              ModelType         `json:"type,omitempty"` // "" or "chat" | "image" | "classifier"
 	Source            string            `json:"source"`         // "models.dev" | "custom"
-	ContextWindow     int               `json:"context_window"`
-	MaxOutputTokens   int               `json:"max_output_tokens"`
-	SupportsVision    bool              `json:"supports_vision"`
+	ContextWindow           int               `json:"context_window"`
+	MaxOutputTokens         int               `json:"max_output_tokens"`
+	AutoCompactThresholdPct int               `json:"auto_compact_threshold_pct,omitempty"` // 0 => default (80%)
+	SupportsVision          bool              `json:"supports_vision"`
 	SupportsPDF       bool              `json:"supports_pdf"`
 	SupportsAudio     bool              `json:"supports_audio"`
 	SupportsVideo     bool              `json:"supports_video"`

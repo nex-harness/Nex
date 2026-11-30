@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS models (
     source                  TEXT NOT NULL DEFAULT 'models.dev',
     context_window          INTEGER NOT NULL DEFAULT 200000,
     max_output_tokens       INTEGER NOT NULL DEFAULT 16384,
+    auto_compact_threshold_pct INTEGER NOT NULL DEFAULT 0,
     supports_vision         INTEGER NOT NULL DEFAULT 0,
     supports_pdf            INTEGER NOT NULL DEFAULT 0,
     supports_audio          INTEGER NOT NULL DEFAULT 0,

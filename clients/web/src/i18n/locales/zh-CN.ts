@@ -678,6 +678,8 @@ export const zhCN = {
   "settings.optionalShortName": "可选短名称",
   "settings.contextWindow": "上下文窗口",
   "settings.maxOutputTokens": "最大输出",
+  "settings.autoCompactThresholdPct": "自动压缩阈值 (%)",
+  "settings.autoCompactThresholdHint": "默认 80%（范围 30–95%）",
   "settings.reasoningLevelsLowHighComma": "推理强度档位（按低→高逗号分隔，留空则按模型族自动推断）",
   "settings.wireEffortMappingOptionalE": "协议参数映射（可选，如 max=xhigh, off=none 或 high=12000）",
   "settings.fetching": "获取中…",

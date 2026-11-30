@@ -59,6 +59,7 @@ func Open(dataDir string) (*Store, error) {
 	// Idempotent migrations for custom per-model reasoning levels and wire effort maps
 	_, _ = mainDB.Exec(`ALTER TABLE models ADD COLUMN reasoning_levels_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = mainDB.Exec(`ALTER TABLE models ADD COLUMN reasoning_map_json TEXT NOT NULL DEFAULT ''`)
+	_, _ = mainDB.Exec(`ALTER TABLE models ADD COLUMN auto_compact_threshold_pct INTEGER NOT NULL DEFAULT 0`)
 	// Idempotent migrations for MCP exposure, headers, workspace scope/overrides, and probe diagnostics
 	_, _ = mainDB.Exec(`ALTER TABLE mcp_servers ADD COLUMN description TEXT NOT NULL DEFAULT ''`)
 	_, _ = mainDB.Exec(`ALTER TABLE mcp_servers ADD COLUMN headers_json TEXT NOT NULL DEFAULT '{}'`)
@@ -414,14 +415,15 @@ func (s *Store) UpsertModelsBatch(ctx context.Context, models []ai.ModelMeta, ov
 		}
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO models (
-				id, provider_id, display_name, source, context_window, max_output_tokens,
+				id, provider_id, display_name, source, context_window, max_output_tokens, auto_compact_threshold_pct,
 				supports_vision, supports_pdf, supports_audio, supports_video, supports_tools, supports_reasoning, supports_caching,
 				cost_input_per_1m, cost_output_per_1m, cost_cache_read_per_1m, cost_cache_write_per_1m,
 				reasoning_levels_json, reasoning_map_json, enabled
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
 			ON CONFLICT(provider_id, id) DO UPDATE SET
 				display_name=excluded.display_name, source=excluded.source,
 				context_window=excluded.context_window, max_output_tokens=excluded.max_output_tokens,
+				auto_compact_threshold_pct=excluded.auto_compact_threshold_pct,
 				supports_vision=excluded.supports_vision, supports_pdf=excluded.supports_pdf,
 				supports_audio=excluded.supports_audio, supports_video=excluded.supports_video,
 				supports_tools=excluded.supports_tools, supports_reasoning=excluded.supports_reasoning,
@@ -429,7 +431,7 @@ func (s *Store) UpsertModelsBatch(ctx context.Context, models []ai.ModelMeta, ov
 				cost_input_per_1m=excluded.cost_input_per_1m, cost_output_per_1m=excluded.cost_output_per_1m,
 				cost_cache_read_per_1m=excluded.cost_cache_read_per_1m, cost_cache_write_per_1m=excluded.cost_cache_write_per_1m,
 				reasoning_levels_json=excluded.reasoning_levels_json, reasoning_map_json=excluded.reasoning_map_json
-		`, m.ID, m.ProviderID, m.DisplayName, src, m.ContextWindow, m.MaxOutputTokens,
+		`, m.ID, m.ProviderID, m.DisplayName, src, m.ContextWindow, m.MaxOutputTokens, m.AutoCompactThresholdPct,
 			b2i(m.SupportsVision), b2i(m.SupportsPDF), b2i(m.SupportsAudio), b2i(m.SupportsVideo),
 			b2i(m.SupportsTools), b2i(m.SupportsReasoning), b2i(m.SupportsCaching),
 			m.Pricing.InputPer1M, m.Pricing.OutputPer1M, m.Pricing.CacheReadPer1M, m.Pricing.CacheWritePer1M,
@@ -447,13 +449,13 @@ func (s *Store) GetModel(ctx context.Context, providerID, modelID string) (*ai.M
 	var vis, pdf, aud, vid, tls, rsn, cch, en int
 	var levelsJSON, mapJSON string
 	err := s.mainDB.QueryRowContext(ctx, `
-		SELECT id, provider_id, display_name, source, context_window, max_output_tokens,
+		SELECT id, provider_id, display_name, source, context_window, max_output_tokens, auto_compact_threshold_pct,
 		       supports_vision, supports_pdf, supports_audio, supports_video, supports_tools, supports_reasoning, supports_caching,
 		       cost_input_per_1m, cost_output_per_1m, cost_cache_read_per_1m, cost_cache_write_per_1m,
 		       reasoning_levels_json, reasoning_map_json, enabled
 		FROM models WHERE provider_id = ? AND id = ?
 	`, providerID, modelID).Scan(
-		&m.ID, &m.ProviderID, &m.DisplayName, &m.Source, &m.ContextWindow, &m.MaxOutputTokens,
+		&m.ID, &m.ProviderID, &m.DisplayName, &m.Source, &m.ContextWindow, &m.MaxOutputTokens, &m.AutoCompactThresholdPct,
 		&vis, &pdf, &aud, &vid, &tls, &rsn, &cch,
 		&m.Pricing.InputPer1M, &m.Pricing.OutputPer1M, &m.Pricing.CacheReadPer1M, &m.Pricing.CacheWritePer1M,
 		&levelsJSON, &mapJSON, &en,
@@ -479,7 +481,7 @@ func (s *Store) GetModel(ctx context.Context, providerID, modelID string) (*ai.M
 }
 
 func (s *Store) ListModels(ctx context.Context, providerID string) ([]ai.ModelMeta, error) {
-	q := `SELECT id, provider_id, display_name, source, context_window, max_output_tokens,
+	q := `SELECT id, provider_id, display_name, source, context_window, max_output_tokens, auto_compact_threshold_pct,
 	             supports_vision, supports_pdf, supports_audio, supports_video, supports_tools, supports_reasoning, supports_caching,
 	             cost_input_per_1m, cost_output_per_1m, cost_cache_read_per_1m, cost_cache_write_per_1m,
 	             reasoning_levels_json, reasoning_map_json
@@ -500,7 +502,7 @@ func (s *Store) ListModels(ctx context.Context, providerID string) ([]ai.ModelMe
 		var m ai.ModelMeta
 		var vis, pdf, aud, vid, tls, rsn, cch int
 		var levelsJSON, mapJSON string
-		if err := rows.Scan(&m.ID, &m.ProviderID, &m.DisplayName, &m.Source, &m.ContextWindow, &m.MaxOutputTokens,
+		if err := rows.Scan(&m.ID, &m.ProviderID, &m.DisplayName, &m.Source, &m.ContextWindow, &m.MaxOutputTokens, &m.AutoCompactThresholdPct,
 			&vis, &pdf, &aud, &vid, &tls, &rsn, &cch,
 			&m.Pricing.InputPer1M, &m.Pricing.OutputPer1M, &m.Pricing.CacheReadPer1M, &m.Pricing.CacheWritePer1M,
 			&levelsJSON, &mapJSON); err != nil {

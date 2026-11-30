@@ -410,21 +410,31 @@ func TestMicrocompactAndGuardUTF8(t *testing.T) {
 }
 
 func TestShouldCompactLargeWindowCapsAndMicrocompactPersists(t *testing.T) {
-	// 1M context window should trigger microcompact >=180k and auto-compact >=320k
-	if ShouldMicrocompact(150_000, 1_048_576) {
-		t.Fatalf("150k on 1M window should not trigger microcompact")
+	// Default ZCode-aligned threshold is 80% of context window (microcompact at 65%), with no 320k hard cap.
+	if ShouldMicrocompact(600_000, 1_000_000) {
+		t.Fatalf("600k (60%%) on 1M window should not trigger microcompact")
 	}
-	if !ShouldMicrocompact(190_000, 1_048_576) {
-		t.Fatalf("190k on 1M window should trigger microcompact via absolute cap")
+	if !ShouldMicrocompact(660_000, 1_000_000) {
+		t.Fatalf("660k (66%%) on 1M window should trigger microcompact")
 	}
-	if ShouldAutoCompact(250_000, 1_048_576) {
-		t.Fatalf("250k on 1M window should not trigger full auto-compact")
+	if ShouldAutoCompact(750_000, 1_000_000) {
+		t.Fatalf("750k (75%%) on 1M window should not trigger full auto-compact")
 	}
-	if !ShouldAutoCompact(330_000, 1_048_576) {
-		t.Fatalf("330k on 1M window should trigger full auto-compact via absolute cap")
+	if !ShouldAutoCompact(800_000, 1_000_000) {
+		t.Fatalf("800k (80%%) on 1M window should trigger full auto-compact")
+	}
+	// Per-model override: 50% auto-compact => 35% microcompact.
+	if !ShouldMicrocompact(360_000, 1_000_000, 50) {
+		t.Fatalf("360k on 1M window with 50%% override should trigger microcompact at 35%%")
+	}
+	if ShouldAutoCompact(490_000, 1_000_000, 50) {
+		t.Fatalf("490k on 1M window with 50%% override should not trigger auto-compact")
+	}
+	if !ShouldAutoCompact(500_000, 1_000_000, 50) {
+		t.Fatalf("500k on 1M window with 50%% override should trigger auto-compact")
 	}
 
-	// Simulate history above microcompactMaxTriggerTokens (180k) with bulky tool results so
+	// Simulate history above microcompact threshold (~65% of 280k = 182k) with bulky tool results so
 	// maybePreFlightCompact runs MicrocompactMessages and emits a persistent EventCompaction.
 	bigBlock := strings.Repeat("bash output line\n", 14000) // ~238KB (~68k tokens each)
 	history := []ai.Message{
@@ -443,9 +453,10 @@ func TestShouldCompactLargeWindowCapsAndMicrocompactPersists(t *testing.T) {
 	var mu sync.Mutex
 	var events []Event
 	loop := NewLoop(LoopConfig{
-		SessionID:     "sess_micro_persist",
-		Model:         "auto/gemini-4-neon",
-		ContextWindow: 1_048_576,
+		SessionID:               "sess_micro_persist",
+		Model:                   "auto/gemini-4-neon",
+		ContextWindow:           280_000,
+		AutoCompactThresholdPct: 80,
 		OnEvent: func(ev Event) {
 			mu.Lock()
 			events = append(events, ev)

@@ -30,9 +30,10 @@ type LoopConfig struct {
 	ReasoningLevels []string
 	ReasoningMap    map[string]string
 	MaxOutputTokens int
-	MaxTurns        int
-	ContextWindow      int
-	Pricing            ai.ModelPricing
+	MaxTurns                int
+	ContextWindow           int
+	AutoCompactThresholdPct int // 0 => default (80%)
+	Pricing                 ai.ModelPricing
 	PermissionMode     PermissionMode
 	TriggerSource      string // "chat" | "subagent" | "cron"
 	MaxRetries         int           // 0 defaults to 3; <0 disables retries
@@ -529,7 +530,7 @@ func (l *Loop) maybePreFlightCompact(ctx context.Context, turnNo int, activeSect
 	l.mu.Unlock()
 
 	estTokens := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.toolDefs, snapshot)
-	if !ShouldMicrocompact(estTokens, l.cfg.ContextWindow) {
+	if !ShouldMicrocompact(estTokens, l.cfg.ContextWindow, l.cfg.AutoCompactThresholdPct) {
 		return
 	}
 
@@ -561,8 +562,8 @@ func (l *Loop) maybePreFlightCompact(ctx context.Context, turnNo int, activeSect
 		estTokens = afterTokens
 	}
 
-	// Tier 2 (>=85% or >=320K): full LLM-backed compaction with deterministic fallback
-	if ShouldAutoCompact(estTokens, l.cfg.ContextWindow) {
+	// Tier 2 (per-model threshold, default 80%): full LLM-backed compaction with deterministic fallback
+	if ShouldAutoCompact(estTokens, l.cfg.ContextWindow, l.cfg.AutoCompactThresholdPct) {
 		l.forceCompact(ctx, turnNo, "auto_compact")
 	}
 }

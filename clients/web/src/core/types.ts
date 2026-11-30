@@ -60,6 +60,7 @@ export interface ModelMeta {
   source: string;
   context_window: number;
   max_output_tokens: number;
+  auto_compact_threshold_pct?: number;
   supports_vision: boolean;
   supports_pdf: boolean;
   supports_audio?: boolean;

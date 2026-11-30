@@ -676,6 +676,8 @@ export const enUS = {
   "settings.optionalShortName": "Optional short name",
   "settings.contextWindow": "Context window",
   "settings.maxOutputTokens": "Max output tokens",
+  "settings.autoCompactThresholdPct": "Auto-compact (%)",
+  "settings.autoCompactThresholdHint": "Default 80% (range 30–95%)",
   "settings.reasoningLevelsLowHighComma": "Reasoning levels (low → high, comma-separated)",
   "settings.wireEffortMappingOptionalE": "Wire effort mapping (optional, e.g. max=xhigh, off=none)",
   "settings.fetching": "Fetching…",

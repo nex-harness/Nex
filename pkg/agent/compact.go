@@ -20,38 +20,64 @@ const (
 	microcompactKeepRecent = 6
 	// compactKeepRecentMsgs preserves the latest N messages across full LLM compaction.
 	compactKeepRecentMsgs = 6
-	// microcompactThresholdPct triggers zero-LLM microcompaction before a turn.
-	microcompactThresholdPct = 0.65
-	// microcompactMaxTriggerTokens caps the pre-flight microcompact trigger on huge (e.g. 1M) windows.
-	microcompactMaxTriggerTokens = 180_000
-	// autoCompactThresholdPct triggers full LLM-backed compaction before a turn.
-	autoCompactThresholdPct = 0.85
-	// autoCompactMaxTriggerTokens caps the full auto-compact trigger on huge (e.g. 1M) windows.
-	autoCompactMaxTriggerTokens = 320_000
+	// DefaultAutoCompactThresholdPct is the default ZCode-aligned auto-compaction trigger (80% of context window).
+	DefaultAutoCompactThresholdPct = 80
+	// MinAutoCompactThresholdPct and MaxAutoCompactThresholdPct clamp user-configured thresholds.
+	MinAutoCompactThresholdPct = 30
+	MaxAutoCompactThresholdPct = 95
 )
 
+// EffectiveAutoCompactThresholdPct resolves a per-model percentage (0 => default 80%), clamped to [30, 95].
+func EffectiveAutoCompactThresholdPct(pct int) int {
+	if pct <= 0 {
+		return DefaultAutoCompactThresholdPct
+	}
+	if pct < MinAutoCompactThresholdPct {
+		return MinAutoCompactThresholdPct
+	}
+	if pct > MaxAutoCompactThresholdPct {
+		return MaxAutoCompactThresholdPct
+	}
+	return pct
+}
+
+// EffectiveMicrocompactThresholdPct derives Tier 1 zero-LLM microcompact threshold relative to Tier 2.
+// Defaults to 65% when auto-compact is at 80% (15 percentage points earlier), clamped to >= 20%.
+func EffectiveMicrocompactThresholdPct(autoPct int) int {
+	eff := EffectiveAutoCompactThresholdPct(autoPct)
+	micro := eff - 15
+	if micro < 20 {
+		micro = 20
+	}
+	return micro
+}
+
 // ShouldMicrocompact reports whether estimated prompt tokens reached the Tier 1
-// zero-LLM microcompaction threshold (either 65% of context window or 180k tokens).
-func ShouldMicrocompact(estTokens, contextWindow int) bool {
+// zero-LLM microcompaction threshold for the model's context window.
+func ShouldMicrocompact(estTokens, contextWindow int, autoCompactPct ...int) bool {
 	if contextWindow <= 0 {
 		return false
 	}
-	if estTokens >= microcompactMaxTriggerTokens {
-		return true
+	pct := 0
+	if len(autoCompactPct) > 0 {
+		pct = autoCompactPct[0]
 	}
-	return float64(estTokens)/float64(contextWindow) >= microcompactThresholdPct
+	threshold := float64(EffectiveMicrocompactThresholdPct(pct)) / 100.0
+	return float64(estTokens)/float64(contextWindow) >= threshold
 }
 
 // ShouldAutoCompact reports whether estimated prompt tokens reached the Tier 2
-// full LLM-backed auto-compaction threshold (either 85% of context window or 320k tokens).
-func ShouldAutoCompact(estTokens, contextWindow int) bool {
+// full LLM-backed auto-compaction threshold for the model's context window.
+func ShouldAutoCompact(estTokens, contextWindow int, autoCompactPct ...int) bool {
 	if contextWindow <= 0 {
 		return false
 	}
-	if estTokens >= autoCompactMaxTriggerTokens {
-		return true
+	pct := 0
+	if len(autoCompactPct) > 0 {
+		pct = autoCompactPct[0]
 	}
-	return float64(estTokens)/float64(contextWindow) >= autoCompactThresholdPct
+	threshold := float64(EffectiveAutoCompactThresholdPct(pct)) / 100.0
+	return float64(estTokens)/float64(contextWindow) >= threshold
 }
 
 // GuardToolOutput ensures no single tool result blows up the context window,

@@ -1512,6 +1512,7 @@ function ProvidersAndModelsSection({
   const [newModelName, setNewModelName] = useState('');
   const [newCtxWin, setNewCtxWin] = useState(128_000);
   const [newMaxOut, setNewMaxOut] = useState(16_384);
+  const [newAutoCompactPct, setNewAutoCompactPct] = useState<string>('');
   const [newSupportsVision, setNewSupportsVision] = useState(true);
   const [newSupportsPDF, setNewSupportsPDF] = useState(false);
   const [newSupportsTools, setNewSupportsTools] = useState(true);
@@ -1806,6 +1807,7 @@ function ProvidersAndModelsSection({
     setNewModelName('');
     setNewCtxWin(128_000);
     setNewMaxOut(16_384);
+    setNewAutoCompactPct('');
     setNewSupportsVision(true);
     setNewSupportsPDF(false);
     setNewSupportsTools(true);
@@ -1823,6 +1825,7 @@ function ProvidersAndModelsSection({
     setNewModelName(m.display_name || '');
     setNewCtxWin(m.context_window || 128_000);
     setNewMaxOut(m.max_output_tokens || 16_384);
+    setNewAutoCompactPct(m.auto_compact_threshold_pct ? String(m.auto_compact_threshold_pct) : '');
     setNewSupportsVision(Boolean(m.supports_vision));
     setNewSupportsPDF(Boolean(m.supports_pdf));
     setNewSupportsTools(m.supports_tools ?? true);
@@ -1853,6 +1856,9 @@ function ProvidersAndModelsSection({
         source: 'custom',
         context_window: newCtxWin,
         max_output_tokens: newMaxOut,
+        auto_compact_threshold_pct: newAutoCompactPct.trim()
+          ? Math.min(95, Math.max(30, Math.round(Number(newAutoCompactPct))))
+          : 0,
         supports_vision: newSupportsVision,
         supports_pdf: newSupportsPDF,
         supports_tools: newSupportsTools,
@@ -2325,7 +2331,7 @@ function ProvidersAndModelsSection({
                             className={settingsInputClass}
                           />
                         </label>
-                        <div className="grid grid-cols-2 gap-3">
+                        <div className="grid grid-cols-3 gap-3">
                           <label className="block space-y-1">
                             <span className="text-ui-xs text-foreground-subtle">
                               {formatMsg(locale, 'settings.contextWindow')}
@@ -2345,6 +2351,22 @@ function ProvidersAndModelsSection({
                               type="number"
                               value={newMaxOut}
                               onChange={(e) => setNewMaxOut(Number(e.target.value))}
+                              className={settingsMonoInputClass}
+                            />
+                          </label>
+                          <label className="block space-y-1">
+                            <span className="text-ui-xs text-foreground-subtle">
+                              {formatMsg(locale, 'settings.autoCompactThresholdPct')}
+                            </span>
+                            <input
+                              type="number"
+                              min={30}
+                              max={95}
+                              placeholder="80"
+                              title={formatMsg(locale, 'settings.autoCompactThresholdHint')}
+                              data-testid="model-auto-compact-pct-input"
+                              value={newAutoCompactPct}
+                              onChange={(e) => setNewAutoCompactPct(e.target.value)}
                               className={settingsMonoInputClass}
                             />
                           </label>
