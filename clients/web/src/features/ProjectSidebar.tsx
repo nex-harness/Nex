@@ -769,18 +769,9 @@ export function ProjectSidebar() {
                     onClick={() => setSelectedRunnerFilter(active ? 'all' : rt.id)}
                     className={`relative flex size-9 shrink-0 items-center justify-center rounded-xl px-1 text-[10.5px] leading-none ring-1 transition-all ${
                       active ? `font-semibold ${tint.active}` : `font-medium ${tint.idle}`
-                    }`}
+                    } ${rt.status === 'offline' ? 'opacity-55 grayscale' : ''}`}
                   >
                     <span className="truncate">{runnerShortLabel(rt.name)}</span>
-                    <span
-                      className={`absolute bottom-0.5 right-0.5 size-1.5 rounded-full ring-1 ring-sidebar ${
-                        rt.status === 'online'
-                          ? rt.hasAttention
-                            ? 'animate-pulse bg-success'
-                            : 'bg-success'
-                          : 'bg-foreground-subtlest/50'
-                      }`}
-                    />
                     {rt.attentionCount > 0 && (
                       <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-brand-blue px-0.5 text-[9px] font-semibold leading-none text-white tabular-nums">
                         {rt.attentionCount > 9 ? '9+' : rt.attentionCount}
