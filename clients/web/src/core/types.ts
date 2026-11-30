@@ -90,6 +90,7 @@ export interface UserPreferences {
   mono_font_family: string;
   expand_thinking: boolean;
   runner_badge_style?: 'tinted' | 'neutral';
+  runner_order?: string[];
   auto_archive_after_days: number;
   memory_auto_extract?: boolean;
   memory_provider_id?: string;

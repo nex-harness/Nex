@@ -162,6 +162,9 @@ function PinnedLeadingSlot({ sessionId, status }: { sessionId: string; status: s
 export function ProjectSidebar() {
   const locale = useNexStore((s) => s.locale);
   const runnerBadgeStyle = useNexStore((s) => s.preferences.runner_badge_style || 'tinted');
+  const runnerOrder = useNexStore((s) => s.preferences.runner_order);
+  const [draggingRunnerId, setDraggingRunnerId] = useState<string | null>(null);
+  const [dragOverRunnerId, setDragOverRunnerId] = useState<string | null>(null);
   const mainView = useNexStore((s) => s.mainView);
   const settingsSection = useNexStore((s) => s.settingsSection);
   const runners = useNexStore((s) => s.runners);
@@ -284,11 +287,31 @@ export function ProjectSidebar() {
         });
       }
     }
+    const orderIndex = new Map<string, number>();
+    if (Array.isArray(runnerOrder)) {
+      runnerOrder.forEach((id, idx) => orderIndex.set(id, idx));
+    }
     return Array.from(map.values()).sort((a, b) => {
+      const ia = orderIndex.has(a.id) ? orderIndex.get(a.id)! : Number.MAX_SAFE_INTEGER;
+      const ib = orderIndex.has(b.id) ? orderIndex.get(b.id)! : Number.MAX_SAFE_INTEGER;
+      if (ia !== ib) return ia - ib;
       if (a.status !== b.status) return a.status === 'online' ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
-  }, [runners, sessions, streams, unreadSessionIds]);
+  }, [runners, sessions, streams, unreadSessionIds, runnerOrder]);
+
+  const reorderRunners = (sourceId: string, targetId: string) => {
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    const ids = runnerTabs.map((t) => t.id);
+    const from = ids.indexOf(sourceId);
+    const to = ids.indexOf(targetId);
+    if (from < 0 || to < 0) return;
+    ids.splice(from, 1);
+    ids.splice(to, 0, sourceId);
+    const nextPrefs = { ...useNexStore.getState().preferences, runner_order: ids };
+    useNexStore.setState({ preferences: nextPrefs });
+    void apiFetch('/api/v1/preferences', { method: 'PUT', body: JSON.stringify(nextPrefs) }).catch(() => {});
+  };
 
   const totalAttentionCount = useMemo(
     () => sessions.reduce((acc, s) => acc + (isSessionAttention(s) ? 1 : 0), 0),
@@ -305,6 +328,8 @@ export function ProjectSidebar() {
   const filteredSessions = useMemo(() => {
     const tokens = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return sessions.filter((s) => {
+      // Keep scheduled automation runs (sess_cron_*) out of the main conversation list
+      if (s.id.startsWith('sess_cron_')) return false;
       if (effectiveRunnerFilter === 'active') {
         if (!isSessionAttention(s)) return false;
       } else if (effectiveRunnerFilter !== 'all' && s.runner_id !== effectiveRunnerFilter) {
@@ -764,12 +789,44 @@ export function ProjectSidebar() {
                   <button
                     key={rt.id}
                     type="button"
+                    draggable
                     data-testid={`sidebar-runner-pill-${rt.id}`}
                     title={rt.name}
                     onClick={() => setSelectedRunnerFilter(active ? 'all' : rt.id)}
-                    className={`relative flex size-9 shrink-0 items-center justify-center rounded-xl px-1 text-[10.5px] leading-none ring-1 transition-all ${
+                    onDragStart={(e) => {
+                      setDraggingRunnerId(rt.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      try {
+                        e.dataTransfer.setData('text/plain', rt.id);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    onDragOver={(e) => {
+                      if (!draggingRunnerId || draggingRunnerId === rt.id) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverRunnerId !== rt.id) setDragOverRunnerId(rt.id);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverRunnerId === rt.id) setDragOverRunnerId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const src = draggingRunnerId || e.dataTransfer.getData('text/plain');
+                      setDraggingRunnerId(null);
+                      setDragOverRunnerId(null);
+                      reorderRunners(src, rt.id);
+                    }}
+                    onDragEnd={() => {
+                      setDraggingRunnerId(null);
+                      setDragOverRunnerId(null);
+                    }}
+                    className={`relative flex size-9 shrink-0 cursor-grab items-center justify-center rounded-xl px-1 text-[10.5px] leading-none ring-1 transition-all active:cursor-grabbing ${
                       active ? `font-semibold ${tint.active}` : `font-medium ${tint.idle}`
-                    } ${rt.status === 'offline' ? 'opacity-55 grayscale' : ''}`}
+                    } ${rt.status === 'offline' ? 'opacity-55 grayscale' : ''} ${
+                      draggingRunnerId === rt.id ? 'opacity-40 scale-95' : ''
+                    } ${dragOverRunnerId === rt.id ? 'ring-2 ring-brand-blue ring-offset-1 ring-offset-sidebar' : ''}`}
                   >
                     <span className="truncate">{runnerShortLabel(rt.name)}</span>
                     {rt.attentionCount > 0 && (
