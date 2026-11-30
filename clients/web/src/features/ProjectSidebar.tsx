@@ -15,9 +15,11 @@ import {
   Plus,
   Search,
   Settings,
+  Upload,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import { apiFetch } from '../core/protocol';
 import { useNexStore } from '../core/store';
 import { SessionRecord } from '../core/types';
 import { formatMsg, formatRelativeTimeShort } from '../i18n/messages';
@@ -225,6 +227,33 @@ export function ProjectSidebar() {
   const openSettings = useNexStore((s) => s.openSettings);
   const closeSettings = useNexStore((s) => s.closeSettings);
   const setQuickSearchOpen = useNexStore((s) => s.setQuickSearchOpen);
+  const selectedRunnerId = useNexStore((s) => s.selectedRunnerId);
+  const refreshInitialData = useNexStore((s) => s.refreshInitialData);
+  const importFileRef = useRef<HTMLInputElement | null>(null);
+
+  const handleImportSessionFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      const targetRunnerId =
+        effectiveRunnerFilter !== 'all'
+          ? effectiveRunnerFilter
+          : selectedRunnerId || runners.find((r) => r.status === 'online')?.id || '';
+      const res = await apiFetch<{ ok?: boolean; session?: SessionRecord }>('/api/v1/sessions/import', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...parsed,
+          target_runner_id: targetRunnerId || undefined,
+        }),
+      });
+      await refreshInitialData();
+      if (res?.session?.id) {
+        void selectSession(res.session.id);
+      }
+    } catch {
+      // ignore invalid file
+    }
+  };
 
   const maybeCollapseOnMobile = () => {
     if (typeof window !== 'undefined' && window.innerWidth < 768 && useNexStore.getState().sidebarVisible) {
@@ -737,6 +766,29 @@ export function ProjectSidebar() {
             <span className="truncate">{formatMsg(locale, 'sidebar.searchCommands')}</span>
           </span>
           <span className="shrink-0 text-ui-xs text-foreground-subtlest">⌘ K</span>
+        </button>
+
+        <input
+          ref={importFileRef}
+          type="file"
+          accept=".json,.nex.json,application/json"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            if (f) void handleImportSessionFile(f);
+          }}
+        />
+        <button
+          type="button"
+          data-testid="import-session-btn"
+          onClick={() => importFileRef.current?.click()}
+          className="flex h-8 w-full items-center justify-between rounded-lg px-2.5 transition-colors hover:bg-hover"
+        >
+          <span className="flex items-center gap-2.5 text-ui-base font-normal text-foreground">
+            <Upload className="size-4 shrink-0" />
+            <span className="truncate">{formatMsg(locale, 'sidebar.importSession')}</span>
+          </span>
         </button>
 
         <button

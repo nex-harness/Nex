@@ -565,6 +565,7 @@ export interface AppState {
 
   rightTabs: WorkbenchTab[];
   activeRightTabId: string;
+  sidePaneBySession: Record<string, { sidePaneVisible: boolean; rightTabs: WorkbenchTab[]; activeRightTabId: string }>;
   bottomTerminals: Array<{ id: string; title: string; ptyId: string; createdAt: number }>;
   activeBottomTermId: string;
 
@@ -885,6 +886,7 @@ export const useNexStore = create<AppState>((set, get) => ({
 
   rightTabs: [],
   activeRightTabId: '',
+  sidePaneBySession: {},
   bottomTerminals: [],
   activeBottomTermId: '',
   browserStates: {},
@@ -1921,7 +1923,7 @@ export const useNexStore = create<AppState>((set, get) => ({
           set((state) => ({
             browserStates: { ...state.browserStates, [sid]: st },
           }));
-          if (sid === get().activeSessionId && (st.tabs || []).length > 0) {
+          if (sid === get().activeSessionId && ((st.tabs || []).length > 0 || Boolean(st.active_tab_id))) {
             get().openBrowserTab();
           }
           return;
@@ -2163,15 +2165,36 @@ export const useNexStore = create<AppState>((set, get) => ({
         persistUnreadSessions(nextUnread);
       }
       const nextEffort = resolveSessionEffort(sessionId, s.sessionEfforts, metaBefore);
+      const prevKey = composerDraftKey(s.activeSessionId);
+      const nextKey = composerDraftKey(sessionId);
+      const savedSidePaneBySession =
+        prevKey !== nextKey
+          ? {
+              ...s.sidePaneBySession,
+              [prevKey]: {
+                sidePaneVisible: s.sidePaneVisible,
+                rightTabs: s.rightTabs,
+                activeRightTabId: s.activeRightTabId,
+              },
+            }
+          : s.sidePaneBySession;
+      const restoredSidePane =
+        prevKey !== nextKey
+          ? savedSidePaneBySession[nextKey] || { sidePaneVisible: false, rightTabs: [], activeRightTabId: '' }
+          : { sidePaneVisible: s.sidePaneVisible, rightTabs: s.rightTabs, activeRightTabId: s.activeRightTabId };
       return {
         mainView: preserveView ? s.mainView : 'workspace',
         activeSessionId: sessionId,
         composerText: readPersistedComposerDraft(sessionId),
-        composerAttachments: s.composerAttachmentsBySession[composerDraftKey(sessionId)] || [],
+        composerAttachments: s.composerAttachmentsBySession[nextKey] || [],
         editingMessage: s.editingMessage?.sessionId === sessionId ? s.editingMessage : null,
         selectedProviderId: resolvedBefore.providerId,
         selectedModelId: resolvedBefore.modelId,
         thinkingEffort: nextEffort,
+        sidePaneBySession: savedSidePaneBySession,
+        sidePaneVisible: restoredSidePane.sidePaneVisible,
+        rightTabs: restoredSidePane.rightTabs,
+        activeRightTabId: restoredSidePane.activeRightTabId,
         ...(nextUnread !== s.unreadSessionIds ? { unreadSessionIds: nextUnread } : {}),
       };
     });
@@ -2291,11 +2314,28 @@ export const useNexStore = create<AppState>((set, get) => ({
     persistViewState('workspace', get().settingsSection);
     set((s) => {
       const resolvedDraft = resolveCatalogModel(s.models, s.draftProviderId, s.draftModelId);
+      const prevKey = composerDraftKey(s.activeSessionId);
+      const nextKey = composerDraftKey('');
+      const savedSidePaneBySession =
+        prevKey !== nextKey
+          ? {
+              ...s.sidePaneBySession,
+              [prevKey]: {
+                sidePaneVisible: s.sidePaneVisible,
+                rightTabs: s.rightTabs,
+                activeRightTabId: s.activeRightTabId,
+              },
+            }
+          : s.sidePaneBySession;
+      const restoredSidePane =
+        prevKey !== nextKey
+          ? savedSidePaneBySession[nextKey] || { sidePaneVisible: false, rightTabs: [], activeRightTabId: '' }
+          : { sidePaneVisible: s.sidePaneVisible, rightTabs: s.rightTabs, activeRightTabId: s.activeRightTabId };
       return {
         mainView: 'workspace',
         activeSessionId: '',
         composerText: readPersistedComposerDraft(''),
-        composerAttachments: s.composerAttachmentsBySession[composerDraftKey('')] || [],
+        composerAttachments: s.composerAttachmentsBySession[nextKey] || [],
         editingMessage: null,
         selectedRunnerId: runnerId || s.selectedRunnerId,
         selectedWorkspacePath: workspacePath !== undefined ? workspacePath : s.selectedWorkspacePath,
@@ -2304,6 +2344,10 @@ export const useNexStore = create<AppState>((set, get) => ({
         selectedProviderId: resolvedDraft.providerId,
         selectedModelId: resolvedDraft.modelId,
         thinkingEffort: s.draftThinkingEffort,
+        sidePaneBySession: savedSidePaneBySession,
+        sidePaneVisible: restoredSidePane.sidePaneVisible,
+        rightTabs: restoredSidePane.rightTabs,
+        activeRightTabId: restoredSidePane.activeRightTabId,
       };
     });
   },

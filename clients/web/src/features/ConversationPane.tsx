@@ -145,12 +145,14 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
     running ? (
       <span className="shrink-0 font-normal animated-gradient-text">{formatMsg(locale, key)}</span>
     ) : (
-      <span
-        className={`shrink-0 font-normal ${
-          tc.status === 'error' ? 'text-destructive/75' : 'text-foreground-subtle'
-        }`}
-      >
-        {formatMsg(locale, key)}
+      <span className="inline-flex shrink-0 items-center gap-1 font-normal text-foreground-subtle">
+        <span>{formatMsg(locale, key)}</span>
+        {tc.status === 'error' && (
+          <span className="inline-flex items-center gap-0.5 rounded bg-destructive/12 px-1.5 py-0.5 text-[11px] font-medium leading-none text-destructive">
+            <AlertCircle className="size-3 shrink-0" />
+            <span>{formatMsg(locale, 'common.failed')}</span>
+          </span>
+        )}
       </span>
     );
 
@@ -841,10 +843,9 @@ function WorkGroup({
 }) {
   const activeTool = [...item.toolCalls].reverse().find((tc) => tc.status === 'running');
   const stepCount = item.toolCalls.length + (item.thinking ? 1 : 0);
-  // Keep collapsed WorkGroup height stable: do not pop transient `running` tools in and out below the header.
-  // Only permanent attention items (errors or image attachments) stay pinned outside.
-  const isProminentTool = (tc: ToolCallCard) =>
-    tc.status === 'error' || Boolean(tc.images && tc.images.length > 0);
+  // Keep collapsed WorkGroup clean & height-stable: fold error tools inside too,
+  // only keep image attachments visible outside.
+  const isProminentTool = (tc: ToolCallCard) => Boolean(tc.images && tc.images.length > 0);
   const visibleTools = item.toolCalls.filter(isProminentTool);
   const hiddenTools = item.toolCalls.filter((tc) => !isProminentTool(tc));
 
@@ -3784,6 +3785,25 @@ export function ConversationPane() {
                       >
                         <Download className="size-3.5 shrink-0 text-foreground-subtle" />
                         <span>{formatMsg(locale, 'chat.exportMarkdown')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="export-session-json-btn"
+                        onClick={() => {
+                          if (activeSessionId) {
+                            const a = document.createElement('a');
+                            a.href = `/api/v1/sessions/${encodeURIComponent(activeSessionId)}/export-bundle`;
+                            a.download = `${activeSessionId}.nex.json`;
+                            document.body.appendChild(a);
+                            a.click();
+                            a.remove();
+                          }
+                          setHeaderMenu(null);
+                        }}
+                        className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-ui-sm text-foreground hover:bg-menu-hover"
+                      >
+                        <Download className="size-3.5 shrink-0 text-foreground-subtle" />
+                        <span>{formatMsg(locale, 'chat.exportSessionJson')}</span>
                       </button>
                       <button
                         type="button"

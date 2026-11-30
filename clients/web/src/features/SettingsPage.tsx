@@ -392,6 +392,7 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
     reconnectRemote,
     activeServerUrl,
     openServerConnect,
+    useLocalDesktopMode,
     authEnabled,
     updateWebPassword,
     logoutWeb,
@@ -611,6 +612,43 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
                 </button>
               </div>
             </SettingsRow>
+            {hostInfo?.supports_local_mode && (
+              <SettingsRow
+                label={formatMsg(locale, 'settings.connection.desktopMode')}
+                description={formatMsg(locale, 'settings.connection.desktopModeDesc')}
+              >
+                <div className="inline-flex rounded-lg border border-border bg-surface p-0.5">
+                  <button
+                    type="button"
+                    data-testid="desktop-mode-local-btn"
+                    onClick={() => {
+                      if (hostInfo?.connection_mode !== 'local') {
+                        void useLocalDesktopMode();
+                      }
+                    }}
+                    className={`rounded-md px-3 py-1 text-ui-xs font-medium transition-colors ${
+                      hostInfo?.connection_mode === 'local'
+                        ? 'bg-foreground text-background'
+                        : 'text-foreground-subtle hover:text-foreground'
+                    }`}
+                  >
+                    {formatMsg(locale, 'settings.connection.localMode')}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="desktop-mode-remote-btn"
+                    onClick={openServerConnect}
+                    className={`rounded-md px-3 py-1 text-ui-xs font-medium transition-colors ${
+                      hostInfo?.connection_mode !== 'local'
+                        ? 'bg-foreground text-background'
+                        : 'text-foreground-subtle hover:text-foreground'
+                    }`}
+                  >
+                    {formatMsg(locale, 'settings.connection.remoteMode')}
+                  </button>
+                </div>
+              </SettingsRow>
+            )}
           </SettingsGroupCard>
         </div>
       )}

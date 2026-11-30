@@ -59,6 +59,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/runners/", s.handleRunnerSubroutes)
 	s.mux.HandleFunc("/api/v1/sessions", s.handleSessions)
 	s.mux.HandleFunc("/api/v1/sessions/search", s.handleSessionSearch)
+	s.mux.HandleFunc("/api/v1/sessions/import", s.handleSessionImport)
 	s.mux.HandleFunc("/api/v1/sessions/", s.handleSessionSubroutes)
 	s.mux.HandleFunc("/api/v1/archives", s.handleArchives)
 	s.mux.HandleFunc("/api/v1/archives/", s.handleArchiveSubroutes)
@@ -801,6 +802,31 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 	}
 
 	switch action {
+	case "export-bundle":
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		sess, err := s.store.GetSession(r.Context(), sessID)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		events, err := s.store.ListSessionEventsAfter(r.Context(), sessID, 0)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		bundle := map[string]any{
+			"format":      "nex.session.v1",
+			"exported_at": time.Now().UnixMilli(),
+			"session":     sess,
+			"events":      events,
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", sessID+".nex.json"))
+		writeJSON(w, http.StatusOK, bundle)
+		return
 	case "":
 		switch r.Method {
 		case http.MethodGet:
