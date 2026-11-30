@@ -450,7 +450,8 @@ func (n *Node) ExecutePrompt(
 	var sessionTools []tools.Tool
 	if sessRec.Depth == 0 {
 		bgMgr := n.getOrCreateSessionBgTasks(sessRec.ID)
-		sessionTools = tools.DefaultCodingToolsWithBackground(bgMgr, func(taskID string) (bool, error) {
+		fileState := n.getOrCreateSessionFileState(sessRec.ID)
+		sessionTools = tools.DefaultCodingToolsWithSessionState(bgMgr, fileState, func(taskID string) (bool, error) {
 			return n.StopBackgroundTask(context.Background(), sessRec.ID, taskID, "model")
 		})
 	} else {

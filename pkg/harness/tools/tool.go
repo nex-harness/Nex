@@ -59,8 +59,16 @@ func DefaultCodingToolsWithCleanup() ([]Tool, func()) {
 // DefaultCodingToolsWithBackground builds coding tools wired to an existing session-scoped BackgroundTaskManager
 // and optional fallback stopper (for background subagents).
 func DefaultCodingToolsWithBackground(bgMgr *BackgroundTaskManager, extraStop func(taskID string) (bool, error)) []Tool {
+	return DefaultCodingToolsWithSessionState(bgMgr, nil, extraStop)
+}
+
+// DefaultCodingToolsWithSessionState builds coding tools wired to session-scoped BackgroundTaskManager
+// and FileStateTracker so read/edit state persists across turns within the same session.
+func DefaultCodingToolsWithSessionState(bgMgr *BackgroundTaskManager, tracker *FileStateTracker, extraStop func(taskID string) (bool, error)) []Tool {
 	todoStore := NewTodoStore()
-	tracker := NewFileStateTracker()
+	if tracker == nil {
+		tracker = NewFileStateTracker()
+	}
 	if bgMgr == nil {
 		bgMgr = NewBackgroundTaskManager()
 	}

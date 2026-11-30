@@ -119,9 +119,10 @@ type Node struct {
 	wsMu sync.RWMutex
 	ws   *websocket.Conn
 
-	mu              sync.Mutex
-	activeSessions  map[string]*activeSession
-	sessionBgTasks  map[string]*tools.BackgroundTaskManager
+	mu                 sync.Mutex
+	activeSessions     map[string]*activeSession
+	sessionBgTasks     map[string]*tools.BackgroundTaskManager
+	sessionFileStates  map[string]*tools.FileStateTracker
 	activeTurns     int
 	activePTYs      map[string]bool
 	draining        bool
@@ -204,8 +205,9 @@ func NewNode(cfg Config) (*Node, error) {
 		streamHC:        streamHC,
 		binarySHA256:    binHash,
 		isDev:           isDev,
-		activeSessions:  make(map[string]*activeSession),
-		sessionBgTasks:  make(map[string]*tools.BackgroundTaskManager),
+		activeSessions:    make(map[string]*activeSession),
+		sessionBgTasks:    make(map[string]*tools.BackgroundTaskManager),
+		sessionFileStates: make(map[string]*tools.FileStateTracker),
 		activePTYs:      make(map[string]bool),
 		pendingApproval: make(map[string]chan protocol.ApprovalResolvePayload),
 		pendingUI:       make(map[string]chan protocol.UIResolvePayload),
@@ -300,6 +302,20 @@ func (n *Node) reconcileOrphanedLocalSessions(ctx context.Context) {
 			Payload:   payload,
 		}, true)
 	}
+}
+
+func (n *Node) getOrCreateSessionFileState(sessionID string) *tools.FileStateTracker {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.sessionFileStates == nil {
+		n.sessionFileStates = make(map[string]*tools.FileStateTracker)
+	}
+	if existing := n.sessionFileStates[sessionID]; existing != nil {
+		return existing
+	}
+	tracker := tools.NewFileStateTracker()
+	n.sessionFileStates[sessionID] = tracker
+	return tracker
 }
 
 func (n *Node) getOrCreateSessionBgTasks(sessionID string) *tools.BackgroundTaskManager {

@@ -28,16 +28,16 @@ func TestFileStateTrackerReadBeforeEditAndStaleDetection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Edit before read must fail
-	res, err := et.Execute(context.Background(), dir, json.RawMessage(`{"file_path":"app.go","old_string":"Version = 1","new_string":"Version = 2"}`), nil)
-	if err != nil || !res.IsError || !strings.Contains(res.Output, "has not been read") {
-		t.Fatalf("expected read-before-edit rejection, got res=%+v err=%v", res, err)
-	}
-
-	// 2. Write overwriting existing unread file must fail
-	res, err = wt.Execute(context.Background(), dir, json.RawMessage(`{"file_path":"app.go","content":"overwrite"}`), nil)
+	// 1. Write overwriting existing unread file must fail
+	res, err := wt.Execute(context.Background(), dir, json.RawMessage(`{"file_path":"app.go","content":"overwrite"}`), nil)
 	if err != nil || !res.IsError || !strings.Contains(res.Output, "has not been read") {
 		t.Fatalf("expected read-before-overwrite rejection, got res=%+v err=%v", res, err)
+	}
+
+	// 2. Targeted exact-match edit on unread file succeeds and records file state for stale detection
+	res, err = et.Execute(context.Background(), dir, json.RawMessage(`{"file_path":"app.go","old_string":"Version = 1","new_string":"Version = 2"}`), nil)
+	if err != nil || res.IsError {
+		t.Fatalf("expected exact-match edit on unread file to succeed, got res=%+v err=%v", res, err)
 	}
 
 	// 3. Write creating a BRAND NEW file must succeed without prior read
@@ -46,17 +46,7 @@ func TestFileStateTrackerReadBeforeEditAndStaleDetection(t *testing.T) {
 		t.Fatalf("expected new file write to succeed, got res=%+v err=%v", res, err)
 	}
 
-	// 4. Read app.go -> then edit succeeds
-	res, err = rt.Execute(context.Background(), dir, json.RawMessage(`{"file_path":"app.go"}`), nil)
-	if err != nil || res.IsError {
-		t.Fatalf("read failed: %+v err=%v", res, err)
-	}
-	res, err = et.Execute(context.Background(), dir, json.RawMessage(`{"file_path":"app.go","old_string":"Version = 1","new_string":"Version = 2"}`), nil)
-	if err != nil || res.IsError {
-		t.Fatalf("edit after read failed: %+v err=%v", res, err)
-	}
-
-	// 5. Simulate external modification (different size + future mtime) -> edit must reject as stale!
+	// 4. Simulate external modification (different size + future mtime) -> edit must reject as stale!
 	if err := os.WriteFile(existing, []byte("package app\n\nconst Version = 2 // external edit\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -68,8 +58,11 @@ func TestFileStateTrackerReadBeforeEditAndStaleDetection(t *testing.T) {
 		t.Fatalf("expected stale-file rejection, got res=%+v err=%v", res, err)
 	}
 
-	// 6. Re-read -> edit succeeds again
-	_, _ = rt.Execute(context.Background(), dir, json.RawMessage(`{"file_path":"app.go"}`), nil)
+	// 5. Re-read -> edit succeeds again
+	res, err = rt.Execute(context.Background(), dir, json.RawMessage(`{"file_path":"app.go"}`), nil)
+	if err != nil || res.IsError {
+		t.Fatalf("read failed: %+v err=%v", res, err)
+	}
 	res, err = et.Execute(context.Background(), dir, json.RawMessage(`{"file_path":"app.go","old_string":"Version = 2","new_string":"Version = 3"}`), nil)
 	if err != nil || res.IsError {
 		t.Fatalf("edit after re-read failed: %+v err=%v", res, err)

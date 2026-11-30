@@ -99,3 +99,24 @@ func (t *FileStateTracker) CheckBeforeModify(absPath string, currentInfo os.File
 	}
 	return nil
 }
+
+// CheckStaleOnly verifies that if absPath was previously read/written in this session,
+// it has not been modified externally since then. Unlike CheckBeforeModify, it allows
+// targeted exact-match edits on files that haven't been read yet (e.g. after grep or across restarts).
+func (t *FileStateTracker) CheckStaleOnly(absPath string, currentInfo os.FileInfo, action string) error {
+	if t == nil || currentInfo == nil {
+		return nil
+	}
+	key := canonicalTrackPath(absPath)
+	t.mu.Lock()
+	rec, seen := t.records[key]
+	t.mu.Unlock()
+
+	if !seen {
+		return nil
+	}
+	if rec.modTimeUnixNano != currentInfo.ModTime().UnixNano() || rec.size != currentInfo.Size() {
+		return fmt.Errorf("file %s was modified externally since it was last read (stale state); re-read it with `read` before %s", filepath.Base(absPath), action)
+	}
+	return nil
+}
