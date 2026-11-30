@@ -9,20 +9,24 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-// DefaultShellName probes Git Bash, PowerShell 7 (pwsh), or Windows PowerShell.
+// DefaultShellName resolves the Windows shell for BashTool.
+// Honors NEX_RUNNER_SHELL / NEX_SHELL override if set; otherwise prefers PowerShell 7 (pwsh)
+// or Windows PowerShell (powershell.exe), falling back to Git Bash (excluding WSL's System32\bash.exe) and cmd.exe.
 func DefaultShellName() string {
-	if p, err := exec.LookPath("bash.exe"); err == nil && p != "" {
-		return p
-	}
-	gitBash := filepath.Join(os.Getenv("ProgramFiles"), "Git", "bin", "bash.exe")
-	if _, err := os.Stat(gitBash); err == nil {
-		return gitBash
+	for _, envKey := range []string{"NEX_RUNNER_SHELL", "NEX_SHELL"} {
+		if custom := strings.TrimSpace(os.Getenv(envKey)); custom != "" {
+			if p, err := exec.LookPath(custom); err == nil && p != "" {
+				return p
+			}
+			return custom
+		}
 	}
 	if p, err := exec.LookPath("pwsh.exe"); err == nil && p != "" {
 		return p
@@ -30,12 +34,19 @@ func DefaultShellName() string {
 	if p, err := exec.LookPath("powershell.exe"); err == nil && p != "" {
 		return p
 	}
+	gitBash := filepath.Join(os.Getenv("ProgramFiles"), "Git", "bin", "bash.exe")
+	if _, err := os.Stat(gitBash); err == nil {
+		return gitBash
+	}
+	if p, err := exec.LookPath("bash.exe"); err == nil && p != "" && !strings.Contains(strings.ToLower(p), `\system32\bash.exe`) {
+		return p
+	}
 	return "cmd.exe"
 }
 
 func buildWindowsCommand(command string) *exec.Cmd {
 	shell := DefaultShellName()
-	base := filepath.Base(shell)
+	base := strings.ToLower(filepath.Base(shell))
 	switch base {
 	case "bash.exe", "bash":
 		return exec.Command(shell, "-c", command)

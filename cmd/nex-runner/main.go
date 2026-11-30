@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 
 	"github.com/kardianos/service"
@@ -74,10 +75,30 @@ func runDaemon(ctx context.Context, rawArgs []string) {
 	runDaemonWithCancel(ctx, nil, rawArgs)
 }
 
+func defaultWorkspaceDir() string {
+	cwd, _ := os.Getwd()
+	if runtime.GOOS == "windows" {
+		lower := strings.ToLower(filepath.Clean(cwd))
+		winDir := strings.ToLower(filepath.Clean(os.Getenv("SystemRoot")))
+		if winDir == "" {
+			winDir = `c:\windows`
+		}
+		if cwd == "" || lower == winDir || strings.HasPrefix(lower, winDir+`\`) {
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				return home
+			}
+		}
+	}
+	if cwd == "" {
+		return userHomeOrDot()
+	}
+	return cwd
+}
+
 func runDaemonWithCancel(ctx context.Context, cancel context.CancelFunc, rawArgs []string) {
 	fs := flag.NewFlagSet("nex-runner", flag.ExitOnError)
 	defaultDir := filepath.Join(userHomeOrDot(), ".nex-runner")
-	cwd, _ := os.Getwd()
+	cwd := defaultWorkspaceDir()
 
 	runnerID := fs.String("id", os.Getenv("NEX_RUNNER_ID"), "Unique runner node ID")
 	name := fs.String("name", os.Getenv("NEX_RUNNER_NAME"), "Human-readable runner name")

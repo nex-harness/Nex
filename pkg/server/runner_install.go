@@ -95,7 +95,7 @@ Start-Sleep -Milliseconds 300
 Write-Host "==> Downloading nex-runner.exe ..." -ForegroundColor Cyan
 Invoke-WebRequest -Uri $DownloadURL -OutFile $BinPath -UseBasicParsing
 
-$RunnerArgs = '-server "' + $ServerWS + '" -data-dir "' + $DataDir + '" -no-uac'
+$RunnerArgs = '-server "' + $ServerWS + '" -data-dir "' + $DataDir + '" -workspace "' + $env:USERPROFILE + '" -no-uac'
 if ($RunnerToken) {
     $RunnerArgs += ' -token "' + $RunnerToken + '"'
 }
