@@ -138,11 +138,21 @@ func NewNode(cfg Config) (*Node, error) {
 		return nil, errors.New("runner: DataDir is required")
 	}
 	if cfg.RunnerID == "" {
-		host, _ := os.Hostname()
-		if host == "" {
-			host = "node"
+		idFile := filepath.Join(cfg.DataDir, "runner_id")
+		if raw, err := os.ReadFile(idFile); err == nil {
+			if saved := strings.TrimSpace(string(raw)); saved != "" {
+				cfg.RunnerID = saved
+			}
 		}
-		cfg.RunnerID = fmt.Sprintf("run_%s_%s", strings.ToLower(host), runtime.GOOS)
+		if cfg.RunnerID == "" {
+			host, _ := os.Hostname()
+			if host == "" {
+				host = "node"
+			}
+			cfg.RunnerID = fmt.Sprintf("run_%s_%s", strings.ToLower(host), runtime.GOOS)
+			_ = os.MkdirAll(cfg.DataDir, 0o755)
+			_ = os.WriteFile(idFile, []byte(cfg.RunnerID+"\n"), 0o600)
+		}
 	}
 	if cfg.Name == "" {
 		cfg.Name = cfg.RunnerID
@@ -1213,10 +1223,11 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 			reply, _ := protocol.NewEnvelope(protocol.TypeRunnerRestart, map[string]any{"ok": true})
 			reply.ReplyTo = env.ID
 			_ = n.sendEnvelope(ctx, reply)
-			// Give the ACK frame a moment to flush, then cleanly exit so the OS service / Task Scheduler restarts the process.
+			// Give the ACK frame a moment to flush, then exit non-zero so systemd/Task Scheduler restarts the process
+			// under both Restart=on-failure and Restart=always.
 			time.Sleep(350 * time.Millisecond)
 			_ = n.Close()
-			os.Exit(0)
+			os.Exit(1)
 		}()
 
 	case protocol.TypeCronRunNow:

@@ -114,7 +114,8 @@ func (s *Server) handleUpdatesApplyStaged(w http.ResponseWriter, r *http.Request
 	go func() {
 		time.Sleep(400 * time.Millisecond)
 		_ = s.Close()
-		os.Exit(0)
+		// Exit with non-zero code so systemd restarts the service under both Restart=on-failure and Restart=always.
+		os.Exit(1)
 	}()
 }
 
