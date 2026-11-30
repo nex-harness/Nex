@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-29
+
+### Added
+- **Voice Input (STT)**: End-to-end speech-to-text with server-side OpenAI-compatible `/api/v1/audio/transcribe` proxy (OpenAI, Groq, SiliconFlow, local Whisper), browser Web Speech API fallback, live audio level waveform, `Alt+V` shortcut, retry on error, optional auto-send, and Settings UI.
+- **Code-First Browser Automation & MV3 Extension Bridge**: Exposed `browser.*` helpers inside the `codemode` Goja sandbox for single-turn multi-step browser automation, added the `clients/browser-ext` Manifest V3 extension (`Nex Browser Bridge`) + local WebSocket `BridgeServer`, `extension_bridge` mode in Settings, and release zip packaging (`nex-browser-ext-v0.5.0.zip`).
+- **Zero-SSH Runner Installers**: Added `GET /api/v1/runners/install.ps1` (Windows PowerShell, auto Windows Service or no-UAC Scheduled Task) and `GET /api/v1/runners/install.sh` (Linux/macOS), with one-click copy cards in Settings → Runners.
+- **Runner Restart & Embedded Hot-Restart**: Added `POST /api/v1/runners/{id}/restart` with confirmation modal, in-process hot-restart and panic recovery for Desktop's `run_desktop_embedded` runner, and remote restart support for online runners.
+- **Staged Server Deploys**: CI now stages new server binaries on disk without interrupting active conversations and surfaces a "New server build ready · Restart & apply" banner in `UpdateBanner`.
+- **Live Runner Latency & Per-Runner Update Policy**: Added live WebSocket RTT latency badge and on-demand speedtest, per-runner `auto_update` / `update_mode` (`self_update` / `scp`) configuration, and macOS Developer ID runner signing with guided Full Disk Access UI.
+
+### Fixed
+- **Persistent RunnerID Across Container Restarts**: Persisted auto-generated `RunnerID` to `<DataDir>/runner_id` so Docker/Kubernetes container hostname changes no longer orphan historical sessions.
+- **Systemd Restart Compatibility**: Exited with non-zero status on server/runner restart so systemd restarts cleanly under both `Restart=on-failure` and `Restart=always`.
+- **MCP & Update Reliability**: Preserved discovered local MCP servers across `SyncServers`, gzip-compressed runner binary downloads with extended timeouts, and collapsed SSH runner actions into a cleaner dropdown menu.
+
 ## [0.4.1] - 2026-11-28
 
 ### Added
