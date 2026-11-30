@@ -51,7 +51,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { type CSSProperties, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clampEffortIndex, formatEffortLabel, resolveEffortLevels } from '../core/effort';
 import { emptyStreamState } from '../core/reducer';
 import { useNexStore } from '../core/store';
@@ -676,6 +676,96 @@ function extractPromptSessionRefs(text: string): string[] {
   return out;
 }
 
+// Shared tokenizer for `/command`, `@file`, and `#session` tokens in both Composer and UserBubble
+const SPECIAL_TOKEN_REGEX = /(^|[\s\n])(\/[a-zA-Z][a-zA-Z0-9:_-]*|@[a-zA-Z0-9._/~:-]+|#[a-zA-Z][a-zA-Z0-9_-]*)/g;
+
+function renderHighlightedSpecialTokens(
+  raw: string,
+  opts?: {
+    onClickSessionRef?: (refId: string) => void;
+    sessions?: Array<{ id: string; title?: string }>;
+    locale?: LocaleCode;
+    forBackdrop?: boolean;
+  },
+) {
+  if (!raw) return null;
+  const nodes: ReactNode[] = [];
+  let last = 0;
+  let keyIdx = 0;
+  for (const m of raw.matchAll(SPECIAL_TOKEN_REGEX)) {
+    const matchStart = m.index ?? 0;
+    const prefix = m[1] || '';
+    const token = m[2] || '';
+    const tokenStart = matchStart + prefix.length;
+    if (tokenStart > last) {
+      nodes.push(<span key={`t_${keyIdx++}`}>{raw.slice(last, tokenStart)}</span>);
+    }
+    if (token.startsWith('/')) {
+      nodes.push(
+        <span
+          key={`cmd_${keyIdx++}`}
+          className={
+            opts?.forBackdrop
+              ? 'rounded bg-violet-500/15 text-violet-600 dark:text-violet-400'
+              : 'inline-block rounded bg-violet-500/12 px-1 py-0.5 font-mono text-[0.92em] font-medium text-violet-600 dark:text-violet-400'
+          }
+        >
+          {token}
+        </span>,
+      );
+    } else if (token.startsWith('@')) {
+      nodes.push(
+        <span
+          key={`file_${keyIdx++}`}
+          className={
+            opts?.forBackdrop
+              ? 'rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+              : 'inline-block rounded bg-emerald-500/12 px-1 py-0.5 font-mono text-[0.92em] font-medium text-emerald-700 dark:text-emerald-400'
+          }
+        >
+          {token}
+        </span>,
+      );
+    } else if (token.startsWith('#')) {
+      const refId = token.slice(1);
+      if (!opts?.forBackdrop && refId.startsWith('sess_') && opts?.onClickSessionRef) {
+        const target = opts.sessions?.find((s) => s.id === refId);
+        const label = target?.title || refId;
+        nodes.push(
+          <button
+            key={`ref_${keyIdx++}`}
+            type="button"
+            onClick={() => opts.onClickSessionRef?.(refId)}
+            title={opts.locale ? formatMsg(opts.locale, 'chat.openReferencedSession', { refId }) : refId}
+            className="mx-0.5 inline-flex max-w-[240px] items-center gap-1 rounded-md border border-brand-blue/30 bg-brand-blue/10 px-1.5 py-0.5 align-baseline text-ui-xs font-medium text-brand-blue transition-colors hover:bg-brand-blue/20"
+          >
+            <Hash className="size-3 shrink-0" />
+            <span className="truncate">{label}</span>
+          </button>,
+        );
+      } else {
+        nodes.push(
+          <span
+            key={`hash_${keyIdx++}`}
+            className={
+              opts?.forBackdrop
+                ? 'rounded bg-brand-blue/15 text-brand-blue'
+                : 'inline-block rounded bg-brand-blue/12 px-1 py-0.5 font-mono text-[0.92em] font-medium text-brand-blue'
+            }
+          >
+            {token}
+          </span>,
+        );
+      }
+    }
+    last = tokenStart + token.length;
+  }
+  if (last < raw.length) {
+    nodes.push(<span key={`tail_${keyIdx++}`}>{raw.slice(last)}</span>);
+  }
+  return nodes;
+}
+
 function UserBubble({
   text,
   images,
@@ -698,35 +788,12 @@ function UserBubble({
   const [copied, setCopied] = useState(false);
   const displayText = cleanUserDisplayText(text);
 
-  const renderRichUserText = (raw: string) => {
-    const parts: Array<string | { refId: string }> = [];
-    let last = 0;
-    for (const m of raw.matchAll(SESSION_REF_REGEX)) {
-      const idx = m.index ?? 0;
-      if (idx > last) parts.push(raw.slice(last, idx));
-      parts.push({ refId: m[1] });
-      last = idx + m[0].length;
-    }
-    if (last < raw.length) parts.push(raw.slice(last));
-    if (parts.length === 1 && typeof parts[0] === 'string') return raw;
-    return parts.map((p, i) => {
-      if (typeof p === 'string') return <span key={i}>{p}</span>;
-      const target = sessions.find((s) => s.id === p.refId);
-      const label = target?.title || p.refId;
-      return (
-        <button
-          key={i}
-          type="button"
-          onClick={() => void selectSession(p.refId)}
-          title={formatMsg(locale, 'chat.openReferencedSession', { refId: p.refId })}
-          className="mx-0.5 inline-flex max-w-[240px] items-center gap-1 rounded-md border border-brand-blue/30 bg-brand-blue/10 px-1.5 py-0.5 align-baseline text-ui-xs font-medium text-brand-blue transition-colors hover:bg-brand-blue/20"
-        >
-          <Hash className="size-3 shrink-0" />
-          <span className="truncate">{label}</span>
-        </button>
-      );
+  const renderRichUserText = (raw: string) =>
+    renderHighlightedSpecialTokens(raw, {
+      onClickSessionRef: (refId) => void selectSession(refId),
+      sessions,
+      locale,
     });
-  };
 
   const copy = () => {
     void navigator.clipboard?.writeText(displayText);
@@ -1835,6 +1902,7 @@ function Composer({
     </div>
   ) : null;
 
+  const hasSpecialTokens = /(^|[\s\n])(\/[a-zA-Z][a-zA-Z0-9:_-]*|@[a-zA-Z0-9._/~:-]+|#[a-zA-Z][a-zA-Z0-9_-]*)/.test(composerText);
   const textarea = (
     <>
       <input
@@ -1872,11 +1940,21 @@ function Composer({
       )}
       {attachmentStrip}
       {referencedSessionStrip}
-      <textarea
-        ref={textareaRef}
-        data-testid="composer-input"
-        rows={isDraft ? 2 : 1}
-        value={composerText}
+      <div className="relative w-full">
+        {hasSpecialTokens && (
+          <div
+            aria-hidden="true"
+            className={`${isDraft ? 'min-h-[52px]' : 'min-h-[24px]'} pointer-events-none absolute inset-0 max-h-[200px] overflow-hidden whitespace-pre-wrap break-words text-ui-base leading-relaxed text-foreground`}
+          >
+            {renderHighlightedSpecialTokens(composerText, { forBackdrop: true })}
+            {composerText.endsWith('\n') ? '\n ' : ''}
+          </div>
+        )}
+        <textarea
+          ref={textareaRef}
+          data-testid="composer-input"
+          rows={isDraft ? 2 : 1}
+          value={composerText}
         onChange={(e) => {
           setComposerText(e.target.value);
           setCursorPos(e.target.selectionStart ?? e.target.value.length);
@@ -1958,8 +2036,9 @@ function Composer({
             ? formatMsg(locale, 'chat.askNexAnythingFileSession')
             : formatMsg(locale, 'chat.askForFollowUpFile')
         }
-        className={`${isDraft ? 'min-h-[52px]' : 'min-h-[24px]'} block max-h-[200px] w-full resize-none overflow-y-hidden bg-transparent text-ui-base leading-relaxed text-foreground placeholder-foreground-subtlest`}
+        className={`${isDraft ? 'min-h-[52px]' : 'min-h-[24px]'} relative block max-h-[200px] w-full resize-none overflow-y-hidden bg-transparent text-ui-base leading-relaxed placeholder-foreground-subtlest ${hasSpecialTokens ? 'text-transparent caret-foreground' : 'text-foreground'}`}
       />
+      </div>
     </>
   );
 

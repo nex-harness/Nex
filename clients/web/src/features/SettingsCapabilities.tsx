@@ -1082,11 +1082,11 @@ export function AutomationsSection({ onFlash }: { onFlash: (msg: string) => void
       {/* Edit Automation Modal */}
       {editingJob && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
           onClick={() => setEditingJob(null)}
         >
           <div
-            className="w-full max-w-lg rounded-2xl border border-border bg-surface shadow-2xl"
+            className="w-full max-w-lg rounded-2xl border border-border bg-popover text-foreground shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
