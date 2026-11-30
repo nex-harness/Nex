@@ -1172,7 +1172,7 @@ export function AutomationsSection({ onFlash }: { onFlash: (msg: string) => void
       {/* Retention / Auto-Archive setting for automation run sessions */}
       <SettingsGroupCard>
         <div className="flex flex-col gap-3 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="text-ui-sm font-medium text-foreground">
               {formatMsg(locale, 'capabilities.cronRetentionTitle')}
             </div>
@@ -1180,18 +1180,20 @@ export function AutomationsSection({ onFlash }: { onFlash: (msg: string) => void
               {formatMsg(locale, 'capabilities.cronRetentionDesc')}
             </p>
           </div>
-          <select
-            value={cronArchiveDays}
-            onChange={(e) => void updateCronArchiveDays(Number(e.target.value))}
-            className={`${settingsSelectClass} w-36 shrink-0`}
-          >
-            <option value={1}>{formatMsg(locale, 'capabilities.cronRetentionDays', { days: 1 })}</option>
-            <option value={3}>{formatMsg(locale, 'capabilities.cronRetentionDays', { days: 3 })}</option>
-            <option value={7}>{formatMsg(locale, 'capabilities.cronRetentionDays', { days: 7 })}</option>
-            <option value={14}>{formatMsg(locale, 'capabilities.cronRetentionDays', { days: 14 })}</option>
-            <option value={30}>{formatMsg(locale, 'capabilities.cronRetentionDays', { days: 30 })}</option>
-            <option value={0}>{formatMsg(locale, 'capabilities.cronRetentionNever')}</option>
-          </select>
+          <div className="w-36 shrink-0">
+            <select
+              value={cronArchiveDays}
+              onChange={(e) => void updateCronArchiveDays(Number(e.target.value))}
+              className={settingsSelectClass}
+            >
+              <option value={1}>{formatMsg(locale, 'capabilities.cronRetentionDays', { days: 1 })}</option>
+              <option value={3}>{formatMsg(locale, 'capabilities.cronRetentionDays', { days: 3 })}</option>
+              <option value={7}>{formatMsg(locale, 'capabilities.cronRetentionDays', { days: 7 })}</option>
+              <option value={14}>{formatMsg(locale, 'capabilities.cronRetentionDays', { days: 14 })}</option>
+              <option value={30}>{formatMsg(locale, 'capabilities.cronRetentionDays', { days: 30 })}</option>
+              <option value={0}>{formatMsg(locale, 'capabilities.cronRetentionNever')}</option>
+            </select>
+          </div>
         </div>
       </SettingsGroupCard>
 
