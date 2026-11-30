@@ -66,6 +66,12 @@ When Teamwork (multi-agent parent + child sessions) is enabled:
 2. **In-Place Drill-Down View**:
    - Clicking the team badge (or entering a Teamwork session) transitions the **Session List Pane** in-place (keeping the Left Rail intact) to:
      - Header: `< Back` + Teamwork title + member count (`4 agents`).
-     - Pinned top row: `# Main` (the coordinator / root conversation).
-     - Below: flat list of subagent sessions with role icon, live status dot, agent name, and last activity time — using the full width of the list pane without nested indentation.
+     - Pinned top rows: `# Main` (the coordinator / root conversation) and a compact `# Tasks (done/total)` / Mailbox summary entry (clicking opens or focuses the Team Tasks & Mailbox view in the right workbench pane).
+     - Below: flat list of subagent sessions with role icon, live status dot, agent name, target runner short tag (e.g., `[M4]`, `[Linux]` for cross-runner teams), and last activity time — using the full width of the list pane without nested indentation.
    - Clicking `< Back` returns to the previous rail scope (`All` / `Active` / specific Runner) at the exact prior scroll position.
+3. **Cross-Runner Attribution & Badge Accounting**:
+   - **Runner scope ownership**: A cross-runner Teamwork session belongs to its **root session's runner** in the main list so it never duplicates across multiple runner tabs; individual member rows display their actual target runner badge inside the drill-down view.
+   - **Active badge counting**: The Left Rail `Active` badge counts **top-level sessions** (a running Teamwork root session counts as `1`, regardless of how many subagents are active inside), while the row's own `active/total` team badge communicates internal concurrency.
+4. **Responsive & New-Task Alignment**:
+   - On narrow/mobile viewports, the Left Rail collapses into a compact horizontal scope bar or drawer header while keeping the same scope semantics.
+   - Creating a new task while a specific Runner scope is active in the Left Rail automatically defaults both the target runner and its `workspace_default` path.
