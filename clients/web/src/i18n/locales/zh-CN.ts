@@ -1191,6 +1191,8 @@ export const zhCN = {
   "runners.confirmRemoveDesc": "确定要移除「{name}」吗？离线设备后续仍可通过接入命令重新连接。",
   "runners.restartRunner": "重启节点",
   "runners.speedtest": "测速",
+  "runners.badgeColorLabel": "侧边栏配色",
+  "runners.badgeColorAuto": "自动",
   "runners.speedtesting": "测速中…",
   "runners.speedtestResult": "延时 {rtt}ms · 抖动 {jitter}ms · ↓ {down} Mbps · ↑ {up} Mbps",
   "runners.speedtestRttOnly": "延时 {rtt}ms · 抖动 {jitter}ms（升级节点后支持带宽测速）",

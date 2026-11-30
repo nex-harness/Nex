@@ -1189,6 +1189,8 @@ export const enUS = {
   "runners.confirmRemoveDesc": "Remove \"{name}\" from connected runners? Offline nodes can reconnect anytime with the join command.",
   "runners.restartRunner": "Restart runner",
   "runners.speedtest": "Speed test",
+  "runners.badgeColorLabel": "Sidebar color",
+  "runners.badgeColorAuto": "Auto",
   "runners.speedtesting": "Testing…",
   "runners.speedtestResult": "RTT {rtt}ms · Jitter {jitter}ms · ↓ {down} Mbps · ↑ {up} Mbps",
   "runners.speedtestRttOnly": "RTT {rtt}ms · Jitter {jitter}ms (update runner for throughput test)",

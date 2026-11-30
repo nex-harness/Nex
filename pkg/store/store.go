@@ -78,6 +78,7 @@ func Open(dataDir string) (*Store, error) {
 	_, _ = mainDB.Exec(`ALTER TABLE runners ADD COLUMN name_customized INTEGER NOT NULL DEFAULT 0`)
 	_, _ = mainDB.Exec(`ALTER TABLE runners ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 1`)
 	_, _ = mainDB.Exec(`ALTER TABLE runners ADD COLUMN update_mode TEXT NOT NULL DEFAULT 'self_update'`)
+	_, _ = mainDB.Exec(`ALTER TABLE runners ADD COLUMN color TEXT NOT NULL DEFAULT ''`)
 
 	vaultKey, err := loadOrCreateVaultKey(dataDir)
 	if err != nil {

@@ -27,6 +27,7 @@ type RunnerRecord struct {
 	WorkspaceDefault string   `json:"workspace_default"`
 	AutoUpdate       bool     `json:"auto_update"`
 	UpdateMode       string   `json:"update_mode,omitempty"` // "self_update" | "scp"
+	Color            string   `json:"color,omitempty"`       // optional preset key: sky|emerald|violet|amber|rose|cyan|indigo|orange|teal|slate
 	CreatedAt        int64    `json:"created_at"`
 
 	// Live runtime / update metadata (enriched in-memory by Server from runner.hello & manifest)
@@ -130,14 +131,27 @@ func (s *Store) UpdateRunnerPolicy(ctx context.Context, id string, autoUpdate *b
 	return err
 }
 
+// UpdateRunnerColor updates a runner's optional rail/badge color preset (empty string resets to auto).
+func (s *Store) UpdateRunnerColor(ctx context.Context, id, color string) error {
+	res, err := s.mainDB.ExecContext(ctx, `UPDATE runners SET color = ? WHERE id = ?`, color, id)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err == nil && affected == 0 {
+		return sql.ErrNoRows
+	}
+	return err
+}
+
 func (s *Store) GetRunner(ctx context.Context, id string) (*RunnerRecord, error) {
 	var r RunnerRecord
 	var tagsStr string
 	var autoUpdateInt int
 	err := s.mainDB.QueryRowContext(ctx, `
-		SELECT id, name, hostname, os, arch, shell, version, tags_json, status, last_seen_at, synced_config_rev, auth_token, workspace_default, auto_update, update_mode, created_at
+		SELECT id, name, hostname, os, arch, shell, version, tags_json, status, last_seen_at, synced_config_rev, auth_token, workspace_default, auto_update, update_mode, color, created_at
 		FROM runners WHERE id = ?
-	`, id).Scan(&r.ID, &r.Name, &r.Hostname, &r.OS, &r.Arch, &r.Shell, &r.Version, &tagsStr, &r.Status, &r.LastSeenAt, &r.SyncedConfigRev, &r.AuthToken, &r.WorkspaceDefault, &autoUpdateInt, &r.UpdateMode, &r.CreatedAt)
+	`, id).Scan(&r.ID, &r.Name, &r.Hostname, &r.OS, &r.Arch, &r.Shell, &r.Version, &tagsStr, &r.Status, &r.LastSeenAt, &r.SyncedConfigRev, &r.AuthToken, &r.WorkspaceDefault, &autoUpdateInt, &r.UpdateMode, &r.Color, &r.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +165,7 @@ func (s *Store) GetRunner(ctx context.Context, id string) (*RunnerRecord, error)
 
 func (s *Store) ListRunners(ctx context.Context) ([]RunnerRecord, error) {
 	rows, err := s.mainDB.QueryContext(ctx, `
-		SELECT id, name, hostname, os, arch, shell, version, tags_json, status, last_seen_at, synced_config_rev, auth_token, workspace_default, auto_update, update_mode, created_at
+		SELECT id, name, hostname, os, arch, shell, version, tags_json, status, last_seen_at, synced_config_rev, auth_token, workspace_default, auto_update, update_mode, color, created_at
 		FROM runners ORDER BY created_at ASC
 	`)
 	if err != nil {
@@ -163,7 +177,7 @@ func (s *Store) ListRunners(ctx context.Context) ([]RunnerRecord, error) {
 		var r RunnerRecord
 		var tagsStr string
 		var autoUpdateInt int
-		if err := rows.Scan(&r.ID, &r.Name, &r.Hostname, &r.OS, &r.Arch, &r.Shell, &r.Version, &tagsStr, &r.Status, &r.LastSeenAt, &r.SyncedConfigRev, &r.AuthToken, &r.WorkspaceDefault, &autoUpdateInt, &r.UpdateMode, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &r.Hostname, &r.OS, &r.Arch, &r.Shell, &r.Version, &tagsStr, &r.Status, &r.LastSeenAt, &r.SyncedConfigRev, &r.AuthToken, &r.WorkspaceDefault, &autoUpdateInt, &r.UpdateMode, &r.Color, &r.CreatedAt); err != nil {
 			return nil, err
 		}
 		r.AutoUpdate = autoUpdateInt != 0

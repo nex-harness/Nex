@@ -604,13 +604,14 @@ func (s *Server) handleRunnerSubroutes(w http.ResponseWriter, r *http.Request) {
 			Name       *string `json:"name"`
 			AutoUpdate *bool   `json:"auto_update"`
 			UpdateMode *string `json:"update_mode"`
+			Color      *string `json:"color"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		if body.Name == nil && body.AutoUpdate == nil && body.UpdateMode == nil {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("at least one field (name, auto_update, update_mode) is required"))
+		if body.Name == nil && body.AutoUpdate == nil && body.UpdateMode == nil && body.Color == nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("at least one field (name, auto_update, update_mode, color) is required"))
 			return
 		}
 		if body.Name != nil {
@@ -641,6 +642,17 @@ func (s *Server) handleRunnerSubroutes(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if err := s.store.UpdateRunnerPolicy(r.Context(), runnerID, body.AutoUpdate, body.UpdateMode); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					writeErr(w, http.StatusNotFound, fmt.Errorf("runner not found"))
+					return
+				}
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+		}
+		if body.Color != nil {
+			color := strings.TrimSpace(*body.Color)
+			if err := s.store.UpdateRunnerColor(r.Context(), runnerID, color); err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					writeErr(w, http.StatusNotFound, fmt.Errorf("runner not found"))
 					return

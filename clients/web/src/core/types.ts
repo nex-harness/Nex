@@ -13,6 +13,7 @@ export interface RunnerRecord {
   workspace_default: string;
   auto_update?: boolean;
   update_mode?: 'self_update' | 'scp';
+  color?: string;
   build_sha?: string;
   binary_sha256?: string;
   protocol_version?: number;

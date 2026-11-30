@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS runners (
     workspace_default   TEXT NOT NULL DEFAULT '',
     auto_update         INTEGER NOT NULL DEFAULT 1,
     update_mode         TEXT NOT NULL DEFAULT 'self_update',
+    color               TEXT NOT NULL DEFAULT '',
     created_at          INTEGER NOT NULL
 );
 

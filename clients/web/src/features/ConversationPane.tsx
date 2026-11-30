@@ -1356,10 +1356,17 @@ function Composer({
       activeRunner.status === 'online' &&
       (activeRunner.incompatible || activeRunner.update_status === 'update_required'),
   );
-  const projectLabel =
+  const projectFolderLabel =
     (selectedWorkspacePath.split(/[\\/]/).filter(Boolean).pop() || '') ||
     activeRunner?.name ||
     (formatMsg(locale, 'chat.selectProject'));
+  const showRunnerPrefixInProject =
+    runners.length > 1 &&
+    Boolean(activeRunner?.name) &&
+    projectFolderLabel !== activeRunner?.name;
+  const projectLabel = showRunnerPrefixInProject
+    ? `${activeRunner!.name} · ${projectFolderLabel}`
+    : projectFolderLabel;
 
   const templates = useMemo(() => PROMPT_TEMPLATE_KEYS.map((k) => formatMsg(locale, k)), [locale]);
   const isRunning = stream.running;

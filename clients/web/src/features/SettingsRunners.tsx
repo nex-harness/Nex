@@ -36,6 +36,7 @@ import {
 } from 'lucide-react';
 import { type ClipboardEvent, type FormEvent, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../core/protocol';
+import { RUNNER_TINT_PALETTE } from '../core/runnerColors';
 import { useNexStore } from '../core/store';
 import { type RunnerRecord, type SSHConfigHost, type SSHTargetRecord, type StagedBinaryInfo } from '../core/types';
 import {
@@ -211,7 +212,7 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
 
   const updateRunnerPolicy = async (
     runnerId: string,
-    patch: { auto_update?: boolean; update_mode?: 'self_update' | 'scp' },
+    patch: { auto_update?: boolean; update_mode?: 'self_update' | 'scp'; color?: string },
   ) => {
     const updated = await apiFetch<RunnerRecord>(`/api/v1/runners/${encodeURIComponent(runnerId)}`, {
       method: 'PATCH',
@@ -228,6 +229,7 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
   const [sshModalMode, setSshModalMode] = useState<'ssh' | 'runner_only'>('ssh');
   const [editingRunner, setEditingRunner] = useState<RunnerRecord | null>(null);
   const [autoUpdateDraft, setAutoUpdateDraft] = useState(true);
+  const [colorDraft, setColorDraft] = useState('');
   const [form, setForm] = useState<SSHFormState>(EMPTY_FORM);
   const [showPwd, setShowPwd] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -505,6 +507,7 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
     setSshModalMode('ssh');
     setEditingRunner(matched);
     setAutoUpdateDraft(matched ? matched.auto_update !== false : true);
+    setColorDraft(matched?.color || '');
     setForm({
       id: t.id,
       name: t.name || '',
@@ -537,6 +540,7 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
     setSshModalMode('runner_only');
     setEditingRunner(r);
     setAutoUpdateDraft(r.auto_update !== false);
+    setColorDraft(r.color || '');
     setForm({ ...EMPTY_FORM, name: r.name || r.id });
     setFormError('');
     setDeployLog('');
@@ -587,7 +591,7 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
       setSaving(true);
       setFormError('');
       try {
-        await updateRunnerPolicy(editingRunner.id, { auto_update: autoUpdateDraft });
+        await updateRunnerPolicy(editingRunner.id, { auto_update: autoUpdateDraft, color: colorDraft });
         setModalOpen(false);
         onFlash(formatMsg(locale, 'runners.updatePolicySaved'));
       } catch (err) {
@@ -639,6 +643,7 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
           await updateRunnerPolicy(linkedRunnerId, {
             auto_update: autoUpdateDraft,
             update_mode: form.install_mode === 'scp' ? 'scp' : 'self_update',
+            color: colorDraft,
           });
         } catch {
           // ignore if runner policy patch fails (SSH save succeeded)
@@ -1984,6 +1989,41 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
                     className="size-4 shrink-0 accent-brand-blue"
                   />
                 </div>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-2.5">
+                  <span className="text-ui-xs font-medium text-foreground">
+                    {formatMsg(locale, 'runners.badgeColorLabel')}
+                  </span>
+                  <div data-testid="modal-runner-color-picker" className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="modal-runner-color-auto"
+                      onClick={() => setColorDraft('')}
+                      className={`rounded-md px-2 py-0.5 text-[11px] transition-colors ${
+                        colorDraft === ''
+                          ? 'bg-foreground font-medium text-background'
+                          : 'border border-border bg-card text-foreground-subtle hover:bg-hover hover:text-foreground'
+                      }`}
+                    >
+                      {formatMsg(locale, 'runners.badgeColorAuto')}
+                    </button>
+                    {RUNNER_TINT_PALETTE.map((t) => (
+                      <button
+                        key={t.key}
+                        type="button"
+                        data-testid={`modal-runner-color-${t.key}`}
+                        title={t.key}
+                        onClick={() => setColorDraft(t.key)}
+                        className={`flex size-5 items-center justify-center rounded-full border transition-transform ${
+                          colorDraft === t.key
+                            ? 'scale-110 border-foreground ring-2 ring-foreground/20'
+                            : 'border-border hover:scale-105'
+                        }`}
+                      >
+                        <span className={`size-3.5 rounded-full ${t.swatch}`} />
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               {/* Collapsible Advanced Options */}
@@ -2068,6 +2108,41 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
                       onChange={(e) => setAutoUpdateDraft(e.target.checked)}
                       className="size-4 shrink-0 accent-brand-blue"
                     />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface/50 p-3.5">
+                    <span className="text-ui-sm font-medium text-foreground">
+                      {formatMsg(locale, 'runners.badgeColorLabel')}
+                    </span>
+                    <div data-testid="modal-runner-color-picker" className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="modal-runner-color-auto"
+                        onClick={() => setColorDraft('')}
+                        className={`rounded-md px-2 py-1 text-ui-xs transition-colors ${
+                          colorDraft === ''
+                            ? 'bg-foreground font-medium text-background'
+                            : 'border border-border bg-card text-foreground-subtle hover:bg-hover hover:text-foreground'
+                        }`}
+                      >
+                        {formatMsg(locale, 'runners.badgeColorAuto')}
+                      </button>
+                      {RUNNER_TINT_PALETTE.map((t) => (
+                        <button
+                          key={t.key}
+                          type="button"
+                          data-testid={`modal-runner-color-${t.key}`}
+                          title={t.key}
+                          onClick={() => setColorDraft(t.key)}
+                          className={`flex size-6 items-center justify-center rounded-full border transition-transform ${
+                            colorDraft === t.key
+                              ? 'scale-110 border-foreground ring-2 ring-foreground/20'
+                              : 'border-border hover:scale-105'
+                          }`}
+                        >
+                          <span className={`size-4 rounded-full ${t.swatch}`} />
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </>
               )}
