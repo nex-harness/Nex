@@ -853,24 +853,9 @@ func (l *Loop) executeSingleTool(ctx context.Context, turnNo int, call ai.Conten
 			return res, nil
 
 		case PermissionAutonomous:
-			// Headless / offline mode: if no Approver is wired, non-allowlisted writes are denied without hanging forever!
-			if l.cfg.Approver != nil {
-				approved, reason, err := l.cfg.Approver.RequestApproval(ctx, ApprovalRequest{
-					ApprovalID: "apr_" + uuid.NewString(),
-					SessionID:  l.cfg.SessionID,
-					ToolCallID: call.ToolCallID,
-					ToolName:   call.ToolName,
-					Arguments:  args,
-				})
-				if err != nil || !approved {
-					if reason == "" {
-						reason = "permission denied (headless mode)"
-					}
-					res := tools.Result{Output: reason, IsError: true}
-					l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
-					return res, nil
-				}
-			}
+			// Autonomous scheduled / background tasks are explicitly authorized by the user to run
+			// without interactive approval prompts (still subject to tool-level safety guards).
+			break
 
 		case PermissionInteractive:
 			if l.cfg.Approver == nil {

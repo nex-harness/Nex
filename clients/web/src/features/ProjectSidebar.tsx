@@ -328,8 +328,6 @@ export function ProjectSidebar() {
   const filteredSessions = useMemo(() => {
     const tokens = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return sessions.filter((s) => {
-      // Keep scheduled automation runs (sess_cron_*) out of the main conversation list
-      if (s.id.startsWith('sess_cron_')) return false;
       if (effectiveRunnerFilter === 'active') {
         if (!isSessionAttention(s)) return false;
       } else if (effectiveRunnerFilter !== 'all' && s.runner_id !== effectiveRunnerFilter) {
