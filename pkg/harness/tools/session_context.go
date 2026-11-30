@@ -43,6 +43,12 @@ type SessionContextLookup interface {
 	ListSessionEventsAfter(ctx context.Context, sessionID string, afterSeq uint64) ([]store.SessionEvent, error)
 }
 
+// SessionDirectoryLookup extends SessionContextLookup with read-only session listing and search.
+type SessionDirectoryLookup interface {
+	ListSessions(ctx context.Context, workspacePath string, limit int) ([]store.SessionRecord, error)
+	SearchSessions(ctx context.Context, query string, workspacePath string, limit int) ([]store.SessionSearchHit, error)
+}
+
 // BuildReferencedSessionReminder builds a concise system-reminder block informing the model
 // about `#sess_...` references in the user's prompt so it can fetch history via `read_session_context`.
 func BuildReferencedSessionReminder(ctx context.Context, lookup SessionContextLookup, input string) string {
@@ -281,4 +287,159 @@ func filterQueryTerms(q string) []string {
 		}
 	}
 	return out
+}
+
+// --- Read-only list_sessions & search_sessions tools ---
+
+type ListSessionsTool struct {
+	lookup           SessionDirectoryLookup
+	currentSessionID string
+	defaultWorkspace string
+}
+
+func NewListSessionsTool(lookup SessionDirectoryLookup, currentSessionID, defaultWorkspace string) *ListSessionsTool {
+	return &ListSessionsTool{
+		lookup:           lookup,
+		currentSessionID: currentSessionID,
+		defaultWorkspace: defaultWorkspace,
+	}
+}
+
+func (t *ListSessionsTool) Name() string                  { return "list_sessions" }
+func (t *ListSessionsTool) Category() string              { return "system" }
+func (t *ListSessionsTool) IsReadOnly(json.RawMessage) bool { return true }
+func (t *ListSessionsTool) Definition() ai.ToolDefinition {
+	return ai.ToolDefinition{
+		Name: t.Name(),
+		Description: "List recent Nex conversation sessions (read-only) so you can find a session_id and inspect its history with `read_session_context`. " +
+			"Defaults to the current workspace; set `all_workspaces: true` to list across all workspaces.",
+		InputSchema: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"all_workspaces": {"type": "boolean", "description": "When true, list sessions across all workspaces instead of only the current workspace."},
+				"limit": {"type": "integer", "description": "Maximum sessions to return (default 20, max 50)."}
+			}
+		}`),
+	}
+}
+
+func (t *ListSessionsTool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, _ UpdateFunc) (Result, error) {
+	var args struct {
+		AllWorkspaces bool `json:"all_workspaces"`
+		Limit         int  `json:"limit"`
+	}
+	_ = json.Unmarshal(rawArgs, &args)
+	if t.lookup == nil {
+		return Result{Output: "session directory is unavailable", IsError: true}, nil
+	}
+	limit := args.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	ws := t.defaultWorkspace
+	if args.AllWorkspaces {
+		ws = ""
+	}
+	sessions, err := t.lookup.ListSessions(ctx, ws, limit)
+	if err != nil {
+		return Result{Output: "list_sessions failed: " + err.Error(), IsError: true}, nil
+	}
+	if len(sessions) == 0 {
+		return Result{Output: "No matching sessions found."}, nil
+	}
+	var sb strings.Builder
+	for _, s := range sessions {
+		cur := ""
+		if s.ID == t.currentSessionID {
+			cur = " (current)"
+		}
+		sb.WriteString(fmt.Sprintf("- %s%s | %s | workspace=%s | status=%s\n", s.ID, cur, s.Title, s.WorkspacePath, s.Status))
+	}
+	return Result{
+		Output:   strings.TrimSpace(sb.String()),
+		Metadata: map[string]any{"count": len(sessions)},
+	}, nil
+}
+
+type SearchSessionsTool struct {
+	lookup           SessionDirectoryLookup
+	defaultWorkspace string
+}
+
+func NewSearchSessionsTool(lookup SessionDirectoryLookup, defaultWorkspace string) *SearchSessionsTool {
+	return &SearchSessionsTool{
+		lookup:           lookup,
+		defaultWorkspace: defaultWorkspace,
+	}
+}
+
+func (t *SearchSessionsTool) Name() string                  { return "search_sessions" }
+func (t *SearchSessionsTool) Category() string              { return "system" }
+func (t *SearchSessionsTool) IsReadOnly(json.RawMessage) bool { return true }
+func (t *SearchSessionsTool) Definition() ai.ToolDefinition {
+	return ai.ToolDefinition{
+		Name: t.Name(),
+		Description: "Search past Nex conversations by keyword across titles and message content (read-only). " +
+			"Returns matching session IDs and snippets; follow up with `read_session_context` to read the full conversation.",
+		InputSchema: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"query": {"type": "string", "description": "Keyword or phrase to search for."},
+				"all_workspaces": {"type": "boolean", "description": "When true, search across all workspaces instead of only the current workspace."},
+				"limit": {"type": "integer", "description": "Maximum hits to return (default 10, max 30)."}
+			},
+			"required": ["query"]
+		}`),
+	}
+}
+
+func (t *SearchSessionsTool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, _ UpdateFunc) (Result, error) {
+	var args struct {
+		Query         string `json:"query"`
+		AllWorkspaces bool   `json:"all_workspaces"`
+		Limit         int    `json:"limit"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return Result{Output: "invalid arguments: " + err.Error(), IsError: true}, nil
+	}
+	q := strings.TrimSpace(args.Query)
+	if q == "" {
+		return Result{Output: "query is required", IsError: true}, nil
+	}
+	if t.lookup == nil {
+		return Result{Output: "session directory is unavailable", IsError: true}, nil
+	}
+	limit := args.Limit
+	if limit <= 0 {
+		limit = 10
+	}
+	if limit > 30 {
+		limit = 30
+	}
+	ws := t.defaultWorkspace
+	if args.AllWorkspaces {
+		ws = ""
+	}
+	hits, err := t.lookup.SearchSessions(ctx, q, ws, limit)
+	if err != nil {
+		return Result{Output: "search_sessions failed: " + err.Error(), IsError: true}, nil
+	}
+	if len(hits) == 0 {
+		return Result{Output: fmt.Sprintf("No sessions matched %q.", q)}, nil
+	}
+	var sb strings.Builder
+	for _, h := range hits {
+		sb.WriteString(fmt.Sprintf("- %s | %s | workspace=%s", h.Session.ID, h.Session.Title, h.Session.WorkspacePath))
+		if strings.TrimSpace(h.Snippet) != "" {
+			sb.WriteString(fmt.Sprintf("\n  snippet: %s", strings.TrimSpace(h.Snippet)))
+		}
+		sb.WriteString("\n")
+	}
+	return Result{
+		Output:   strings.TrimSpace(sb.String()),
+		Metadata: map[string]any{"count": len(hits)},
+	}, nil
 }

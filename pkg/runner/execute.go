@@ -473,6 +473,8 @@ func (n *Node) ExecutePrompt(
 			hasUI:     hasUI,
 		}),
 		tools.NewReadSessionContextTool(sessionLookup, sessRec.ID),
+		tools.NewListSessionsTool(sessionLookup, sessRec.ID, workDir),
+		tools.NewSearchSessionsTool(sessionLookup, workDir),
 		tools.NewMemorySaveTool(memStore, workDir),
 		tools.NewMemoryListTool(memStore, workDir),
 		tools.NewMemoryReadTool(memStore, workDir),
@@ -1055,6 +1057,48 @@ func (l *runnerSessionLookup) ListSessionEventsAfter(ctx context.Context, sessio
 		return nil, err
 	}
 	return evs, nil
+}
+
+func (l *runnerSessionLookup) ListSessions(ctx context.Context, workspacePath string, limit int) ([]store.SessionRecord, error) {
+	all, err := l.node.store.ListSessions(ctx, "", false)
+	if err != nil {
+		return nil, err
+	}
+	wsNorm := strings.TrimRight(strings.TrimSpace(workspacePath), "/")
+	out := make([]store.SessionRecord, 0, len(all))
+	for _, s := range all {
+		if wsNorm != "" && strings.TrimRight(strings.TrimSpace(s.WorkspacePath), "/") != wsNorm {
+			continue
+		}
+		out = append(out, s)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (l *runnerSessionLookup) SearchSessions(ctx context.Context, query string, workspacePath string, limit int) ([]store.SessionSearchHit, error) {
+	fetchLimit := limit
+	if workspacePath != "" && fetchLimit > 0 {
+		fetchLimit *= 3
+	}
+	hits, err := l.node.store.SearchSessions(ctx, query, fetchLimit)
+	if err != nil {
+		return nil, err
+	}
+	wsNorm := strings.TrimRight(strings.TrimSpace(workspacePath), "/")
+	out := make([]store.SessionSearchHit, 0, len(hits))
+	for _, h := range hits {
+		if wsNorm != "" && strings.TrimRight(strings.TrimSpace(h.Session.WorkspacePath), "/") != wsNorm {
+			continue
+		}
+		out = append(out, h)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
 }
 
 func loadMCPNamespaceSummary(ctx context.Context, n *Node, workDir string) string {
