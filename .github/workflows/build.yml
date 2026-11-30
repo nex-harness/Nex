@@ -163,6 +163,15 @@ jobs:
             codesign --verify --deep --strict "$APP_PATH"
           fi
           while IFS= read -r -d '' dmg; do
+            if [ -n "$APP_PATH" ]; then
+              echo "[dmg] rebuilding $dmg from signed $APP_PATH"
+              STAGE_DIR="$(mktemp -d)"
+              cp -R "$APP_PATH" "$STAGE_DIR/Nex.app"
+              ln -s /Applications "$STAGE_DIR/Applications"
+              rm -f "$dmg"
+              hdiutil create -volname "Nex" -srcfolder "$STAGE_DIR" -ov -format UDZO "$dmg"
+              rm -rf "$STAGE_DIR"
+            fi
             echo "[sign] signing DMG $dmg"
             codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
             echo "[notarize] submitting $dmg"
