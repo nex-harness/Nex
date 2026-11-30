@@ -745,7 +745,14 @@ export function ProjectSidebar() {
         <button
           type="button"
           data-testid="new-session-btn"
-          onClick={() => handleStartNewSession(effectiveRunnerFilter !== 'all' ? effectiveRunnerFilter : undefined)}
+          onClick={() => {
+            if (effectiveRunnerFilter !== 'all') {
+              const targetRunner = runners.find((r) => r.id === effectiveRunnerFilter);
+              handleStartNewSession(effectiveRunnerFilter, targetRunner?.workspace_default || '');
+            } else {
+              handleStartNewSession();
+            }
+          }}
           className="flex h-8 w-full items-center justify-between rounded-lg px-2.5 transition-colors hover:bg-hover"
         >
           <span className="flex items-center gap-2.5 text-ui-base font-normal text-foreground">
