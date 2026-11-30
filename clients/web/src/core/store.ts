@@ -554,6 +554,7 @@ export interface AppState {
   gitSummary: GitSummary | null;
   gitDiffLoading: boolean;
   browserStates: Record<string, BrowserSessionState>;
+  browserAutoOpenedSessions: Record<string, boolean>;
   browserProbes: Record<string, BrowserProbeResult>;
   browserInstalling: Record<string, boolean>;
   notificationToasts: InAppNotificationToast[];
@@ -890,6 +891,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   bottomTerminals: [],
   activeBottomTermId: '',
   browserStates: {},
+  browserAutoOpenedSessions: {},
   browserProbes: {},
   browserInstalling: {},
   notificationToasts: [],
@@ -1920,10 +1922,16 @@ export const useNexStore = create<AppState>((set, get) => ({
           const st = env.payload as BrowserSessionState;
           const sid = st.session_id || env.session_id || '';
           if (!sid) return;
+          const hadAutoOpened = Boolean(get().browserAutoOpenedSessions[sid]);
+          const hasBrowserContent = (st.tabs || []).length > 0 || Boolean(st.active_tab_id);
           set((state) => ({
             browserStates: { ...state.browserStates, [sid]: st },
+            ...(hasBrowserContent && sid === state.activeSessionId && !hadAutoOpened
+              ? { browserAutoOpenedSessions: { ...state.browserAutoOpenedSessions, [sid]: true } }
+              : {}),
           }));
-          if (sid === get().activeSessionId && ((st.tabs || []).length > 0 || Boolean(st.active_tab_id))) {
+          // Auto-open the browser tab at most once per session so user closing/collapsing it is respected.
+          if (sid === get().activeSessionId && hasBrowserContent && !hadAutoOpened) {
             get().openBrowserTab();
           }
           return;
