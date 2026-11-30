@@ -315,3 +315,35 @@ func (s *Store) ArchiveIdleSessions(ctx context.Context, idleThreshold time.Dura
 	}
 	return archived, nil
 }
+
+// ArchiveIdleCronSessions archives idle scheduled automation sessions (`sess_cron_%`)
+// older than idleThreshold so frequent cron runs don't bloat the active session list.
+func (s *Store) ArchiveIdleCronSessions(ctx context.Context, idleThreshold time.Duration, now time.Time) (int, error) {
+	if idleThreshold <= 0 {
+		return 0, nil
+	}
+	cutoffMS := now.Add(-idleThreshold).UnixMilli()
+	rows, err := s.mainDB.QueryContext(ctx, `
+		SELECT id FROM sessions
+		WHERE parent_session_id = '' AND id LIKE 'sess_cron_%' AND status != 'running' AND last_active_at < ?
+	`, cutoffMS)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+
+	archived := 0
+	for _, id := range ids {
+		if err := s.ArchiveSession(ctx, id); err == nil {
+			archived++
+		}
+	}
+	return archived, nil
+}

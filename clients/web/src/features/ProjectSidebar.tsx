@@ -328,6 +328,11 @@ export function ProjectSidebar() {
   const filteredSessions = useMemo(() => {
     const tokens = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return sessions.filter((s) => {
+      // Hide idle/completed scheduled automation runs from the main list (viewable under Automations -> Run History),
+      // while still showing currently running or active-selected cron sessions.
+      if (s.id.startsWith('sess_cron_') && s.id !== activeSessionId && s.status !== 'running') {
+        return false;
+      }
       if (effectiveRunnerFilter === 'active') {
         if (!isSessionAttention(s)) return false;
       } else if (effectiveRunnerFilter !== 'all' && s.runner_id !== effectiveRunnerFilter) {

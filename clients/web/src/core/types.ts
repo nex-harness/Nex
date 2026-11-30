@@ -92,6 +92,7 @@ export interface UserPreferences {
   runner_badge_style?: 'tinted' | 'neutral';
   runner_order?: string[];
   auto_archive_after_days: number;
+  cron_auto_archive_after_days?: number;
   memory_auto_extract?: boolean;
   memory_provider_id?: string;
   memory_model_id?: string;

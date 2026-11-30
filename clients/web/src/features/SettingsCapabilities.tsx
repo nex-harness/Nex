@@ -792,15 +792,59 @@ export function AutomationsSection({ onFlash }: { onFlash: (msg: string) => void
     models,
     cronJobs,
     credentials,
+    sessions,
+    preferences,
     selectedRunnerId,
     refreshRegistries,
+    refreshInitialData,
     closeSettings,
+    selectSession,
     startNewSession,
     setComposerText,
   } = useNexStore();
 
   const [editingJob, setEditingJob] = useState<CronJobRecord | null>(null);
   const [runningId, setRunningId] = useState<string | null>(null);
+  const [expandedRunsJobId, setExpandedRunsJobId] = useState<string | null>(null);
+  const [cronArchiveDays, setCronArchiveDays] = useState<number>(
+    preferences?.cron_auto_archive_after_days ?? 7,
+  );
+
+  const cronRunsByJobId = useMemo(() => {
+    const map = new Map<string, typeof sessions>();
+    for (const s of sessions) {
+      if (!s.id.startsWith('sess_cron_')) continue;
+      // Session ID format: sess_cron_<jobID>_<unixNano>
+      const rest = s.id.slice('sess_cron_'.length);
+      const lastUnderscore = rest.lastIndexOf('_');
+      if (lastUnderscore <= 0) continue;
+      const jobId = rest.slice(0, lastUnderscore);
+      const list = map.get(jobId) || [];
+      list.push(s);
+      map.set(jobId, list);
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => (b.last_active_at || b.updated_at || 0) - (a.last_active_at || a.updated_at || 0));
+    }
+    return map;
+  }, [sessions]);
+
+  const updateCronArchiveDays = async (days: number) => {
+    setCronArchiveDays(days);
+    try {
+      await apiFetch('/api/v1/preferences', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...preferences,
+          cron_auto_archive_after_days: days,
+        }),
+      });
+      await refreshInitialData();
+      onFlash(formatMsg(locale, 'capabilities.cronRetentionSaved'));
+    } catch {
+      // ignore
+    }
+  };
 
   // Edit modal state
   const [editRunnerId, setEditRunnerId] = useState('');
@@ -1010,73 +1054,145 @@ export function AutomationsSection({ onFlash }: { onFlash: (msg: string) => void
           cronJobs.map((j) => {
             const isRunning = runningId === j.id;
             const modelBadge = j.model_id || formatMsg(locale, 'capabilities.defaultModel');
+            const jobRuns = (j.id ? cronRunsByJobId.get(j.id) : undefined) || [];
+            const isExpanded = expandedRunsJobId === j.id;
             return (
               <div
                 key={j.id}
-                className={`flex items-center justify-between gap-3 px-5 py-3.5 ${j.enabled === false ? 'opacity-60' : ''}`}
+                className={`px-5 py-3.5 ${j.enabled === false ? 'opacity-60' : ''}`}
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-ui-base font-medium text-foreground">{j.title}</span>
-                    <MetaBadge>{formatCronHuman(locale, j.cron_expr)}</MetaBadge>
-                    <MetaBadge mono>{modelBadge}</MetaBadge>
-                    <span className="text-ui-xs text-foreground-subtlest">
-                      {formatMsg(locale, 'capabilities.runs', {
-                        runner_id: runnerNameById.get(j.runner_id) || j.runner_id,
-                        v: j.run_count || 0,
-                      })}
-                    </span>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-ui-base font-medium text-foreground">{j.title}</span>
+                      <MetaBadge>{formatCronHuman(locale, j.cron_expr)}</MetaBadge>
+                      <MetaBadge mono>{modelBadge}</MetaBadge>
+                      <span className="text-ui-xs text-foreground-subtlest">
+                        {formatMsg(locale, 'capabilities.runs', {
+                          runner_id: runnerNameById.get(j.runner_id) || j.runner_id,
+                          v: j.run_count || jobRuns.length || 0,
+                        })}
+                      </span>
+                      {jobRuns.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedRunsJobId(isExpanded ? null : j.id || null)}
+                          className="rounded-md bg-hover/70 px-1.5 py-0.5 text-ui-xs text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+                        >
+                          {formatMsg(locale, isExpanded ? 'capabilities.hideRunHistory' : 'capabilities.viewRunHistory', {
+                            count: jobRuns.length,
+                          })}
+                        </button>
+                      )}
+                    </div>
+                    <p className="mt-0.5 truncate text-ui-sm text-foreground-subtle">{j.prompt}</p>
                   </div>
-                  <p className="mt-0.5 truncate text-ui-sm text-foreground-subtle">{j.prompt}</p>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Toggle
+                      checked={j.enabled !== false}
+                      onChange={() => void toggleJobEnabled(j)}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void triggerTestRun(j)}
+                      disabled={isRunning}
+                      title={formatMsg(locale, 'capabilities.testRunNow')}
+                      aria-label={formatMsg(locale, 'capabilities.testRun')}
+                      className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground disabled:opacity-50"
+                    >
+                      {isRunning ? (
+                        <LoaderCircle className="size-3.5 animate-spin" />
+                      ) : (
+                        <Play className="size-3.5" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(j)}
+                      title={formatMsg(locale, 'capabilities.editAutomation')}
+                      aria-label={formatMsg(locale, 'capabilities.editAutomation')}
+                      className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground"
+                    >
+                      <Pencil className="size-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (j.id) {
+                          await apiFetch(`/api/v1/cron/${encodeURIComponent(j.id)}`, {
+                            method: 'DELETE',
+                          });
+                          await refreshRegistries();
+                        }
+                      }}
+                      aria-label={formatMsg(locale, 'capabilities.deleteAutomation')}
+                      className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-destructive-surface hover:text-destructive-surface-fg"
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  <Toggle
-                    checked={j.enabled !== false}
-                    onChange={() => void toggleJobEnabled(j)}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void triggerTestRun(j)}
-                    disabled={isRunning}
-                    title={formatMsg(locale, 'capabilities.testRunNow')}
-                    aria-label={formatMsg(locale, 'capabilities.testRun')}
-                    className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground disabled:opacity-50"
-                  >
-                    {isRunning ? (
-                      <LoaderCircle className="size-3.5 animate-spin" />
-                    ) : (
-                      <Play className="size-3.5" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openEditModal(j)}
-                    title={formatMsg(locale, 'capabilities.editAutomation')}
-                    aria-label={formatMsg(locale, 'capabilities.editAutomation')}
-                    className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground"
-                  >
-                    <Pencil className="size-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (j.id) {
-                        await apiFetch(`/api/v1/cron/${encodeURIComponent(j.id)}`, {
-                          method: 'DELETE',
-                        });
-                        await refreshRegistries();
-                      }
-                    }}
-                    aria-label={formatMsg(locale, 'capabilities.deleteAutomation')}
-                    className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-destructive-surface hover:text-destructive-surface-fg"
-                  >
-                    <Trash2 className="size-3.5" />
-                  </button>
-                </div>
+                {isExpanded && jobRuns.length > 0 && (
+                  <div className="mt-3 space-y-1 rounded-xl border border-border/70 bg-surface/50 p-2">
+                    {jobRuns.slice(0, 10).map((run) => (
+                      <button
+                        key={run.id}
+                        type="button"
+                        onClick={() => {
+                          closeSettings();
+                          void selectSession(run.id);
+                        }}
+                        className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-ui-xs transition-colors hover:bg-hover"
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span
+                            className={`size-1.5 shrink-0 rounded-full ${
+                              run.status === 'running'
+                                ? 'bg-success animate-pulse'
+                                : run.status === 'error'
+                                  ? 'bg-destructive'
+                                  : 'bg-foreground-subtlest'
+                            }`}
+                          />
+                          <span className="truncate text-foreground">{run.title || run.id}</span>
+                        </span>
+                        <span className="shrink-0 font-mono text-foreground-subtlest">
+                          {new Date(run.last_active_at || run.created_at || Date.now()).toLocaleString()}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             );
           })
         )}
+      </SettingsGroupCard>
+
+      {/* Retention / Auto-Archive setting for automation run sessions */}
+      <SettingsGroupCard>
+        <div className="flex flex-col gap-3 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <div className="text-ui-sm font-medium text-foreground">
+              {formatMsg(locale, 'capabilities.cronRetentionTitle')}
+            </div>
+            <p className="mt-0.5 text-ui-xs text-foreground-subtlest">
+              {formatMsg(locale, 'capabilities.cronRetentionDesc')}
+            </p>
+          </div>
+          <select
+            value={cronArchiveDays}
+            onChange={(e) => void updateCronArchiveDays(Number(e.target.value))}
+            className={`${settingsSelectClass} w-36 shrink-0`}
+          >
+            <option value={1}>{formatMsg(locale, 'capabilities.cronRetentionDays', { days: 1 })}</option>
+            <option value={3}>{formatMsg(locale, 'capabilities.cronRetentionDays', { days: 3 })}</option>
+            <option value={7}>{formatMsg(locale, 'capabilities.cronRetentionDays', { days: 7 })}</option>
+            <option value={14}>{formatMsg(locale, 'capabilities.cronRetentionDays', { days: 14 })}</option>
+            <option value={30}>{formatMsg(locale, 'capabilities.cronRetentionDays', { days: 30 })}</option>
+            <option value={0}>{formatMsg(locale, 'capabilities.cronRetentionNever')}</option>
+          </select>
+        </div>
       </SettingsGroupCard>
 
       {/* Edit Automation Modal */}

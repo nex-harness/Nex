@@ -206,6 +206,9 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 		if prefs.AutoArchiveAfterDays > 0 {
 			_, _ = s.store.ArchiveIdleSessions(r.Context(), time.Duration(prefs.AutoArchiveAfterDays)*24*time.Hour, time.Now())
 		}
+		if prefs.CronAutoArchiveAfterDays > 0 {
+			_, _ = s.store.ArchiveIdleCronSessions(r.Context(), time.Duration(prefs.CronAutoArchiveAfterDays)*24*time.Hour, time.Now())
+		}
 		s.BroadcastConfigSync(r.Context())
 		writeJSON(w, http.StatusOK, prefs)
 	default:

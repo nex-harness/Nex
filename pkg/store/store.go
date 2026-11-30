@@ -148,7 +148,8 @@ type UserPreferences struct {
 	ExpandThinking        bool   `json:"expand_thinking"`          // Auto-expand thinking blocks
 	RunnerBadgeStyle      string   `json:"runner_badge_style,omitempty"` // "tinted" | "neutral"
 	RunnerOrder           []string `json:"runner_order,omitempty"`       // custom sidebar runner order (runner IDs)
-	AutoArchiveAfterDays  int    `json:"auto_archive_after_days"`  // 0 = disabled
+	AutoArchiveAfterDays     int    `json:"auto_archive_after_days"`      // 0 = disabled
+	CronAutoArchiveAfterDays int    `json:"cron_auto_archive_after_days"` // Shorter retention for sess_cron_* runs (default 7 days; 0 = disabled)
 	MemoryAutoExtract     bool   `json:"memory_auto_extract"`      // Background auto-extract after turns
 	MemoryProviderID      string `json:"memory_provider_id"`       // Optional dedicated provider for extract/dream
 	MemoryModelID         string `json:"memory_model_id"`          // Optional dedicated fast model for extract/dream
@@ -209,6 +210,7 @@ func DefaultUserPreferences() UserPreferences {
 		MonoFontFamily:               "JetBrains Mono, Menlo, monospace",
 		ExpandThinking:               false,
 		AutoArchiveAfterDays:         30,
+		CronAutoArchiveAfterDays:     7,
 		MemoryAutoExtract:            false,
 		MemoryProviderID:             "",
 		MemoryModelID:                "",
