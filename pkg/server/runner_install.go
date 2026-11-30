@@ -136,6 +136,24 @@ if ($WantAdmin -and -not $IsAdmin) {
     Start-ScheduledTask -TaskName $TaskName
 }
 
+# Create Start Menu shortcut so "Nex Runner" appears in Windows All Apps & Search
+try {
+    $StartMenuDir = [Environment]::GetFolderPath('Programs')
+    $ShortcutPath = Join-Path $StartMenuDir 'Nex Runner.lnk'
+    $WshShell = New-Object -ComObject WScript.Shell
+    $Shortcut = $WshShell.CreateShortcut($ShortcutPath)
+    $Shortcut.TargetPath = 'schtasks.exe'
+    $Shortcut.Arguments = '/Run /TN NexRunner'
+    $Shortcut.WorkingDirectory = $InstallDir
+    $Shortcut.Description = 'Start Nex Runner in system tray'
+    $Shortcut.WindowStyle = 7
+    $Shortcut.IconLocation = "$BinPath,0"
+    $Shortcut.Save()
+    Write-Host "==> Added Start Menu shortcut: $ShortcutPath" -ForegroundColor Cyan
+} catch {
+    Write-Warning "Failed to create Start Menu shortcut: $_"
+}
+
 Write-Host "==> Nex Runner installed and started in system tray! Check Settings -> Runners in Nex." -ForegroundColor Green
 `, escPS(wsURL), escPS(dlURL), escPS(tok), adminLiteral)
 
