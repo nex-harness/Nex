@@ -1199,6 +1199,7 @@ export const enUS = {
   "runners.badgeColorLabel": "Sidebar color",
   "runners.badgeColorAuto": "Auto",
   "runners.winInstallAsAdmin": "Run as Administrator by default",
+  "runners.useRelayTunnel": "Connect via Relay tunnel",
   "runners.speedtesting": "Testing…",
   "runners.speedtestResult": "RTT {rtt}ms · Jitter {jitter}ms · ↓ {down} Mbps · ↑ {up} Mbps",
   "runners.speedtestRttOnly": "RTT {rtt}ms · Jitter {jitter}ms (update runner for throughput test)",

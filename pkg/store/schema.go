@@ -315,6 +315,7 @@ CREATE TABLE IF NOT EXISTS ssh_targets (
     workspace_path   TEXT NOT NULL DEFAULT '',
     install_dir      TEXT NOT NULL DEFAULT '~/.nex-runner',
     server_ws_url    TEXT NOT NULL DEFAULT '',
+    use_relay        INTEGER NOT NULL DEFAULT 0,
     install_mode     TEXT NOT NULL DEFAULT 'scp',
     download_url     TEXT NOT NULL DEFAULT '',
     last_status      TEXT NOT NULL DEFAULT 'idle',

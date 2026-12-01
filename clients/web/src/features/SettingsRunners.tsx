@@ -60,6 +60,7 @@ interface SSHFormState {
   workspace_path: string;
   install_dir: string;
   server_ws_url: string;
+  use_relay: boolean;
   install_mode: 'scp' | 'remote_install';
   download_url: string;
 }
@@ -78,6 +79,7 @@ const EMPTY_FORM: SSHFormState = {
   workspace_path: '',
   install_dir: '~/.nex-runner',
   server_ws_url: '',
+  use_relay: false,
   install_mode: 'scp',
   download_url: '',
 };
@@ -362,10 +364,26 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
     }
   };
 
-  const httpOrigin =
-    typeof window !== 'undefined' && window.location.origin ? window.location.origin : 'http://127.0.0.1:8080';
-  const wsProto = typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'wss' : 'ws';
-  const wsHost = typeof window !== 'undefined' ? window.location.host : '127.0.0.1:8080';
+  const activeServerUrl = useNexStore((s) => s.activeServerUrl);
+  const hostInfo = useNexStore((s) => s.hostInfo);
+  const resolvedBaseUrl = (() => {
+    const raw = (activeServerUrl || hostInfo?.server_url || '').trim().replace(/\/+$/, '');
+    if (raw && /^https?:\/\//i.test(raw)) return raw;
+    if (typeof window !== 'undefined' && window.location.origin && /^https?:\/\//i.test(window.location.origin)) {
+      return window.location.origin;
+    }
+    return 'http://127.0.0.1:8080';
+  })();
+  const httpOrigin = resolvedBaseUrl;
+  const parsedOrigin = (() => {
+    try {
+      return new URL(resolvedBaseUrl);
+    } catch {
+      return { protocol: 'http:', host: '127.0.0.1:8080' };
+    }
+  })();
+  const wsProto = parsedOrigin.protocol === 'https:' ? 'wss' : 'ws';
+  const wsHost = parsedOrigin.host || '127.0.0.1:8080';
   const tokenSnippet =
     runnerAuth?.require_auth && runnerAuth?.pairing_secret ? ` -token "${runnerAuth.pairing_secret}"` : '';
   const tokenQuery =
@@ -373,17 +391,51 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
       ? `?token=${encodeURIComponent(runnerAuth.pairing_secret)}`
       : '';
   const [winInstallAdmin, setWinInstallAdmin] = useState(false);
-  const joinCmd = `./nex-runner -name "My-Linux-Box" -server ${wsProto}://${wsHost}/ws/runner${tokenSnippet}`;
+  const [oneLinerUseRelay, setOneLinerUseRelay] = useState(false);
+  const [oneLinerPairURI, setOneLinerPairURI] = useState('');
+  const [oneLinerRelayLoading, setOneLinerRelayLoading] = useState(false);
+
+  const toggleOneLinerRelay = async (checked: boolean) => {
+    setOneLinerUseRelay(checked);
+    if (checked && !oneLinerPairURI) {
+      setOneLinerRelayLoading(true);
+      try {
+        const res = await apiFetch<{ pair_uri?: string; uri?: string }>('/api/v1/remote/pair/start', { method: 'POST' });
+        const uri = (res?.pair_uri || res?.uri || '').trim();
+        if (mountedRef.current && uri) {
+          setOneLinerPairURI(uri);
+        }
+      } catch {
+        if (mountedRef.current) setOneLinerUseRelay(false);
+      } finally {
+        if (mountedRef.current) setOneLinerRelayLoading(false);
+      }
+    }
+  };
+
+  const joinCmd =
+    oneLinerUseRelay && oneLinerPairURI
+      ? `./nex-runner -name "My-Linux-Box" -pair "${oneLinerPairURI}"`
+      : `./nex-runner -name "My-Linux-Box" -server ${wsProto}://${wsHost}/ws/runner${tokenSnippet}`;
   const winQueryParams = [
     runnerAuth?.require_auth && runnerAuth?.pairing_secret
       ? `token=${encodeURIComponent(runnerAuth.pairing_secret)}`
       : '',
     winInstallAdmin ? 'admin=1' : '',
+    oneLinerUseRelay && oneLinerPairURI ? `pair=${encodeURIComponent(oneLinerPairURI)}` : '',
+  ]
+    .filter(Boolean)
+    .join('&');
+  const unixQueryParams = [
+    runnerAuth?.require_auth && runnerAuth?.pairing_secret
+      ? `token=${encodeURIComponent(runnerAuth.pairing_secret)}`
+      : '',
+    oneLinerUseRelay && oneLinerPairURI ? `pair=${encodeURIComponent(oneLinerPairURI)}` : '',
   ]
     .filter(Boolean)
     .join('&');
   const winInstallCmd = `irm "${httpOrigin}/api/v1/runners/install.ps1${winQueryParams ? `?${winQueryParams}` : ''}" | iex`;
-  const unixInstallCmd = `curl -fsSL "${httpOrigin}/api/v1/runners/install.sh${tokenQuery}" | sh`;
+  const unixInstallCmd = `curl -fsSL "${httpOrigin}/api/v1/runners/install.sh${unixQueryParams ? `?${unixQueryParams}` : ''}" | sh`;
   const [copiedKey, setCopiedKey] = useState<'win' | 'unix' | null>(null);
 
   const loadRunnerAuth = async () => {
@@ -531,6 +583,7 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
       workspace_path: t.workspace_path || '',
       install_dir: t.install_dir || '~/.nex-runner',
       server_ws_url: t.server_ws_url || '',
+      use_relay: Boolean(t.use_relay),
       install_mode: t.install_mode || 'scp',
       download_url: t.download_url || '',
     });
@@ -639,6 +692,7 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
           workspace_path: form.workspace_path.trim(),
           install_dir: form.install_dir.trim() || '~/.nex-runner',
           server_ws_url: form.server_ws_url.trim(),
+          use_relay: form.use_relay,
           install_mode: form.install_mode,
           download_url: form.download_url.trim(),
         }),
@@ -1576,13 +1630,26 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
 
               {/* Zero-SSH One-Liner Installers (Windows PowerShell & Linux/macOS) */}
               <div className="space-y-2.5 rounded-lg border border-border bg-surface/40 p-3.5">
-                <div>
-                  <div className="text-ui-xs font-medium text-foreground">
-                    {formatMsg(locale, 'runners.oneLinerTitle')}
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="text-ui-xs font-medium text-foreground">
+                      {formatMsg(locale, 'runners.oneLinerTitle')}
+                    </div>
+                    <div className="text-ui-xs text-foreground-subtlest">
+                      {formatMsg(locale, 'runners.oneLinerDesc')}
+                    </div>
                   </div>
-                  <div className="text-ui-xs text-foreground-subtlest">
-                    {formatMsg(locale, 'runners.oneLinerDesc')}
-                  </div>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-ui-xs text-foreground-subtle select-none">
+                    <input
+                      type="checkbox"
+                      data-testid="runner-oneliner-relay-toggle"
+                      disabled={oneLinerRelayLoading}
+                      checked={oneLinerUseRelay}
+                      onChange={(e) => void toggleOneLinerRelay(e.target.checked)}
+                      className="size-3.5 accent-brand-blue"
+                    />
+                    <span>{formatMsg(locale, 'runners.useRelayTunnel')}</span>
+                  </label>
                 </div>
 
                 <div className="space-y-1">
@@ -2096,6 +2163,18 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
                         placeholder={`${wsProto}://${wsHost}/ws/runner`}
                         className={settingsMonoInputClass}
                       />
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-2 sm:col-span-2">
+                      <input
+                        type="checkbox"
+                        data-testid="ssh-target-use-relay-toggle"
+                        checked={form.use_relay}
+                        onChange={(e) => setForm((p) => ({ ...p, use_relay: e.target.checked }))}
+                        className="size-3.5 accent-brand-blue"
+                      />
+                      <span className="text-ui-xs text-foreground-subtle">
+                        {formatMsg(locale, 'runners.useRelayTunnel')}
+                      </span>
                     </label>
                   </div>
                 )}

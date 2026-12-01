@@ -68,6 +68,7 @@ func (s *Server) handleRunnerInstallPS1(w http.ResponseWriter, r *http.Request) 
 	escPS := func(v string) string {
 		return strings.ReplaceAll(v, "'", "''")
 	}
+	pairURI := strings.TrimSpace(r.URL.Query().Get("pair"))
 	wantAdmin := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("admin")), "1") ||
 		strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("admin")), "true")
 	adminLiteral := "$false"
@@ -82,6 +83,7 @@ $DataDir = Join-Path $env:USERPROFILE '.nex-runner'
 $ServerWS = '%s'
 $DownloadURL = '%s'
 $RunnerToken = '%s'
+$PairURI = '%s'
 $WantAdmin = %s
 
 Write-Host "==> Installing Nex Runner into $InstallDir ..." -ForegroundColor Cyan
@@ -95,9 +97,13 @@ Start-Sleep -Milliseconds 300
 Write-Host "==> Downloading nex-runner.exe ..." -ForegroundColor Cyan
 Invoke-WebRequest -Uri $DownloadURL -OutFile $BinPath -UseBasicParsing
 
-$RunnerArgs = '-server "' + $ServerWS + '" -data-dir "' + $DataDir + '" -workspace "' + $env:USERPROFILE + '" -no-uac'
-if ($RunnerToken) {
-    $RunnerArgs += ' -token "' + $RunnerToken + '"'
+if ($PairURI) {
+    $RunnerArgs = '-pair "' + $PairURI + '" -data-dir "' + $DataDir + '" -workspace "' + $env:USERPROFILE + '" -no-uac'
+} else {
+    $RunnerArgs = '-server "' + $ServerWS + '" -data-dir "' + $DataDir + '" -workspace "' + $env:USERPROFILE + '" -no-uac'
+    if ($RunnerToken) {
+        $RunnerArgs += ' -token "' + $RunnerToken + '"'
+    }
 }
 
 $IsAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -155,7 +161,7 @@ try {
 }
 
 Write-Host "==> Nex Runner installed and started in system tray! Check Settings -> Runners in Nex." -ForegroundColor Green
-`, escPS(wsURL), escPS(dlURL), escPS(tok), adminLiteral)
+`, escPS(wsURL), escPS(dlURL), escPS(tok), escPS(pairURI), adminLiteral)
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -177,11 +183,15 @@ func (s *Server) handleRunnerInstallSH(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpBase, wsURL := resolvePublicOrigin(r)
+	pairURI := strings.TrimSpace(r.URL.Query().Get("pair"))
 	tokQuery := ""
-	tokFlag := ""
+	runFlags := fmt.Sprintf("-server '%s'", strings.ReplaceAll(wsURL, "'", "'\"'\"'"))
 	if tok != "" {
 		tokQuery = "?token=" + url.QueryEscape(tok)
-		tokFlag = fmt.Sprintf(" -token '%s'", strings.ReplaceAll(tok, "'", "'\"'\"'"))
+		runFlags += fmt.Sprintf(" -token '%s'", strings.ReplaceAll(tok, "'", "'\"'\"'"))
+	}
+	if pairURI != "" {
+		runFlags = fmt.Sprintf("-pair '%s'", strings.ReplaceAll(pairURI, "'", "'\"'\"'"))
 	}
 
 	script := fmt.Sprintf(`#!/usr/bin/env sh
@@ -198,7 +208,6 @@ esac
 INSTALL_DIR="${HOME}/.local/bin"
 DATA_DIR="${HOME}/.nex-runner"
 BIN_PATH="${INSTALL_DIR}/nex-runner"
-SERVER_WS='%s'
 DOWNLOAD_URL='%s/api/v1/runners/binary/'"${OS}"'/'"${ARCH}"'%s'
 
 mkdir -p "$INSTALL_DIR" "$DATA_DIR"
@@ -207,10 +216,10 @@ curl -fsSL "$DOWNLOAD_URL" -o "${BIN_PATH}.tmp"
 chmod +x "${BIN_PATH}.tmp"
 mv "${BIN_PATH}.tmp" "$BIN_PATH"
 
-pkill -f "nex-runner.*-server" 2>/dev/null || true
-nohup "$BIN_PATH" -server "$SERVER_WS" -data-dir "$DATA_DIR"%s > "${DATA_DIR}/runner.log" 2>&1 &
+pkill -f "nex-runner.*-(server|pair)" 2>/dev/null || true
+nohup "$BIN_PATH" %s -data-dir "$DATA_DIR" > "${DATA_DIR}/runner.log" 2>&1 &
 echo "==> Nex Runner started in background (log: ${DATA_DIR}/runner.log)"
-`, strings.ReplaceAll(wsURL, "'", "'\"'\"'"), strings.ReplaceAll(httpBase, "'", "'\"'\"'"), tokQuery, tokFlag)
+`, strings.ReplaceAll(httpBase, "'", "'\"'\"'"), tokQuery, runFlags)
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")

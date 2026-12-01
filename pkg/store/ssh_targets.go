@@ -23,6 +23,7 @@ type SSHTargetRecord struct {
 	WorkspacePath  string `json:"workspace_path,omitempty"`
 	InstallDir     string `json:"install_dir,omitempty"`
 	ServerWSURL    string `json:"server_ws_url,omitempty"`
+	UseRelay       bool   `json:"use_relay,omitempty"`
 	InstallMode    string `json:"install_mode"` // "scp" | "remote_install"
 	DownloadURL    string `json:"download_url,omitempty"`
 	LastStatus     string `json:"last_status"` // "idle" | "testing" | "deploying" | "connected" | "error"
@@ -77,12 +78,17 @@ func (s *Store) UpsertSSHTarget(ctx context.Context, rec SSHTargetRecord) (SSHTa
 	}
 	rec.UpdatedAt = now
 
+	useRelayInt := 0
+	if rec.UseRelay {
+		useRelayInt = 1
+	}
+
 	_, err := s.mainDB.ExecContext(ctx, `
 		INSERT INTO ssh_targets (
 			id, name, ssh_alias, host, port, username, auth_method, key_path, password,
-			workspace_path, install_dir, server_ws_url, install_mode, download_url,
+			workspace_path, install_dir, server_ws_url, use_relay, install_mode, download_url,
 			last_status, last_error, last_log, last_deployed_at, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			ssh_alias = excluded.ssh_alias,
@@ -95,6 +101,7 @@ func (s *Store) UpsertSSHTarget(ctx context.Context, rec SSHTargetRecord) (SSHTa
 			workspace_path = excluded.workspace_path,
 			install_dir = excluded.install_dir,
 			server_ws_url = excluded.server_ws_url,
+			use_relay = excluded.use_relay,
 			install_mode = excluded.install_mode,
 			download_url = excluded.download_url,
 			last_status = excluded.last_status,
@@ -104,7 +111,7 @@ func (s *Store) UpsertSSHTarget(ctx context.Context, rec SSHTargetRecord) (SSHTa
 			updated_at = excluded.updated_at
 	`,
 		rec.ID, rec.Name, rec.SSHAlias, rec.Host, rec.Port, rec.Username, rec.AuthMethod, rec.KeyPath, rec.Password,
-		rec.WorkspacePath, rec.InstallDir, rec.ServerWSURL, rec.InstallMode, rec.DownloadURL,
+		rec.WorkspacePath, rec.InstallDir, rec.ServerWSURL, useRelayInt, rec.InstallMode, rec.DownloadURL,
 		rec.LastStatus, rec.LastError, rec.LastLog, rec.LastDeployedAt, rec.CreatedAt, rec.UpdatedAt,
 	)
 	rec.HasPassword = rec.Password != ""
@@ -113,19 +120,21 @@ func (s *Store) UpsertSSHTarget(ctx context.Context, rec SSHTargetRecord) (SSHTa
 
 func (s *Store) GetSSHTarget(ctx context.Context, id string) (*SSHTargetRecord, error) {
 	var r SSHTargetRecord
+	var useRelay int
 	err := s.mainDB.QueryRowContext(ctx, `
 		SELECT id, name, ssh_alias, host, port, username, auth_method, key_path, password,
-		       workspace_path, install_dir, server_ws_url, install_mode, download_url,
+		       workspace_path, install_dir, server_ws_url, use_relay, install_mode, download_url,
 		       last_status, last_error, last_log, last_deployed_at, created_at, updated_at
 		FROM ssh_targets WHERE id = ?
 	`, strings.TrimSpace(id)).Scan(
 		&r.ID, &r.Name, &r.SSHAlias, &r.Host, &r.Port, &r.Username, &r.AuthMethod, &r.KeyPath, &r.Password,
-		&r.WorkspacePath, &r.InstallDir, &r.ServerWSURL, &r.InstallMode, &r.DownloadURL,
+		&r.WorkspacePath, &r.InstallDir, &r.ServerWSURL, &useRelay, &r.InstallMode, &r.DownloadURL,
 		&r.LastStatus, &r.LastError, &r.LastLog, &r.LastDeployedAt, &r.CreatedAt, &r.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
+	r.UseRelay = useRelay != 0
 	r.HasPassword = r.Password != ""
 	return &r, nil
 }
@@ -133,7 +142,7 @@ func (s *Store) GetSSHTarget(ctx context.Context, id string) (*SSHTargetRecord, 
 func (s *Store) ListSSHTargets(ctx context.Context) ([]SSHTargetRecord, error) {
 	rows, err := s.mainDB.QueryContext(ctx, `
 		SELECT id, name, ssh_alias, host, port, username, auth_method, key_path, password,
-		       workspace_path, install_dir, server_ws_url, install_mode, download_url,
+		       workspace_path, install_dir, server_ws_url, use_relay, install_mode, download_url,
 		       last_status, last_error, last_log, last_deployed_at, created_at, updated_at
 		FROM ssh_targets ORDER BY updated_at DESC
 	`)
@@ -145,13 +154,15 @@ func (s *Store) ListSSHTargets(ctx context.Context) ([]SSHTargetRecord, error) {
 	out := make([]SSHTargetRecord, 0)
 	for rows.Next() {
 		var r SSHTargetRecord
+		var useRelay int
 		if err := rows.Scan(
 			&r.ID, &r.Name, &r.SSHAlias, &r.Host, &r.Port, &r.Username, &r.AuthMethod, &r.KeyPath, &r.Password,
-			&r.WorkspacePath, &r.InstallDir, &r.ServerWSURL, &r.InstallMode, &r.DownloadURL,
+			&r.WorkspacePath, &r.InstallDir, &r.ServerWSURL, &useRelay, &r.InstallMode, &r.DownloadURL,
 			&r.LastStatus, &r.LastError, &r.LastLog, &r.LastDeployedAt, &r.CreatedAt, &r.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
+		r.UseRelay = useRelay != 0
 		r.HasPassword = r.Password != ""
 		out = append(out, r)
 	}

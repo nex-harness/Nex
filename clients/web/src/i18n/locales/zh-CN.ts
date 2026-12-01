@@ -1201,6 +1201,7 @@ export const zhCN = {
   "runners.badgeColorLabel": "侧边栏配色",
   "runners.badgeColorAuto": "自动",
   "runners.winInstallAsAdmin": "默认以管理员模式启动",
+  "runners.useRelayTunnel": "通过 Relay 隧道连接",
   "runners.speedtesting": "测速中…",
   "runners.speedtestResult": "延时 {rtt}ms · 抖动 {jitter}ms · ↓ {down} Mbps · ↑ {up} Mbps",
   "runners.speedtestRttOnly": "延时 {rtt}ms · 抖动 {jitter}ms（升级节点后支持带宽测速）",

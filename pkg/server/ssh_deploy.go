@@ -995,16 +995,22 @@ func buildDarwinAppInfoPlist() string {
 `
 }
 
-func buildDarwinLaunchAgentPlist(label, binPath, runnerID, name, wsURL, workspace, dataDir, pairingToken, homeDir, logFile string) string {
+func buildDarwinLaunchAgentPlist(label, binPath, runnerID, name, wsURL, pairURI, workspace, dataDir, pairingToken, homeDir, logFile string) string {
 	args := []string{
 		binPath,
 		"-id", runnerID,
 		"-name", name,
-		"-server", wsURL,
+	}
+	if pairURI != "" {
+		args = append(args, "-pair", pairURI)
+	} else {
+		args = append(args, "-server", wsURL)
+	}
+	args = append(args,
 		"-workspace", workspace,
 		"-data-dir", dataDir,
-	}
-	if pairingToken != "" {
+	)
+	if pairURI == "" && pairingToken != "" {
 		args = append(args, "-token", pairingToken)
 	}
 	var sb strings.Builder
@@ -1339,19 +1345,40 @@ func (s *Server) handleSSHTargetDeploy(w http.ResponseWriter, r *http.Request, i
 	pidFile := joinRemotePath(installDir, "runner.pid", info.OS)
 	logFile := joinRemotePath(installDir, "runner.log", info.OS)
 
+	pairURI := ""
+	if target.UseRelay && s.remoteMgr != nil {
+		if ps, err := s.remoteMgr.StartPairing(10 * time.Minute); err == nil && strings.TrimSpace(ps.PairURI) != "" {
+			pairURI = strings.TrimSpace(ps.PairURI)
+			logf("Using Relay E2EE tunnel pairing URI for %s", target.Name)
+		} else if err != nil {
+			logf("WARN: failed to start relay pairing (%v); falling back to direct server URL", err)
+		}
+	}
+
 	var startCmd string
 	switch info.OS {
 	case "windows":
-		psArgs := fmt.Sprintf(`'-id','%s','-name','%s','-server','%s','-workspace','%s','-data-dir','%s'`,
-			strings.ReplaceAll(runnerID, "'", "''"),
-			strings.ReplaceAll(target.Name, "'", "''"),
-			strings.ReplaceAll(wsURL, "'", "''"),
-			strings.ReplaceAll(workspace, "'", "''"),
-			strings.ReplaceAll(remoteDataDir, "'", "''"),
-		)
-		effectiveSecret, _ := s.effectiveRunnerPairingSecret(ctx)
-		if effectiveSecret != "" {
-			psArgs += fmt.Sprintf(`','-token','%s`, strings.ReplaceAll(effectiveSecret, "'", "''"))
+		var psArgs string
+		if pairURI != "" {
+			psArgs = fmt.Sprintf(`'-id','%s','-name','%s','-pair','%s','-workspace','%s','-data-dir','%s'`,
+				strings.ReplaceAll(runnerID, "'", "''"),
+				strings.ReplaceAll(target.Name, "'", "''"),
+				strings.ReplaceAll(pairURI, "'", "''"),
+				strings.ReplaceAll(workspace, "'", "''"),
+				strings.ReplaceAll(remoteDataDir, "'", "''"),
+			)
+		} else {
+			psArgs = fmt.Sprintf(`'-id','%s','-name','%s','-server','%s','-workspace','%s','-data-dir','%s'`,
+				strings.ReplaceAll(runnerID, "'", "''"),
+				strings.ReplaceAll(target.Name, "'", "''"),
+				strings.ReplaceAll(wsURL, "'", "''"),
+				strings.ReplaceAll(workspace, "'", "''"),
+				strings.ReplaceAll(remoteDataDir, "'", "''"),
+			)
+			effectiveSecret, _ := s.effectiveRunnerPairingSecret(ctx)
+			if effectiveSecret != "" {
+				psArgs += fmt.Sprintf(`','-token','%s`, strings.ReplaceAll(effectiveSecret, "'", "''"))
+			}
 		}
 		startCmd = fmt.Sprintf(
 			`powershell -NoProfile -NonInteractive -Command "$pidFile='%s'; $logFile='%s'; if (Test-Path $pidFile) { $old=Get-Content $pidFile -ErrorAction SilentlyContinue; if ($old) { Stop-Process -Id ([int]$old) -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 500 }; $p = Start-Process -FilePath '%s' -ArgumentList @(%s) -RedirectStandardOutput $logFile -RedirectStandardError ($logFile + '.err') -WindowStyle Hidden -PassThru; Set-Content -Path $pidFile -Value $p.Id; Start-Sleep -Seconds 1; if (Get-Process -Id $p.Id -ErrorAction SilentlyContinue) { Write-Output ('STARTED_PID=' + $p.Id) } else { Write-Error 'Runner exited immediately'; exit 1 }"`,
@@ -1378,12 +1405,14 @@ func (s *Server) handleSSHTargetDeploy(w http.ResponseWriter, r *http.Request, i
 		plistPath := joinRemotePath(launchAgentsDir, label+".plist", "darwin")
 		effectiveSecret, _ := s.effectiveRunnerPairingSecret(ctx)
 		plistContent := buildDarwinLaunchAgentPlist(
-			label, appBin, runnerID, target.Name, wsURL, workspace, remoteDataDir, effectiveSecret, remoteHome, logFile,
+			label, appBin, runnerID, target.Name, wsURL, pairURI, workspace, remoteDataDir, effectiveSecret, remoteHome, logFile,
 		)
 		plistB64 := base64.StdEncoding.EncodeToString([]byte(plistContent))
-		tokenFlag := ""
-		if effectiveSecret != "" {
-			tokenFlag = " -token " + shellQuote(effectiveSecret)
+		connectFlag := "-server " + shellQuote(wsURL)
+		if pairURI != "" {
+			connectFlag = "-pair " + shellQuote(pairURI)
+		} else if effectiveSecret != "" {
+			connectFlag += " -token " + shellQuote(effectiveSecret)
 		}
 		appCodeSigDir := joinRemotePath(appContentsDir, "_CodeSignature", "darwin")
 		logf("Installing macOS NexRunner.app (%s) & LaunchAgent %s (%s)...", appBundleDir, label, plistPath)
@@ -1408,7 +1437,7 @@ func (s *Server) handleSSHTargetDeploy(w http.ResponseWriter, r *http.Request, i
 				"  domain=\"user/$uid\"; launchctl kickstart -k \"$domain/%s\" 2>/dev/null || true; "+
 				"else "+
 				"  echo 'WARN: launchctl bootstrap failed; falling back to nohup'; "+
-				"  nohup %s -id %s -name %s -server %s -workspace %s -data-dir %s%s > %s 2>&1 < /dev/null & "+
+				"  nohup %s -id %s -name %s %s -workspace %s -data-dir %s > %s 2>&1 < /dev/null & "+
 				"  newpid=$!; echo \"$newpid\" > %s; "+
 				"fi; "+
 				"sleep 1; "+
@@ -1427,7 +1456,7 @@ func (s *Server) handleSSHTargetDeploy(w http.ResponseWriter, r *http.Request, i
 			label, label,
 			shellQuote(plistPath), label,
 			shellQuote(plistPath), label,
-			shellQuote(appBin), shellQuote(runnerID), shellQuote(target.Name), shellQuote(wsURL), shellQuote(workspace), shellQuote(remoteDataDir), tokenFlag, shellQuote(logFile),
+			shellQuote(appBin), shellQuote(runnerID), shellQuote(target.Name), connectFlag, shellQuote(workspace), shellQuote(remoteDataDir), shellQuote(logFile),
 			shellQuote(pidFile),
 			label,
 			shellQuote("-id "+runnerID),
@@ -1436,17 +1465,19 @@ func (s *Server) handleSSHTargetDeploy(w http.ResponseWriter, r *http.Request, i
 
 	default:
 		effectiveSecret, _ := s.effectiveRunnerPairingSecret(ctx)
-		tokenFlag := ""
-		if effectiveSecret != "" {
-			tokenFlag = " -token " + shellQuote(effectiveSecret)
+		connectFlag := "-server " + shellQuote(wsURL)
+		if pairURI != "" {
+			connectFlag = "-pair " + shellQuote(pairURI)
+		} else if effectiveSecret != "" {
+			connectFlag += " -token " + shellQuote(effectiveSecret)
 		}
 		startCmd = fmt.Sprintf(
 			"if [ -f %s ]; then oldpid=$(cat %s); kill \"$oldpid\" 2>/dev/null || true; sleep 0.5; fi; "+
-				"nohup %s -id %s -name %s -server %s -workspace %s -data-dir %s%s > %s 2>&1 < /dev/null & "+
+				"nohup %s -id %s -name %s %s -workspace %s -data-dir %s > %s 2>&1 < /dev/null & "+
 				"newpid=$!; echo \"$newpid\" > %s; sleep 1; "+
 				"if kill -0 \"$newpid\" 2>/dev/null; then echo \"STARTED_PID=$newpid\"; tail -n 10 %s 2>/dev/null || true; else echo 'Runner exited immediately:' >&2; tail -n 20 %s >&2; exit 1; fi",
 			shellQuote(pidFile), shellQuote(pidFile),
-			shellQuote(remoteBin), shellQuote(runnerID), shellQuote(target.Name), shellQuote(wsURL), shellQuote(workspace), shellQuote(remoteDataDir), tokenFlag, shellQuote(logFile),
+			shellQuote(remoteBin), shellQuote(runnerID), shellQuote(target.Name), connectFlag, shellQuote(workspace), shellQuote(remoteDataDir), shellQuote(logFile),
 			shellQuote(pidFile), shellQuote(logFile), shellQuote(logFile),
 		)
 	}

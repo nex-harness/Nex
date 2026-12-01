@@ -745,6 +745,7 @@ export interface SSHTargetRecord {
   workspace_path?: string;
   install_dir?: string;
   server_ws_url?: string;
+  use_relay?: boolean;
   install_mode: 'scp' | 'remote_install';
   download_url?: string;
   last_status: 'idle' | 'testing' | 'deploying' | 'connected' | 'error' | string;

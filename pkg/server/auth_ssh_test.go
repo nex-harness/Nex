@@ -307,6 +307,7 @@ func TestRemoteOSArchResolutionAndBundledRunners(t *testing.T) {
 		"run_macm4",
 		"mac & M4",
 		"wss://nex.tylinux.cn/ws/runner",
+		"",
 		"/Users/tylinux",
 		"/Users/tylinux/.nex-runner/data",
 		"tok123",
