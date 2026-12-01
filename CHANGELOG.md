@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-30
+
+### Added
+- **Telegram-Style Left Runner/Active Rail & Stable Sidebar**: Moved Runner and Active filtering to a dedicated vertical icon rail with drag-and-drop reordering, customizable per-runner colors, and spatially stable session ordering (no more jumping), plus defaulting new tasks to the filtered runner's `workspace_default`.
+- **Desktop Connection Mode & Session Transfer**: Added a Desktop Local / Remote Server mode switcher in Settings, plus `.nex.json` session export (`GET /api/v1/sessions/{id}/export-bundle`) and import (`POST /api/v1/sessions/import`) with automatic RunnerID remapping.
+- **Cross-Session Discovery Tools**: Added read-only `list_sessions` and `search_sessions` tools so agents can locate past conversations before calling `read_session_context`.
+- **Automation Run History & Dedicated Retention**: Added expandable per-job run history in Settings → Automations (click any run to open and continue the conversation), dedicated `cron_auto_archive_after_days` retention (default 7 days), and automatic hiding of idle cron runs from the main sidebar.
+- **Composer & Message Token Highlighting**: Added live syntax highlighting for `/command`, `@file`, and `#session` tokens in both the composer and user message bubbles.
+- **Per-Session Side Pane Isolation & Model Auto-Compact**: Isolated right workbench tabs/visibility per session, auto-opened the browser pane at most once per session, added per-model auto-compact thresholds (default 80%), and persisted `FileStateTracker` per session for smoother exact-match edits.
+
+### Fixed
+- **Autonomous Cron Execution**: Allowed `PermissionAutonomous` scheduled jobs to execute non-read-only tools without hanging on headless UI approval prompts.
+- **Windows Runner Experience**: Preferred PowerShell over WSL `bash.exe`, defaulted workspace to user home instead of `System32`, added Start Menu shortcut in `install.ps1`, hid standalone console in tray mode, and fixed auto-restart task launch.
+- **UI & Server Polish**: Allowed `PATCH` in CORS `Access-Control-Allow-Methods` for WKWebView desktop runner renaming, folded errored tools cleanly with a clear `Failed` badge, fixed automation edit modal backdrop opacity, and fixed cron retention select layout.
+
 ## [0.5.0] - 2026-11-29
 
 ### Added
