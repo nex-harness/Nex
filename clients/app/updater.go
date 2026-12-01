@@ -212,6 +212,11 @@ func (h *HostService) InstallUpdate(localPath string) error {
 
 	switch runtime.GOOS {
 	case "darwin":
+		if strings.EqualFold(filepath.Ext(cleanPath), ".dmg") {
+			if err := installMacOSDMGInPlace(cleanPath); err == nil {
+				return nil
+			}
+		}
 		return exec.Command("open", cleanPath).Start()
 	case "windows":
 		return exec.Command("cmd", "/C", "start", "", cleanPath).Start()
@@ -220,4 +225,136 @@ func (h *HostService) InstallUpdate(localPath string) error {
 	default:
 		return fmt.Errorf("automatic installer launch is not supported on %s", runtime.GOOS)
 	}
+}
+
+// resolveCurrentMacAppBundle returns the enclosing *.app bundle path if the current executable
+// is running inside a macOS .app bundle (e.g. /Applications/Nex.app/Contents/MacOS/nex-app -> /Applications/Nex.app).
+func resolveCurrentMacAppBundle() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	dir := filepath.Dir(exe) // .../Contents/MacOS
+	if filepath.Base(dir) != "MacOS" {
+		return ""
+	}
+	contents := filepath.Dir(dir) // .../Contents
+	if filepath.Base(contents) != "Contents" {
+		return ""
+	}
+	appPath := filepath.Dir(contents) // .../Nex.app
+	if !strings.HasSuffix(appPath, ".app") {
+		return ""
+	}
+	return appPath
+}
+
+// installMacOSDMGInPlace silently mounts the notarized .dmg, verifies the bundled Nex.app,
+// spawns a detached helper script that waits for the current process to exit, swaps the .app
+// bundle in-place via ditto, unmounts the DMG, and relaunches the updated Nex.app.
+func installMacOSDMGInPlace(dmgPath string) error {
+	targetApp := resolveCurrentMacAppBundle()
+	if targetApp == "" {
+		return fmt.Errorf("not running inside a macOS .app bundle")
+	}
+	// Ensure target parent directory is writable before committing to in-place swap
+	parentDir := filepath.Dir(targetApp)
+	probeFile := filepath.Join(parentDir, fmt.Sprintf(".nex-update-probe-%d", os.Getpid()))
+	if f, err := os.Create(probeFile); err != nil {
+		return fmt.Errorf("target directory not writable: %w", err)
+	} else {
+		_ = f.Close()
+		_ = os.Remove(probeFile)
+	}
+
+	mountPoint, err := os.MkdirTemp("", "nex-dmg-mount-*")
+	if err != nil {
+		return err
+	}
+	if out, err := exec.Command("hdiutil", "attach", "-nobrowse", "-readonly", "-quiet", "-mountpoint", mountPoint, dmgPath).CombinedOutput(); err != nil {
+		_ = os.RemoveAll(mountPoint)
+		return fmt.Errorf("hdiutil attach failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+
+	// Find *.app inside the mounted DMG
+	entries, err := os.ReadDir(mountPoint)
+	if err != nil {
+		_ = exec.Command("hdiutil", "detach", "-quiet", mountPoint).Run()
+		_ = os.RemoveAll(mountPoint)
+		return err
+	}
+	var srcApp string
+	for _, e := range entries {
+		if e.IsDir() && strings.HasSuffix(e.Name(), ".app") {
+			srcApp = filepath.Join(mountPoint, e.Name())
+			break
+		}
+	}
+	if srcApp == "" {
+		_ = exec.Command("hdiutil", "detach", "-quiet", mountPoint).Run()
+		_ = os.RemoveAll(mountPoint)
+		return fmt.Errorf("no .app bundle found inside DMG")
+	}
+
+	pid := os.Getpid()
+	script := fmt.Sprintf(`#!/bin/sh
+set -e
+PID=%d
+SRC=%q
+DST=%q
+MNT=%q
+BACKUP="${DST}.bak.${PID}"
+
+# Wait up to 15s for the current Nex process to exit
+i=0
+while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 75 ]; do
+  sleep 0.2
+  i=$((i + 1))
+done
+
+rm -rf "$BACKUP"
+if [ -d "$DST" ]; then
+  mv "$DST" "$BACKUP"
+fi
+if ditto "$SRC" "$DST"; then
+  rm -rf "$BACKUP"
+else
+  # Roll back on copy failure
+  if [ -d "$BACKUP" ]; then
+    rm -rf "$DST"
+    mv "$BACKUP" "$DST"
+  fi
+fi
+
+hdiutil detach -quiet "$MNT" 2>/dev/null || true
+rmdir "$MNT" 2>/dev/null || true
+open -a "$DST"
+`, pid, srcApp, targetApp, mountPoint)
+
+	scriptFile, err := os.CreateTemp("", "nex-apply-update-*.sh")
+	if err != nil {
+		_ = exec.Command("hdiutil", "detach", "-quiet", mountPoint).Run()
+		_ = os.RemoveAll(mountPoint)
+		return err
+	}
+	scriptPath := scriptFile.Name()
+	_, _ = scriptFile.WriteString(script)
+	_ = scriptFile.Close()
+	_ = os.Chmod(scriptPath, 0o700)
+
+	cmd := exec.Command("/bin/sh", "-c", fmt.Sprintf("nohup %q >/dev/null 2>&1 &", scriptPath))
+	if err := cmd.Start(); err != nil {
+		_ = exec.Command("hdiutil", "detach", "-quiet", mountPoint).Run()
+		_ = os.RemoveAll(mountPoint)
+		return err
+	}
+
+	go func() {
+		time.Sleep(250 * time.Millisecond)
+		mygo.App.Quit()
+	}()
+	return nil
 }

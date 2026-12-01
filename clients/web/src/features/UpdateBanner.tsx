@@ -16,7 +16,6 @@ export function UpdateBanner() {
   const setAutoDownloadUpdates = useNexStore((s) => s.setAutoDownloadUpdates);
   const skipAppUpdateVersion = useNexStore((s) => s.skipAppUpdateVersion);
   const dismissUpdateBanner = useNexStore((s) => s.dismissUpdateBanner);
-  const [notesExpanded, setNotesExpanded] = useState(false);
   const [applyingStaged, setApplyingStaged] = useState(false);
   const [stagedError, setStagedError] = useState('');
 
@@ -151,23 +150,6 @@ export function UpdateBanner() {
           <X className="size-3.5" />
         </button>
       </div>
-
-      {appUpdate.release_notes && (
-        <div className="mt-2.5">
-          <button
-            type="button"
-            onClick={() => setNotesExpanded((v) => !v)}
-            className="text-ui-xs text-foreground-subtle underline-offset-2 hover:text-foreground hover:underline"
-          >
-            {formatMsg(locale, notesExpanded ? 'update.hideNotes' : 'update.showNotes')}
-          </button>
-          {notesExpanded && (
-            <pre className="mt-1.5 max-h-32 overflow-y-auto whitespace-pre-wrap rounded-lg border border-border bg-surface p-2 font-mono text-[11px] leading-relaxed text-foreground-subtle">
-              {appUpdate.release_notes}
-            </pre>
-          )}
-        </div>
-      )}
 
       {isDownloading && (
         <div data-testid="update-banner-progress" className="mt-3 space-y-1">

@@ -24,6 +24,7 @@ var (
 	EventAppResume     = mygo.NewEvent[int64]("nex:app-resume")
 	EventOpenSettings  = mygo.NewEvent[string]("nex:open-settings")
 	EventNewTask       = mygo.NewEvent[bool]("nex:new-task")
+	EventCheckUpdates  = mygo.NewEvent[bool]("nex:check-updates")
 	EventServerChanged = mygo.NewEvent[HostInfo]("nex:server-changed")
 	EventRemoteStatus  = mygo.NewEvent[remote.TransportStatus]("nex:remote-status")
 	EventPairInvite    = mygo.NewEvent[string]("nex:pair-invite")

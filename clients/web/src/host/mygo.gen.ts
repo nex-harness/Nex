@@ -124,6 +124,7 @@ export const events = {
   nexAppResume: event<number>("nex:app-resume"),
   nexOpenSettings: event<string>("nex:open-settings"),
   nexNewTask: event<boolean>("nex:new-task"),
+  nexCheckUpdates: event<boolean>("nex:check-updates"),
   nexServerChanged: event<HostInfo>("nex:server-changed"),
   nexRemoteStatus: event<TransportStatus>("nex:remote-status"),
   nexPairInvite: event<string>("nex:pair-invite"),

@@ -393,6 +393,9 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
     activeServerUrl,
     openServerConnect,
     useLocalDesktopMode,
+    appUpdate,
+    checkingAppUpdate,
+    checkForAppUpdates,
     authEnabled,
     updateWebPassword,
     logoutWeb,
@@ -652,6 +655,28 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
           </SettingsGroupCard>
         </div>
       )}
+
+      <SettingsGroupCard>
+        <SettingsRow
+          label={formatMsg(locale, 'about.checkUpdates')}
+          description={
+            appUpdate?.latest_version
+              ? `${hostInfo?.version || appUpdate.server_version || ''} · ${appUpdate.latest_version}`
+              : hostInfo?.version || ''
+          }
+        >
+          <button
+            type="button"
+            data-testid="settings-check-updates-btn"
+            disabled={checkingAppUpdate}
+            onClick={() => void checkForAppUpdates(true)}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
+          >
+            <RefreshCw className={`size-3.5 ${checkingAppUpdate ? 'animate-spin' : ''}`} />
+            <span>{formatMsg(locale, 'about.checkUpdates')}</span>
+          </button>
+        </SettingsRow>
+      </SettingsGroupCard>
 
       <SettingsGroupCard>
         <SettingsRow

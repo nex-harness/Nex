@@ -1665,6 +1665,11 @@ export const useNexStore = create<AppState>((set, get) => ({
         set({ serverConnectRequired: false, mainView: 'workspace' });
         get().startNewSession();
       });
+      hostBridge.onCheckUpdates(() => {
+        set({ serverConnectRequired: false, updateBannerDismissed: false });
+        void get().checkForAppUpdates(true);
+        get().openSettings('general');
+      });
       hostBridge.onServerChanged((info) => {
         const nextUrl = info.server_url || '';
         const prevUrl = get().activeServerUrl;

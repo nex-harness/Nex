@@ -66,6 +66,7 @@ export interface HostBridge {
   onOpenSession(cb: (sessionId: string) => void): () => void;
   onOpenSettings(cb: (section: string) => void): () => void;
   onNewTask(cb: () => void): () => void;
+  onCheckUpdates(cb: () => void): () => void;
   onServerChanged(cb: (info: HostInfo) => void): () => void;
   getDeviceFontScale(): number;
   setDeviceFontScale(px: number): void;
@@ -426,6 +427,11 @@ export function createHostBridge(): HostBridge {
     onNewTask(cb) {
       if (!hasNativeMyGo) return () => {};
       return events.nexNewTask.on(() => cb());
+    },
+
+    onCheckUpdates(cb) {
+      if (!hasNativeMyGo) return () => {};
+      return events.nexCheckUpdates.on(() => cb());
     },
 
     onServerChanged(cb) {

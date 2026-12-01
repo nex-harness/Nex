@@ -149,7 +149,24 @@ func RunDesktop(opts DesktopRunOptions) error {
 		svc.ensureStartupConnected(context.Background())
 
 		mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
-			{Role: mygo.RoleAppMenu},
+			{Label: "Nex", Submenu: []*mygo.MenuItem{
+				{Role: mygo.RoleAbout},
+				{Label: "Check for Updates…", Click: func(*mygo.MenuItem, *mygo.Window) {
+					getOrCreateWindow()
+					_ = EventCheckUpdates.Broadcast(true)
+				}},
+				mygo.Separator(),
+				{Label: "Settings…", Accelerator: "CmdOrCtrl+,", Click: func(*mygo.MenuItem, *mygo.Window) {
+					getOrCreateWindow()
+					_ = EventOpenSettings.Broadcast("general")
+				}},
+				mygo.Separator(),
+				{Role: mygo.RoleHide},
+				{Role: mygo.RoleHideOthers},
+				{Role: mygo.RoleUnhide},
+				mygo.Separator(),
+				{Role: mygo.RoleQuit},
+			}},
 			{Label: "File", Submenu: []*mygo.MenuItem{
 				{Label: "New Task", Accelerator: "CmdOrCtrl+N", Click: func(*mygo.MenuItem, *mygo.Window) {
 					getOrCreateWindow()
@@ -176,6 +193,10 @@ func RunDesktop(opts DesktopRunOptions) error {
 				{Label: "New Task", Click: func(*mygo.MenuItem, *mygo.Window) {
 					getOrCreateWindow()
 					_ = EventNewTask.Broadcast(true)
+				}},
+				{Label: "Check for Updates…", Click: func(*mygo.MenuItem, *mygo.Window) {
+					getOrCreateWindow()
+					_ = EventCheckUpdates.Broadcast(true)
 				}},
 				{Label: "Settings…", Click: func(*mygo.MenuItem, *mygo.Window) {
 					getOrCreateWindow()
