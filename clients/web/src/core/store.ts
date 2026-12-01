@@ -127,12 +127,32 @@ function resolveSessionEffort(
   meta?: SessionRecord,
   fallback: ThinkingEffort = DEFAULT_NEW_SESSION_EFFORT,
 ): ThinkingEffort {
+  // Server-persisted thinking_effort is the source of truth across browsers/devices.
+  const fromMeta = decodeStoredEffort(meta?.thinking_effort);
+  if (fromMeta !== undefined) return fromMeta;
   if (Object.prototype.hasOwnProperty.call(sessionEfforts, sessionId)) {
     return sessionEfforts[sessionId];
   }
-  const fromMeta = decodeStoredEffort(meta?.thinking_effort);
-  if (fromMeta !== undefined) return fromMeta;
   return fallback;
+}
+
+type PermissionModeValue = 'full_access' | 'interactive' | 'read_only' | 'plan';
+
+function normalizePermissionMode(raw?: string | null): PermissionModeValue | undefined {
+  if (raw === 'full_access' || raw === 'interactive' || raw === 'read_only' || raw === 'plan') {
+    return raw;
+  }
+  return undefined;
+}
+
+function readDraftPermissionMode(): PermissionModeValue {
+  return normalizePermissionMode(safeStorageGet('nex.permissionMode')) || 'interactive';
+}
+
+function resolveSessionPermissionMode(meta?: SessionRecord, fallback?: PermissionModeValue): PermissionModeValue {
+  const fromMeta = normalizePermissionMode(meta?.permission_mode);
+  if (fromMeta) return fromMeta;
+  return fallback || readDraftPermissionMode();
 }
 
 function persistUnreadSessions(next: Record<string, boolean>): void {
@@ -1154,8 +1174,26 @@ export const useNexStore = create<AppState>((set, get) => ({
     }
   },
   setPermissionMode: (mode) => {
-    safeStorageSet('nex.permissionMode', mode);
-    set({ permissionMode: mode });
+    const cur = get();
+    if (!cur.activeSessionId) {
+      safeStorageSet('nex.permissionMode', mode);
+      set({ permissionMode: mode });
+      return;
+    }
+    const sid = cur.activeSessionId;
+    const hasSession = cur.sessions.some((sess) => sess.id === sid);
+    set((s) => ({
+      permissionMode: mode,
+      sessions: hasSession
+        ? s.sessions.map((sess) => (sess.id === sid ? { ...sess, permission_mode: mode } : sess))
+        : s.sessions,
+    }));
+    if (hasSession) {
+      void apiFetch(`/api/v1/sessions/${encodeURIComponent(sid)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ permission_mode: mode }),
+      }).catch(() => {});
+    }
   },
 
   updateThemeQuick: async (theme) => {
@@ -2091,11 +2129,12 @@ export const useNexStore = create<AppState>((set, get) => ({
       let nextProviderId = resolvedDraft.providerId;
       let nextModelId = resolvedDraft.modelId;
       let nextThinkingEffort = state.draftThinkingEffort;
+      let nextPermissionMode = readDraftPermissionMode();
       if (state.activeSessionId) {
         const bound = state.sessionModels[state.activeSessionId];
         const sessMeta = (sessions || []).find((s) => s.id === state.activeSessionId);
-        const rawProv = bound?.providerId ?? sessMeta?.provider_id ?? state.selectedProviderId;
-        const rawMod = bound?.modelId ?? sessMeta?.model_id ?? state.selectedModelId;
+        const rawProv = sessMeta?.provider_id || bound?.providerId || state.selectedProviderId;
+        const rawMod = sessMeta?.model_id || bound?.modelId || state.selectedModelId;
         const resolvedSess = resolveCatalogModel(loadedModels, rawProv, rawMod);
         nextProviderId = resolvedSess.providerId;
         nextModelId = resolvedSess.modelId;
@@ -2105,6 +2144,7 @@ export const useNexStore = create<AppState>((set, get) => ({
           sessMeta,
           state.thinkingEffort,
         );
+        nextPermissionMode = resolveSessionPermissionMode(sessMeta, state.permissionMode);
       }
 
       const fetchedSessions = sessions || [];
@@ -2130,6 +2170,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         selectedProviderId: nextProviderId,
         selectedModelId: nextModelId,
         thinkingEffort: nextThinkingEffort,
+        permissionMode: nextPermissionMode,
       };
     });
   },
@@ -2167,8 +2208,8 @@ export const useNexStore = create<AppState>((set, get) => ({
     const boundBefore = get().sessionModels[sessionId];
     const resolvedBefore = resolveCatalogModel(
       get().models,
-      boundBefore?.providerId ?? metaBefore?.provider_id,
-      boundBefore?.modelId ?? metaBefore?.model_id,
+      metaBefore?.provider_id || boundBefore?.providerId,
+      metaBefore?.model_id || boundBefore?.modelId,
     );
     set((s) => {
       let nextUnread = s.unreadSessionIds;
@@ -2178,6 +2219,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         persistUnreadSessions(nextUnread);
       }
       const nextEffort = resolveSessionEffort(sessionId, s.sessionEfforts, metaBefore);
+      const nextPerm = resolveSessionPermissionMode(metaBefore, s.permissionMode);
       const prevKey = composerDraftKey(s.activeSessionId);
       const nextKey = composerDraftKey(sessionId);
       const savedSidePaneBySession =
@@ -2204,6 +2246,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         selectedProviderId: resolvedBefore.providerId,
         selectedModelId: resolvedBefore.modelId,
         thinkingEffort: nextEffort,
+        permissionMode: nextPerm,
         sidePaneBySession: savedSidePaneBySession,
         sidePaneVisible: restoredSidePane.sidePaneVisible,
         rightTabs: restoredSidePane.rightTabs,
@@ -2296,10 +2339,11 @@ export const useNexStore = create<AppState>((set, get) => ({
       const latestMeta = s.sessions.find((it) => it.id === sessionId);
       const resolvedModel = resolveCatalogModel(
         s.models,
-        bound?.providerId ?? latestMeta?.provider_id,
-        bound?.modelId ?? latestMeta?.model_id,
+        latestMeta?.provider_id || bound?.providerId,
+        latestMeta?.model_id || bound?.modelId,
       );
       const resolvedEffort = resolveSessionEffort(sessionId, s.sessionEfforts, latestMeta);
+      const resolvedPerm = resolveSessionPermissionMode(latestMeta, s.permissionMode);
       return {
         selectedRunnerId: runnerId || s.selectedRunnerId,
         selectedWorkspacePath: latestMeta?.workspace_path || s.selectedWorkspacePath,
@@ -2308,6 +2352,7 @@ export const useNexStore = create<AppState>((set, get) => ({
               selectedProviderId: resolvedModel.providerId,
               selectedModelId: resolvedModel.modelId,
               thinkingEffort: resolvedEffort,
+              permissionMode: resolvedPerm,
             }
           : {}),
         ...(latestMeta?.status === 'running' && !st.running && (evs || []).length > 0
@@ -2357,6 +2402,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         selectedProviderId: resolvedDraft.providerId,
         selectedModelId: resolvedDraft.modelId,
         thinkingEffort: s.draftThinkingEffort,
+        permissionMode: readDraftPermissionMode(),
         sidePaneBySession: savedSidePaneBySession,
         sidePaneVisible: restoredSidePane.sidePaneVisible,
         rightTabs: restoredSidePane.rightTabs,
