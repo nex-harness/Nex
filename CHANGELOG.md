@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-11-30
+
+### Added
+- **macOS In-Place DMG Self-Update**: `InstallUpdate` on macOS now silently mounts the notarized `.dmg`, swaps `Nex.app` in-place via `ditto` with rollback protection, unmounts the DMG, and relaunches automatically.
+- **Check for Updates in App/Tray Menu & Settings**: Added "Check for Updates…" to the macOS application menu and system tray menu, plus a dedicated check-updates row in Settings → General, and removed raw release-note URL blocks from `UpdateBanner`.
+- **Relay Tunnel Option for SSH & One-Liner Installers**: Added a "Connect via Relay tunnel" toggle for both SSH deployment targets (`use_relay`) and zero-SSH one-liner installers (`install.ps1` / `install.sh` `?pair=...`).
+
+### Fixed
+- **Desktop Runner Install URL**: Fixed `mygo://localhost` appearing in runner install commands inside the Desktop app by resolving from `activeServerUrl` / `hostInfo.server_url`.
+- **Session Config Sync & Telemetry**: Synced per-session model, `thinking_effort`, and `permission_mode` from server as source of truth, and excluded base64 image payloads from token telemetry estimation.
+
 ## [0.6.0] - 2026-11-30
 
 ### Added
