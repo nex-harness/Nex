@@ -268,6 +268,42 @@ func (n *Node) resolveGoalConfig(ctx context.Context, fallbackProv ai.Provider, 
 	return cfg
 }
 
+func (n *Node) latestRealContextTokens(ctx context.Context, sessionID string) int {
+	if n.store == nil || sessionID == "" {
+		return 0
+	}
+	evs, err := n.store.ListSessionEventsAfter(ctx, sessionID, 0)
+	if err != nil {
+		return 0
+	}
+	latest := 0
+	for _, ev := range evs {
+		switch ev.EventType {
+		case string(agent.EventCompaction):
+			var parsed struct {
+				CompactedMessages []ai.Message `json:"compacted_messages"`
+			}
+			if json.Unmarshal(ev.Payload, &parsed) == nil && len(parsed.CompactedMessages) > 0 {
+				// History was replaced by a compaction checkpoint; discard pre-compaction observations.
+				latest = 0
+			}
+		case string(agent.EventTurnEnd):
+			var parsed struct {
+				Telemetry *store.TurnTelemetry `json:"telemetry"`
+			}
+			if json.Unmarshal(ev.Payload, &parsed) == nil && parsed.Telemetry != nil {
+				t := parsed.Telemetry
+				// Only trust provider-reported usage (ignore heuristic fallbacks where input/cache/output are all 0).
+				realIn := t.InputTokens + t.CacheReadTokens + t.CacheWriteTokens
+				if realIn > 0 {
+					latest = realIn
+				}
+			}
+		}
+	}
+	return latest
+}
+
 func (n *Node) loadSessionMessages(ctx context.Context, sessionID string) []ai.Message {
 	evs, err := n.store.ListSessionEventsAfter(ctx, sessionID, 0)
 	if err != nil {
@@ -431,6 +467,7 @@ func (n *Node) ExecutePrompt(
 	}
 
 	history := n.loadSessionMessages(parentCtx, sessRec.ID)
+	lastObservedTokens := n.latestRealContextTokens(parentCtx, sessRec.ID)
 
 	// Resolve scoped runtime CLI credentials & environment variables for this session / cron run
 	sessionEnv, configuredEnvKeys := n.store.ResolveEffectiveEnv(parentCtx, n.cfg.RunnerID, workDir, triggerSource, p.CronCredentialIDs)
@@ -549,8 +586,13 @@ func (n *Node) ExecutePrompt(
 		}()
 		emitRaw(agent.Event{Type: agent.EventAgentStart})
 
+		toolDefs := make([]ai.ToolDefinition, 0, len(sessionTools))
+		for _, tl := range sessionTools {
+			toolDefs = append(toolDefs, tl.Definition())
+		}
+
 		if len(history) <= 2 {
-			toks := agent.EstimateContextTokens(sections, "", nil, history)
+			toks := agent.EstimateContextTokens(sections, "", toolDefs, history)
 			emitRaw(agent.Event{
 				Type:   agent.EventCompaction,
 				Reason: "manual",
@@ -567,7 +609,10 @@ func (n *Node) ExecutePrompt(
 			return nil, nil
 		}
 
-		beforeTokens := agent.EstimateContextTokens(sections, "", nil, history)
+		beforeTokens := agent.EstimateContextTokens(sections, "", toolDefs, history)
+		if lastObservedTokens > beforeTokens {
+			beforeTokens = lastObservedTokens
+		}
 		emitRaw(agent.Event{
 			Type:   agent.EventCompaction,
 			Reason: "manual",
@@ -597,7 +642,7 @@ func (n *Node) ExecutePrompt(
 			return nil, cErr
 		}
 
-		afterTokens := agent.EstimateContextTokens(sections, "", nil, compacted)
+		afterTokens := agent.EstimateContextTokens(sections, "", toolDefs, compacted)
 		sessRec.LatestContextTokens = afterTokens
 		var summaryMsg *ai.Message
 		if len(compacted) > 0 {
@@ -688,10 +733,11 @@ func (n *Node) ExecutePrompt(
 		ThinkingEffort:  p.ThinkingEffort,
 		ReasoningLevels: modelMeta.ReasoningLevels,
 		ReasoningMap:    modelMeta.ReasoningMap,
-		MaxOutputTokens:         modelMeta.MaxOutputTokens,
-		ContextWindow:           modelMeta.ContextWindow,
-		AutoCompactThresholdPct: modelMeta.AutoCompactThresholdPct,
-		Pricing:                 modelMeta.Pricing,
+		MaxOutputTokens:            modelMeta.MaxOutputTokens,
+		ContextWindow:              modelMeta.ContextWindow,
+		AutoCompactThresholdPct:    modelMeta.AutoCompactThresholdPct,
+		InitialObservedInputTokens: lastObservedTokens,
+		Pricing:                    modelMeta.Pricing,
 		PermissionMode:  permMode,
 		TriggerSource:   triggerSource,
 		Tools:           sessionTools,

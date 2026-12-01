@@ -30,10 +30,11 @@ type LoopConfig struct {
 	ReasoningLevels []string
 	ReasoningMap    map[string]string
 	MaxOutputTokens int
-	MaxTurns                int
-	ContextWindow           int
-	AutoCompactThresholdPct int // 0 => default (80%)
-	Pricing                 ai.ModelPricing
+	MaxTurns                   int
+	ContextWindow              int
+	AutoCompactThresholdPct    int // 0 => default (80%)
+	InitialObservedInputTokens int // optional seed from latest real provider telemetry
+	Pricing                    ai.ModelPricing
 	PermissionMode     PermissionMode
 	TriggerSource      string // "chat" | "subagent" | "cron"
 	MaxRetries         int           // 0 defaults to 3; <0 disables retries
@@ -54,14 +55,16 @@ type Loop struct {
 	toolMap  map[string]tools.Tool
 	toolDefs []ai.ToolDefinition
 
-	mu               sync.Mutex
-	emitMu           sync.Mutex
-	messages         []ai.Message
-	steerQ           []ai.Message
-	followUpQ        []ai.Message
-	turnIdx          int
-	running          bool
-	cancelActiveTurn context.CancelFunc
+	mu                      sync.Mutex
+	emitMu                  sync.Mutex
+	messages                []ai.Message
+	steerQ                  []ai.Message
+	followUpQ               []ai.Message
+	turnIdx                 int
+	running                 bool
+	cancelActiveTurn        context.CancelFunc
+	lastObservedInputTokens int // authoritative prompt token count reported by provider on latest turn
+	lastObservedMsgCount    int // len(l.messages) when lastObservedInputTokens was recorded
 }
 
 // NewLoop constructs an Agent Loop from cfg and optional initial conversation history.
@@ -90,12 +93,17 @@ func NewLoop(cfg LoopConfig, history []ai.Message) *Loop {
 	msgs := make([]ai.Message, len(history))
 	copy(msgs, history)
 
-	return &Loop{
+	l := &Loop{
 		cfg:      cfg,
 		toolMap:  tm,
 		toolDefs: defs,
 		messages: msgs,
 	}
+	if cfg.InitialObservedInputTokens > 0 && len(msgs) > 0 {
+		l.lastObservedInputTokens = cfg.InitialObservedInputTokens
+		l.lastObservedMsgCount = len(msgs)
+	}
+	return l
 }
 
 // Steer enqueues an immediate steering message, interrupting any active LLM stream
@@ -395,11 +403,12 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (*ai.Message, err
 			l.mu.Lock()
 			l.cancelActiveTurn = nil
 			l.mu.Unlock()
+			turnCanceled := turnCtx.Err() != nil
 			turnCancel()
 
 			// If the active LLM stream was interrupted by a live Steer() call (and the parent ctx is still alive),
 			// gracefully finalize the partial turn and pivot immediately to the steering message!
-			if streamErr != nil && ctx.Err() == nil && l.hasPendingSteer() {
+			if (streamErr != nil || turnCanceled) && ctx.Err() == nil && l.hasPendingSteer() {
 				if partial := strings.TrimSpace(partialText.String()); partial != "" {
 					partialMsg := ai.Message{
 						Role:      ai.RoleAssistant,
@@ -422,7 +431,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (*ai.Message, err
 			// Overflow auto-recovery: compact history once and retry immediately!
 			if !compactedOnOverflow && !l.cfg.DisableAutoCompact && IsContextOverflowError(streamErr) {
 				compactedOnOverflow = true
-				if l.forceCompact(ctx, turnNo, "context_overflow") {
+				if l.forceCompact(ctx, turnNo, "context_overflow", activeSections) {
 					continue attemptTurn
 				}
 			}
@@ -477,6 +486,12 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (*ai.Message, err
 			if l.cfg.Store != nil && l.cfg.SessionID != "" {
 				_ = l.cfg.Store.RecordTurnTelemetry(ctx, tel)
 			}
+			if observedIn := turnUsage.TotalInputTokens(); observedIn > 0 {
+				l.mu.Lock()
+				l.lastObservedInputTokens = observedIn
+				l.lastObservedMsgCount = len(req.Messages)
+				l.mu.Unlock()
+			}
 			telemetryPtr = &tel
 		}
 
@@ -527,6 +542,32 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (*ai.Message, err
 	}
 }
 
+func (l *Loop) effectiveContextTokens(activeSections []ai.SystemSection, snapshot []ai.Message) int {
+	estTokens := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.toolDefs, snapshot)
+
+	l.mu.Lock()
+	observed := l.lastObservedInputTokens
+	observedCount := l.lastObservedMsgCount
+	l.mu.Unlock()
+
+	if observed <= 0 {
+		return estTokens
+	}
+	// If messages were compacted/reset since the last observed turn, fall back to the fresh estimate.
+	if len(snapshot) < observedCount {
+		return estTokens
+	}
+	deltaTokens := 0
+	if len(snapshot) > observedCount {
+		deltaTokens = EstimateContextTokens(nil, "", nil, snapshot[observedCount:])
+	}
+	projected := observed + deltaTokens
+	if projected > estTokens {
+		return projected
+	}
+	return estTokens
+}
+
 func (l *Loop) maybePreFlightCompact(ctx context.Context, turnNo int, activeSections []ai.SystemSection) {
 	if l.cfg.ContextWindow <= 0 {
 		return
@@ -536,17 +577,19 @@ func (l *Loop) maybePreFlightCompact(ctx context.Context, turnNo int, activeSect
 	copy(snapshot, l.messages)
 	l.mu.Unlock()
 
-	estTokens := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.toolDefs, snapshot)
+	estTokens := l.effectiveContextTokens(activeSections, snapshot)
 	if !ShouldMicrocompact(estTokens, l.cfg.ContextWindow, l.cfg.AutoCompactThresholdPct) {
 		return
 	}
 
-	// Tier 1 (>=65% or >=180K): zero-LLM microcompaction of bulky old tool outputs, persisted as a checkpoint
+	// Tier 1: zero-LLM microcompaction of bulky old tool outputs, persisted as a checkpoint
 	// so future turns keep the pruned prefix and maintain stable prompt caching.
 	pruned, count := MicrocompactMessages(snapshot, microcompactKeepRecent)
 	if count > 0 {
 		l.mu.Lock()
 		l.messages = pruned
+		l.lastObservedInputTokens = 0
+		l.lastObservedMsgCount = 0
 		l.mu.Unlock()
 		snapshot = pruned
 		afterTokens := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.toolDefs, snapshot)
@@ -571,11 +614,11 @@ func (l *Loop) maybePreFlightCompact(ctx context.Context, turnNo int, activeSect
 
 	// Tier 2 (per-model threshold, default 80%): full LLM-backed compaction with deterministic fallback
 	if ShouldAutoCompact(estTokens, l.cfg.ContextWindow, l.cfg.AutoCompactThresholdPct) {
-		l.forceCompact(ctx, turnNo, "auto_compact")
+		l.forceCompact(ctx, turnNo, "auto_compact", activeSections)
 	}
 }
 
-func (l *Loop) forceCompact(ctx context.Context, turnNo int, reason string) bool {
+func (l *Loop) forceCompact(ctx context.Context, turnNo int, reason string, activeSections []ai.SystemSection) bool {
 	l.mu.Lock()
 	snapshot := make([]ai.Message, len(l.messages))
 	copy(snapshot, l.messages)
@@ -585,7 +628,7 @@ func (l *Loop) forceCompact(ctx context.Context, turnNo int, reason string) bool
 		return false
 	}
 
-	beforeTokens := EstimateContextTokens(nil, "", nil, snapshot)
+	beforeTokens := l.effectiveContextTokens(activeSections, snapshot)
 	l.emit(Event{
 		Type:    EventCompaction,
 		TurnIdx: turnNo,
@@ -631,8 +674,8 @@ func (l *Loop) forceCompact(ctx context.Context, turnNo int, reason string) bool
 		})
 		return false
 	}
-	// Check whether anything actually shrank (either message count or byte size)
-	afterTokens := EstimateContextTokens(nil, "", nil, compacted)
+	// Check whether anything actually shrank (either message count or estimated token size)
+	afterTokens := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.toolDefs, compacted)
 	if len(compacted) >= len(snapshot) && afterTokens >= beforeTokens {
 		l.emit(Event{
 			Type:    EventCompaction,
@@ -652,6 +695,8 @@ func (l *Loop) forceCompact(ctx context.Context, turnNo int, reason string) bool
 
 	l.mu.Lock()
 	l.messages = compacted
+	l.lastObservedInputTokens = 0
+	l.lastObservedMsgCount = 0
 	l.mu.Unlock()
 
 	cp := make([]ai.Message, len(compacted))
@@ -712,6 +757,42 @@ func (l *Loop) executeToolBatch(ctx context.Context, turnNo int, calls []ai.Cont
 		}
 	}
 
+	// Bind a child context to l.cancelActiveTurn while each tool/group runs so a live Steer()
+	// immediately cancels long-running tools (bash, subagent, etc.) without aborting the parent session.
+	runWithSteerCancel := func(fn func(toolCtx context.Context)) {
+		toolCtx, toolCancel := context.WithCancel(ctx)
+		l.mu.Lock()
+		alreadySteered := len(l.steerQ) > 0
+		if !alreadySteered {
+			l.cancelActiveTurn = toolCancel
+		}
+		l.mu.Unlock()
+		if alreadySteered {
+			toolCancel()
+		}
+		defer func() {
+			l.mu.Lock()
+			l.cancelActiveTurn = nil
+			l.mu.Unlock()
+			toolCancel()
+		}()
+		fn(toolCtx)
+	}
+
+	normalizeToolOutcome := func(res tools.Result, err error, steered bool) tools.Result {
+		if err != nil {
+			if steered && strings.TrimSpace(res.Output) != "" {
+				res.IsError = true
+				return res
+			}
+			if steered {
+				return tools.Result{Output: "[Interrupted by user steering message]", IsError: true}
+			}
+			return tools.Result{Output: fmt.Sprintf("tool execution error: %v", err), IsError: true}
+		}
+		return res
+	}
+
 	for i := 0; i < len(calls); {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -736,13 +817,19 @@ func (l *Loop) executeToolBatch(ctx context.Context, turnNo int, calls []ai.Cont
 			}
 			group := calls[i:end]
 			if len(group) == 1 {
-				res, err := l.executeSingleTool(ctx, turnNo, group[0])
+				var res tools.Result
+				var err error
+				runWithSteerCancel(func(toolCtx context.Context) {
+					res, err = l.executeSingleTool(toolCtx, turnNo, group[0])
+				})
 				if err != nil && ctx.Err() != nil {
 					return nil, err
 				}
-				if err != nil {
-					res = tools.Result{Output: fmt.Sprintf("tool execution error: %v", err), IsError: true}
+				steers := l.popSteer()
+				if len(steers) > 0 {
+					collectedSteers = append(collectedSteers, steers...)
 				}
+				res = normalizeToolOutcome(res, err, len(collectedSteers) > 0)
 				trMsg := ai.NewToolResultMessage(group[0].ToolCallID, group[0].ToolName, res.Output, res.IsError, res.ExtraBlocks...)
 				l.appendMessage(trMsg)
 			} else {
@@ -751,53 +838,54 @@ func (l *Loop) executeToolBatch(ctx context.Context, turnNo int, calls []ai.Cont
 					err error
 				}
 				outcomes := make([]batchOutcome, len(group))
-				var wg sync.WaitGroup
-				for idx, c := range group {
-					wg.Add(1)
-					go func(slot int, blk ai.ContentBlock) {
-						defer wg.Done()
-						r, e := l.executeSingleTool(ctx, turnNo, blk)
-						outcomes[slot] = batchOutcome{res: r, err: e}
-					}(idx, c)
+				runWithSteerCancel(func(toolCtx context.Context) {
+					var wg sync.WaitGroup
+					for idx, c := range group {
+						wg.Add(1)
+						go func(slot int, blk ai.ContentBlock) {
+							defer wg.Done()
+							r, e := l.executeSingleTool(toolCtx, turnNo, blk)
+							outcomes[slot] = batchOutcome{res: r, err: e}
+						}(idx, c)
+					}
+					wg.Wait()
+				})
+				steers := l.popSteer()
+				if len(steers) > 0 {
+					collectedSteers = append(collectedSteers, steers...)
 				}
-				wg.Wait()
 				for idx, out := range outcomes {
 					if out.err != nil && ctx.Err() != nil {
 						return nil, out.err
 					}
-					res := out.res
-					if out.err != nil {
-						res = tools.Result{Output: fmt.Sprintf("tool execution error: %v", out.err), IsError: true}
-					}
+					res := normalizeToolOutcome(out.res, out.err, len(collectedSteers) > 0)
 					trMsg := ai.NewToolResultMessage(group[idx].ToolCallID, group[idx].ToolName, res.Output, res.IsError, res.ExtraBlocks...)
 					l.appendMessage(trMsg)
 				}
 			}
 
-			if steers := l.popSteer(); len(steers) > 0 {
-				collectedSteers = append(collectedSteers, steers...)
-			}
 			i = end
 			continue
 		}
 
 		// Mutating or unknown tool: run serially
 		call := calls[i]
-		res, err := l.executeSingleTool(ctx, turnNo, call)
+		var res tools.Result
+		var err error
+		runWithSteerCancel(func(toolCtx context.Context) {
+			res, err = l.executeSingleTool(toolCtx, turnNo, call)
+		})
 		if err != nil && ctx.Err() != nil {
 			return nil, err
 		}
-		if err != nil {
-			res = tools.Result{Output: fmt.Sprintf("tool execution error: %v", err), IsError: true}
-		}
-
-		trMsg := ai.NewToolResultMessage(call.ToolCallID, call.ToolName, res.Output, res.IsError, res.ExtraBlocks...)
-		l.appendMessage(trMsg)
-
 		// Also check if a Steer arrived WHILE this tool was running
 		if steers := l.popSteer(); len(steers) > 0 {
 			collectedSteers = append(collectedSteers, steers...)
 		}
+		res = normalizeToolOutcome(res, err, len(collectedSteers) > 0)
+
+		trMsg := ai.NewToolResultMessage(call.ToolCallID, call.ToolName, res.Output, res.IsError, res.ExtraBlocks...)
+		l.appendMessage(trMsg)
 		i++
 	}
 
@@ -939,6 +1027,19 @@ func (l *Loop) executeSingleTool(ctx context.Context, turnNo int, call ai.Conten
 			}
 			if mut.AppendText != "" {
 				res.Output += mut.AppendText
+			}
+		}
+	}
+
+	// If the tool was canceled by a live Steer() (rather than an external error with no output),
+	// normalize the emitted ToolResult so the UI renders an explicit interrupted status instead of blank output.
+	if err != nil {
+		res.IsError = true
+		if strings.TrimSpace(res.Output) == "" {
+			if l.hasPendingSteer() && errors.Is(err, context.Canceled) {
+				res.Output = "[Interrupted by user steering message]"
+			} else {
+				res.Output = fmt.Sprintf("tool execution error: %v", err)
 			}
 		}
 	}

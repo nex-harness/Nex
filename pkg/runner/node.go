@@ -1065,14 +1065,52 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 
 	case protocol.TypeSessionSteer:
 		var body struct {
-			Text string `json:"text"`
+			Text           string            `json:"text"`
+			ProviderID     string            `json:"provider_id,omitempty"`
+			ModelID        string            `json:"model_id,omitempty"`
+			ThinkingEffort ai.ThinkingEffort `json:"thinking_effort,omitempty"`
+			PermissionMode string            `json:"permission_mode,omitempty"`
+			WorkspacePath  string            `json:"workspace_path,omitempty"`
 		}
-		if json.Unmarshal(env.Payload, &body) == nil && body.Text != "" {
+		if json.Unmarshal(env.Payload, &body) == nil && strings.TrimSpace(body.Text) != "" {
 			n.mu.Lock()
 			as := n.activeSessions[env.SessionID]
 			n.mu.Unlock()
-			if as != nil {
+			if as != nil && as.loop != nil {
 				as.loop.Steer(ai.NewUserTextMessage(body.Text))
+			} else if env.SessionID != "" && !n.IsDraining() {
+				// Race recovery: the active run finished just before session.steer arrived.
+				// Fall back to starting a fresh turn on the same session so the steering message is never silently dropped.
+				p := protocol.PromptPayload{
+					SessionID:      env.SessionID,
+					RunnerID:       n.cfg.RunnerID,
+					WorkspacePath:  body.WorkspacePath,
+					ProviderID:     body.ProviderID,
+					ModelID:        body.ModelID,
+					ThinkingEffort: body.ThinkingEffort,
+					PermissionMode: body.PermissionMode,
+					Text:           body.Text,
+				}
+				if sess, sErr := n.store.GetSession(context.Background(), env.SessionID); sErr == nil && sess != nil {
+					if p.WorkspacePath == "" {
+						p.WorkspacePath = sess.WorkspacePath
+					}
+					if p.ProviderID == "" {
+						p.ProviderID = sess.ProviderID
+					}
+					if p.ModelID == "" {
+						p.ModelID = sess.ModelID
+					}
+					if p.ThinkingEffort == "" && sess.ThinkingEffort != "" && sess.ThinkingEffort != "off" {
+						p.ThinkingEffort = ai.ThinkingEffort(sess.ThinkingEffort)
+					}
+					if p.PermissionMode == "" {
+						p.PermissionMode = sess.PermissionMode
+					}
+				}
+				go func() {
+					_, _ = n.ExecutePrompt(context.Background(), p, "chat", true)
+				}()
 			}
 		}
 

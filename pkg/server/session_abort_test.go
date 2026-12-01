@@ -296,6 +296,79 @@ func TestServerAbortRESTEndpoint(t *testing.T) {
 	}
 }
 
+func TestServerSteerRESTEndpointForwardsToRunner(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+	runnerWS, _, err := websocket.Dial(ctx, wsURL+"/ws/runner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runnerWS.Close(websocket.StatusNormalClosure, "")
+
+	helloEnv, _ := protocol.NewEnvelope(protocol.TypeRunnerHello, protocol.RunnerHelloPayload{
+		RunnerID: "run_steer_rest",
+		Name:     "Steer Runner",
+	})
+	helloBytes, _ := json.Marshal(helloEnv)
+	if err := runnerWS.Write(ctx, websocket.MessageText, helloBytes); err != nil {
+		t.Fatal(err)
+	}
+	// Consume runner.welcome
+	if _, _, err := runnerWS.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = st.CreateOrUpdateSession(ctx, store.SessionRecord{
+		ID:       "sess_rest_steer",
+		RunnerID: "run_steer_rest",
+		Title:    "REST Steer",
+		Status:   "running",
+	})
+
+	resp, err := http.Post(
+		ts.URL+"/api/v1/sessions/sess_rest_steer/steer",
+		"application/json",
+		strings.NewReader(`{"text":"pivot via REST"}`),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", resp.StatusCode)
+	}
+
+	_, rawFrame, err := runnerWS.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env protocol.Envelope
+	if err := json.Unmarshal(rawFrame, &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Type != protocol.TypeSessionSteer || env.SessionID != "sess_rest_steer" {
+		t.Fatalf("expected session.steer for sess_rest_steer, got type=%q sid=%q", env.Type, env.SessionID)
+	}
+	if !strings.Contains(string(env.Payload), "pivot via REST") {
+		t.Fatalf("expected steer payload to contain text, got %s", string(env.Payload))
+	}
+}
+
 func TestHealthExposesBuildMetadata(t *testing.T) {
 	st, err := store.Open(t.TempDir())
 	if err != nil {

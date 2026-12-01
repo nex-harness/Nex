@@ -6687,4 +6687,132 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it('appends optimistic user bubble on steer and reconciles cleanly when authoritative message_end arrives', async () => {
+    const origFetch = globalThis.fetch;
+    const steerRestCalls: Array<{ url: string; body: string }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/v1/sessions/sess_steer_ui/steer') && init?.method === 'POST') {
+        steerRestCalls.push({ url, body: String(init.body || '') });
+        return new Response(JSON.stringify({ steered: 'sess_steer_ui' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      useNexStore.setState({
+        locale: 'zh-CN',
+        mainView: 'workspace',
+        activeSessionId: 'sess_steer_ui',
+        selectedRunnerId: 'run_1',
+        selectedProviderId: 'openai',
+        selectedModelId: 'group/grok-4.7',
+        models: [
+          {
+            id: 'group/grok-4.7',
+            provider_id: 'openai',
+            display_name: 'Grok 4.7',
+            source: 'custom',
+            context_window: 128000,
+            max_output_tokens: 4096,
+            supports_vision: false,
+            supports_pdf: false,
+            supports_tools: true,
+            supports_reasoning: false,
+            supports_caching: false,
+            pricing: { input_per_1m: 0, output_per_1m: 0, cache_read_per_1m: 0, cache_write_per_1m: 0 },
+          },
+        ],
+        sessions: [
+          {
+            id: 'sess_steer_ui',
+            runner_id: 'run_1',
+            depth: 0,
+            title: 'Steer UI Test',
+            workspace_path: '/tmp/ws',
+            agent_profile_slug: 'main',
+            model_id: 'group/grok-4.7',
+            provider_id: 'openai',
+            permission_mode: 'full_access',
+            status: 'running',
+            latest_context_tokens: 1000,
+            context_window_limit: 500000,
+            created_at: 1000,
+            updated_at: 2000,
+            last_active_at: 2000,
+          },
+        ],
+        streams: {
+          sess_steer_ui: {
+            lastSeq: 2,
+            running: true,
+            items: [
+              { id: 'usr_1', seq: 1, role: 'user', text: 'Initial task', thinking: '', toolCalls: [] },
+              {
+                id: 'ast_2',
+                seq: 2,
+                role: 'assistant',
+                text: 'Working on it...',
+                thinking: '',
+                toolCalls: [],
+                streaming: true,
+              },
+            ],
+            latestTelemetry: null,
+            turnTelemetries: [],
+            uiBadges: {},
+            pendingApproval: null,
+            pendingUIPrompt: null,
+            todos: [],
+            goals: [],
+          },
+        },
+        composerText: 'Stop and check logs first',
+      });
+
+      render(<App />);
+
+      // Clicking steer immediately shows the optimistic user bubble and sends REST fallback when WS is disconnected
+      fireEvent.click(screen.getByTestId('steer-now-btn'));
+      const afterSteer = useNexStore.getState().streams['sess_steer_ui'];
+      expect(afterSteer.items.length).toBe(3);
+      expect(afterSteer.items[2].role).toBe('user');
+      expect(afterSteer.items[2].optimistic).toBe(true);
+      expect(afterSteer.items[2].text).toBe('Stop and check logs first');
+      expect(steerRestCalls.length).toBe(1);
+
+      // Trailing partial text from the interrupted assistant turn attaches to ast_2, not after the steer bubble
+      const afterTrailing = applySessionEvent(afterSteer, 'run_1', {
+        session_id: 'sess_steer_ui',
+        seq: 3,
+        turn_idx: 1,
+        event_type: 'message_end',
+        payload: {
+          message: { role: 'assistant', content: [{ type: 'text', text: 'Working on it... (partial)' }] },
+        },
+      });
+      expect(afterTrailing.items.length).toBe(3);
+      expect(afterTrailing.items[1].text).toBe('Working on it... (partial)');
+      expect(afterTrailing.items[2].role).toBe('user');
+
+      // Authoritative steer message_end replaces the optimistic bubble cleanly without duplication
+      const reconciled = applySessionEvent(afterTrailing, 'run_1', {
+        session_id: 'sess_steer_ui',
+        seq: 4,
+        turn_idx: 2,
+        event_type: 'message_end',
+        payload: {
+          message: { role: 'user', content: [{ type: 'text', text: 'Stop and check logs first' }] },
+        },
+      });
+      expect(reconciled.items.length).toBe(3);
+      expect(reconciled.items[1].streaming).toBe(false);
+      expect(reconciled.items[2].optimistic).toBeFalsy();
+      expect(reconciled.items[2].seq).toBe(4);
+      expect(reconciled.items[2].text).toBe('Stop and check logs first');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

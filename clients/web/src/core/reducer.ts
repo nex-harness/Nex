@@ -324,6 +324,9 @@ export function applySessionEvent(
 
   // Clones ONLY the tail assistant item (or appends a new one if the last item was a user message),
   // keeping items[0 .. len-2] reference-identical (`prev.items[i] === next.items[i]`)!
+  // If an optimistic steer user bubble is sitting at the tail while the previous assistant turn
+  // is still flushing its final partial/interrupted events, route those trailing assistant updates
+  // to the preceding streaming assistant item so the optimistic steer bubble stays cleanly at the end.
   const cloneOrAppendTailAssistant = (): ChatTurnItem => {
     const lastIdx = items.length - 1;
     if (lastIdx >= 0 && items[lastIdx].role === 'assistant') {
@@ -336,6 +339,19 @@ export function applySessionEvent(
       items = items.slice();
       items[lastIdx] = cloned;
       return cloned;
+    }
+    if (lastIdx >= 1 && items[lastIdx].role === 'user' && items[lastIdx].optimistic) {
+      const beforeOpt = items[lastIdx - 1];
+      if (beforeOpt.role === 'assistant' && beforeOpt.streaming) {
+        const cloned: ChatTurnItem = {
+          ...beforeOpt,
+          toolCalls: beforeOpt.toolCalls,
+          streaming: true,
+        };
+        items = items.slice();
+        items[lastIdx - 1] = cloned;
+        return cloned;
+      }
     }
     const created: ChatTurnItem = {
       id: `ast_${ev.seq || Date.now()}`,
@@ -574,11 +590,20 @@ export function applySessionEvent(
       const msg = p.message as { role?: string; content?: Array<Record<string, unknown>> } | undefined;
       if (!msg) break;
       if (msg.role === 'user') {
-        // Seal previous assistant turn if still marked streaming
-        const lastIdx = items.length - 1;
-        if (lastIdx >= 0 && items[lastIdx].streaming) {
-          items = items.slice();
-          items[lastIdx] = { ...items[lastIdx], streaming: false };
+        // Seal previous assistant turn if still marked streaming (including one right before an optimistic steer bubble)
+        let sealed = false;
+        for (let i = items.length - 1; i >= 0; i--) {
+          if (items[i].role === 'assistant' && items[i].streaming) {
+            if (!sealed) {
+              items = items.slice();
+              sealed = true;
+            }
+            items[i] = { ...items[i], streaming: false };
+            break;
+          }
+          if (items[i].role === 'user' && !items[i].optimistic) {
+            break;
+          }
         }
         const text = (msg.content || [])
           .filter((b) => b.type === 'text')
@@ -608,19 +633,25 @@ export function applySessionEvent(
           for (let i = items.length - 1; i >= 0; i--) {
             const candidate = items[i];
             if (candidate.role === 'user' && candidate.optimistic) {
-              replacedIdx = i;
-              break;
-            }
-            if (
-              candidate.role === 'assistant' &&
-              (candidate.seq || candidate.text || candidate.thinking || candidate.toolCalls.length > 0)
-            ) {
-              break;
+              if (!candidate.text || candidate.text.trim() === text.trim()) {
+                replacedIdx = i;
+                break;
+              }
             }
           }
           if (replacedIdx >= 0) {
-            items = items.slice();
-            items[replacedIdx] = authUserItem;
+            if (replacedIdx === items.length - 1) {
+              items = items.slice();
+              items[replacedIdx] = authUserItem;
+            } else {
+              // If an optimistic steer bubble was appended before the interrupted assistant turn finished
+              // emitting its trailing tool/partial events, drop the placeholder and place the authoritative
+              // user message at its real chronological position at the tail.
+              const nextItems = items.slice();
+              nextItems.splice(replacedIdx, 1);
+              nextItems.push(authUserItem);
+              items = nextItems;
+            }
           } else {
             items = [...items, authUserItem];
           }

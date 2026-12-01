@@ -328,6 +328,11 @@ func (p *OpenAIChatProvider) consumeStream(ctx context.Context, body io.ReadClos
 	defer close(ch)
 	defer body.Close()
 
+	stopWatch := context.AfterFunc(ctx, func() {
+		_ = body.Close()
+	})
+	defer stopWatch()
+
 	reader := bufio.NewReaderSize(body, 64*1024)
 
 	var textBuf strings.Builder
@@ -343,14 +348,38 @@ func (p *OpenAIChatProvider) consumeStream(ctx context.Context, body io.ReadClos
 	}
 	tcByIndex := make(map[int]*tcAcc)
 
+	emit := func(ev StreamEvent) bool {
+		select {
+		case ch <- ev:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	emitErr := func(err error) {
+		ev := StreamEvent{Type: StreamEventError, StopReason: StopReasonError, Err: err}
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+
 	for {
 		if ctx.Err() != nil {
-			ch <- StreamEvent{Type: StreamEventError, Err: ctx.Err()}
+			emitErr(ctx.Err())
 			return
 		}
 		line, err := reader.ReadString('\n')
 		if err != nil && err != io.EOF {
-			ch <- StreamEvent{Type: StreamEventError, Err: fmt.Errorf("ai: read chat stream: %w", err)}
+			if ctx.Err() != nil {
+				emitErr(ctx.Err())
+				return
+			}
+			emitErr(fmt.Errorf("ai: read chat stream: %w", err))
+			return
+		}
+		if ctx.Err() != nil {
+			emitErr(ctx.Err())
 			return
 		}
 		trimmed := strings.TrimSpace(line)
@@ -365,7 +394,7 @@ func (p *OpenAIChatProvider) consumeStream(ctx context.Context, body io.ReadClos
 					continue
 				}
 				if chunk.Error != nil {
-					ch <- StreamEvent{Type: StreamEventError, Err: fmt.Errorf("ai: chat stream error (%s): %s", chunk.Error.Type, chunk.Error.Message)}
+					emitErr(fmt.Errorf("ai: chat stream error (%s): %s", chunk.Error.Type, chunk.Error.Message))
 					return
 				}
 				if chunk.Usage != nil {
@@ -397,11 +426,15 @@ func (p *OpenAIChatProvider) consumeStream(ctx context.Context, body io.ReadClos
 					}
 					if reasonDelta != "" {
 						thinkingBuf.WriteString(reasonDelta)
-						ch <- StreamEvent{Type: StreamEventThinkingDelta, ThinkingDelta: reasonDelta}
+						if !emit(StreamEvent{Type: StreamEventThinkingDelta, ThinkingDelta: reasonDelta}) {
+							return
+						}
 					}
 					if choice.Delta.Content != "" {
 						textBuf.WriteString(choice.Delta.Content)
-						ch <- StreamEvent{Type: StreamEventTextDelta, TextDelta: choice.Delta.Content}
+						if !emit(StreamEvent{Type: StreamEventTextDelta, TextDelta: choice.Delta.Content}) {
+							return
+						}
 					}
 					for _, tc := range choice.Delta.ToolCalls {
 						acc := tcByIndex[tc.Index]
@@ -417,19 +450,23 @@ func (p *OpenAIChatProvider) consumeStream(ctx context.Context, body io.ReadClos
 						}
 						if !acc.started && acc.name != "" {
 							acc.started = true
-							ch <- StreamEvent{
+							if !emit(StreamEvent{
 								Type:       StreamEventToolCallStart,
 								ToolCallID: acc.id,
 								ToolName:   acc.name,
+							}) {
+								return
 							}
 						}
 						if tc.Function.Arguments != "" {
 							acc.args.WriteString(tc.Function.Arguments)
-							ch <- StreamEvent{
+							if !emit(StreamEvent{
 								Type:       StreamEventToolCallDelta,
 								ToolCallID: acc.id,
 								ToolName:   acc.name,
 								ArgsDelta:  tc.Function.Arguments,
+							}) {
+								return
 							}
 						}
 					}

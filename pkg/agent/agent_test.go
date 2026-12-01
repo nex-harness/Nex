@@ -307,6 +307,107 @@ func TestLoopSteerInterruptsActiveLLMStreamImmediately(t *testing.T) {
 	}
 }
 
+func TestLoopSteerInterruptsRunningToolAndSilentCanceledStream(t *testing.T) {
+	ctx := context.Background()
+	var loopRef *Loop
+	var toolCanceled atomic.Bool
+	var sawSteerInTurn2 atomic.Bool
+	toolStarted := make(chan struct{})
+
+	slowTool := &funcTool{
+		name:     "slow_bash",
+		readOnly: false,
+		fn: func(toolCtx context.Context, _ json.RawMessage) (tools.Result, error) {
+			close(toolStarted)
+			select {
+			case <-toolCtx.Done():
+				toolCanceled.Store(true)
+				return tools.Result{Output: "[Command canceled]", IsError: true}, toolCtx.Err()
+			case <-time.After(3 * time.Second):
+				return tools.Result{Output: "slow finished"}, nil
+			}
+		},
+	}
+
+	prov := &blockingSteerProvider{
+		streamFn: func(streamCtx context.Context, req *ai.StreamRequest, turn int) (<-chan ai.StreamEvent, error) {
+			ch := make(chan ai.StreamEvent, 8)
+			go func() {
+				defer close(ch)
+				switch turn {
+				case 1:
+					// Turn 1 triggers slow_bash so we test interrupting an in-flight tool execution.
+					msg := ai.Message{
+						Role: ai.RoleAssistant,
+						Content: []ai.ContentBlock{
+							ai.ToolCallBlock("tc_slow", "slow_bash", json.RawMessage(`{}`)),
+						},
+					}
+					ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: &msg, StopReason: ai.StopReasonToolUse}
+				case 2:
+					// Turn 2 simulates a provider that closes ch without emitting StreamEventError on cancel.
+					for _, m := range req.Messages {
+						if m.Role == ai.RoleUser && strings.Contains(m.PlainText(), "Pivot during tool") {
+							sawSteerInTurn2.Store(true)
+						}
+					}
+					ch <- ai.StreamEvent{Type: ai.StreamEventTextDelta, TextDelta: "Drafting pivot..."}
+					go func() {
+						time.Sleep(15 * time.Millisecond)
+						loopRef.Steer(ai.NewUserTextMessage("Second steer during stream"))
+					}()
+					<-streamCtx.Done()
+					// Deliberately close without sending StreamEventError to ensure turnCtx.Err() catches it.
+				default:
+					foundSecond := false
+					for _, m := range req.Messages {
+						if m.Role == ai.RoleUser && strings.Contains(m.PlainText(), "Second steer during stream") {
+							foundSecond = true
+						}
+					}
+					if !foundSecond {
+						t.Errorf("expected Turn 3 to receive second steer message")
+					}
+					msg := ai.Message{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("Pivoted cleanly.")}}
+					ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: &msg, StopReason: ai.StopReasonEndTurn}
+				}
+			}()
+			return ch, nil
+		},
+	}
+
+	loopRef = NewLoop(LoopConfig{
+		Provider: prov,
+		Model:    "test-model",
+		Tools:    []tools.Tool{slowTool},
+	}, nil)
+
+	go func() {
+		<-toolStarted
+		loopRef.Steer(ai.NewUserTextMessage("Pivot during tool"))
+	}()
+
+	start := time.Now()
+	initMsg := ai.NewUserTextMessage("Run slow command")
+	finalMsg, err := loopRef.Run(ctx, &initMsg)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Run err: %v", err)
+	}
+	if elapsed > 1500*time.Millisecond {
+		t.Fatalf("expected Steer to interrupt running tool & stream immediately, took %v", elapsed)
+	}
+	if !toolCanceled.Load() {
+		t.Fatalf("expected in-flight slow_bash tool to be canceled by Steer()")
+	}
+	if !sawSteerInTurn2.Load() {
+		t.Fatalf("expected Turn 2 to see steering message emitted after interrupted tool")
+	}
+	if finalMsg == nil || finalMsg.PlainText() != "Pivoted cleanly." {
+		t.Fatalf("unexpected final message: %+v", finalMsg)
+	}
+}
+
 func TestPruneOldToolImages(t *testing.T) {
 	msgs := []ai.Message{
 		ai.NewUserTextMessage("start"),

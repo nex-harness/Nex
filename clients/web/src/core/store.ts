@@ -2532,7 +2532,33 @@ export const useNexStore = create<AppState>((set, get) => ({
 
     if (sessionId && currentStream?.running) {
       if (mode === 'steer') {
-        wsClient.sendEnvelope('session.steer', { text }, { session_id: sessionId, runner_id: s.selectedRunnerId });
+        const sessObj = s.sessions.find((it) => it.id === sessionId);
+        const targetRunnerId = sessObj?.runner_id || s.selectedRunnerId;
+        const steerPayload = {
+          text,
+          provider_id: activeModel.provider_id,
+          model_id: activeModel.id,
+          thinking_effort: resolveEffectiveEffort(activeModel, s.thinkingEffort),
+          permission_mode: s.permissionMode,
+          workspace_path: sessObj?.workspace_path || s.selectedWorkspacePath || '',
+        };
+        set((prev) => ({
+          streams: {
+            ...prev.streams,
+            [sessionId]: appendOptimisticUserPrompt(prev.streams[sessionId], text),
+          },
+        }));
+        if (wsClient.connected) {
+          wsClient.sendEnvelope('session.steer', steerPayload, {
+            session_id: sessionId,
+            runner_id: targetRunnerId,
+          });
+        } else {
+          void apiFetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/steer`, {
+            method: 'POST',
+            body: JSON.stringify(steerPayload),
+          }).catch(() => {});
+        }
       } else {
         const entry: QueuedFollowUp = {
           id: `fu_${crypto.randomUUID().slice(0, 8)}`,
@@ -2719,7 +2745,35 @@ export const useNexStore = create<AppState>((set, get) => ({
     });
     const cur = s.streams[sessionId];
     if (cur?.running) {
-      wsClient.sendEnvelope('session.steer', { text: target.text }, { session_id: sessionId, runner_id: s.selectedRunnerId });
+      const sessObj = s.sessions.find((it) => it.id === sessionId);
+      const targetRunnerId = sessObj?.runner_id || s.selectedRunnerId;
+      const activeModel = s.models.find(
+        (m) => m.provider_id === s.selectedProviderId && m.id === s.selectedModelId,
+      );
+      const steerPayload = {
+        text: target.text,
+        provider_id: activeModel?.provider_id || sessObj?.provider_id || '',
+        model_id: activeModel?.id || sessObj?.model_id || '',
+        permission_mode: s.permissionMode,
+        workspace_path: sessObj?.workspace_path || s.selectedWorkspacePath || '',
+      };
+      set((prev) => ({
+        streams: {
+          ...prev.streams,
+          [sessionId]: appendOptimisticUserPrompt(prev.streams[sessionId], target.text),
+        },
+      }));
+      if (wsClient.connected) {
+        wsClient.sendEnvelope('session.steer', steerPayload, {
+          session_id: sessionId,
+          runner_id: targetRunnerId,
+        });
+      } else {
+        void apiFetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/steer`, {
+          method: 'POST',
+          body: JSON.stringify(steerPayload),
+        }).catch(() => {});
+      }
     } else {
       get().sendPromptOrSteer(target.text, 'steer');
     }

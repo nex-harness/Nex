@@ -295,12 +295,24 @@ func (p *OpenAIResponsesProvider) consumeStream(ctx context.Context, body io.Rea
 	defer close(ch)
 	defer body.Close()
 
+	stopWatch := context.AfterFunc(ctx, func() {
+		_ = body.Close()
+	})
+	defer stopWatch()
+
 	emit := func(ev StreamEvent) bool {
 		select {
 		case ch <- ev:
 			return true
 		case <-ctx.Done():
 			return false
+		}
+	}
+	emitErr := func(err error) {
+		ev := StreamEvent{Type: StreamEventError, StopReason: StopReasonError, Err: err}
+		select {
+		case ch <- ev:
+		default:
 		}
 	}
 
@@ -323,9 +335,17 @@ func (p *OpenAIResponsesProvider) consumeStream(ctx context.Context, body io.Rea
 		frame, err := scanner.Next(ctx)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
+				if ctx.Err() != nil {
+					emitErr(ctx.Err())
+					return
+				}
 				break
 			}
-			emit(StreamEvent{Type: StreamEventError, StopReason: StopReasonError, Err: err})
+			if ctx.Err() != nil {
+				emitErr(ctx.Err())
+				return
+			}
+			emitErr(err)
 			return
 		}
 

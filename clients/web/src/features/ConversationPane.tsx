@@ -3649,7 +3649,7 @@ export function ConversationPane() {
               </div>
               <div className="flex items-center justify-between gap-3">
                 <span>{formatMsg(locale, 'chat.steerRunningAgent')}</span>
-                <kbd className="rounded bg-tag px-1.5 font-mono text-ui-xs">Enter</kbd>
+                <kbd className="rounded bg-tag px-1.5 font-mono text-ui-xs">Alt+Enter</kbd>
               </div>
             </div>
             <div className="my-1.5 h-px bg-border" />

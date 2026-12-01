@@ -484,3 +484,58 @@ func TestShouldCompactLargeWindowCapsAndMicrocompactPersists(t *testing.T) {
 		t.Fatalf("expected persistent microcompact EventCompaction on 1M window >180k tokens, got events=%+v", events)
 	}
 }
+
+func TestAutoCompactUsesObservedProviderTokens(t *testing.T) {
+	// Small byte-size messages whose local EstimateContextTokens is tiny (~500 tokens),
+	// but the provider previously reported 850k real input tokens on a 1M window (>80%).
+	var history []ai.Message
+	for i := 0; i < 8; i++ {
+		history = append(history,
+			ai.NewUserTextMessage("short question"),
+			ai.Message{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("short reply")}},
+		)
+	}
+
+	var sawAutoCompact bool
+	var beforeTokens int
+	prov := &retryScriptedProvider{
+		fn: func(_ int, req *ai.StreamRequest) (<-chan ai.StreamEvent, error) {
+			if strings.Contains(req.SystemPrompt, "conversation compactor") {
+				return makeDoneStream(&ai.Message{
+					Role:    ai.RoleAssistant,
+					Content: []ai.ContentBlock{ai.TextBlock("## Summary\n- Compacted based on observed usage.")},
+				}), nil
+			}
+			return makeDoneStream(&ai.Message{
+				Role:    ai.RoleAssistant,
+				Content: []ai.ContentBlock{ai.TextBlock("done")},
+			}), nil
+		},
+	}
+
+	loop := NewLoop(LoopConfig{
+		SessionID:                  "sess_obs_compact",
+		Model:                      "auto/gemini-4-neon",
+		Provider:                   prov,
+		ContextWindow:              1_000_000,
+		AutoCompactThresholdPct:    80,
+		InitialObservedInputTokens: 850_000,
+		OnEvent: func(ev Event) {
+			if ev.Type == EventCompaction && ev.Reason == "auto_compact" && ev.Compaction != nil && ev.Compaction.Status == "completed" {
+				sawAutoCompact = true
+				beforeTokens = ev.Compaction.BeforeTokens
+			}
+		},
+	}, history)
+
+	prompt := ai.NewUserTextMessage("next step")
+	if _, err := loop.Run(context.Background(), &prompt); err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if !sawAutoCompact {
+		t.Fatalf("expected auto_compact to trigger when InitialObservedInputTokens (850k) >= 80%% of 1M")
+	}
+	if beforeTokens < 850_000 {
+		t.Fatalf("expected compaction before_tokens to reflect observed provider tokens >= 850000, got %d", beforeTokens)
+	}
+}
