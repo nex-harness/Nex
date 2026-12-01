@@ -452,25 +452,32 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (*ai.Message, err
 		lastAssistant = assistantMsg
 		l.emit(Event{Type: EventMessageEnd, TurnIdx: turnNo, Message: assistantMsg})
 
-		// Compute 6-category Context Windows breakdown & record telemetry
-		var ttftMS int64
-		if !firstTokenTS.IsZero() {
-			ttftMS = firstTokenTS.Sub(startTS).Milliseconds()
-		}
-		durMS := time.Since(startTS).Milliseconds()
+		// Skip telemetry when the stream ended empty with zero token usage so a
+		// heuristic fallback does not overwrite the session's real context length.
+		emptyZeroUsage := len(assistantMsg.Content) == 0 && turnUsage.TotalInputTokens() == 0 && turnUsage.OutputTokens == 0
+		var telemetryPtr *store.TurnTelemetry
+		if !emptyZeroUsage {
+			// Compute 6-category Context Windows breakdown & record telemetry
+			var ttftMS int64
+			if !firstTokenTS.IsZero() {
+				ttftMS = firstTokenTS.Sub(startTS).Milliseconds()
+			}
+			durMS := time.Since(startTS).Milliseconds()
 
-		tel := BuildTurnTelemetry(ctx, l.cfg.Store, TurnMeta{
-			SessionID:     l.cfg.SessionID,
-			TurnIdx:       turnNo,
-			RunnerID:      l.cfg.RunnerID,
-			ProviderID:    l.cfg.ProviderID,
-			TriggerSource: l.cfg.TriggerSource,
-			ContextWindow: l.cfg.ContextWindow,
-			Pricing:       l.cfg.Pricing,
-		}, req, assistantMsg, turnUsage, ttftMS, durMS)
+			tel := BuildTurnTelemetry(ctx, l.cfg.Store, TurnMeta{
+				SessionID:     l.cfg.SessionID,
+				TurnIdx:       turnNo,
+				RunnerID:      l.cfg.RunnerID,
+				ProviderID:    l.cfg.ProviderID,
+				TriggerSource: l.cfg.TriggerSource,
+				ContextWindow: l.cfg.ContextWindow,
+				Pricing:       l.cfg.Pricing,
+			}, req, assistantMsg, turnUsage, ttftMS, durMS)
 
-		if l.cfg.Store != nil && l.cfg.SessionID != "" {
-			_ = l.cfg.Store.RecordTurnTelemetry(ctx, tel)
+			if l.cfg.Store != nil && l.cfg.SessionID != "" {
+				_ = l.cfg.Store.RecordTurnTelemetry(ctx, tel)
+			}
+			telemetryPtr = &tel
 		}
 
 		// Extract requested tool calls from assistant message
@@ -483,7 +490,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (*ai.Message, err
 
 		if len(toolCalls) > 0 {
 			steeredMsgs, execErr := l.executeToolBatch(ctx, turnNo, toolCalls)
-			l.emit(Event{Type: EventTurnEnd, TurnIdx: turnNo, Telemetry: &tel})
+			l.emit(Event{Type: EventTurnEnd, TurnIdx: turnNo, Telemetry: telemetryPtr})
 			if execErr != nil {
 				return lastAssistant, execErr
 			}
@@ -496,7 +503,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (*ai.Message, err
 			continue
 		}
 
-		l.emit(Event{Type: EventTurnEnd, TurnIdx: turnNo, Telemetry: &tel})
+		l.emit(Event{Type: EventTurnEnd, TurnIdx: turnNo, Telemetry: telemetryPtr})
 
 		// Check Steer queue first, then FollowUp queue before ending the run
 		if steers := l.popSteer(); len(steers) > 0 {

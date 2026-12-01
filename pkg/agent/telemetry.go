@@ -100,8 +100,7 @@ func BuildTurnTelemetry(
 		}
 	}
 
-	msgBytes, _ := json.Marshal(req.Messages)
-	bytesByCat[CatMessages] = len(msgBytes)
+	bytesByCat[CatMessages] = estimateMessageTokenBytes(req.Messages)
 
 	totalBytes := 0
 	for _, cat := range orderedCategories {
@@ -118,6 +117,7 @@ func BuildTurnTelemetry(
 	blobByCat := make(map[string]string)
 
 	if st != nil {
+		msgBytes, _ := json.Marshal(req.Messages)
 		if len(msgBytes) > 0 && string(msgBytes) != "null" && string(msgBytes) != "[]" {
 			if h, _, err := st.PutBlob(ctx, msgBytes, "application/json", 0); err == nil {
 				blobByCat[CatMessages] = h
@@ -220,4 +220,22 @@ type TurnMeta struct {
 	TriggerSource string // "chat" | "subagent" | "cron"
 	ContextWindow int
 	Pricing       ai.ModelPricing
+}
+
+// estimateMessageTokenBytes approximates the byte weight of conversation messages
+// for token estimation and context breakdown proportions without letting raw base64
+// image payloads distort token counts or category percentages.
+func estimateMessageTokenBytes(msgs []ai.Message) int {
+	total := 0
+	for _, m := range msgs {
+		total += 16 + len(m.ToolName)
+		for _, b := range m.Content {
+			if b.Type == ai.BlockImage || (b.DataB64 != "" && b.Text == "" && b.Thinking == "" && len(b.Arguments) == 0) {
+				total += 4000 // ~1,000 visual tokens per image
+				continue
+			}
+			total += len(b.Text) + len(b.Thinking) + len(b.Arguments) + len(b.ToolName)
+		}
+	}
+	return total
 }
