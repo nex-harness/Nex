@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-02
+
+### Added
+- **Markdown Inline HTML Support**: Added safe allowlisted inline HTML rendering (`<br>`, `<b>`/`<strong>`, `<i>`/`<em>`, `<u>`, `<s>`/`<del>`, `<kbd>`, `<sup>`, `<sub>`) in `MarkdownRenderer` without raw HTML injection.
+- **Post-Compaction Model Trajectory Scope & Direct JSON Export**: Scoped the Model Trajectory button and modal to the current post-compaction context cycle by default with an inline toggle to inspect full history, and replaced the raw JSON view toggle with a direct JSON file export button.
+- **REST Steer Fallback Endpoint**: Added `POST /api/v1/sessions/{id}/steer` and Runner race recovery so steering messages never drop when WebSocket disconnects or a turn finishes concurrently.
+
+### Fixed
+- **Live Steer Interruption & Optimistic UI**: Fixed `Steer()` reliably interrupting both active LLM streams (unblocking HTTP reads immediately and preventing canceled `StreamEventError` drops) and in-flight tool executions, with immediate optimistic user bubble rendering and clean reconciliation on `message_end`, plus corrected the `Alt+Enter` shortcut hint.
+- **Auto-Compact Token Accounting**: Aligned pre-flight auto-compaction and `/compact` token calculations with authoritative provider-reported prompt token usage (`lastObservedInputTokens` / `InitialObservedInputTokens`).
+
 ## [0.6.1] - 2026-11-30
 
 ### Added
