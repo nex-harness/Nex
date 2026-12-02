@@ -24,7 +24,8 @@ type SSHTargetRecord struct {
 	InstallDir     string `json:"install_dir,omitempty"`
 	ServerWSURL    string `json:"server_ws_url,omitempty"`
 	UseRelay       bool   `json:"use_relay,omitempty"`
-	InstallMode    string `json:"install_mode"` // "scp" | "remote_install"
+	RelayURL       string `json:"relay_url,omitempty"` // Empty => direct (when UseRelay=false) or primary relay (when UseRelay=true)
+	InstallMode    string `json:"install_mode"`        // "scp" | "remote_install"
 	DownloadURL    string `json:"download_url,omitempty"`
 	LastStatus     string `json:"last_status"` // "idle" | "testing" | "deploying" | "connected" | "error"
 	LastError      string `json:"last_error,omitempty"`
@@ -78,6 +79,10 @@ func (s *Store) UpsertSSHTarget(ctx context.Context, rec SSHTargetRecord) (SSHTa
 	}
 	rec.UpdatedAt = now
 
+	rec.RelayURL = strings.TrimRight(strings.TrimSpace(rec.RelayURL), "/")
+	if rec.RelayURL != "" {
+		rec.UseRelay = true
+	}
 	useRelayInt := 0
 	if rec.UseRelay {
 		useRelayInt = 1
@@ -86,9 +91,9 @@ func (s *Store) UpsertSSHTarget(ctx context.Context, rec SSHTargetRecord) (SSHTa
 	_, err := s.mainDB.ExecContext(ctx, `
 		INSERT INTO ssh_targets (
 			id, name, ssh_alias, host, port, username, auth_method, key_path, password,
-			workspace_path, install_dir, server_ws_url, use_relay, install_mode, download_url,
+			workspace_path, install_dir, server_ws_url, use_relay, relay_url, install_mode, download_url,
 			last_status, last_error, last_log, last_deployed_at, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			ssh_alias = excluded.ssh_alias,
@@ -102,6 +107,7 @@ func (s *Store) UpsertSSHTarget(ctx context.Context, rec SSHTargetRecord) (SSHTa
 			install_dir = excluded.install_dir,
 			server_ws_url = excluded.server_ws_url,
 			use_relay = excluded.use_relay,
+			relay_url = excluded.relay_url,
 			install_mode = excluded.install_mode,
 			download_url = excluded.download_url,
 			last_status = excluded.last_status,
@@ -111,7 +117,7 @@ func (s *Store) UpsertSSHTarget(ctx context.Context, rec SSHTargetRecord) (SSHTa
 			updated_at = excluded.updated_at
 	`,
 		rec.ID, rec.Name, rec.SSHAlias, rec.Host, rec.Port, rec.Username, rec.AuthMethod, rec.KeyPath, rec.Password,
-		rec.WorkspacePath, rec.InstallDir, rec.ServerWSURL, useRelayInt, rec.InstallMode, rec.DownloadURL,
+		rec.WorkspacePath, rec.InstallDir, rec.ServerWSURL, useRelayInt, rec.RelayURL, rec.InstallMode, rec.DownloadURL,
 		rec.LastStatus, rec.LastError, rec.LastLog, rec.LastDeployedAt, rec.CreatedAt, rec.UpdatedAt,
 	)
 	rec.HasPassword = rec.Password != ""
@@ -123,18 +129,18 @@ func (s *Store) GetSSHTarget(ctx context.Context, id string) (*SSHTargetRecord, 
 	var useRelay int
 	err := s.mainDB.QueryRowContext(ctx, `
 		SELECT id, name, ssh_alias, host, port, username, auth_method, key_path, password,
-		       workspace_path, install_dir, server_ws_url, use_relay, install_mode, download_url,
+		       workspace_path, install_dir, server_ws_url, use_relay, COALESCE(relay_url, ''), install_mode, download_url,
 		       last_status, last_error, last_log, last_deployed_at, created_at, updated_at
 		FROM ssh_targets WHERE id = ?
 	`, strings.TrimSpace(id)).Scan(
 		&r.ID, &r.Name, &r.SSHAlias, &r.Host, &r.Port, &r.Username, &r.AuthMethod, &r.KeyPath, &r.Password,
-		&r.WorkspacePath, &r.InstallDir, &r.ServerWSURL, &useRelay, &r.InstallMode, &r.DownloadURL,
+		&r.WorkspacePath, &r.InstallDir, &r.ServerWSURL, &useRelay, &r.RelayURL, &r.InstallMode, &r.DownloadURL,
 		&r.LastStatus, &r.LastError, &r.LastLog, &r.LastDeployedAt, &r.CreatedAt, &r.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
-	r.UseRelay = useRelay != 0
+	r.UseRelay = useRelay != 0 || r.RelayURL != ""
 	r.HasPassword = r.Password != ""
 	return &r, nil
 }
@@ -142,7 +148,7 @@ func (s *Store) GetSSHTarget(ctx context.Context, id string) (*SSHTargetRecord, 
 func (s *Store) ListSSHTargets(ctx context.Context) ([]SSHTargetRecord, error) {
 	rows, err := s.mainDB.QueryContext(ctx, `
 		SELECT id, name, ssh_alias, host, port, username, auth_method, key_path, password,
-		       workspace_path, install_dir, server_ws_url, use_relay, install_mode, download_url,
+		       workspace_path, install_dir, server_ws_url, use_relay, COALESCE(relay_url, ''), install_mode, download_url,
 		       last_status, last_error, last_log, last_deployed_at, created_at, updated_at
 		FROM ssh_targets ORDER BY updated_at DESC
 	`)
@@ -157,12 +163,12 @@ func (s *Store) ListSSHTargets(ctx context.Context) ([]SSHTargetRecord, error) {
 		var useRelay int
 		if err := rows.Scan(
 			&r.ID, &r.Name, &r.SSHAlias, &r.Host, &r.Port, &r.Username, &r.AuthMethod, &r.KeyPath, &r.Password,
-			&r.WorkspacePath, &r.InstallDir, &r.ServerWSURL, &useRelay, &r.InstallMode, &r.DownloadURL,
+			&r.WorkspacePath, &r.InstallDir, &r.ServerWSURL, &useRelay, &r.RelayURL, &r.InstallMode, &r.DownloadURL,
 			&r.LastStatus, &r.LastError, &r.LastLog, &r.LastDeployedAt, &r.CreatedAt, &r.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
-		r.UseRelay = useRelay != 0
+		r.UseRelay = useRelay != 0 || r.RelayURL != ""
 		r.HasPassword = r.Password != ""
 		out = append(out, r)
 	}

@@ -62,6 +62,7 @@ func Open(dataDir string) (*Store, error) {
 	_, _ = mainDB.Exec(`ALTER TABLE models ADD COLUMN reasoning_map_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = mainDB.Exec(`ALTER TABLE models ADD COLUMN auto_compact_threshold_pct INTEGER NOT NULL DEFAULT 0`)
 	_, _ = mainDB.Exec(`ALTER TABLE providers ADD COLUMN allowed_runners_json TEXT NOT NULL DEFAULT '[]'`)
+	_, _ = mainDB.Exec(`ALTER TABLE ssh_targets ADD COLUMN relay_url TEXT NOT NULL DEFAULT ''`)
 	// Idempotent migrations for MCP exposure, headers, workspace scope/overrides, and probe diagnostics
 	_, _ = mainDB.Exec(`ALTER TABLE mcp_servers ADD COLUMN description TEXT NOT NULL DEFAULT ''`)
 	_, _ = mainDB.Exec(`ALTER TABLE mcp_servers ADD COLUMN headers_json TEXT NOT NULL DEFAULT '{}'`)

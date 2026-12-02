@@ -751,6 +751,7 @@ export interface SSHTargetRecord {
   install_dir?: string;
   server_ws_url?: string;
   use_relay?: boolean;
+  relay_url?: string;
   install_mode: 'scp' | 'remote_install';
   download_url?: string;
   last_status: 'idle' | 'testing' | 'deploying' | 'connected' | 'error' | string;
@@ -786,11 +787,25 @@ export type SettingsSectionId =
   | 'usage'
   | 'archives';
 
+export interface RelayEndpointConfig {
+  name?: string;
+  url: string;
+  token?: string;
+}
+
+export interface RelayEndpointStatus {
+  name?: string;
+  url: string;
+  connected: boolean;
+  last_error?: string;
+}
+
 export interface RemoteHostConfig {
   enabled: boolean;
   host_name: string;
   relay_url: string;
   relay_token?: string;
+  relays?: RelayEndpointConfig[];
   direct_urls?: string[];
   prefer_lan: boolean;
   tsnet_enabled?: boolean;
@@ -831,6 +846,7 @@ export interface RemoteHostStatus {
   relay_url: string;
   relay_connected: boolean;
   last_relay_error?: string;
+  relays?: RelayEndpointStatus[];
   direct_urls: string[];
   lan_urls: string[];
   active_tunnels: number;

@@ -19,18 +19,61 @@ import (
 	"github.com/nex-harness/nex/pkg/relay"
 )
 
+// RelayEndpoint defines a single relay server that the HostManager maintains an outbound control link to.
+type RelayEndpoint struct {
+	Name  string `json:"name,omitempty"`
+	URL   string `json:"url"`
+	Token string `json:"token,omitempty"`
+}
+
+// RelayEndpointStatus reports live connectivity for a single configured relay server.
+type RelayEndpointStatus struct {
+	Name      string `json:"name,omitempty"`
+	URL       string `json:"url"`
+	Connected bool   `json:"connected"`
+	LastError string `json:"last_error,omitempty"`
+}
+
 // HostConfig stores persistent Remote Access settings for an intranet Nex Server.
 type HostConfig struct {
-	Enabled             bool     `json:"enabled"`
-	HostName            string   `json:"host_name"`
-	RelayURL            string   `json:"relay_url"`
-	RelayToken          string   `json:"relay_token,omitempty"`
-	DirectURLs          []string `json:"direct_urls,omitempty"`
-	PreferLAN           bool     `json:"prefer_lan"`
-	TSNetEnabled        bool     `json:"tsnet_enabled"`
-	TSNetControlURL     string   `json:"tsnet_control_url,omitempty"`
-	TSNetHostname       string   `json:"tsnet_hostname,omitempty"`
-	TSNetDownloadMirror string   `json:"tsnet_download_mirror,omitempty"`
+	Enabled             bool            `json:"enabled"`
+	HostName            string          `json:"host_name"`
+	RelayURL            string          `json:"relay_url"`
+	RelayToken          string          `json:"relay_token,omitempty"`
+	Relays              []RelayEndpoint `json:"relays,omitempty"`
+	DirectURLs          []string        `json:"direct_urls,omitempty"`
+	PreferLAN           bool            `json:"prefer_lan"`
+	TSNetEnabled        bool            `json:"tsnet_enabled"`
+	TSNetControlURL     string          `json:"tsnet_control_url,omitempty"`
+	TSNetHostname       string          `json:"tsnet_hostname,omitempty"`
+	TSNetDownloadMirror string          `json:"tsnet_download_mirror,omitempty"`
+}
+
+// EffectiveRelays returns the deduplicated list of configured relays (combining legacy RelayURL + Relays).
+func (c HostConfig) EffectiveRelays() []RelayEndpoint {
+	var out []RelayEndpoint
+	seen := make(map[string]bool)
+	add := func(name, rawURL, token string) {
+		u := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+		if u == "" || seen[u] {
+			return
+		}
+		seen[u] = true
+		out = append(out, RelayEndpoint{
+			Name:  strings.TrimSpace(name),
+			URL:   u,
+			Token: strings.TrimSpace(token),
+		})
+	}
+	if len(c.Relays) > 0 {
+		for _, r := range c.Relays {
+			add(r.Name, r.URL, r.Token)
+		}
+	}
+	if strings.TrimSpace(c.RelayURL) != "" {
+		add("", c.RelayURL, c.RelayToken)
+	}
+	return out
 }
 
 // DefaultHostConfig returns sensible defaults for Remote Access.
@@ -56,6 +99,7 @@ type HostStatus struct {
 	RelayURL         string                `json:"relay_url"`
 	RelayConnected   bool                  `json:"relay_connected"`
 	LastRelayError   string                `json:"last_relay_error,omitempty"`
+	Relays           []RelayEndpointStatus `json:"relays,omitempty"`
 	DirectURLs       []string              `json:"direct_urls"`
 	LANURLs          []string              `json:"lan_urls"`
 	ActiveTunnels    int                   `json:"active_tunnels"`
@@ -100,6 +144,7 @@ type HostManager struct {
 	relayCancel    context.CancelFunc
 	relayConnected bool
 	lastRelayErr   string
+	relayStates    map[string]*RelayEndpointStatus
 	pairingTokens  map[string]time.Time
 	activeSessions map[string]map[*yamux.Session]struct{}
 	closed         bool
@@ -123,6 +168,7 @@ func NewHostManager(opts HostManagerOptions) (*HostManager, error) {
 		authorizer:     opts.DeviceAuthorizer,
 		tsnet:          NewTSNetHostRunner(opts.DataDir),
 		cfg:            DefaultHostConfig(),
+		relayStates:    make(map[string]*RelayEndpointStatus),
 		pairingTokens:  make(map[string]time.Time),
 		activeSessions: make(map[string]map[*yamux.Session]struct{}),
 	}, nil
@@ -142,6 +188,12 @@ func (m *HostManager) ApplyConfig(cfg HostConfig) {
 	}
 	cfg.RelayURL = strings.TrimRight(strings.TrimSpace(cfg.RelayURL), "/")
 	cfg.DirectURLs = cleanURLList(cfg.DirectURLs)
+	effRelays := cfg.EffectiveRelays()
+	cfg.Relays = effRelays
+	if len(effRelays) > 0 {
+		cfg.RelayURL = effRelays[0].URL
+		cfg.RelayToken = effRelays[0].Token
+	}
 
 	m.mu.Lock()
 	if m.closed {
@@ -154,9 +206,16 @@ func (m *HostManager) ApplyConfig(cfg HostConfig) {
 	}
 	m.relayConnected = false
 	m.lastRelayErr = ""
+	m.relayStates = make(map[string]*RelayEndpointStatus, len(effRelays))
+	for _, r := range effRelays {
+		m.relayStates[r.URL] = &RelayEndpointStatus{
+			Name: r.Name,
+			URL:  r.URL,
+		}
+	}
 	m.cfg = cfg
 
-	shouldRunRelay := cfg.Enabled && cfg.RelayURL != ""
+	shouldRunRelay := cfg.Enabled && len(effRelays) > 0
 	var relayCtx context.Context
 	if shouldRunRelay {
 		relayCtx, m.relayCancel = context.WithCancel(context.Background())
@@ -165,7 +224,9 @@ func (m *HostManager) ApplyConfig(cfg HostConfig) {
 	m.mu.Unlock()
 
 	if shouldRunRelay {
-		go m.runRelayLoop(relayCtx, cfg.RelayURL, cfg.RelayToken)
+		for _, r := range effRelays {
+			go m.runRelayLoop(relayCtx, r.URL, r.Token)
+		}
 	}
 
 	// Priority rule: use system Tailscale if connected; only launch managed nex-tsnet sidecar fallback when absent.
@@ -185,6 +246,25 @@ func (m *HostManager) ApplyConfig(cfg HostConfig) {
 	}
 }
 
+func (m *HostManager) syncAggregateRelayStatusLocked() {
+	anyConnected := false
+	firstErr := ""
+	for _, st := range m.relayStates {
+		if st.Connected {
+			anyConnected = true
+		}
+		if firstErr == "" && st.LastError != "" {
+			firstErr = st.LastError
+		}
+	}
+	m.relayConnected = anyConnected
+	if anyConnected {
+		m.lastRelayErr = ""
+	} else {
+		m.lastRelayErr = firstErr
+	}
+}
+
 func (m *HostManager) runRelayLoop(ctx context.Context, relayURL, relayToken string) {
 	backoff := 500 * time.Millisecond
 	for {
@@ -192,8 +272,11 @@ func (m *HostManager) runRelayLoop(ctx context.Context, relayURL, relayToken str
 			return
 		}
 		m.mu.Lock()
-		m.relayConnected = true
-		m.lastRelayErr = ""
+		if st, ok := m.relayStates[relayURL]; ok {
+			st.Connected = true
+			st.LastError = ""
+		}
+		m.syncAggregateRelayStatusLocked()
 		m.mu.Unlock()
 
 		err := relay.DialHostControl(ctx, relayURL, m.identity.NodeID, relayToken, func(connCtx context.Context, _ string, conn net.Conn) {
@@ -202,16 +285,22 @@ func (m *HostManager) runRelayLoop(ctx context.Context, relayURL, relayToken str
 
 		if ctx.Err() != nil {
 			m.mu.Lock()
-			m.relayConnected = false
+			if st, ok := m.relayStates[relayURL]; ok {
+				st.Connected = false
+			}
+			m.syncAggregateRelayStatusLocked()
 			m.mu.Unlock()
 			return
 		}
 
 		m.mu.Lock()
-		m.relayConnected = false
-		if err != nil {
-			m.lastRelayErr = err.Error()
+		if st, ok := m.relayStates[relayURL]; ok {
+			st.Connected = false
+			if err != nil {
+				st.LastError = err.Error()
+			}
 		}
+		m.syncAggregateRelayStatusLocked()
 		m.mu.Unlock()
 
 		timer := time.NewTimer(backoff)
@@ -266,6 +355,12 @@ func (m *HostManager) trackSession(pubkeyFP string, sess *yamux.Session) func() 
 
 // StartPairing mints a single-use pairing token (default 5 min TTL) and returns a QR-ready PairingSession.
 func (m *HostManager) StartPairing(ttl time.Duration) (PairingSession, error) {
+	return m.StartPairingForRelay(ttl, "")
+}
+
+// StartPairingForRelay mints a pairing session targeting a specific configured relay URL
+// (falling back to the primary relay if overrideRelayURL is empty).
+func (m *HostManager) StartPairingForRelay(ttl time.Duration, overrideRelayURL string) (PairingSession, error) {
 	if ttl <= 0 {
 		ttl = 5 * time.Minute
 	}
@@ -302,14 +397,27 @@ func (m *HostManager) StartPairing(ttl time.Duration) (PairingSession, error) {
 	}
 	mergedDirect = cleanURLList(mergedDirect)
 
+	chosenRelayURL := cfg.RelayURL
+	chosenRelayToken := cfg.RelayToken
+	if trimmed := strings.TrimRight(strings.TrimSpace(overrideRelayURL), "/"); trimmed != "" {
+		chosenRelayURL = trimmed
+		chosenRelayToken = ""
+		for _, r := range cfg.EffectiveRelays() {
+			if r.URL == trimmed {
+				chosenRelayToken = r.Token
+				break
+			}
+		}
+	}
+
 	inv := PairingInvite{
 		Version:     1,
 		NodeID:      m.identity.NodeID,
 		Fingerprint: m.identity.Fingerprint,
 		HostName:    cfg.HostName,
 		Token:       token,
-		RelayURL:    cfg.RelayURL,
-		RelayToken:  cfg.RelayToken,
+		RelayURL:    chosenRelayURL,
+		RelayToken:  chosenRelayToken,
 		DirectURLs:  mergedDirect,
 		LANURLs:     lanURLs,
 	}
@@ -321,7 +429,7 @@ func (m *HostManager) StartPairing(ttl time.Duration) (PairingSession, error) {
 		Fingerprint:      m.identity.Fingerprint,
 		ShortFingerprint: ShortFingerprint(m.identity.Fingerprint),
 		HostName:         cfg.HostName,
-		RelayURL:         cfg.RelayURL,
+		RelayURL:         chosenRelayURL,
 		DirectURLs:       mergedDirect,
 		LANURLs:          lanURLs,
 	}, nil
@@ -391,6 +499,15 @@ func (m *HostManager) Status() HostStatus {
 	for _, set := range m.activeSessions {
 		active += len(set)
 	}
+	effRelays := cfg.EffectiveRelays()
+	relayStatuses := make([]RelayEndpointStatus, 0, len(effRelays))
+	for _, r := range effRelays {
+		if st, ok := m.relayStates[r.URL]; ok {
+			relayStatuses = append(relayStatuses, *st)
+		} else {
+			relayStatuses = append(relayStatuses, RelayEndpointStatus{Name: r.Name, URL: r.URL})
+		}
+	}
 	m.mu.Unlock()
 
 	var lanURLs []string
@@ -427,6 +544,7 @@ func (m *HostManager) Status() HostStatus {
 		RelayURL:         cfg.RelayURL,
 		RelayConnected:   connected,
 		LastRelayError:   lastErr,
+		Relays:           relayStatuses,
 		DirectURLs:       direct,
 		LANURLs:          lanURLs,
 		ActiveTunnels:    active,

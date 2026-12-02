@@ -1346,10 +1346,10 @@ func (s *Server) handleSSHTargetDeploy(w http.ResponseWriter, r *http.Request, i
 	logFile := joinRemotePath(installDir, "runner.log", info.OS)
 
 	pairURI := ""
-	if target.UseRelay && s.remoteMgr != nil {
-		if ps, err := s.remoteMgr.StartPairing(10 * time.Minute); err == nil && strings.TrimSpace(ps.PairURI) != "" {
+	if (target.UseRelay || target.RelayURL != "") && s.remoteMgr != nil {
+		if ps, err := s.remoteMgr.StartPairingForRelay(10*time.Minute, target.RelayURL); err == nil && strings.TrimSpace(ps.PairURI) != "" {
 			pairURI = strings.TrimSpace(ps.PairURI)
-			logf("Using Relay E2EE tunnel pairing URI for %s", target.Name)
+			logf("Using Relay E2EE tunnel pairing URI (%s) for %s", ps.RelayURL, target.Name)
 		} else if err != nil {
 			logf("WARN: failed to start relay pairing (%v); falling back to direct server URL", err)
 		}

@@ -1,9 +1,10 @@
-import { Copy, QrCode, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { Copy, Plus, QrCode, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '../core/protocol';
 import { useNexStore } from '../core/store';
 import {
+  type RelayEndpointConfig,
   type RemoteHostConfig,
   type RemoteHostStatus,
   type RemotePairedDevice,
@@ -70,6 +71,7 @@ export function SettingsRemoteAccessSection({ onFlash }: { onFlash: (msg: string
   const [hostName, setHostName] = useState('');
   const [relayUrl, setRelayUrl] = useState('');
   const [relayToken, setRelayToken] = useState('');
+  const [extraRelays, setExtraRelays] = useState<RelayEndpointConfig[]>([]);
   const [directUrlsText, setDirectUrlsText] = useState('');
   const [preferLan, setPreferLan] = useState(true);
   const [tsnetEnabled, setTsnetEnabled] = useState(false);
@@ -91,6 +93,16 @@ export function SettingsRemoteAccessSection({ onFlash }: { onFlash: (msg: string
         setHostName(cfg.host_name || stRes.status.host_name || '');
         setRelayUrl(cfg.relay_url || '');
         setRelayToken(cfg.relay_token || '');
+        const allRelays = cfg.relays || [];
+        const primaryUrl = (cfg.relay_url || '').trim().replace(/\/+$/, '');
+        setExtraRelays(
+          allRelays.filter((r, idx) => {
+            const u = (r.url || '').trim().replace(/\/+$/, '');
+            if (!u) return false;
+            if (primaryUrl && u === primaryUrl && idx === 0) return false;
+            return true;
+          }),
+        );
         setDirectUrlsText((cfg.direct_urls || []).join('\n'));
         setPreferLan(cfg.prefer_lan !== false);
         setTsnetEnabled(Boolean(cfg.tsnet_enabled));
@@ -111,11 +123,25 @@ export function SettingsRemoteAccessSection({ onFlash }: { onFlash: (msg: string
   const handleSave = async () => {
     setBusy(true);
     try {
+      const mergedRelays: RelayEndpointConfig[] = [];
+      if (relayUrl.trim()) {
+        mergedRelays.push({ url: relayUrl.trim(), token: relayToken.trim() || undefined });
+      }
+      for (const r of extraRelays) {
+        if (r.url.trim()) {
+          mergedRelays.push({
+            name: r.name?.trim() || undefined,
+            url: r.url.trim(),
+            token: r.token?.trim() || undefined,
+          });
+        }
+      }
       const payload: RemoteHostConfig = {
         enabled,
         host_name: hostName.trim(),
         relay_url: relayUrl.trim(),
         relay_token: relayToken.trim(),
+        relays: mergedRelays,
         direct_urls: directUrlsText
           .split(/\r?\n/)
           .map((line) => line.trim())
@@ -348,6 +374,79 @@ export function SettingsRemoteAccessSection({ onFlash }: { onFlash: (msg: string
             onChange={(e) => setRelayToken(e.target.value)}
             className={settingsMonoInputClass}
           />
+        </SettingsRow>
+
+        <SettingsRow
+          label={formatMsg(locale, 'settings.remote.extraRelays')}
+          description={formatMsg(locale, 'settings.remote.extraRelaysDesc')}
+        >
+          <div className="w-full space-y-2">
+            {extraRelays.map((item, idx) => {
+              const liveSt = (status?.relays || []).find(
+                (rs) => rs.url.replace(/\/+$/, '') === item.url.trim().replace(/\/+$/, ''),
+              );
+              return (
+                <div key={idx} className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    value={item.name || ''}
+                    onChange={(e) =>
+                      setExtraRelays((prev) =>
+                        prev.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)),
+                      )
+                    }
+                    placeholder={formatMsg(locale, 'settings.remote.relayNamePlaceholder')}
+                    className={`${settingsInputClass} w-28`}
+                  />
+                  <input
+                    value={item.url}
+                    onChange={(e) =>
+                      setExtraRelays((prev) =>
+                        prev.map((x, i) => (i === idx ? { ...x, url: e.target.value } : x)),
+                      )
+                    }
+                    placeholder="https://relay-hk.example.com"
+                    className={`${settingsMonoInputClass} min-w-[180px] flex-1`}
+                  />
+                  <input
+                    type="password"
+                    value={item.token || ''}
+                    onChange={(e) =>
+                      setExtraRelays((prev) =>
+                        prev.map((x, i) => (i === idx ? { ...x, token: e.target.value } : x)),
+                      )
+                    }
+                    placeholder="Token"
+                    className={`${settingsMonoInputClass} w-28`}
+                  />
+                  {liveSt && (
+                    <span
+                      className={`size-2 shrink-0 rounded-full ${
+                        liveSt.connected ? 'bg-emerald-500' : 'bg-amber-500'
+                      }`}
+                      title={liveSt.connected ? 'Connected' : liveSt.last_error || 'Disconnected'}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setExtraRelays((prev) => prev.filter((_, i) => i !== idx))}
+                    className="inline-flex size-8 items-center justify-center rounded-lg border border-border bg-surface text-foreground-subtle hover:text-destructive"
+                    title={formatMsg(locale, 'chat.deleteMessage')}
+                  >
+                    <Trash2 className="size-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              data-testid="remote-add-relay-btn"
+              onClick={() => setExtraRelays((prev) => [...prev, { name: '', url: '', token: '' }])}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 text-ui-xs font-medium text-foreground-subtle hover:bg-hover hover:text-foreground"
+            >
+              <Plus className="size-3.5" />
+              <span>{formatMsg(locale, 'settings.remote.addRelay')}</span>
+            </button>
+          </div>
         </SettingsRow>
 
         <SettingsRow

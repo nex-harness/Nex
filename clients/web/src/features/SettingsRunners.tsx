@@ -44,6 +44,7 @@ import {
   SettingsGroupCard,
   settingsInputClass,
   settingsMonoInputClass,
+  settingsSelectClass,
 } from './SettingsPage';
 
 interface SSHFormState {
@@ -61,6 +62,7 @@ interface SSHFormState {
   install_dir: string;
   server_ws_url: string;
   use_relay: boolean;
+  relay_url: string;
   install_mode: 'scp' | 'remote_install';
   download_url: string;
 }
@@ -80,6 +82,7 @@ const EMPTY_FORM: SSHFormState = {
   install_dir: '~/.nex-runner',
   server_ws_url: '',
   use_relay: false,
+  relay_url: '',
   install_mode: 'scp',
   download_url: '',
 };
@@ -260,6 +263,7 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
   const [relayPairCmd, setRelayPairCmd] = useState('');
   const [relayPairLoading, setRelayPairLoading] = useState(false);
   const [relayCopied, setRelayCopied] = useState(false);
+  const [configuredRelays, setConfiguredRelays] = useState<Array<{ name?: string; url: string; connected?: boolean }>>([]);
   const [fdaRunnerId, setFdaRunnerId] = useState<string | null>(null);
   const [fdaBusyAction, setFdaBusyAction] = useState<string | null>(null);
   const fdaRunner = fdaRunnerId ? runners.find((item) => item.id === fdaRunnerId) || null : null;
@@ -527,6 +531,44 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
     };
   }, []);
 
+  const loadConfiguredRelays = async () => {
+    try {
+      const stRes = await apiFetch<{
+        status?: {
+          relay_url?: string;
+          relay_connected?: boolean;
+          relays?: Array<{ name?: string; url: string; connected?: boolean }>;
+          config?: { relay_url?: string; relays?: Array<{ name?: string; url: string }> };
+        };
+      }>('/api/v1/remote/status');
+      const st = stRes?.status;
+      if (!mountedRef.current || !st) return;
+      const list: Array<{ name?: string; url: string; connected?: boolean }> = [];
+      const seen = new Set<string>();
+      for (const r of st.relays || []) {
+        const u = (r.url || '').trim().replace(/\/+$/, '');
+        if (u && !seen.has(u)) {
+          seen.add(u);
+          list.push({ name: r.name, url: u, connected: r.connected });
+        }
+      }
+      for (const r of st.config?.relays || []) {
+        const u = (r.url || '').trim().replace(/\/+$/, '');
+        if (u && !seen.has(u)) {
+          seen.add(u);
+          list.push({ name: r.name, url: u });
+        }
+      }
+      const primary = (st.relay_url || st.config?.relay_url || '').trim().replace(/\/+$/, '');
+      if (primary && !seen.has(primary)) {
+        list.push({ url: primary, connected: st.relay_connected });
+      }
+      setConfiguredRelays(list);
+    } catch {
+      // ignore
+    }
+  };
+
   const loadSSHConfigHosts = async () => {
     setConfigLoading(true);
     try {
@@ -553,6 +595,7 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
     setModalOpen(true);
     void loadSSHConfigHosts();
     void loadStagedBinaries();
+    void loadConfiguredRelays();
   };
 
   const openEditModal = (t: SSHTargetRecord, linkedRunner?: RunnerRecord) => {
@@ -583,7 +626,8 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
       workspace_path: t.workspace_path || '',
       install_dir: t.install_dir || '~/.nex-runner',
       server_ws_url: t.server_ws_url || '',
-      use_relay: Boolean(t.use_relay),
+      use_relay: Boolean(t.use_relay || t.relay_url),
+      relay_url: t.relay_url || '',
       install_mode: t.install_mode || 'scp',
       download_url: t.download_url || '',
     });
@@ -596,6 +640,7 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
     setModalOpen(true);
     void loadSSHConfigHosts();
     void loadStagedBinaries();
+    void loadConfiguredRelays();
   };
 
   const openRunnerSettingsModal = (r: RunnerRecord) => {
@@ -692,7 +737,8 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
           workspace_path: form.workspace_path.trim(),
           install_dir: form.install_dir.trim() || '~/.nex-runner',
           server_ws_url: form.server_ws_url.trim(),
-          use_relay: form.use_relay,
+          use_relay: Boolean(form.relay_url.trim() || form.use_relay),
+          relay_url: form.relay_url.trim(),
           install_mode: form.install_mode,
           download_url: form.download_url.trim(),
         }),
@@ -818,6 +864,7 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
   const [renameDraft, setRenameDraft] = useState('');
   const [renameBusyId, setRenameBusyId] = useState<string | null>(null);
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
+  const [openMenuUpward, setOpenMenuUpward] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -955,7 +1002,16 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
             type="button"
             data-testid={`ssh-menu-toggle-${t.id}`}
             disabled={Boolean(busy)}
-            onClick={() => setOpenMenuKey(menuOpen ? null : menuKey)}
+            onClick={(e) => {
+              if (menuOpen) {
+                setOpenMenuKey(null);
+                return;
+              }
+              const rect = e.currentTarget.getBoundingClientRect();
+              const spaceBelow = typeof window !== 'undefined' ? window.innerHeight - rect.bottom : 999;
+              setOpenMenuUpward(spaceBelow < 210);
+              setOpenMenuKey(menuKey);
+            }}
             className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-ui-xs font-medium transition-colors disabled:opacity-50 ${
               menuOpen
                 ? 'border-foreground/30 bg-selected text-foreground'
@@ -969,7 +1025,9 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
           {menuOpen && (
             <div
               data-testid={`ssh-menu-${t.id}`}
-              className="absolute right-0 top-full z-30 mt-1 w-44 rounded-lg border border-border bg-popover p-1 shadow-lg"
+              className={`absolute right-0 z-30 w-44 rounded-lg border border-border bg-popover p-1 shadow-lg ${
+                openMenuUpward ? 'bottom-full mb-1' : 'top-full mt-1'
+              }`}
             >
               <button
                 type="button"
@@ -1109,7 +1167,7 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
         </div>
       </div>
 
-      <SettingsGroupCard>
+      <SettingsGroupCard className="!overflow-visible">
         {runners.length === 0 ? (
           <div className="px-5 py-8 text-center text-ui-sm text-foreground-subtlest">
             {formatMsg(locale, 'runners.noRunnersConnectedYet')}
@@ -2164,17 +2222,35 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
                         className={settingsMonoInputClass}
                       />
                     </label>
-                    <label className="flex cursor-pointer items-center gap-2 sm:col-span-2">
-                      <input
-                        type="checkbox"
-                        data-testid="ssh-target-use-relay-toggle"
-                        checked={form.use_relay}
-                        onChange={(e) => setForm((p) => ({ ...p, use_relay: e.target.checked }))}
-                        className="size-3.5 accent-brand-blue"
-                      />
+                    <label className="block space-y-1 sm:col-span-2">
                       <span className="text-ui-xs text-foreground-subtle">
-                        {formatMsg(locale, 'runners.useRelayTunnel')}
+                        {formatMsg(locale, 'runners.relayServerLabel')}
                       </span>
+                      <select
+                        data-testid="ssh-target-relay-select"
+                        value={form.relay_url || (form.use_relay ? '__primary__' : '')}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (!val) {
+                            setForm((p) => ({ ...p, use_relay: false, relay_url: '' }));
+                          } else if (val === '__primary__') {
+                            setForm((p) => ({ ...p, use_relay: true, relay_url: '' }));
+                          } else {
+                            setForm((p) => ({ ...p, use_relay: true, relay_url: val }));
+                          }
+                        }}
+                        className={settingsSelectClass}
+                      >
+                        <option value="">{formatMsg(locale, 'runners.relayDirectOption')}</option>
+                        {configuredRelays.map((r) => (
+                          <option key={r.url} value={r.url}>
+                            {r.name ? `${r.name} (${r.url})` : r.url}
+                          </option>
+                        ))}
+                        {configuredRelays.length === 0 && (
+                          <option value="__primary__">{formatMsg(locale, 'runners.useRelayTunnel')}</option>
+                        )}
+                      </select>
                     </label>
                   </div>
                 )}

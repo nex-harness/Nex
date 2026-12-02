@@ -61,14 +61,15 @@ func (s *Server) handleRemotePairStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		TTLSeconds int `json:"ttl_seconds"`
+		TTLSeconds int    `json:"ttl_seconds"`
+		RelayURL   string `json:"relay_url,omitempty"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	ttl := 5 * time.Minute
 	if body.TTLSeconds > 0 && body.TTLSeconds <= 3600 {
 		ttl = time.Duration(body.TTLSeconds) * time.Second
 	}
-	ps, err := s.remoteMgr.StartPairing(ttl)
+	ps, err := s.remoteMgr.StartPairingForRelay(ttl, body.RelayURL)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
