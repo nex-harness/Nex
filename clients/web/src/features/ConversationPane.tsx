@@ -3541,6 +3541,18 @@ export function ConversationPane() {
     }
   }, []);
 
+  const handleSendPromptOrSteer = useCallback(
+    (overrideText?: string, mode?: 'follow_up' | 'steer') => {
+      followingRef.current = true;
+      setScrolledUp(false);
+      sendPromptOrSteer(overrideText, mode);
+      window.requestAnimationFrame(() => {
+        scrollToBottom('smooth');
+      });
+    },
+    [sendPromptOrSteer, scrollToBottom],
+  );
+
   // Reset bottom-following intent & tail window synchronously BEFORE paint when switching sessions
   useLayoutEffect(() => {
     followingRef.current = true;
@@ -4153,14 +4165,20 @@ export function ConversationPane() {
 
         {/* Floating scroll-to-bottom control */}
         {!isDraft && scrolledUp && (
-          <button
-            type="button"
-            onClick={() => scrollToBottom('smooth')}
-            title={formatMsg(locale, 'chat.scrollToBottom')}
-            className="nex-popover-up absolute bottom-3 left-1/2 z-20 flex size-7 -translate-x-1/2 items-center justify-center rounded-full border border-border bg-card text-foreground-subtle shadow-sm transition-all hover:scale-105 hover:text-foreground active:scale-95"
+          <div
+            data-testid="scroll-to-bottom-wrap"
+            className={`pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-4 sm:px-8 transition-[padding] duration-200 ease-out ${statusRightReserveClass}`}
           >
-            <ChevronDown className="size-4" />
-          </button>
+            <button
+              type="button"
+              data-testid="scroll-to-bottom-btn"
+              onClick={() => scrollToBottom('smooth')}
+              title={formatMsg(locale, 'chat.scrollToBottom')}
+              className="nex-popover-up pointer-events-auto flex size-7 items-center justify-center rounded-full border border-border bg-card text-foreground-subtle shadow-sm transition-all hover:scale-105 hover:text-foreground active:scale-95"
+            >
+              <ChevronDown className="size-4" />
+            </button>
+          </div>
         )}
 
         <ConversationStatusPanel mode={statusPanelMode} onModeChange={setStatusPanelMode} />
@@ -4191,7 +4209,7 @@ export function ConversationPane() {
               setSelectedModel={setSelectedModel}
               setThinkingEffort={setThinkingEffort}
               setPermissionMode={setPermissionMode}
-              sendPromptOrSteer={sendPromptOrSteer}
+              sendPromptOrSteer={handleSendPromptOrSteer}
               abortActiveSession={abortActiveSession}
               composerText={composerText}
             />
