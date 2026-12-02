@@ -22,6 +22,7 @@ export function ServerConnectGate() {
   );
   const [submitting, setSubmitting] = useState(false);
   const [localBusy, setLocalBusy] = useState(false);
+  const [pairedBusyId, setPairedBusyId] = useState('');
   const [pairModalOpen, setPairModalOpen] = useState(() => Boolean(pendingPairInviteURI));
   const [pairBusy, setPairBusy] = useState(false);
   const [pairError, setPairError] = useState('');
@@ -93,6 +94,20 @@ export function ServerConnectGate() {
     }
   };
 
+  const handleConnectPaired = async (nodeID: string) => {
+    if (submitting || localBusy || pairedBusyId) return;
+    setPairedBusyId(nodeID);
+    setError('');
+    try {
+      const res = await connectPairedHost(nodeID);
+      if (!res.ok) {
+        setError(res.error || formatMsg(locale, 'client.connect.unreachable'));
+      }
+    } finally {
+      setPairedBusyId('');
+    }
+  };
+
   const handlePairSubmit = async (uri: string, deviceName: string) => {
     setPairBusy(true);
     setPairError('');
@@ -154,10 +169,15 @@ export function ServerConnectGate() {
                   <button
                     type="button"
                     data-testid={`paired-host-connect-${host.node_id}`}
-                    onClick={() => void connectPairedHost(host.node_id)}
-                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                    disabled={Boolean(submitting || localBusy || pairedBusyId)}
+                    onClick={() => void handleConnectPaired(host.node_id)}
+                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left disabled:opacity-60"
                   >
-                    <ShieldCheck className="size-4 shrink-0 text-success-surface-fg" />
+                    {pairedBusyId === host.node_id ? (
+                      <LoaderCircle className="size-4 shrink-0 animate-spin text-brand-blue" />
+                    ) : (
+                      <ShieldCheck className="size-4 shrink-0 text-success-surface-fg" />
+                    )}
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-ui-sm font-medium text-foreground">
                         {host.host_name || host.node_id}
