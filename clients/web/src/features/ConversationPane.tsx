@@ -35,6 +35,7 @@ import {
   PanelLeft,
   PanelRight,
   Pencil,
+  Trash2,
   Pin,
   PinOff,
   Plug,
@@ -783,9 +784,11 @@ function UserBubble({
   const selectSession = useNexStore((s) => s.selectSession);
   const setComposerText = useNexStore((s) => s.setComposerText);
   const startEditingMessage = useNexStore((s) => s.startEditingMessage);
+  const deleteMessageFromSeq = useNexStore((s) => s.deleteMessageFromSeq);
   const forkSession = useNexStore((s) => s.forkSession);
   const openImagePreview = useNexStore((s) => s.openImagePreview);
   const [copied, setCopied] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const displayText = cleanUserDisplayText(text);
 
   const renderRichUserText = (raw: string) =>
@@ -873,6 +876,35 @@ function UserBubble({
           >
             <GitBranch className="size-3" />
             <span>{formatMsg(locale, 'chat.branchEdit')}</span>
+          </button>
+        )}
+        {canEdit && activeSessionId && seq && seq > 0 && (
+          <button
+            type="button"
+            data-testid={`delete-msg-${seq}`}
+            onClick={() => {
+              if (!confirmDelete) {
+                setConfirmDelete(true);
+                window.setTimeout(() => setConfirmDelete(false), 3000);
+                return;
+              }
+              setConfirmDelete(false);
+              void deleteMessageFromSeq(activeSessionId, seq);
+            }}
+            onMouseLeave={() => setConfirmDelete(false)}
+            title={formatMsg(locale, 'chat.deleteFromHere')}
+            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-ui-xs transition-colors ${
+              confirmDelete
+                ? 'bg-destructive/10 font-medium text-destructive'
+                : 'text-foreground-subtlest hover:text-destructive'
+            }`}
+          >
+            <Trash2 className="size-3" />
+            <span>
+              {confirmDelete
+                ? formatMsg(locale, 'chat.confirmDeleteMessage')
+                : formatMsg(locale, 'chat.deleteMessage')}
+            </span>
           </button>
         )}
       </div>

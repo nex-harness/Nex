@@ -665,6 +665,7 @@ export interface AppState {
   }) => Promise<{ before_count: number; after_count: number; summary: string; memories: MemoryRecord[] } | null>;
   sendPromptOrSteer: (overrideText?: string, mode?: 'follow_up' | 'steer') => void;
   editAndResendMessage: (sessionId: string, fromSeq: number, newText: string) => Promise<void>;
+  deleteMessageFromSeq: (sessionId: string, fromSeq: number) => Promise<void>;
   queueFollowUp: (text: string) => void;
   removeFollowUp: (sessionId: string, id: string) => void;
   promoteFollowUpToSteer: (sessionId: string, id: string) => void;
@@ -2502,6 +2503,22 @@ export const useNexStore = create<AppState>((set, get) => ({
       await get().selectSession(sessionId);
     }
     get().sendPromptOrSteer(trimmed, 'follow_up');
+  },
+
+  deleteMessageFromSeq: async (sessionId, fromSeq) => {
+    if (!sessionId || fromSeq <= 0) return;
+    try {
+      await apiFetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/truncate`, {
+        method: 'POST',
+        body: JSON.stringify({ from_seq: fromSeq }),
+      });
+    } catch {
+      // Fallback: reload session state to stay consistent with server
+    }
+    if (get().editingMessage?.sessionId === sessionId) {
+      set({ editingMessage: null });
+    }
+    await get().selectSession(sessionId);
   },
 
   sendPromptOrSteer: (overrideText, mode = 'follow_up') => {
