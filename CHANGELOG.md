@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-02
+
+### Fixed
+- **Steer Image Attachments**: Preserved pasted/attached images end-to-end across Web UI optimistic bubbles, `session.steer` WS frames, `POST /api/v1/sessions/{id}/steer`, and Runner `Steer()` / race-fallback execution.
+- **Scroll-to-Bottom Alignment & Auto-Scroll on Send**: Centered the floating scroll-to-bottom button with the right status panel reserve padding and automatically scrolled to the bottom when sending messages.
+
 ## [0.6.2] - 2026-12-02
 
 ### Added
