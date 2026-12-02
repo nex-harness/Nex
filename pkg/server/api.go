@@ -951,14 +951,15 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 		}
 		var body struct {
 			Text           string            `json:"text"`
+			Images         []ai.ContentBlock `json:"images,omitempty"`
 			ProviderID     string            `json:"provider_id,omitempty"`
 			ModelID        string            `json:"model_id,omitempty"`
 			ThinkingEffort ai.ThinkingEffort `json:"thinking_effort,omitempty"`
 			PermissionMode string            `json:"permission_mode,omitempty"`
 			WorkspacePath  string            `json:"workspace_path,omitempty"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.Text) == "" {
-			writeErr(w, http.StatusBadRequest, errors.New("text is required"))
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || (strings.TrimSpace(body.Text) == "" && len(body.Images) == 0) {
+			writeErr(w, http.StatusBadRequest, errors.New("text or images is required"))
 			return
 		}
 		runnerID := sess.RunnerID

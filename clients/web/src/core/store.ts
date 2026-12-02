@@ -2534,8 +2534,17 @@ export const useNexStore = create<AppState>((set, get) => ({
       if (mode === 'steer') {
         const sessObj = s.sessions.find((it) => it.id === sessionId);
         const targetRunnerId = sessObj?.runner_id || s.selectedRunnerId;
+        const steerImages =
+          attachments.length > 0
+            ? attachments.map((a) => ({
+                type: 'image',
+                mime_type: a.mimeType,
+                data_b64: a.dataB64,
+              }))
+            : undefined;
         const steerPayload = {
           text,
+          images: steerImages,
           provider_id: activeModel.provider_id,
           model_id: activeModel.id,
           thinking_effort: resolveEffectiveEffort(activeModel, s.thinkingEffort),
@@ -2545,7 +2554,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         set((prev) => ({
           streams: {
             ...prev.streams,
-            [sessionId]: appendOptimisticUserPrompt(prev.streams[sessionId], text),
+            [sessionId]: appendOptimisticUserPrompt(prev.streams[sessionId], text, steerImages),
           },
         }));
         if (wsClient.connected) {

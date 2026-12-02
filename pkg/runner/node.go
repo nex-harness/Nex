@@ -1066,18 +1066,24 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 	case protocol.TypeSessionSteer:
 		var body struct {
 			Text           string            `json:"text"`
+			Images         []ai.ContentBlock `json:"images,omitempty"`
 			ProviderID     string            `json:"provider_id,omitempty"`
 			ModelID        string            `json:"model_id,omitempty"`
 			ThinkingEffort ai.ThinkingEffort `json:"thinking_effort,omitempty"`
 			PermissionMode string            `json:"permission_mode,omitempty"`
 			WorkspacePath  string            `json:"workspace_path,omitempty"`
 		}
-		if json.Unmarshal(env.Payload, &body) == nil && strings.TrimSpace(body.Text) != "" {
+		if json.Unmarshal(env.Payload, &body) == nil && (strings.TrimSpace(body.Text) != "" || len(body.Images) > 0) {
 			n.mu.Lock()
 			as := n.activeSessions[env.SessionID]
 			n.mu.Unlock()
 			if as != nil && as.loop != nil {
-				as.loop.Steer(ai.NewUserTextMessage(body.Text))
+				var blocks []ai.ContentBlock
+				if strings.TrimSpace(body.Text) != "" {
+					blocks = append(blocks, ai.TextBlock(body.Text))
+				}
+				blocks = append(blocks, body.Images...)
+				as.loop.Steer(ai.Message{Role: ai.RoleUser, Content: blocks})
 			} else if env.SessionID != "" && !n.IsDraining() {
 				// Race recovery: the active run finished just before session.steer arrived.
 				// Fall back to starting a fresh turn on the same session so the steering message is never silently dropped.
@@ -1090,6 +1096,7 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 					ThinkingEffort: body.ThinkingEffort,
 					PermissionMode: body.PermissionMode,
 					Text:           body.Text,
+					Images:         body.Images,
 				}
 				if sess, sErr := n.store.GetSession(context.Background(), env.SessionID); sErr == nil && sess != nil {
 					if p.WorkspacePath == "" {
