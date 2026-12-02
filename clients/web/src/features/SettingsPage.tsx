@@ -541,6 +541,9 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
   const selectableGoalVerifierModels = models.filter(
     (m) => enabledProviderIds.size === 0 || enabledProviderIds.has(m.provider_id),
   );
+  const chatMaxTurns = preferences.chat_max_turns ?? 0;
+  const subagentMaxTurns = preferences.subagent_max_turns ?? 40;
+  const cronMaxTurns = preferences.cron_max_turns ?? 40;
   const goalMaxRounds = preferences.goal_max_rounds ?? 8;
   const goalMaxTurnsPerRound = preferences.goal_max_turns_per_round ?? 40;
   const goalMaxNoProgress = preferences.goal_max_consecutive_no_progress ?? 2;
@@ -994,6 +997,91 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
             </select>
           </SettingsRow>
         ) : null}
+      </SettingsGroupCard>
+
+      <SectionHeading
+        title={formatMsg(locale, 'settings.turnLimits.title')}
+        description={formatMsg(locale, 'settings.turnLimits.desc')}
+      />
+
+      <SettingsGroupCard>
+        <SettingsRow
+          label={formatMsg(locale, 'settings.turnLimits.chat')}
+          description={formatMsg(locale, 'settings.turnLimits.chatDesc')}
+        >
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min={0}
+              max={500}
+              data-testid="settings-chat-max-turns"
+              value={chatMaxTurns}
+              onChange={(e) => {
+                const raw = Number(e.target.value);
+                const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(500, Math.round(raw))) : 0;
+                void savePreferences({ chat_max_turns: clamped });
+              }}
+              className={`${settingsInputClass} w-24 text-right tabular-nums`}
+            />
+            {chatMaxTurns === 0 && (
+              <span className="text-ui-xs text-foreground-subtlest">
+                {formatMsg(locale, 'settings.turnLimits.unlimited')}
+              </span>
+            )}
+          </div>
+        </SettingsRow>
+
+        <SettingsRow
+          label={formatMsg(locale, 'settings.turnLimits.subagent')}
+          description={formatMsg(locale, 'settings.turnLimits.subagentDesc')}
+        >
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min={0}
+              max={500}
+              data-testid="settings-subagent-max-turns"
+              value={subagentMaxTurns}
+              onChange={(e) => {
+                const raw = Number(e.target.value);
+                const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(500, Math.round(raw))) : 40;
+                void savePreferences({ subagent_max_turns: clamped });
+              }}
+              className={`${settingsInputClass} w-24 text-right tabular-nums`}
+            />
+            {subagentMaxTurns === 0 && (
+              <span className="text-ui-xs text-foreground-subtlest">
+                {formatMsg(locale, 'settings.turnLimits.unlimited')}
+              </span>
+            )}
+          </div>
+        </SettingsRow>
+
+        <SettingsRow
+          label={formatMsg(locale, 'settings.turnLimits.cron')}
+          description={formatMsg(locale, 'settings.turnLimits.cronDesc')}
+        >
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min={0}
+              max={500}
+              data-testid="settings-cron-max-turns"
+              value={cronMaxTurns}
+              onChange={(e) => {
+                const raw = Number(e.target.value);
+                const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(500, Math.round(raw))) : 40;
+                void savePreferences({ cron_max_turns: clamped });
+              }}
+              className={`${settingsInputClass} w-24 text-right tabular-nums`}
+            />
+            {cronMaxTurns === 0 && (
+              <span className="text-ui-xs text-foreground-subtlest">
+                {formatMsg(locale, 'settings.turnLimits.unlimited')}
+              </span>
+            )}
+          </div>
+        </SettingsRow>
       </SettingsGroupCard>
 
       <SectionHeading

@@ -180,6 +180,21 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if prefs.ChatMaxTurns < 0 {
+			prefs.ChatMaxTurns = 0
+		} else if prefs.ChatMaxTurns > 500 {
+			prefs.ChatMaxTurns = 500
+		}
+		if prefs.SubagentMaxTurns < 0 {
+			prefs.SubagentMaxTurns = 0
+		} else if prefs.SubagentMaxTurns > 500 {
+			prefs.SubagentMaxTurns = 500
+		}
+		if prefs.CronMaxTurns < 0 {
+			prefs.CronMaxTurns = 0
+		} else if prefs.CronMaxTurns > 500 {
+			prefs.CronMaxTurns = 500
+		}
 		if prefs.GoalMaxRounds <= 0 {
 			prefs.GoalMaxRounds = 8
 		} else if prefs.GoalMaxRounds > 30 {

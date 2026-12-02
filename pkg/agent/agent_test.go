@@ -408,6 +408,59 @@ func TestLoopSteerInterruptsRunningToolAndSilentCanceledStream(t *testing.T) {
 	}
 }
 
+func TestLoopMaxTurnsZeroIsUnlimited(t *testing.T) {
+	// Verify that MaxTurns: 0 does not cap turns at 40 and keeps tools enabled across >45 turns.
+	const totalToolTurns = 45
+	var calls int
+	echoTool := &funcTool{
+		name:     "noop",
+		readOnly: true,
+		fn: func(_ context.Context, _ json.RawMessage) (tools.Result, error) {
+			return tools.Result{Output: "ok"}, nil
+		},
+	}
+	prov := &blockingSteerProvider{
+		streamFn: func(_ context.Context, req *ai.StreamRequest, turn int) (<-chan ai.StreamEvent, error) {
+			calls = turn
+			ch := make(chan ai.StreamEvent, 2)
+			if turn <= totalToolTurns {
+				if len(req.Tools) == 0 {
+					t.Errorf("turn %d: expected tools to remain available when MaxTurns=0", turn)
+				}
+				msg := ai.Message{
+					Role:    ai.RoleAssistant,
+					Content: []ai.ContentBlock{ai.ToolCallBlock("tc_noop", "noop", json.RawMessage(`{}`))},
+				}
+				ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: &msg, StopReason: ai.StopReasonToolUse}
+			} else {
+				msg := ai.Message{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("completed 45 tool turns")}}
+				ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: &msg, StopReason: ai.StopReasonEndTurn}
+			}
+			close(ch)
+			return ch, nil
+		},
+	}
+
+	loop := NewLoop(LoopConfig{
+		Provider: prov,
+		Model:    "test-model",
+		Tools:    []tools.Tool{echoTool},
+		MaxTurns: 0,
+	}, nil)
+
+	initMsg := ai.NewUserTextMessage("run many turns")
+	finalMsg, err := loop.Run(context.Background(), &initMsg)
+	if err != nil {
+		t.Fatalf("Run err: %v", err)
+	}
+	if calls != totalToolTurns+1 {
+		t.Fatalf("expected %d turns, got %d", totalToolTurns+1, calls)
+	}
+	if finalMsg == nil || finalMsg.PlainText() != "completed 45 tool turns" {
+		t.Fatalf("unexpected final message: %+v", finalMsg)
+	}
+}
+
 func TestPruneOldToolImages(t *testing.T) {
 	msgs := []ai.Message{
 		ai.NewUserTextMessage("start"),

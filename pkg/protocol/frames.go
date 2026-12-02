@@ -259,6 +259,14 @@ type GoalConfigSync struct {
 	VerifierModelID          string `json:"verifier_model_id,omitempty"`
 }
 
+// TurnLimitsConfigSync carries per-mode max-turn limits from Server to Runner.
+// 0 means unlimited for ChatMaxTurns / SubagentMaxTurns / CronMaxTurns.
+type TurnLimitsConfigSync struct {
+	ChatMaxTurns     int `json:"chat_max_turns"`
+	SubagentMaxTurns int `json:"subagent_max_turns"`
+	CronMaxTurns     int `json:"cron_max_turns"`
+}
+
 // ConfigSnapshot carries centralized configuration down to an autonomous Runner.
 type ConfigSnapshot struct {
 	ConfigRev            int64                                `json:"config_rev"`
@@ -279,6 +287,7 @@ type ConfigSnapshot struct {
 	BrowserSettings      *BrowserConfigSync                   `json:"browser_settings,omitempty"`
 	MultimodalSettings   *MultimodalConfigSync                `json:"multimodal_settings,omitempty"`
 	GoalSettings         *GoalConfigSync                      `json:"goal_settings,omitempty"`
+	TurnLimits           *TurnLimitsConfigSync                `json:"turn_limits,omitempty"`
 	GlobalInstructions   *string                              `json:"global_instructions,omitempty"`
 }
 

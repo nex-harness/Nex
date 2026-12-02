@@ -131,6 +131,7 @@ type Node struct {
 	pendingRPC      map[string]chan protocol.Envelope
 	memoryCfg       protocol.MemoryConfigSync
 	goalCfg         protocol.GoalConfigSync
+	turnLimitsCfg   *protocol.TurnLimitsConfigSync
 }
 
 // NewNode initializes an autonomous Runner and its local SQLite + CAS store.
@@ -935,6 +936,22 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 			prefs.GoalMaxConsecutiveNoProgress = snap.GoalSettings.MaxConsecutiveNoProgress
 			prefs.GoalVerifierProviderID = snap.GoalSettings.VerifierProviderID
 			prefs.GoalVerifierModelID = snap.GoalSettings.VerifierModelID
+			_ = n.store.SaveUserPreferences(ctx, prefs)
+		}
+	}
+	if snap.TurnLimits != nil {
+		tl := *snap.TurnLimits
+		n.mu.Lock()
+		n.turnLimitsCfg = &tl
+		n.mu.Unlock()
+		if n.store != nil {
+			prefs, err := n.store.GetUserPreferences(ctx)
+			if err != nil {
+				prefs = store.DefaultUserPreferences()
+			}
+			prefs.ChatMaxTurns = tl.ChatMaxTurns
+			prefs.SubagentMaxTurns = tl.SubagentMaxTurns
+			prefs.CronMaxTurns = tl.CronMaxTurns
 			_ = n.store.SaveUserPreferences(ctx, prefs)
 		}
 	}

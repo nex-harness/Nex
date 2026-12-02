@@ -186,6 +186,9 @@ type UserPreferences struct {
 	ActiveClassifierProviderID string                      `json:"active_classifier_provider_id,omitempty"` // Single active classifier provider ID
 	ActiveClassifierModelID    string                      `json:"active_classifier_model_id,omitempty"`    // Single active classifier model ID
 	GlobalInstructions         string                      `json:"global_instructions,omitempty"`           // Global AGENTS.md content appended to all sessions
+	ChatMaxTurns                 int                         `json:"chat_max_turns"`                  // 0 = unlimited
+	SubagentMaxTurns             int                         `json:"subagent_max_turns"`              // 0 = unlimited, default 40
+	CronMaxTurns                 int                         `json:"cron_max_turns"`                  // 0 = unlimited, default 40
 	GoalMaxRounds                int                         `json:"goal_max_rounds"`
 	GoalMaxTurnsPerRound         int                         `json:"goal_max_turns_per_round"`
 	GoalMaxConsecutiveNoProgress int                         `json:"goal_max_consecutive_no_progress"`
@@ -226,6 +229,9 @@ func DefaultUserPreferences() UserPreferences {
 		NotifyOnComplete:             true,
 		NotifyOnInput:                true,
 		NotifyOnlyBackground:         true,
+		ChatMaxTurns:                 0,
+		SubagentMaxTurns:             40,
+		CronMaxTurns:                 40,
 		GoalMaxRounds:                8,
 		GoalMaxTurnsPerRound:         40,
 		GoalMaxConsecutiveNoProgress: 2,

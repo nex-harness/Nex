@@ -229,6 +229,30 @@ func (n *Node) resolveProviderAndModel(ctx context.Context, provID, modelID stri
 	return p, chosenProv.ID, modelID, meta, nil
 }
 
+func (n *Node) resolveTurnLimits(ctx context.Context) protocol.TurnLimitsConfigSync {
+	n.mu.Lock()
+	synced := n.turnLimitsCfg
+	n.mu.Unlock()
+	if synced != nil {
+		return *synced
+	}
+	if n.store != nil {
+		if prefs, err := n.store.GetUserPreferences(ctx); err == nil {
+			return protocol.TurnLimitsConfigSync{
+				ChatMaxTurns:     prefs.ChatMaxTurns,
+				SubagentMaxTurns: prefs.SubagentMaxTurns,
+				CronMaxTurns:     prefs.CronMaxTurns,
+			}
+		}
+	}
+	def := store.DefaultUserPreferences()
+	return protocol.TurnLimitsConfigSync{
+		ChatMaxTurns:     def.ChatMaxTurns,
+		SubagentMaxTurns: def.SubagentMaxTurns,
+		CronMaxTurns:     def.CronMaxTurns,
+	}
+}
+
 func (n *Node) resolveGoalConfig(ctx context.Context, fallbackProv ai.Provider, fallbackModel string) agent.GoalConfig {
 	n.mu.Lock()
 	synced := n.goalCfg
@@ -785,9 +809,17 @@ func (n *Node) ExecutePrompt(
 			})
 		},
 	}
-	if isGoal {
+	turnLimits := n.resolveTurnLimits(parentCtx)
+	switch {
+	case isGoal:
 		loopCfg.MaxTurns = goalCfg.MaxTurnsPerRound
 		loopCfg.SuppressAgentLifecycle = true
+	case sessRec.Depth > 0 || triggerSource == "subagent":
+		loopCfg.MaxTurns = turnLimits.SubagentMaxTurns
+	case triggerSource == "cron":
+		loopCfg.MaxTurns = turnLimits.CronMaxTurns
+	default:
+		loopCfg.MaxTurns = turnLimits.ChatMaxTurns
 	}
 	loop := agent.NewLoop(loopCfg, history)
 

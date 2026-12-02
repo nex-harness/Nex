@@ -69,8 +69,8 @@ type Loop struct {
 
 // NewLoop constructs an Agent Loop from cfg and optional initial conversation history.
 func NewLoop(cfg LoopConfig, history []ai.Message) *Loop {
-	if cfg.MaxTurns <= 0 {
-		cfg.MaxTurns = 40
+	if cfg.MaxTurns < 0 {
+		cfg.MaxTurns = 0
 	}
 	if cfg.PermissionMode == "" {
 		cfg.PermissionMode = PermissionFullAccess
@@ -301,9 +301,9 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (*ai.Message, err
 				reqMsgs = modified
 			}
 
-			// Inject final wrap-up notice if hitting MaxTurns ceiling
+			// Inject final wrap-up notice if hitting MaxTurns ceiling (0 = unlimited)
 			activeTools := l.toolDefs
-			if turnsThisRun >= l.cfg.MaxTurns {
+			if l.cfg.MaxTurns > 0 && turnsThisRun >= l.cfg.MaxTurns {
 				activeTools = nil
 				reqMsgs = append(reqMsgs, ai.NewUserTextMessage("[System notice: maximum turn budget reached; summarize findings now without further tool calls.]"))
 			}

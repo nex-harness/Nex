@@ -127,6 +127,9 @@ export interface UserPreferences {
   classifier_providers?: MultimodalProviderProfile[];
   active_classifier_provider_id?: string;
   active_classifier_model_id?: string;
+  chat_max_turns?: number;
+  subagent_max_turns?: number;
+  cron_max_turns?: number;
   goal_max_rounds?: number;
   goal_max_turns_per_round?: number;
   goal_max_consecutive_no_progress?: number;
