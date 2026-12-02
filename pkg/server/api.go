@@ -384,10 +384,30 @@ func (s *Server) handleModelsSync(w http.ResponseWriter, r *http.Request) {
 		URL string `json:"url"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	catalog, err := s.refreshModelsCatalog(r.Context(), strings.TrimSpace(body.URL), strings.TrimSpace(body.URL) == "")
+	reqURL := strings.TrimSpace(body.URL)
+	catalog, err := s.refreshModelsCatalog(r.Context(), reqURL, reqURL == "")
+	fallback := false
+	fallbackReason := ""
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err)
-		return
+		if reqURL != "" {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		// Fall back gracefully to disk cache or embedded seed when upstream models.dev is unreachable.
+		s.ensureDiskModelsCatalogLoaded()
+		s.modelsCache.mu.RLock()
+		cached := s.modelsCache.catalog
+		s.modelsCache.mu.RUnlock()
+		if len(cached) > 0 {
+			catalog = cached
+		} else if seed, seedErr := ai.EmbeddedModelsCatalog(); seedErr == nil && len(seed) > 0 {
+			catalog = seed
+		} else {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		fallback = true
+		fallbackReason = err.Error()
 	}
 	// Filter to registered providers in store so foreign key constraints are satisfied
 	provs, _ := s.store.ListProviders(r.Context())
@@ -407,9 +427,11 @@ func (s *Server) handleModelsSync(w http.ResponseWriter, r *http.Request) {
 	}
 	s.BroadcastConfigSync(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"synced":        len(filtered),
-		"synced_count":  len(filtered),
-		"total_catalog": len(catalog),
+		"synced":          len(filtered),
+		"synced_count":    len(filtered),
+		"total_catalog":   len(catalog),
+		"fallback":        fallback,
+		"fallback_reason": fallbackReason,
 	})
 }
 

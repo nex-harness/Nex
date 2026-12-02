@@ -276,9 +276,26 @@ func TranspilePluginTS(sourceTS string) (compiledJS string, sha256Hex string, er
 func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*protocol.ConfigSnapshot, error) {
 	rev, _ := s.store.GetConfigRev(ctx)
 	providers, _ := s.store.ListProviders(ctx)
-	// Strip plaintext API keys for providers configured in server_proxy mode!
+	providerAllowed := func(p store.ProviderRecord) bool {
+		if len(p.AllowedRunnerIDs) == 0 || runnerID == "" {
+			return true
+		}
+		for _, rid := range p.AllowedRunnerIDs {
+			if rid == runnerID {
+				return true
+			}
+		}
+		return false
+	}
+	// Strip plaintext API keys for providers configured in server_proxy mode and exclude
+	// providers that are restricted to other runners!
 	sanitizedProviders := make([]store.ProviderRecord, 0, len(providers))
+	visibleProviderIDs := make(map[string]bool, len(providers))
 	for _, p := range providers {
+		if !providerAllowed(p) {
+			continue
+		}
+		visibleProviderIDs[p.ID] = true
 		cp := p
 		if cp.ProxyMode == "server_proxy" {
 			cp.APIKey = "runner-proxy-token"
@@ -289,7 +306,13 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		sanitizedProviders = append(sanitizedProviders, cp)
 	}
 
-	models, _ := s.store.ListModels(ctx, "")
+	allModels, _ := s.store.ListModels(ctx, "")
+	models := make([]ai.ModelMeta, 0, len(allModels))
+	for _, m := range allModels {
+		if visibleProviderIDs[m.ProviderID] {
+			models = append(models, m)
+		}
+	}
 	profiles, _ := s.store.ListAgentProfiles(ctx)
 	allSkills, _ := s.store.ListSkills(ctx)
 	allPlugins, _ := s.store.ListPlugins(ctx)

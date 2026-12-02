@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,6 +14,8 @@ import (
 const (
 	modelsDevCacheTTL      = 12 * time.Hour
 	modelsDevFetchTimeout  = 20 * time.Second
+	modelsDevLookupTimeout = 5 * time.Second
+	modelsDevFailCooldown  = 10 * time.Minute
 	modelsDevCacheFileName = "models_dev_cache.json"
 )
 
@@ -20,9 +23,21 @@ type modelsDevCache struct {
 	mu          sync.RWMutex
 	catalog     []ai.ModelMeta
 	fetchedAt   time.Time
+	lastFailAt  time.Time
 	diskLoaded  bool
 	refreshMu   sync.Mutex
 	refreshWait chan struct{}
+}
+
+func (s *Server) configuredModelsDevURL(ctx context.Context) string {
+	if s.store == nil {
+		return ""
+	}
+	prefs, err := s.store.GetUserPreferences(ctx)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(prefs.ModelsDevURL)
 }
 
 func (s *Server) modelsDevCachePath() string {
@@ -79,8 +94,14 @@ func (s *Server) saveModelsCatalogToDisk(raw []byte) {
 }
 
 func (s *Server) refreshModelsCatalog(ctx context.Context, endpoint string, persist bool) ([]ai.ModelMeta, error) {
+	isDefault := strings.TrimSpace(endpoint) == ""
+	resolvedEndpoint := strings.TrimSpace(endpoint)
+	if isDefault {
+		resolvedEndpoint = s.configuredModelsDevURL(ctx)
+	}
+
 	// Coalesce concurrent default-endpoint fetches so parallel lookups only hit models.dev once.
-	if endpoint == "" {
+	if isDefault {
 		s.modelsCache.refreshMu.Lock()
 		if ch := s.modelsCache.refreshWait; ch != nil {
 			s.modelsCache.refreshMu.Unlock()
@@ -111,12 +132,22 @@ func (s *Server) refreshModelsCatalog(ctx context.Context, endpoint string, pers
 	fetchCtx, cancel := context.WithTimeout(ctx, modelsDevFetchTimeout)
 	defer cancel()
 
-	raw, err := ai.FetchModelsDevRaw(fetchCtx, s.client, endpoint)
+	raw, err := ai.FetchModelsDevRaw(fetchCtx, s.client, resolvedEndpoint)
 	if err != nil {
+		if isDefault {
+			s.modelsCache.mu.Lock()
+			s.modelsCache.lastFailAt = time.Now()
+			s.modelsCache.mu.Unlock()
+		}
 		return nil, err
 	}
 	parsed, err := ai.ParseModelsDevJSON(raw)
 	if err != nil {
+		if isDefault {
+			s.modelsCache.mu.Lock()
+			s.modelsCache.lastFailAt = time.Now()
+			s.modelsCache.mu.Unlock()
+		}
 		return nil, err
 	}
 
@@ -124,6 +155,7 @@ func (s *Server) refreshModelsCatalog(ctx context.Context, endpoint string, pers
 		s.modelsCache.mu.Lock()
 		s.modelsCache.catalog = parsed
 		s.modelsCache.fetchedAt = time.Now()
+		s.modelsCache.lastFailAt = time.Time{}
 		s.modelsCache.diskLoaded = true
 		s.modelsCache.mu.Unlock()
 		if persist {
@@ -142,10 +174,11 @@ func (s *Server) getModelsDevCatalog(ctx context.Context) []ai.ModelMeta {
 	s.modelsCache.mu.RLock()
 	cat := s.modelsCache.catalog
 	fetchedAt := s.modelsCache.fetchedAt
+	lastFailAt := s.modelsCache.lastFailAt
 	s.modelsCache.mu.RUnlock()
 
 	if len(cat) > 0 {
-		if time.Since(fetchedAt) > modelsDevCacheTTL {
+		if time.Since(fetchedAt) > modelsDevCacheTTL && time.Since(lastFailAt) > modelsDevFailCooldown {
 			go func() {
 				bgCtx, cancel := context.WithTimeout(context.Background(), modelsDevFetchTimeout)
 				defer cancel()
@@ -155,7 +188,15 @@ func (s *Server) getModelsDevCatalog(ctx context.Context) []ai.ModelMeta {
 		return cat
 	}
 
-	if live, err := s.refreshModelsCatalog(ctx, "", true); err == nil && len(live) > 0 {
+	// Avoid blocking every lookup for 5-20s when upstream is unreachable; respect cooldown and serve embedded seed.
+	if !lastFailAt.IsZero() && time.Since(lastFailAt) <= modelsDevFailCooldown {
+		seed, _ := ai.EmbeddedModelsCatalog()
+		return seed
+	}
+
+	lookupCtx, cancel := context.WithTimeout(ctx, modelsDevLookupTimeout)
+	defer cancel()
+	if live, err := s.refreshModelsCatalog(lookupCtx, "", true); err == nil && len(live) > 0 {
 		return live
 	}
 

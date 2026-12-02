@@ -42,6 +42,7 @@ export interface ProviderRecord {
   base_url: string;
   api_key: string;
   proxy_mode: 'direct' | 'server_proxy';
+  allowed_runner_ids?: string[];
   enabled: boolean;
 }
 
@@ -145,6 +146,7 @@ export interface UserPreferences {
   stt_model?: string;
   stt_language?: string;
   stt_auto_send?: boolean;
+  models_dev_url?: string;
 }
 
 export type ClientNotificationKind =

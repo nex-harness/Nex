@@ -1565,6 +1565,7 @@ interface ProviderDraft {
   baseUrl: string;
   apiKey: string;
   proxyMode: ProviderRecord['proxy_mode'];
+  allowedRunnerIds: string[];
   enabled: boolean;
 }
 
@@ -1575,6 +1576,7 @@ const toDraft = (p: ProviderRecord): ProviderDraft => ({
   baseUrl: p.base_url,
   apiKey: p.api_key,
   proxyMode: p.proxy_mode,
+  allowedRunnerIds: p.allowed_runner_ids ? [...p.allowed_runner_ids] : [],
   enabled: p.enabled,
 });
 
@@ -1609,12 +1611,29 @@ function ProvidersAndModelsSection({
     locale,
     providers,
     models,
+    runners,
+    preferences,
     refreshInitialData,
     hiddenModelKeys,
     toggleModelVisibility,
     modelOrder,
     reorderProviderModels,
   } = useNexStore();
+
+  const savePreferences = async (patch: Partial<UserPreferences>) => {
+    const next = { ...preferences, ...patch };
+    useNexStore.setState({ preferences: next });
+    await apiFetch('/api/v1/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(next),
+    }).catch(() => {});
+    await refreshInitialData();
+  };
+
+  const [modelsDevUrlDraft, setModelsDevUrlDraft] = useState(preferences.models_dev_url || '');
+  useEffect(() => {
+    setModelsDevUrlDraft(preferences.models_dev_url || '');
+  }, [preferences.models_dev_url]);
 
   const [providersTab, setProvidersTab] = useState<'chat' | 'image' | 'classifier' | 'voice'>('chat');
   const [draft, setDraft] = useState<ProviderDraft | null>(null);
@@ -1665,6 +1684,7 @@ function ProvidersAndModelsSection({
       baseUrl: 'https://api.openai.com/v1',
       apiKey: '',
       proxyMode: 'direct',
+      allowedRunnerIds: [],
       enabled: true,
     });
   };
@@ -1675,6 +1695,9 @@ function ProvidersAndModelsSection({
     const name = next.name.trim();
     if (!name) return;
     const existing = providers.find((p) => p.id === draft.id);
+    const sameRunners =
+      existing &&
+      JSON.stringify(existing.allowed_runner_ids || []) === JSON.stringify(next.allowedRunnerIds || []);
     const unchanged =
       existing &&
       existing.name === name &&
@@ -1682,6 +1705,7 @@ function ProvidersAndModelsSection({
       existing.base_url === next.baseUrl.trim() &&
       existing.api_key === next.apiKey &&
       existing.proxy_mode === next.proxyMode &&
+      sameRunners &&
       existing.enabled === next.enabled;
     if (unchanged && !override) return;
 
@@ -1695,6 +1719,7 @@ function ProvidersAndModelsSection({
         base_url: next.baseUrl.trim(),
         api_key: next.apiKey,
         proxy_mode: next.proxyMode,
+        allowed_runner_ids: next.allowedRunnerIds,
         enabled: next.enabled,
       }),
     }).catch(() => {});
@@ -1715,14 +1740,24 @@ function ProvidersAndModelsSection({
   const syncModelsDev = async () => {
     setSyncing(true);
     try {
-      const res = await apiFetch<{ synced?: number; synced_count?: number }>('/api/v1/models/sync', {
+      const customUrl = modelsDevUrlDraft.trim();
+      if (customUrl !== (preferences.models_dev_url || '').trim()) {
+        await savePreferences({ models_dev_url: customUrl });
+      }
+      const res = await apiFetch<{
+        synced?: number;
+        synced_count?: number;
+        fallback?: boolean;
+      }>('/api/v1/models/sync', {
         method: 'POST',
         body: JSON.stringify({}),
       });
       await refreshInitialData();
       const syncedCount = res.synced_count ?? res.synced ?? 0;
       onFlash(
-        formatMsg(locale, 'settings.syncedModelsFromModelsDev', { synced_count: syncedCount }),
+        res.fallback
+          ? formatMsg(locale, 'settings.syncedModelsFromFallback', { synced_count: syncedCount })
+          : formatMsg(locale, 'settings.syncedModelsFromModelsDev', { synced_count: syncedCount }),
       );
     } catch (e) {
       onFlash(
@@ -2078,7 +2113,27 @@ function ProvidersAndModelsSection({
       ) : providersTab === 'voice' ? (
         <VoiceInputSettingsCard onFlash={onFlash} />
       ) : (
-      <div className="mt-5 grid grid-cols-1 overflow-hidden rounded-2xl border border-border bg-card md:grid-cols-[220px_minmax(0,1fr)]">
+      <>
+      <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5">
+        <span className="shrink-0 text-ui-xs font-medium text-foreground-subtle">
+          {formatMsg(locale, 'settings.modelsDevUrlLabel')}
+        </span>
+        <input
+          type="url"
+          data-testid="settings-models-dev-url"
+          value={modelsDevUrlDraft}
+          onChange={(e) => setModelsDevUrlDraft(e.target.value)}
+          onBlur={() => {
+            const trimmed = modelsDevUrlDraft.trim();
+            if (trimmed !== (preferences.models_dev_url || '').trim()) {
+              void savePreferences({ models_dev_url: trimmed });
+            }
+          }}
+          placeholder="https://models.dev/api.json"
+          className={`${settingsMonoInputClass} h-8 min-w-[240px] flex-1`}
+        />
+      </div>
+      <div className="mt-4 grid grid-cols-1 overflow-hidden rounded-2xl border border-border bg-card md:grid-cols-[220px_minmax(0,1fr)]">
         {/* Left: custom providers */}
         <div className="space-y-1 border-b border-border p-3 md:border-r md:border-b-0">
           <div className="px-2.5 py-1 text-ui-xs font-medium text-foreground-subtlest">
@@ -2236,25 +2291,85 @@ function ProvidersAndModelsSection({
                 </label>
 
                 {showAdvanced ? (
-                  <label className="block space-y-1.5">
-                    <span className="text-ui-xs text-foreground-subtle">
-                      {formatMsg(locale, 'settings.credentialRouting')}
-                    </span>
-                    <select
-                      value={draft.proxyMode}
-                      onChange={(e) => {
-                        const proxyMode = e.target.value as ProviderRecord['proxy_mode'];
-                        setDraft({ ...draft, proxyMode });
-                        void persistDraft({ proxyMode });
-                      }}
-                      className={settingsSelectClass}
-                    >
-                      <option value="direct">{formatMsg(locale, 'settings.direct')}</option>
-                      <option value="server_proxy">
-                        {formatMsg(locale, 'settings.serverProxy')}
-                      </option>
-                    </select>
-                  </label>
+                  <>
+                    <label className="block space-y-1.5">
+                      <span className="text-ui-xs text-foreground-subtle">
+                        {formatMsg(locale, 'settings.credentialRouting')}
+                      </span>
+                      <select
+                        value={draft.proxyMode}
+                        onChange={(e) => {
+                          const proxyMode = e.target.value as ProviderRecord['proxy_mode'];
+                          setDraft({ ...draft, proxyMode });
+                          void persistDraft({ proxyMode });
+                        }}
+                        className={settingsSelectClass}
+                      >
+                        <option value="direct">{formatMsg(locale, 'settings.direct')}</option>
+                        <option value="server_proxy">
+                          {formatMsg(locale, 'settings.serverProxy')}
+                        </option>
+                      </select>
+                    </label>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-ui-xs text-foreground-subtle">
+                          {formatMsg(locale, 'settings.providerAllowedRunners')}
+                        </span>
+                        <span className="text-ui-xs text-foreground-subtlest">
+                          {draft.allowedRunnerIds.length === 0
+                            ? formatMsg(locale, 'settings.providerAllRunners')
+                            : formatMsg(locale, 'settings.providerSelectedRunnersCount', {
+                                count: draft.allowedRunnerIds.length,
+                              })}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5" data-testid="provider-allowed-runners">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDraft({ ...draft, allowedRunnerIds: [] });
+                            void persistDraft({ allowedRunnerIds: [] });
+                          }}
+                          className={`h-7 rounded-lg border px-2.5 text-ui-xs transition-colors ${
+                            draft.allowedRunnerIds.length === 0
+                              ? 'border-brand-blue/50 bg-brand-blue/10 font-medium text-brand-blue'
+                              : 'border-border bg-surface text-foreground-subtle hover:text-foreground'
+                          }`}
+                        >
+                          {formatMsg(locale, 'settings.providerAllRunners')}
+                        </button>
+                        {runners.map((r) => {
+                          const selected = draft.allowedRunnerIds.includes(r.id);
+                          return (
+                            <button
+                              key={r.id}
+                              type="button"
+                              data-testid={`provider-runner-toggle-${r.id}`}
+                              onClick={() => {
+                                const nextIds = selected
+                                  ? draft.allowedRunnerIds.filter((x) => x !== r.id)
+                                  : [...draft.allowedRunnerIds, r.id];
+                                setDraft({ ...draft, allowedRunnerIds: nextIds });
+                                void persistDraft({ allowedRunnerIds: nextIds });
+                              }}
+                              className={`h-7 rounded-lg border px-2.5 text-ui-xs transition-colors ${
+                                selected
+                                  ? 'border-brand-blue/50 bg-brand-blue/10 font-medium text-brand-blue'
+                                  : 'border-border bg-surface text-foreground-subtle hover:text-foreground'
+                              }`}
+                            >
+                              {r.name || r.id}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="text-ui-xs text-foreground-subtlest">
+                        {formatMsg(locale, 'settings.providerAllowedRunnersDesc')}
+                      </p>
+                    </div>
+                  </>
                 ) : null}
 
                 <button
@@ -2699,6 +2814,7 @@ function ProvidersAndModelsSection({
           )}
         </div>
       </div>
+      </>
       )}
     </>
   );

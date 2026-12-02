@@ -658,3 +658,58 @@ func TestSessionRenamePreservedAcrossRunnerSessionMetaReplay(t *testing.T) {
 		t.Fatalf("expected status to update to running, got %q", got.Status)
 	}
 }
+
+func TestProviderAllowedRunnersFiltersConfigSnapshot(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	_ = st.UpsertProvider(ctx, store.ProviderRecord{
+		ID:      "global-prov",
+		Name:    "Global",
+		Driver:  ai.DriverOpenAIChat,
+		BaseURL: "https://api.example.com/v1",
+		APIKey:  "sk-global",
+		Enabled: true,
+	})
+	_ = st.UpsertProvider(ctx, store.ProviderRecord{
+		ID:               "lan-ollama",
+		Name:             "LAN Ollama",
+		Driver:           ai.DriverOpenAIChat,
+		BaseURL:          "http://127.0.0.1:11434/v1",
+		APIKey:           "sk-lan-secret",
+		AllowedRunnerIDs: []string{"run_gpu"},
+		Enabled:          true,
+	})
+	_ = st.UpsertModelsBatch(ctx, []ai.ModelMeta{
+		{ID: "gpt-4o", ProviderID: "global-prov", DisplayName: "GPT-4o", Source: "custom"},
+		{ID: "qwen3-coder", ProviderID: "lan-ollama", DisplayName: "Qwen3 Coder", Source: "custom"},
+	}, true)
+
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	snapGPU, err := srv.buildConfigSnapshot(ctx, "run_gpu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapGPU.Providers) != 2 || len(snapGPU.Models) != 2 {
+		t.Fatalf("expected run_gpu to see 2 providers & 2 models, got %d providers, %d models", len(snapGPU.Providers), len(snapGPU.Models))
+	}
+
+	snapOther, err := srv.buildConfigSnapshot(ctx, "run_laptop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapOther.Providers) != 1 || snapOther.Providers[0].ID != "global-prov" {
+		t.Fatalf("expected run_laptop to only see global-prov, got %+v", snapOther.Providers)
+	}
+	if len(snapOther.Models) != 1 || snapOther.Models[0].ProviderID != "global-prov" {
+		t.Fatalf("expected run_laptop to only see global-prov models, got %+v", snapOther.Models)
+	}
+}

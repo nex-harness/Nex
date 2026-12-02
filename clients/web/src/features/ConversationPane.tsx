@@ -1381,10 +1381,19 @@ function Composer({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [effortSupported, currentEffortIdx, effortLevels, setThinkingEffort]);
 
-  const allVisibleModels = useMemo(
-    () => models.filter((m) => !hiddenModelKeys[`${m.provider_id}::${m.id}`]),
-    [models, hiddenModelKeys],
-  );
+  const allVisibleModels = useMemo(() => {
+    const providerMap = new Map(providers.map((p) => [p.id, p]));
+    return models.filter((m) => {
+      if (hiddenModelKeys[`${m.provider_id}::${m.id}`]) return false;
+      if (selectedRunnerId) {
+        const prov = providerMap.get(m.provider_id);
+        if (prov && prov.allowed_runner_ids && prov.allowed_runner_ids.length > 0) {
+          if (!prov.allowed_runner_ids.includes(selectedRunnerId)) return false;
+        }
+      }
+      return true;
+    });
+  }, [models, hiddenModelKeys, providers, selectedRunnerId]);
   const providerModels = useMemo(() => {
     const base = !effectiveProviderId
       ? allVisibleModels

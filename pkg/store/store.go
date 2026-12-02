@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -60,6 +61,7 @@ func Open(dataDir string) (*Store, error) {
 	_, _ = mainDB.Exec(`ALTER TABLE models ADD COLUMN reasoning_levels_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = mainDB.Exec(`ALTER TABLE models ADD COLUMN reasoning_map_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = mainDB.Exec(`ALTER TABLE models ADD COLUMN auto_compact_threshold_pct INTEGER NOT NULL DEFAULT 0`)
+	_, _ = mainDB.Exec(`ALTER TABLE providers ADD COLUMN allowed_runners_json TEXT NOT NULL DEFAULT '[]'`)
 	// Idempotent migrations for MCP exposure, headers, workspace scope/overrides, and probe diagnostics
 	_, _ = mainDB.Exec(`ALTER TABLE mcp_servers ADD COLUMN description TEXT NOT NULL DEFAULT ''`)
 	_, _ = mainDB.Exec(`ALTER TABLE mcp_servers ADD COLUMN headers_json TEXT NOT NULL DEFAULT '{}'`)
@@ -204,6 +206,7 @@ type UserPreferences struct {
 	STTModel                     string                      `json:"stt_model,omitempty"`       // e.g. gpt-4o-mini-transcribe, whisper-1, whisper-large-v3-turbo
 	STTLanguage                  string                      `json:"stt_language,omitempty"`    // "" (auto) | "zh" | "en" | etc.
 	STTAutoSend                  bool                        `json:"stt_auto_send"`             // Auto-send transcribed text immediately
+	ModelsDevURL                 string                      `json:"models_dev_url,omitempty"`  // Custom models.dev JSON URL (empty => https://models.dev/api.json)
 }
 
 func DefaultUserPreferences() UserPreferences {
@@ -323,14 +326,15 @@ func (s *Store) SetKVSetting(ctx context.Context, key, value string) error {
 // --- Providers & Models ---
 
 type ProviderRecord struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Driver    ai.Driver `json:"driver"`
-	BaseURL   string    `json:"base_url"`
-	APIKey    string    `json:"api_key"`
-	ProxyMode string    `json:"proxy_mode"` // "direct" | "server_proxy"
-	Enabled   bool      `json:"enabled"`
-	UpdatedAt int64     `json:"updated_at"`
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	Driver           ai.Driver `json:"driver"`
+	BaseURL          string    `json:"base_url"`
+	APIKey           string    `json:"api_key"`
+	ProxyMode        string    `json:"proxy_mode"`                   // "direct" | "server_proxy"
+	AllowedRunnerIDs []string  `json:"allowed_runner_ids,omitempty"` // empty => visible to all runners
+	Enabled          bool      `json:"enabled"`
+	UpdatedAt        int64     `json:"updated_at"`
 }
 
 func (s *Store) UpsertProvider(ctx context.Context, p ProviderRecord) error {
@@ -344,13 +348,29 @@ func (s *Store) UpsertProvider(ctx context.Context, p ProviderRecord) error {
 	if p.Enabled {
 		en = 1
 	}
+	allowedJSON := "[]"
+	if len(p.AllowedRunnerIDs) > 0 {
+		clean := make([]string, 0, len(p.AllowedRunnerIDs))
+		seen := make(map[string]bool, len(p.AllowedRunnerIDs))
+		for _, rid := range p.AllowedRunnerIDs {
+			rid = strings.TrimSpace(rid)
+			if rid != "" && !seen[rid] {
+				seen[rid] = true
+				clean = append(clean, rid)
+			}
+		}
+		if b, err := json.Marshal(clean); err == nil {
+			allowedJSON = string(b)
+		}
+	}
 	_, err := s.mainDB.ExecContext(ctx, `
-		INSERT INTO providers (id, name, driver, base_url, api_key, proxy_mode, enabled, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO providers (id, name, driver, base_url, api_key, proxy_mode, allowed_runners_json, enabled, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name, driver=excluded.driver, base_url=excluded.base_url,
-			api_key=excluded.api_key, proxy_mode=excluded.proxy_mode, enabled=excluded.enabled, updated_at=excluded.updated_at
-	`, p.ID, p.Name, string(p.Driver), p.BaseURL, p.APIKey, p.ProxyMode, en, p.UpdatedAt)
+			api_key=excluded.api_key, proxy_mode=excluded.proxy_mode, allowed_runners_json=excluded.allowed_runners_json,
+			enabled=excluded.enabled, updated_at=excluded.updated_at
+	`, p.ID, p.Name, string(p.Driver), p.BaseURL, p.APIKey, p.ProxyMode, allowedJSON, en, p.UpdatedAt)
 	if err == nil {
 		_, _ = s.BumpConfigRev(ctx)
 	}
@@ -359,20 +379,21 @@ func (s *Store) UpsertProvider(ctx context.Context, p ProviderRecord) error {
 
 func (s *Store) GetProvider(ctx context.Context, id string) (*ProviderRecord, error) {
 	var p ProviderRecord
-	var drv string
+	var drv, allowedJSON string
 	var en int
-	err := s.mainDB.QueryRowContext(ctx, `SELECT id, name, driver, base_url, api_key, proxy_mode, enabled, updated_at FROM providers WHERE id = ?`, id).
-		Scan(&p.ID, &p.Name, &drv, &p.BaseURL, &p.APIKey, &p.ProxyMode, &en, &p.UpdatedAt)
+	err := s.mainDB.QueryRowContext(ctx, `SELECT id, name, driver, base_url, api_key, proxy_mode, COALESCE(allowed_runners_json, '[]'), enabled, updated_at FROM providers WHERE id = ?`, id).
+		Scan(&p.ID, &p.Name, &drv, &p.BaseURL, &p.APIKey, &p.ProxyMode, &allowedJSON, &en, &p.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
 	p.Driver = ai.Driver(drv)
 	p.Enabled = en == 1
+	_ = json.Unmarshal([]byte(allowedJSON), &p.AllowedRunnerIDs)
 	return &p, nil
 }
 
 func (s *Store) ListProviders(ctx context.Context) ([]ProviderRecord, error) {
-	rows, err := s.mainDB.QueryContext(ctx, `SELECT id, name, driver, base_url, api_key, proxy_mode, enabled, updated_at FROM providers ORDER BY id`)
+	rows, err := s.mainDB.QueryContext(ctx, `SELECT id, name, driver, base_url, api_key, proxy_mode, COALESCE(allowed_runners_json, '[]'), enabled, updated_at FROM providers ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -380,16 +401,25 @@ func (s *Store) ListProviders(ctx context.Context) ([]ProviderRecord, error) {
 	var out []ProviderRecord
 	for rows.Next() {
 		var p ProviderRecord
-		var drv string
+		var drv, allowedJSON string
 		var en int
-		if err := rows.Scan(&p.ID, &p.Name, &drv, &p.BaseURL, &p.APIKey, &p.ProxyMode, &en, &p.UpdatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &drv, &p.BaseURL, &p.APIKey, &p.ProxyMode, &allowedJSON, &en, &p.UpdatedAt); err != nil {
 			return nil, err
 		}
 		p.Driver = ai.Driver(drv)
 		p.Enabled = en == 1
+		_ = json.Unmarshal([]byte(allowedJSON), &p.AllowedRunnerIDs)
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) DeleteProvider(ctx context.Context, id string) error {
+	_, err := s.mainDB.ExecContext(ctx, `DELETE FROM providers WHERE id = ?`, id)
+	if err == nil {
+		_, _ = s.BumpConfigRev(ctx)
+	}
+	return err
 }
 
 // UpsertModelsBatch inserts or updates models. If overwriteCustom is false, rows with source='custom' are preserved.

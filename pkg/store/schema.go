@@ -21,8 +21,9 @@ CREATE TABLE IF NOT EXISTS providers (
     driver      TEXT NOT NULL,
     base_url    TEXT NOT NULL,
     api_key     TEXT NOT NULL DEFAULT '',
-    proxy_mode  TEXT NOT NULL DEFAULT 'direct',
-    enabled     INTEGER NOT NULL DEFAULT 1,
+    proxy_mode         TEXT NOT NULL DEFAULT 'direct',
+    allowed_runners_json TEXT NOT NULL DEFAULT '[]',
+    enabled            INTEGER NOT NULL DEFAULT 1,
     updated_at  INTEGER NOT NULL
 );
 

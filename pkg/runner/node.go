@@ -825,8 +825,19 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 	if snap == nil {
 		return
 	}
-	for _, p := range snap.Providers {
-		_ = n.store.UpsertProvider(ctx, p)
+	if snap.Providers != nil {
+		keep := make(map[string]bool, len(snap.Providers))
+		for _, p := range snap.Providers {
+			keep[p.ID] = true
+			_ = n.store.UpsertProvider(ctx, p)
+		}
+		if existing, err := n.store.ListProviders(ctx); err == nil {
+			for _, ep := range existing {
+				if !keep[ep.ID] {
+					_ = n.store.DeleteProvider(ctx, ep.ID)
+				}
+			}
+		}
 	}
 	if len(snap.Models) > 0 {
 		_ = n.store.UpsertModelsBatch(ctx, snap.Models, true)

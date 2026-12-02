@@ -1041,8 +1041,30 @@ export const useNexStore = create<AppState>((set, get) => ({
       return { composerText: next };
     }),
   setSelectedRunner: (id, workspacePath) => {
-    const r = get().runners.find((it) => it.id === id);
+    const cur = get();
+    const r = cur.runners.find((it) => it.id === id);
     const resolvedPath = workspacePath ?? r?.workspace_default ?? '';
+    const isProviderAllowedForRunner = (providerId: string): boolean => {
+      if (!id) return true;
+      const p = cur.providers.find((it) => it.id === providerId);
+      if (!p || !p.allowed_runner_ids || p.allowed_runner_ids.length === 0) return true;
+      return p.allowed_runner_ids.includes(id);
+    };
+    let nextProviderId = cur.selectedProviderId;
+    let nextModelId = cur.selectedModelId;
+    if (id && nextProviderId && !isProviderAllowedForRunner(nextProviderId)) {
+      const candidateModels = cur.models.filter(
+        (m) => isProviderAllowedForRunner(m.provider_id) && !cur.hiddenModelKeys[`${m.provider_id}::${m.id}`],
+      );
+      const fallback = candidateModels[0] || cur.models.find((m) => isProviderAllowedForRunner(m.provider_id));
+      if (fallback) {
+        nextProviderId = fallback.provider_id;
+        nextModelId = fallback.id;
+        if (!cur.activeSessionId) {
+          persistDraftModel(nextProviderId, nextModelId);
+        }
+      }
+    }
     set((s) => {
       let nextRecent = s.recentWorkspaces;
       if (id && resolvedPath) {
@@ -1054,6 +1076,8 @@ export const useNexStore = create<AppState>((set, get) => ({
         selectedRunnerId: id,
         selectedWorkspacePath: resolvedPath,
         recentWorkspaces: nextRecent,
+        selectedProviderId: nextProviderId,
+        selectedModelId: nextModelId,
       };
     });
     void get().refreshGitSummary(false);
