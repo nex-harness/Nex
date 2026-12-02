@@ -21,6 +21,8 @@ export interface SessionStreamState {
   items: ChatTurnItem[];
   latestTelemetry: TurnTelemetry | null;
   turnTelemetries: TurnTelemetry[];
+  /** Unix timestamp (seconds) of the latest completed full compaction (excluding microcompact). */
+  lastCompactedAt?: number;
   uiBadges: Record<string, string>;
   pendingApproval: PendingApproval | null;
   pendingUIPrompt: PendingUIPrompt | null;
@@ -38,6 +40,7 @@ export function emptyStreamState(): SessionStreamState {
     items: [],
     latestTelemetry: null,
     turnTelemetries: [],
+    lastCompactedAt: undefined,
     uiBadges: {},
     pendingApproval: null,
     pendingUIPrompt: null,
@@ -272,6 +275,7 @@ export function applySessionEvent(
   let runStartedAt = prev.runStartedAt;
   let latestTelemetry = prev.latestTelemetry;
   let turnTelemetries = prev.turnTelemetries || [];
+  let lastCompactedAt = prev.lastCompactedAt;
   let uiBadges = prev.uiBadges;
   let pendingApproval = prev.pendingApproval;
   let pendingUIPrompt = prev.pendingUIPrompt;
@@ -997,6 +1001,13 @@ export function applySessionEvent(
         context: reason === 'manual' ? 'compacted' : 'auto-compacted',
       };
 
+      if (status === 'completed' && reason !== 'microcompact') {
+        const compactedAtSec = Math.floor(eventTimestamp() / 1000);
+        if (!lastCompactedAt || compactedAtSec > lastCompactedAt) {
+          lastCompactedAt = compactedAtSec;
+        }
+      }
+
       if (status === 'completed' && typeof afterTokens === 'number' && afterTokens > 0) {
         latestTelemetry = mergeCompactedTelemetry(latestTelemetry, afterTokens, {
           id: `cmp_${ev.seq || Date.now()}`,
@@ -1042,6 +1053,7 @@ export function applySessionEvent(
     items,
     latestTelemetry,
     turnTelemetries,
+    lastCompactedAt,
     uiBadges,
     pendingApproval,
     pendingUIPrompt,

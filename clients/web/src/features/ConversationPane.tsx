@@ -2178,6 +2178,7 @@ function Composer({
         <ContextWindowsButton
           telemetry={stream.latestTelemetry}
           turnTelemetries={stream.turnTelemetries}
+          lastCompactedAt={stream.lastCompactedAt}
           sessionTitle={activeSessionTitle}
           contextLimit={activeModelLimit}
         />

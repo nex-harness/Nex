@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Code2,
   Copy,
+  Download,
   FileText,
   Maximize2,
   Minimize2,
@@ -776,11 +777,13 @@ function sourceLabel(trigger: string | undefined, locale: LocaleCode): string {
 
 export function ModelTrajectoryModal({
   telemetries,
+  lastCompactedAt,
   sessionTitle,
   locale,
   onClose,
 }: {
   telemetries: TurnTelemetry[];
+  lastCompactedAt?: number;
   sessionTitle?: string;
   locale: LocaleCode;
   onClose: () => void;
@@ -789,11 +792,25 @@ export function ModelTrajectoryModal({
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<VisualRole | 'all'>('all');
-  const [rawView, setRawView] = useState(false);
+  const [scope, setScope] = useState<'current' | 'all'>('current');
   const [globalExpanded, setGlobalExpanded] = useState(true);
   const [expandVersion, setExpandVersion] = useState(0);
   const [rowOverrides, setRowOverrides] = useState<Record<string, { open: boolean; version: number }>>({});
   const [showFullInputCalls, setShowFullInputCalls] = useState<Record<number, boolean>>({});
+
+  const traceTelemetries = useMemo(
+    () => telemetries.filter((t) => Boolean(t.raw_trace_blob_hash)),
+    [telemetries],
+  );
+  const currentCycleTelemetries = useMemo(() => {
+    if (!lastCompactedAt || lastCompactedAt <= 0) return traceTelemetries;
+    const filtered = traceTelemetries.filter((t) => (t.recorded_at || 0) >= lastCompactedAt);
+    return filtered.length > 0 ? filtered : traceTelemetries;
+  }, [traceTelemetries, lastCompactedAt]);
+  const hasPreCompactionHistory =
+    Boolean(lastCompactedAt && lastCompactedAt > 0) && currentCycleTelemetries.length < traceTelemetries.length;
+  const activeTelemetries =
+    scope === 'all' || !hasPreCompactionHistory ? traceTelemetries : currentCycleTelemetries;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -809,9 +826,8 @@ export function ModelTrajectoryModal({
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    const list = telemetries.filter((t) => Boolean(t.raw_trace_blob_hash));
     Promise.all(
-      list.map(async (tel): Promise<LoadedCallRecord> => {
+      activeTelemetries.map(async (tel): Promise<LoadedCallRecord> => {
         try {
           const rawText = await apiFetchText(`/api/v1/blobs/${tel.raw_trace_blob_hash}`);
           const parsed = JSON.parse(rawText) as RawTraceSnapshot;
@@ -829,7 +845,32 @@ export function ModelTrajectoryModal({
     return () => {
       cancelled = true;
     };
-  }, [telemetries]);
+  }, [activeTelemetries]);
+
+  const handleExportJSON = () => {
+    if (records.length === 0) return;
+    const payload = {
+      session_title: sessionTitle || undefined,
+      scope: hasPreCompactionHistory ? scope : 'all',
+      exported_at: new Date().toISOString(),
+      calls: records.map((rec, idx) => ({
+        index: idx + 1,
+        telemetry: rec.telemetry,
+        trace: rec.trace ?? rec.rawText,
+      })),
+    };
+    const json = JSON.stringify(payload, null, 2);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const safeTitle = (sessionTitle || 'trajectory').replace(/[^a-zA-Z0-9_\-\u4e00-\u9fa5]+/g, '-').slice(0, 40);
+    a.href = url;
+    a.download = `nex-trajectory-${safeTitle || 'session'}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
 
   const aggregate = useMemo(() => {
     let inTok = 0;
@@ -907,6 +948,35 @@ export function ModelTrajectoryModal({
             </div>
 
             <div className="flex items-center gap-1">
+              {hasPreCompactionHistory && (
+                <div className="mr-1 inline-flex items-center rounded-lg border border-border bg-surface p-0.5 text-ui-xs">
+                  <button
+                    type="button"
+                    data-testid="trajectory-scope-current"
+                    onClick={() => setScope('current')}
+                    className={`rounded-md px-2 py-0.5 transition-colors ${
+                      scope === 'current'
+                        ? 'bg-background font-medium text-foreground shadow-xs'
+                        : 'text-foreground-subtle hover:text-foreground'
+                    }`}
+                  >
+                    {formatMsg(locale, 'trajectory.scopeCurrent', { count: currentCycleTelemetries.length })}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="trajectory-scope-all"
+                    onClick={() => setScope('all')}
+                    className={`rounded-md px-2 py-0.5 transition-colors ${
+                      scope === 'all'
+                        ? 'bg-background font-medium text-foreground shadow-xs'
+                        : 'text-foreground-subtle hover:text-foreground'
+                    }`}
+                  >
+                    {formatMsg(locale, 'trajectory.scopeAll', { count: traceTelemetries.length })}
+                  </button>
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={handleToggleAll}
@@ -927,15 +997,14 @@ export function ModelTrajectoryModal({
 
               <button
                 type="button"
-                onClick={() => setRawView((v) => !v)}
-                className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-ui-xs transition-colors ${
-                  rawView
-                    ? 'border-brand-blue/50 bg-brand-blue/10 text-brand-blue'
-                    : 'border-border bg-surface text-foreground-subtle hover:bg-hover hover:text-foreground'
-                }`}
+                data-testid="trajectory-export-json-btn"
+                disabled={loading || records.length === 0}
+                onClick={handleExportJSON}
+                title={formatMsg(locale, 'trajectory.exportJson')}
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-surface px-2 text-ui-xs text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground disabled:opacity-40"
               >
-                <Code2 className="size-3.5" />
-                <span>JSON</span>
+                <Download className="size-3.5" />
+                <span className="hidden sm:inline">{formatMsg(locale, 'trajectory.exportJson')}</span>
               </button>
 
               <button
@@ -976,43 +1045,41 @@ export function ModelTrajectoryModal({
               </span>
             </div>
 
-            {!rawView && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <div className="relative flex items-center">
-                  <Search className="pointer-events-none absolute left-2 size-3.5 text-foreground-subtlest" />
-                  <input
-                    type="text"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder={formatMsg(locale, 'trajectory.searchTrajectory')}
-                    className="h-7 w-44 rounded-lg border border-border bg-input pl-7 pr-2.5 text-ui-xs text-foreground placeholder-foreground-subtlest outline-none focus:border-border-hover sm:w-52"
-                  />
-                </div>
-                {(
-                  [
-                    ['all', formatMsg(locale, 'common.all')],
-                    ['system', 'SYS'],
-                    ['user', 'USER'],
-                    ['thinking', 'THINK'],
-                    ['assistant', 'AST'],
-                    ['tool-call', 'TOOL'],
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setRoleFilter(key)}
-                    className={`h-7 rounded-lg border px-2 font-mono text-[11px] transition-colors ${
-                      roleFilter === key
-                        ? 'border-brand-blue/50 bg-brand-blue/10 font-medium text-brand-blue'
-                        : 'border-border bg-surface text-foreground-subtle hover:text-foreground'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="relative flex items-center">
+                <Search className="pointer-events-none absolute left-2 size-3.5 text-foreground-subtlest" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={formatMsg(locale, 'trajectory.searchTrajectory')}
+                  className="h-7 w-44 rounded-lg border border-border bg-input pl-7 pr-2.5 text-ui-xs text-foreground placeholder-foreground-subtlest outline-none focus:border-border-hover sm:w-52"
+                />
               </div>
-            )}
+              {(
+                [
+                  ['all', formatMsg(locale, 'common.all')],
+                  ['system', 'SYS'],
+                  ['user', 'USER'],
+                  ['thinking', 'THINK'],
+                  ['assistant', 'AST'],
+                  ['tool-call', 'TOOL'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setRoleFilter(key)}
+                  className={`h-7 rounded-lg border px-2 font-mono text-[11px] transition-colors ${
+                    roleFilter === key
+                      ? 'border-brand-blue/50 bg-brand-blue/10 font-medium text-brand-blue'
+                      : 'border-border bg-surface text-foreground-subtle hover:text-foreground'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
         </header>
 
@@ -1026,22 +1093,6 @@ export function ModelTrajectoryModal({
             <div className="flex h-48 flex-col items-center justify-center gap-1.5 text-ui-sm text-foreground-subtlest">
               <FileText className="size-6 opacity-50" />
               <span>{formatMsg(locale, 'trajectory.noTrajectoryRecordsAvailable')}</span>
-            </div>
-          ) : rawView ? (
-            <div className="space-y-4 p-4">
-              {records.map((rec, idx) => (
-                <div key={idx} className="overflow-hidden rounded-xl border border-border bg-card">
-                  <div className="flex items-center justify-between border-b border-border bg-surface/60 px-3.5 py-2">
-                    <span className="font-mono text-ui-xs font-semibold text-foreground">
-                      #{String(idx + 1).padStart(2, '0')} · {rec.telemetry.model_id}
-                    </span>
-                    <CopyIconButton text={prettyJSON(rec.trace || rec.rawText)} locale={locale} />
-                  </div>
-                  <pre className="max-h-[420px] overflow-auto p-3.5 font-mono text-ui-xs leading-relaxed text-foreground">
-                    {prettyJSON(rec.trace || rec.rawText)}
-                  </pre>
-                </div>
-              ))}
             </div>
           ) : (
             <div className="divide-y divide-border">

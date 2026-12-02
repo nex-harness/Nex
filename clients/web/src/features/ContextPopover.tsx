@@ -23,11 +23,13 @@ const CATEGORY_META: Array<{ key: string; meta: CategoryMeta }> = [
 export function ContextWindowsButton({
   telemetry,
   turnTelemetries = [],
+  lastCompactedAt,
   sessionTitle,
   contextLimit,
 }: {
   telemetry: TurnTelemetry | null;
   turnTelemetries?: TurnTelemetry[];
+  lastCompactedAt?: number;
   sessionTitle?: string;
   contextLimit: number;
 }) {
@@ -71,6 +73,12 @@ export function ContextWindowsButton({
 
   const allTelemetries =
     turnTelemetries.length > 0 ? turnTelemetries : telemetry ? [telemetry] : [];
+  const currentCycleTelemetries =
+    lastCompactedAt && lastCompactedAt > 0
+      ? allTelemetries.filter((t) => (t.recorded_at || 0) >= lastCompactedAt)
+      : allTelemetries;
+  const displayTrajectoryCount =
+    currentCycleTelemetries.length > 0 ? currentCycleTelemetries.length : allTelemetries.length;
   const hasTrajectory = allTelemetries.some((t) => Boolean(t.raw_trace_blob_hash));
 
   const inspectCategory = async (
@@ -234,8 +242,8 @@ export function ContextWindowsButton({
               >
                 <Activity className="size-3.5 text-foreground-subtle" />
                 <span>
-                  {allTelemetries.length > 1
-                    ? formatMsg(locale, 'context.trajectoryCount', { count: allTelemetries.length })
+                  {displayTrajectoryCount > 1
+                    ? formatMsg(locale, 'context.trajectoryCount', { count: displayTrajectoryCount })
                     : formatMsg(locale, 'context.trajectorySingle')}
                 </span>
               </button>
@@ -259,6 +267,7 @@ export function ContextWindowsButton({
       {trajectoryOpen && (
         <ModelTrajectoryModal
           telemetries={allTelemetries}
+          lastCompactedAt={lastCompactedAt}
           sessionTitle={sessionTitle}
           locale={locale}
           onClose={() => setTrajectoryOpen(false)}

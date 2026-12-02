@@ -529,17 +529,95 @@ function renderPlainWithAutoLinks(text: string, keyPrefix: string): ReactNode {
   });
 }
 
+const INLINE_TOKEN_RE =
+  /(`[^`]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*(?!\s)[^*\n]+(?<!\s)\*|!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\)|<br\s*\/?>|<(b|strong|i|em|u|kbd|sup|sub|s|del)>([\s\S]*?)<\/\2>)/gi;
+
 function renderInline(text: string, depth = 0): ReactNode[] {
   if (!text) return [];
-  const tokens = text.split(/(`[^`]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*(?!\s)[^*\n]+(?<!\s)\*|!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\))/g);
-  return tokens.map((tok, i) => {
-    if (!tok) return null;
+  const tokens: ReactNode[] = [];
+  let lastIndex = 0;
+  const re = new RegExp(INLINE_TOKEN_RE.source, INLINE_TOKEN_RE.flags);
+  let match: RegExpExecArray | null;
+  let keySeq = 0;
+
+  while ((match = re.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      const plain = text.slice(lastIndex, match.index);
+      tokens.push(<span key={`p-${keySeq++}`}>{renderPlainWithAutoLinks(plain, `p-${depth}-${keySeq}`)}</span>);
+    }
+    const tok = match[0];
+    const htmlTag = match[2]?.toLowerCase();
+    const htmlInner = match[3];
+    const i = keySeq++;
+
+    if (/^<br\s*\/?>$/i.test(tok)) {
+      tokens.push(<br key={`br-${i}`} />);
+      lastIndex = re.lastIndex;
+      continue;
+    }
+    if (htmlTag && htmlInner !== undefined) {
+      const children = depth < 2 ? renderInline(htmlInner, depth + 1) : htmlInner;
+      switch (htmlTag) {
+        case 'b':
+        case 'strong':
+          tokens.push(
+            <strong key={`h-${i}`} className="font-medium text-foreground">
+              {children}
+            </strong>,
+          );
+          break;
+        case 'i':
+        case 'em':
+          tokens.push(
+            <em key={`h-${i}`} className="italic">
+              {children}
+            </em>,
+          );
+          break;
+        case 'u':
+          tokens.push(
+            <u key={`h-${i}`} className="underline underline-offset-2">
+              {children}
+            </u>,
+          );
+          break;
+        case 's':
+        case 'del':
+          tokens.push(
+            <del key={`h-${i}`} className="text-foreground-subtle line-through">
+              {children}
+            </del>,
+          );
+          break;
+        case 'kbd':
+          tokens.push(
+            <kbd
+              key={`h-${i}`}
+              className="mx-0.5 rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground"
+            >
+              {children}
+            </kbd>,
+          );
+          break;
+        case 'sup':
+          tokens.push(<sup key={`h-${i}`}>{children}</sup>);
+          break;
+        case 'sub':
+          tokens.push(<sub key={`h-${i}`}>{children}</sub>);
+          break;
+        default:
+          tokens.push(<span key={`h-${i}`}>{children}</span>);
+      }
+      lastIndex = re.lastIndex;
+      continue;
+    }
+
     if (tok.startsWith('`') && tok.endsWith('`') && tok.length >= 2) {
       const inner = tok.slice(1, -1);
       const fileRef = parseFileLineRef(inner);
       if (fileRef) {
         const refAttr = fileRef.line ? `${fileRef.path}:${fileRef.line}` : fileRef.path;
-        return (
+        tokens.push(
           <button
             key={i}
             type="button"
@@ -550,41 +628,50 @@ function renderInline(text: string, depth = 0): ReactNode[] {
           >
             <FileText className="ml-0.5 size-3.5 shrink-0 self-center" />
             <span className="min-w-0 truncate self-baseline font-mono text-ui-sm">{inner}</span>
-          </button>
+          </button>,
+        );
+      } else {
+        tokens.push(
+          <code
+            key={i}
+            className="mx-0.5 rounded-md bg-markdown-inline-code/50 px-1.5 py-0.5 font-mono text-ui-sm text-foreground"
+          >
+            {inner}
+          </code>,
         );
       }
-      return (
-        <code
-          key={i}
-          className="mx-0.5 rounded-md bg-markdown-inline-code/50 px-1.5 py-0.5 font-mono text-ui-sm text-foreground"
-        >
-          {inner}
-        </code>
-      );
+      lastIndex = re.lastIndex;
+      continue;
     }
     if (tok.startsWith('**') && tok.endsWith('**') && tok.length >= 4) {
       const inner = tok.slice(2, -2);
-      return (
+      tokens.push(
         <strong key={i} className="font-medium text-foreground">
           {depth < 2 ? renderInline(inner, depth + 1) : inner}
-        </strong>
+        </strong>,
       );
+      lastIndex = re.lastIndex;
+      continue;
     }
     if (tok.startsWith('~~') && tok.endsWith('~~') && tok.length >= 4) {
       const inner = tok.slice(2, -2);
-      return (
+      tokens.push(
         <del key={i} className="text-foreground-subtle line-through">
           {depth < 2 ? renderInline(inner, depth + 1) : inner}
-        </del>
+        </del>,
       );
+      lastIndex = re.lastIndex;
+      continue;
     }
     if (tok.startsWith('*') && tok.endsWith('*') && tok.length >= 3) {
       const inner = tok.slice(1, -1);
-      return (
+      tokens.push(
         <em key={i} className="italic">
           {depth < 2 ? renderInline(inner, depth + 1) : inner}
-        </em>
+        </em>,
       );
+      lastIndex = re.lastIndex;
+      continue;
     }
     const imgMatch = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(tok);
     if (imgMatch) {
@@ -592,7 +679,7 @@ function renderInline(text: string, depth = 0): ReactNode[] {
       const rawUrl = imgMatch[2].trim();
       const src = rawUrl.split(/\s+/)[0] || '';
       if (src) {
-        return (
+        tokens.push(
           <button
             key={i}
             type="button"
@@ -601,8 +688,10 @@ function renderInline(text: string, depth = 0): ReactNode[] {
             className="my-2 block max-w-full cursor-zoom-in overflow-hidden rounded-xl border border-border bg-surface/40 transition-shadow hover:shadow-md"
           >
             <img src={src} alt={alt} loading="lazy" className="max-h-80 max-w-full object-contain" />
-          </button>
+          </button>,
         );
+        lastIndex = re.lastIndex;
+        continue;
       }
     }
     const linkMatch = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(tok);
@@ -612,7 +701,7 @@ function renderInline(text: string, depth = 0): ReactNode[] {
       const localFile = parseFileLineRef(href);
       if (localFile) {
         const refAttr = localFile.line ? `${localFile.path}:${localFile.line}` : localFile.path;
-        return (
+        tokens.push(
           <button
             key={i}
             type="button"
@@ -623,23 +712,33 @@ function renderInline(text: string, depth = 0): ReactNode[] {
           >
             <FileText className="ml-0.5 size-3.5 shrink-0 self-center" />
             <span className="min-w-0 truncate self-baseline">{label}</span>
-          </button>
+          </button>,
+        );
+      } else {
+        tokens.push(
+          <a
+            key={i}
+            href={href}
+            target="_blank"
+            rel="noreferrer"
+            className="wrap-anywhere text-ui-base font-medium text-icon-blue no-underline decoration-dotted underline-offset-4 hover:underline"
+          >
+            {label}
+          </a>,
         );
       }
-      return (
-        <a
-          key={i}
-          href={href}
-          target="_blank"
-          rel="noreferrer"
-          className="wrap-anywhere text-ui-base font-medium text-icon-blue no-underline decoration-dotted underline-offset-4 hover:underline"
-        >
-          {label}
-        </a>
-      );
+      lastIndex = re.lastIndex;
+      continue;
     }
-    return <span key={i}>{renderPlainWithAutoLinks(tok, `${depth}-${i}`)}</span>;
-  });
+    tokens.push(<span key={i}>{renderPlainWithAutoLinks(tok, `${depth}-${i}`)}</span>);
+    lastIndex = re.lastIndex;
+  }
+
+  if (lastIndex < text.length) {
+    const tail = text.slice(lastIndex);
+    tokens.push(<span key={`t-${keySeq++}`}>{renderPlainWithAutoLinks(tail, `t-${depth}-${keySeq}`)}</span>);
+  }
+  return tokens;
 }
 
 function isTableSeparator(line: string): boolean {

@@ -6815,4 +6815,134 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it('renders <br> and safe inline HTML tags in Markdown and scopes trajectory to post-compaction cycle with JSON export', async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/v1/blobs/')) {
+        return new Response(
+          JSON.stringify({
+            model: 'auto/gemini-4-neon',
+            messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+            response: { role: 'assistant', content: [{ type: 'text', text: 'world' }] },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      const telOld = {
+        id: 'tel_old',
+        session_id: 'sess_traj_scope',
+        turn_idx: 1,
+        runner_id: 'run_1',
+        provider_id: 'openai',
+        model_id: 'auto/gemini-4-neon',
+        context_window: 1000000,
+        total_context_tokens: 300000,
+        window_utilization_pct: 30,
+        input_tokens: 300000,
+        output_tokens: 100,
+        reasoning_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        cache_hit_rate_pct: 0,
+        estimated_cost_usd: 0.1,
+        cache_saved_usd: 0,
+        trigger_source: 'chat',
+        breakdown: [],
+        ttft_ms: 100,
+        duration_ms: 500,
+        raw_trace_blob_hash: 'blob_old',
+        recorded_at: 1000,
+      };
+      const telNew = {
+        ...telOld,
+        id: 'tel_new',
+        turn_idx: 2,
+        total_context_tokens: 12000,
+        window_utilization_pct: 1.2,
+        input_tokens: 12000,
+        raw_trace_blob_hash: 'blob_new',
+        recorded_at: 2000,
+      };
+
+      useNexStore.setState({
+        locale: 'zh-CN',
+        mainView: 'workspace',
+        activeSessionId: 'sess_traj_scope',
+        selectedRunnerId: 'run_1',
+        selectedProviderId: 'openai',
+        selectedModelId: 'auto/gemini-4-neon',
+        sessions: [
+          {
+            id: 'sess_traj_scope',
+            runner_id: 'run_1',
+            depth: 0,
+            title: 'Trajectory Scope Test',
+            workspace_path: '/tmp/ws',
+            agent_profile_slug: 'main',
+            model_id: 'auto/gemini-4-neon',
+            provider_id: 'openai',
+            permission_mode: 'full_access',
+            status: 'idle',
+            latest_context_tokens: 12000,
+            context_window_limit: 1000000,
+            created_at: 1000,
+            updated_at: 2000,
+            last_active_at: 2000,
+          },
+        ],
+        streams: {
+          sess_traj_scope: {
+            lastSeq: 5,
+            running: false,
+            items: [
+              {
+                id: 'ast_html',
+                seq: 5,
+                role: 'assistant',
+                text: '① 接口A<br>② 接口B<br/>按 <kbd>Alt+Enter</kbd> <b>立即</b>引导',
+                thinking: '',
+                toolCalls: [],
+              },
+            ],
+            latestTelemetry: telNew,
+            turnTelemetries: [telOld, telNew],
+            lastCompactedAt: 1500,
+            uiBadges: {},
+            pendingApproval: null,
+            pendingUIPrompt: null,
+            todos: [],
+            goals: [],
+          },
+        },
+      });
+
+      const { container } = render(<App />);
+
+      // Verify <br> and <kbd>/<b> are rendered as real DOM nodes inside the assistant message
+      expect(container.querySelectorAll('br').length).toBeGreaterThanOrEqual(2);
+      expect(container.querySelector('kbd')?.textContent).toBe('Alt+Enter');
+      expect(container.querySelector('strong')?.textContent).toBe('立即');
+
+      // Open context popover and verify trajectory defaults to post-compaction cycle (1 call -> single label)
+      fireEvent.click(screen.getByTestId('context-ring-btn'));
+      const openTrajBtn = screen.getByTestId('open-trajectory-btn');
+      expect(openTrajBtn.textContent).toBe('查看调用轨迹');
+
+      fireEvent.click(openTrajBtn);
+      await waitFor(() => {
+        expect(screen.getByTestId('model-trajectory-modal')).toBeTruthy();
+      });
+      expect(screen.getByTestId('trajectory-scope-current').textContent).toContain('1');
+      expect(screen.getByTestId('trajectory-scope-all').textContent).toContain('2');
+      expect(screen.getByTestId('trajectory-export-json-btn')).toBeTruthy();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });
