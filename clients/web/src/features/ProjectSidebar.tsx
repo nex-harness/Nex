@@ -16,6 +16,7 @@ import {
   Pin,
   Plus,
   Search,
+  Server,
   Settings,
   Upload,
   X,
@@ -181,6 +182,9 @@ export function ProjectSidebar() {
   const toggleSidebar = useNexStore((s) => s.toggleSidebar);
   const openSettings = useNexStore((s) => s.openSettings);
   const closeSettings = useNexStore((s) => s.closeSettings);
+  const openServerConnect = useNexStore((s) => s.openServerConnect);
+  const hostInfo = useNexStore((s) => s.hostInfo);
+  const activeServerUrl = useNexStore((s) => s.activeServerUrl);
   const setQuickSearchOpen = useNexStore((s) => s.setQuickSearchOpen);
   const selectedRunnerId = useNexStore((s) => s.selectedRunnerId);
   const refreshInitialData = useNexStore((s) => s.refreshInitialData);
@@ -701,6 +705,9 @@ export function ProjectSidebar() {
 
   const taskListLabel = formatMsg(locale, 'sidebar.taskList');
   const showLeftRail = runnerTabs.length > 1 || totalAttentionCount > 0;
+  const serverSwitchTitle = hostInfo
+    ? `${formatMsg(locale, 'settings.connection.switchServer')}${activeServerUrl ? ` · ${activeServerUrl}` : ''}`
+    : '';
 
   return (
     <aside
@@ -842,6 +849,27 @@ export function ProjectSidebar() {
               })}
 
             <div className="flex-1" />
+
+            {/* Server Switcher (desktop/native host only) above Settings, separated from Runner tiles */}
+            {hostInfo && (
+              <>
+                <div className="my-0.5 h-px w-6 shrink-0 bg-border/70" />
+                <button
+                  type="button"
+                  data-testid="sidebar-server-switch-btn"
+                  onClick={openServerConnect}
+                  title={serverSwitchTitle}
+                  aria-label={formatMsg(locale, 'settings.connection.switchServer')}
+                  className={`relative flex size-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
+                    hostInfo.connection_mode === 'remote' || hostInfo.connection_mode === 'paired'
+                      ? 'text-brand-blue hover:bg-hover'
+                      : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
+                  }`}
+                >
+                  <Server className="size-4" />
+                </button>
+              </>
+            )}
 
             {/* Settings anchored at bottom of Rail */}
             <button
@@ -1082,7 +1110,23 @@ export function ProjectSidebar() {
 
       {/* Minimal Footer (only when left rail is hidden) */}
       {!showLeftRail && (
-        <div className="flex h-11 shrink-0 items-center justify-end px-3">
+        <div className="flex h-11 shrink-0 items-center justify-end gap-1 px-3">
+          {hostInfo && (
+            <button
+              type="button"
+              data-testid="sidebar-server-switch-btn"
+              onClick={openServerConnect}
+              title={serverSwitchTitle}
+              aria-label={formatMsg(locale, 'settings.connection.switchServer')}
+              className={`flex size-7 items-center justify-center rounded-lg transition-colors hover:bg-hover ${
+                hostInfo.connection_mode === 'remote' || hostInfo.connection_mode === 'paired'
+                  ? 'text-brand-blue'
+                  : 'text-foreground-subtle hover:text-foreground'
+              }`}
+            >
+              <Server className="size-4" />
+            </button>
+          )}
           <button
             type="button"
             data-testid="sidebar-settings-btn"
