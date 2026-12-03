@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-03
+
+### Added
+- **Inline Server Switcher Popover**: Clicking the sidebar Server button now opens an in-place portal popover listing Local mode, saved/recent remote servers, and paired hosts with active checkmarks and one-click switching, plus an "Add new server…" shortcut.
+- **Default `http://` Scheme for Server URLs**: Both `NormalizeServerURL` (`clients/app`) and `ServerConnectGate` now accept scheme-less host/IP addresses (e.g. `nex.example.com`, `192.168.1.10:8080`) by defaulting to `http://` while still rejecting invalid schemes.
+
 ## [0.6.4] - 2026-12-02
 
 ### Added
