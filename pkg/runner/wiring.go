@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -391,11 +392,22 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 	uiBridge := &sessionUIBridge{node: node, sessionID: sess.ID, hasUI: hasUI}
 	reg := extension.NewRegistry(sess.WorkspacePath, uiBridge)
 
-	// Load enabled TS/JS dynamic plugins from local SQLite snapshot
+	// Load local disk plugins (.nex/plugins > ~/.nex/plugins) first, then enabled TS/JS dynamic plugins from local SQLite snapshot
+	seenPlugins := make(map[string]bool)
+	for _, pl := range extension.DiscoverLocalPlugins(sess.WorkspacePath, "") {
+		seenPlugins[pl.Name] = true
+		if err := reg.LoadTSPlugin(pl.Name, pl.SourceTS, ""); err != nil {
+			log.Printf("[runner] failed to load local plugin %s (%s): %v", pl.Name, pl.FilePath, err)
+		}
+	}
 	if plugins, err := node.store.ListPlugins(ctx); err == nil {
 		for _, pl := range plugins {
-			if pl.Enabled {
-				_ = reg.LoadTSPlugin(pl.Name, pl.SourceTS, pl.CompiledJS)
+			if !pl.Enabled || seenPlugins[pl.Name] {
+				continue
+			}
+			seenPlugins[pl.Name] = true
+			if err := reg.LoadTSPlugin(pl.Name, pl.SourceTS, pl.CompiledJS); err != nil {
+				log.Printf("[runner] failed to load registry plugin %s: %v", pl.Name, err)
 			}
 		}
 	}

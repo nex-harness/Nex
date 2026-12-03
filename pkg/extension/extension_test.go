@@ -3,9 +3,14 @@ package extension
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/harness/tools"
 	"github.com/nex-harness/nex/pkg/protocol"
@@ -141,5 +146,186 @@ func TestTSPluginHooksSlashCommandCustomToolAndRemoteUI(t *testing.T) {
 	outSecs, err := reg.OnSystemPrompt(ctx, []ai.SystemSection{{Category: "system_prompt", Content: "BasePrompt"}})
 	if err != nil || len(outSecs) != 2 || !strings.Contains(outSecs[1].Content, "Dynamic policy from TS plugin") {
 		t.Fatalf("unexpected OnSystemPrompt result: %+v err=%v", outSecs, err)
+	}
+}
+
+type flakyMockProvider struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (m *flakyMockProvider) Driver() ai.Driver { return ai.DriverAnthropic }
+
+func (m *flakyMockProvider) Stream(ctx context.Context, _ *ai.StreamRequest) (<-chan ai.StreamEvent, error) {
+	m.mu.Lock()
+	idx := m.calls
+	m.calls++
+	m.mu.Unlock()
+
+	ch := make(chan ai.StreamEvent, 8)
+	go func() {
+		defer close(ch)
+		switch idx {
+		case 0:
+			// Simulate idle timeout with no data
+			<-ctx.Done()
+			ch <- ai.StreamEvent{Type: ai.StreamEventError, Err: ctx.Err()}
+		case 1:
+			// Simulate empty end_turn stop
+			msg := &ai.Message{Role: ai.RoleAssistant}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonEndTurn}
+		case 2:
+			// Simulate truncated max_tokens
+			msg := &ai.Message{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("partial")}}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonMaxTokens}
+		default:
+			// Final clean answer
+			msg := &ai.Message{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("all done")}}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonEndTurn}
+		}
+	}()
+	return ch, nil
+}
+
+func TestAutoContinueTSPluginEndToEndWithAgentLoop(t *testing.T) {
+	ui := &stubUIBridge{hasUI: true}
+	reg := NewRegistry(t.TempDir(), ui)
+
+	autoContinueTS := `
+const MAX_CONTINUES = 5;
+const BASE_DELAY_MS = 5;
+const MAX_DELAY_MS = 20;
+
+function hasUnclosedCodeFence(text: string): boolean {
+  const matches = text.match(/` + "```" + `/g);
+  return Boolean(matches && matches.length % 2 === 1);
+}
+
+function isTransientStreamFailure(ev: any): boolean {
+  if (ev.isIdleTimeout || ev.isRetryable) return true;
+  const err = String(ev.error || "").toLowerCase();
+  return err.includes("timeout") || err.includes("eof") || err.includes("502");
+}
+
+export default function (nex: any) {
+  nex.on("turn_end", (ev: any, ctx: any) => {
+    if (!ev.willStop || ev.aborted) return;
+    if ((ev.autoContinueCount || 0) >= MAX_CONTINUES) {
+      ctx.ui.setStatus("auto-continue", "limit reached");
+      return;
+    }
+
+    const attempt = (ev.autoContinueCount || 0) + 1;
+    const delayMs = Math.min(BASE_DELAY_MS * Math.pow(2, attempt - 1), MAX_DELAY_MS);
+    const hasPartial = String(ev.text || "").trim().length > 0;
+
+    if (ev.stopReason === "error" || ev.error) {
+      if (!isTransientStreamFailure(ev) && !ev.incompleteStream) return;
+      ctx.ui.setStatus("auto-continue", "recovering " + attempt + "/" + MAX_CONTINUES);
+      return {
+        continue: true,
+        delayMs,
+        message: hasPartial ? "Continue cleanly." : "",
+      };
+    }
+
+    if (ev.isEmpty || ev.incompleteStream) {
+      ctx.ui.setStatus("auto-continue", "retrying empty " + attempt + "/" + MAX_CONTINUES);
+      return { continue: true, delayMs, message: "Please answer." };
+    }
+
+    if (ev.stopReason === "max_tokens" || hasUnclosedCodeFence(String(ev.text || ""))) {
+      ctx.ui.setStatus("auto-continue", "continuing " + attempt + "/" + MAX_CONTINUES);
+      return { continue: true, delayMs: 5, message: "Continue." };
+    }
+  });
+
+  nex.on("agent_end", (ev: any, ctx: any) => {
+    if (!ev.error && (ev.autoContinueCount || 0) > 0) {
+      ctx.ui.setStatus("auto-continue", "recovered (" + ev.autoContinueCount + "x)");
+    }
+  });
+}
+`
+	if err := reg.LoadTSPlugin("auto-continue", autoContinueTS, ""); err != nil {
+		t.Fatalf("LoadTSPlugin auto-continue failed: %v", err)
+	}
+
+	prov := &flakyMockProvider{}
+	loop := agent.NewLoop(agent.LoopConfig{
+		SessionID:         "sess_ext_auto_continue",
+		Model:             "claude-sonnet-4-5",
+		Provider:          prov,
+		MaxRetries:        -1,
+		StreamIdleTimeout: 25 * time.Millisecond,
+		Hooks:             reg,
+	}, nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	prompt := ai.NewUserTextMessage("please complete")
+	msg, err := loop.Run(ctx, &prompt)
+	if err != nil {
+		t.Fatalf("expected auto-continue TS plugin to recover, got err=%v", err)
+	}
+	if msg == nil || msg.PlainText() != "all done" {
+		t.Fatalf("unexpected final message: %+v", msg)
+	}
+	if prov.calls != 4 {
+		t.Fatalf("expected 4 provider calls (timeout + empty + max_tokens + final), got %d", prov.calls)
+	}
+	if ui.statuses["auto-continue"] != "recovered (3x)" {
+		t.Fatalf("expected recovered (3x) status, got %q", ui.statuses["auto-continue"])
+	}
+}
+
+func TestDiscoverLocalPluginsPrecedenceAndFilters(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	ws := filepath.Join(tmp, "workspace")
+
+	userPlugins := filepath.Join(home, ".nex", "plugins")
+	wsPlugins := filepath.Join(ws, ".nex", "plugins")
+	if err := os.MkdirAll(filepath.Join(userPlugins, "dir-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(wsPlugins, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	mustWrite := func(p, body string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustWrite(filepath.Join(userPlugins, "shared.ts"), "export default function () {}")
+	mustWrite(filepath.Join(userPlugins, "user-only.js"), "module.exports = function () {};")
+	mustWrite(filepath.Join(userPlugins, "dir-plugin", "index.ts"), "export default function () {}")
+	mustWrite(filepath.Join(userPlugins, "_disabled.ts"), "export default function () {}")
+	mustWrite(filepath.Join(userPlugins, ".hidden.ts"), "export default function () {}")
+	mustWrite(filepath.Join(userPlugins, "types.d.ts"), "export type X = string;")
+	mustWrite(filepath.Join(userPlugins, "foo.test.ts"), "test();")
+
+	mustWrite(filepath.Join(wsPlugins, "shared.ts"), "export default function () { /* ws */ }")
+
+	found := DiscoverLocalPlugins(ws, home)
+	if len(found) != 3 {
+		t.Fatalf("expected 3 local plugins, got %d: %+v", len(found), found)
+	}
+
+	byName := map[string]LocalPlugin{}
+	for _, pl := range found {
+		byName[pl.Name] = pl
+	}
+	if byName["shared"].Scope != "workspace" || !strings.Contains(byName["shared"].SourceTS, "/* ws */") {
+		t.Fatalf("expected workspace shared plugin to shadow user plugin, got %+v", byName["shared"])
+	}
+	if byName["user-only"].Scope != "user" {
+		t.Fatalf("expected user-only plugin, got %+v", byName["user-only"])
+	}
+	if byName["dir-plugin"].Scope != "user" || !strings.HasSuffix(byName["dir-plugin"].FilePath, "index.ts") {
+		t.Fatalf("expected dir-plugin/index.ts, got %+v", byName["dir-plugin"])
 	}
 }

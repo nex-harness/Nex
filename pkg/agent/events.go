@@ -136,3 +136,49 @@ type Hooks interface {
 type SystemPromptHook interface {
 	OnSystemPrompt(ctx context.Context, sections []ai.SystemSection) ([]ai.SystemSection, error)
 }
+
+// TurnEndEvent carries structured outcome details at the end of an LLM turn.
+type TurnEndEvent struct {
+	TurnIdx           int
+	StopReason        ai.StopReason
+	Error             string
+	IsIdleTimeout     bool
+	IsRetryable       bool
+	Aborted           bool
+	IncompleteStream  bool
+	Text              string
+	Thinking          string
+	ToolCallCount     int
+	IsEmpty           bool
+	Usage             ai.Usage
+	WillStop          bool
+	AutoContinueCount int
+}
+
+// TurnEndDecision allows a turn_end hook to request an automatic continuation.
+type TurnEndDecision struct {
+	Continue bool
+	Message  string
+	DelayMs  int
+}
+
+// TurnEndHook is an optional extension hook interface invoked at the end of each turn
+// (including stream errors and normal completions) so plugins can observe or auto-continue.
+type TurnEndHook interface {
+	OnTurnEnd(ctx context.Context, ev TurnEndEvent) (TurnEndDecision, error)
+}
+
+// AgentEndEvent summarizes the completed agent run for observation hooks.
+type AgentEndEvent struct {
+	Error             string
+	Aborted           bool
+	StopReason        ai.StopReason
+	Text              string
+	TurnCount         int
+	AutoContinueCount int
+}
+
+// AgentEndHook is an optional extension hook interface invoked once when Loop.Run finishes.
+type AgentEndHook interface {
+	OnAgentEnd(ctx context.Context, ev AgentEndEvent) error
+}

@@ -48,6 +48,8 @@ type Registry struct {
 	contextHooks   []func(ctx context.Context, msgs []ai.Message) ([]ai.Message, error)
 	toolCallHooks  []func(ctx context.Context, toolName string, args json.RawMessage) (agent.ToolCallDecision, error)
 	toolResHooks   []func(ctx context.Context, toolName string, args json.RawMessage, res tools.Result) (agent.ToolResultMutation, error)
+	turnEndHooks   []func(ctx context.Context, ev agent.TurnEndEvent) (agent.TurnEndDecision, error)
+	agentEndHooks  []func(ctx context.Context, ev agent.AgentEndEvent) error
 	customTools    []tools.Tool
 	commands       map[string]SlashCommand
 }
@@ -84,6 +86,18 @@ func (r *Registry) OnToolResultHook(fn func(ctx context.Context, toolName string
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.toolResHooks = append(r.toolResHooks, fn)
+}
+
+func (r *Registry) OnTurnEndHook(fn func(ctx context.Context, ev agent.TurnEndEvent) (agent.TurnEndDecision, error)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.turnEndHooks = append(r.turnEndHooks, fn)
+}
+
+func (r *Registry) OnAgentEndHook(fn func(ctx context.Context, ev agent.AgentEndEvent) error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.agentEndHooks = append(r.agentEndHooks, fn)
 }
 
 func (r *Registry) RegisterTool(t tools.Tool) {
@@ -203,6 +217,32 @@ func (r *Registry) OnToolResult(ctx context.Context, toolName string, args json.
 	return combined, nil
 }
 
+func (r *Registry) OnTurnEnd(ctx context.Context, ev agent.TurnEndEvent) (agent.TurnEndDecision, error) {
+	r.mu.Lock()
+	hooks := append([]func(context.Context, agent.TurnEndEvent) (agent.TurnEndDecision, error)(nil), r.turnEndHooks...)
+	r.mu.Unlock()
+	for _, fn := range hooks {
+		dec, err := fn(ctx, ev)
+		if err != nil {
+			continue
+		}
+		if dec.Continue {
+			return dec, nil
+		}
+	}
+	return agent.TurnEndDecision{}, nil
+}
+
+func (r *Registry) OnAgentEnd(ctx context.Context, ev agent.AgentEndEvent) error {
+	r.mu.Lock()
+	hooks := append([]func(context.Context, agent.AgentEndEvent) error(nil), r.agentEndHooks...)
+	r.mu.Unlock()
+	for _, fn := range hooks {
+		_ = fn(ctx, ev)
+	}
+	return nil
+}
+
 // LoadTSPlugin transpiles TypeScript (if compiledJS is empty) and mounts a Layer-2 dynamic plugin inside a dedicated serialized goja VM!
 func (r *Registry) LoadTSPlugin(pluginName, sourceTS, compiledJS string) error {
 	jsCode := compiledJS
@@ -229,6 +269,7 @@ func (r *Registry) LoadTSPlugin(pluginName, sourceTS, compiledJS string) error {
 	buildPluginCtx := func(ctx context.Context) *goja.Object {
 		ctxObj := vm.NewObject()
 		hasUI := r.ui != nil && r.ui.HasUI()
+		_ = ctxObj.Set("workDir", r.workDir)
 
 		// ctx.exec(cmd, args)
 		_ = ctxObj.Set("exec", func(bin string, args []string) map[string]any {
@@ -433,6 +474,63 @@ func (r *Registry) LoadTSPlugin(pluginName, sourceTS, compiledJS string) error {
 				}
 				return agent.ToolResultMutation{}, nil
 			})
+
+		case "turn_end":
+			r.OnTurnEndHook(func(ctx context.Context, ev agent.TurnEndEvent) (agent.TurnEndDecision, error) {
+				vmMu.Lock()
+				defer vmMu.Unlock()
+				evMap := map[string]any{
+					"turnIdx":           ev.TurnIdx,
+					"stopReason":        string(ev.StopReason),
+					"error":             ev.Error,
+					"isIdleTimeout":     ev.IsIdleTimeout,
+					"isRetryable":       ev.IsRetryable,
+					"aborted":           ev.Aborted,
+					"incompleteStream":  ev.IncompleteStream,
+					"text":              ev.Text,
+					"thinking":          ev.Thinking,
+					"toolCallCount":     ev.ToolCallCount,
+					"isEmpty":           ev.IsEmpty,
+					"willStop":          ev.WillStop,
+					"autoContinueCount": ev.AutoContinueCount,
+					"usage": map[string]any{
+						"inputTokens":      ev.Usage.InputTokens,
+						"outputTokens":     ev.Usage.OutputTokens,
+						"cacheReadTokens":  ev.Usage.CacheReadTokens,
+						"cacheWriteTokens": ev.Usage.CacheWriteTokens,
+					},
+				}
+				ret, err := invokeJS(vm, fn, vm.ToValue(evMap), buildPluginCtx(ctx))
+				if err != nil || ret == nil {
+					return agent.TurnEndDecision{}, err
+				}
+				if m, ok := ret.(map[string]any); ok {
+					var dec agent.TurnEndDecision
+					dec.Continue, _ = m["continue"].(bool)
+					dec.Message, _ = m["message"].(string)
+					if rawDelay, ok := m["delayMs"]; ok {
+						dec.DelayMs = parseJSInt(rawDelay)
+					}
+					return dec, nil
+				}
+				return agent.TurnEndDecision{}, nil
+			})
+
+		case "agent_end":
+			r.OnAgentEndHook(func(ctx context.Context, ev agent.AgentEndEvent) error {
+				vmMu.Lock()
+				defer vmMu.Unlock()
+				evMap := map[string]any{
+					"error":             ev.Error,
+					"aborted":           ev.Aborted,
+					"stopReason":        string(ev.StopReason),
+					"text":              ev.Text,
+					"turnCount":         ev.TurnCount,
+					"autoContinueCount": ev.AutoContinueCount,
+				}
+				_, err := invokeJS(vm, fn, vm.ToValue(evMap), buildPluginCtx(ctx))
+				return err
+			})
 		}
 	})
 
@@ -538,6 +636,23 @@ func invokeJS(_ *goja.Runtime, fn goja.Callable, arg1, arg2 goja.Value) (any, er
 		return p.Result().Export(), nil
 	}
 	return val.Export(), nil
+}
+
+func parseJSInt(v any) int {
+	switch n := v.(type) {
+	case int:
+		return n
+	case int32:
+		return int(n)
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	case float32:
+		return int(n)
+	default:
+		return 0
+	}
 }
 
 type dynamicJSTool struct {

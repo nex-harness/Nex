@@ -15,7 +15,7 @@ import (
 type DiscoveredSkill struct {
 	Name                   string          `json:"name"`
 	Description            string          `json:"description"`
-	Scope                  string          `json:"scope"` // "workspace" | "user" | "registry"
+	Scope                  string          `json:"scope"` // "workspace" | "user" | "registry" | "builtin"
 	SourceKind             string          `json:"source_kind"` // e.g. ".agents/skills", ".claude/skills", ".nex/skills", "registry"
 	SourceDir              string          `json:"source_dir"`
 	FilePath               string          `json:"file_path"`
@@ -42,6 +42,7 @@ type DiscoverOptions struct {
 	RegistrySkills []store.SkillRecord
 	Rules          map[string]store.SkillVisibilityRule
 	IncludeContent bool
+	DisableBuiltin bool
 }
 
 type scanRoot struct {
@@ -119,13 +120,24 @@ func Discover(opts DiscoverOptions) []DiscoveredSkill {
 		all = append(all, sk)
 	}
 
+	if !opts.DisableBuiltin {
+		for _, sk := range discoverBuiltinSkills(opts.DataDir, opts.IncludeContent) {
+			if winner, exists := seenPrimary[sk.Name]; exists {
+				sk.ShadowedBy = winner
+			} else {
+				seenPrimary[sk.Name] = sk.Scope
+			}
+			all = append(all, sk)
+		}
+	}
+
 	// Merge visibility rules
 	for i := range all {
 		ApplyVisibility(&all[i], opts.Rules, ws)
 	}
 
-	// Stable ordering: workspace first, then user, then registry; alphabetical by name inside each group
-	scopeRank := map[string]int{"workspace": 0, "user": 1, "registry": 2}
+	// Stable ordering: workspace first, then user, then registry, then builtin; alphabetical by name inside each group
+	scopeRank := map[string]int{"workspace": 0, "user": 1, "registry": 2, "builtin": 3}
 	sort.SliceStable(all, func(i, j int) bool {
 		ri, rj := scopeRank[all[i].Scope], scopeRank[all[j].Scope]
 		if ri != rj {

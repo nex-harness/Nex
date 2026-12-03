@@ -571,6 +571,106 @@ export function MCPSettingsSection({ onFlash }: { onFlash: (msg: string) => void
 /* Skills (discovery + visibility manager) & Plugins                          */
 /* -------------------------------------------------------------------------- */
 
+const PLUGIN_PRESETS: Array<{
+  id: string;
+  labelKey: MessageKey;
+  name: string;
+  code: string;
+}> = [
+  {
+    id: 'safety-guard',
+    labelKey: 'capabilities.templateSafetyGuard',
+    name: 'safety-guard',
+    code: `export default function (nex: any) {
+  nex.on("tool_call", (ev: any) => {
+    if (ev.toolName === "bash" && String(ev.input.command).includes("rm -rf /")) {
+      return { block: true, reason: "Blocked destructive root command" };
+    }
+  });
+}`,
+  },
+  {
+    id: 'auto-continue',
+    labelKey: 'capabilities.templateAutoContinue',
+    name: 'auto-continue',
+    code: `const MAX_CONTINUES = 5;
+const BASE_DELAY_MS = 1500;
+const MAX_DELAY_MS = 15000;
+
+function hasUnclosedCodeFence(text: string): boolean {
+  const matches = text.match(/\`\`\`/g);
+  return Boolean(matches && matches.length % 2 === 1);
+}
+
+function isTransientStreamFailure(ev: any): boolean {
+  if (ev.isIdleTimeout || ev.isRetryable) return true;
+  const err = String(ev.error || "").toLowerCase();
+  return (
+    err.includes("timeout") ||
+    err.includes("eof") ||
+    err.includes("connection reset") ||
+    err.includes("stream") ||
+    err.includes("502") ||
+    err.includes("503") ||
+    err.includes("504") ||
+    err.includes("429")
+  );
+}
+
+export default function (nex: any) {
+  nex.on("turn_end", (ev: any, ctx: any) => {
+    if (!ev.willStop || ev.aborted) return;
+    if ((ev.autoContinueCount || 0) >= MAX_CONTINUES) {
+      ctx.ui.setStatus("auto-continue", "limit reached");
+      return;
+    }
+
+    const attempt = (ev.autoContinueCount || 0) + 1;
+    const delayMs = Math.min(BASE_DELAY_MS * Math.pow(2, attempt - 1), MAX_DELAY_MS);
+    const hasPartial = String(ev.text || "").trim().length > 0;
+
+    if (ev.stopReason === "error" || ev.error) {
+      if (!isTransientStreamFailure(ev) && !ev.incompleteStream) {
+        return;
+      }
+      ctx.ui.setStatus("auto-continue", "recovering " + attempt + "/" + MAX_CONTINUES);
+      return {
+        continue: true,
+        delayMs,
+        message: hasPartial
+          ? "The upstream stream dropped mid-response. Continue cleanly from exactly where you stopped without repeating earlier text."
+          : "",
+      };
+    }
+
+    if (ev.isEmpty || ev.incompleteStream) {
+      ctx.ui.setStatus("auto-continue", "retrying empty " + attempt + "/" + MAX_CONTINUES);
+      return {
+        continue: true,
+        delayMs,
+        message: "The previous response stopped with no output. Please continue and complete the task.",
+      };
+    }
+
+    if (ev.stopReason === "max_tokens" || hasUnclosedCodeFence(String(ev.text || ""))) {
+      ctx.ui.setStatus("auto-continue", "continuing " + attempt + "/" + MAX_CONTINUES);
+      return {
+        continue: true,
+        delayMs: 500,
+        message: "Continue directly from where you left off without repeating previous output.",
+      };
+    }
+  });
+
+  nex.on("agent_end", (ev: any, ctx: any) => {
+    if (!ev.error && (ev.autoContinueCount || 0) > 0) {
+      ctx.ui.setStatus("auto-continue", "recovered (" + ev.autoContinueCount + "x)");
+    }
+  });
+}`,
+  },
+];
+
 export function SkillsAndPluginsSection({
   mode,
   onFlash,
@@ -581,9 +681,7 @@ export function SkillsAndPluginsSection({
   const { locale, plugins, refreshRegistries } = useNexStore();
 
   const [plName, setPlName] = useState('safety-guard');
-  const [plTS, setPlTS] = useState(
-    `export default function (nex: any) {\n  nex.on("tool_call", (ev: any) => {\n    if (ev.toolName === "bash" && String(ev.input.command).includes("rm -rf /")) {\n      return { block: true, reason: "Blocked destructive root command" };\n    }\n  });\n}`,
-  );
+  const [plTS, setPlTS] = useState(PLUGIN_PRESETS[0].code);
   const [expandedPlugin, setExpandedPlugin] = useState<string | null>(null);
 
   if (mode === 'skills') {
@@ -606,6 +704,19 @@ export function SkillsAndPluginsSection({
     );
   };
 
+  const togglePluginEnabled = async (p: (typeof plugins)[number]) => {
+    await apiFetch('/api/v1/plugins', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: p.name,
+        source_ts: p.source_ts,
+        scope: p.scope || 'global',
+        enabled: !p.enabled,
+      }),
+    });
+    await refreshRegistries();
+  };
+
   return (
     <div className="space-y-6">
       <SettingsGroupCard>
@@ -614,6 +725,24 @@ export function SkillsAndPluginsSection({
           trailing={<MetaBadge mono>esbuild + goja</MetaBadge>}
         />
         <div className="space-y-3 border-t border-border px-5 py-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-ui-xs text-foreground-subtle">
+              {formatMsg(locale, 'capabilities.pluginTemplates')}
+            </span>
+            {PLUGIN_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => {
+                  setPlName(preset.name);
+                  setPlTS(preset.code);
+                }}
+                className="rounded-md border border-border bg-surface px-2.5 py-1 text-ui-xs text-foreground transition-colors hover:bg-hover"
+              >
+                {formatMsg(locale, preset.labelKey)}
+              </button>
+            ))}
+          </div>
           <Field label={formatMsg(locale, 'capabilities.pluginName')}>
             <input
               value={plName}
@@ -668,21 +797,43 @@ export function SkillsAndPluginsSection({
                           sha256:{p.compiled_js_hash.slice(0, 10)}
                         </span>
                       ) : null}
+                      <span className="shrink-0 rounded-md border border-border bg-surface px-1.5 py-0.5 text-ui-xs text-foreground-subtle">
+                        {p.enabled
+                          ? formatMsg(locale, 'capabilities.pluginEnabled')
+                          : formatMsg(locale, 'capabilities.pluginDisabled')}
+                      </span>
                     </div>
                   </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await apiFetch(`/api/v1/plugins/${encodeURIComponent(p.name)}`, {
-                        method: 'DELETE',
-                      });
-                      await refreshRegistries();
-                    }}
-                    aria-label={formatMsg(locale, 'capabilities.deletePlugin')}
-                    className="flex size-7 shrink-0 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-destructive-surface hover:text-destructive-surface-fg"
-                  >
-                    <Trash2 className="size-4" />
-                  </button>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Toggle
+                      checked={Boolean(p.enabled)}
+                      onChange={() => void togglePluginEnabled(p)}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlName(p.name);
+                        setPlTS(p.source_ts || '');
+                      }}
+                      aria-label={formatMsg(locale, 'capabilities.editPlugin')}
+                      className="flex size-7 shrink-0 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground"
+                    >
+                      <Pencil className="size-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiFetch(`/api/v1/plugins/${encodeURIComponent(p.name)}`, {
+                          method: 'DELETE',
+                        });
+                        await refreshRegistries();
+                      }}
+                      aria-label={formatMsg(locale, 'capabilities.deletePlugin')}
+                      className="flex size-7 shrink-0 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-destructive-surface hover:text-destructive-surface-fg"
+                    >
+                      <Trash2 className="size-4" />
+                    </button>
+                  </div>
                 </div>
                 {isOpen && p.source_ts && (
                   <div className="mt-3 pl-5">

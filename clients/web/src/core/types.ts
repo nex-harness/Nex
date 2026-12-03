@@ -202,7 +202,7 @@ export interface SkillRecord {
 export interface DiscoveredSkill {
   name: string;
   description: string;
-  scope: 'workspace' | 'user' | 'registry' | string;
+  scope: 'workspace' | 'user' | 'registry' | 'builtin' | string;
   source_kind: string;
   source_dir: string;
   file_path: string;

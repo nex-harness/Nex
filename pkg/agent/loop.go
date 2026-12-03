@@ -203,8 +203,13 @@ func (l *Loop) emit(ev Event) {
 	}
 }
 
+const (
+	maxHookAutoContinues   = 20
+	maxHookContinueDelayMs = 60000
+)
+
 // Run appends promptMsg (if non-nil) and drives the multi-turn tool & queue state machine until completion or ctx cancel.
-func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (*ai.Message, error) {
+func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *ai.Message, runErr error) {
 	l.mu.Lock()
 	if l.running {
 		l.mu.Unlock()
@@ -224,14 +229,37 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (*ai.Message, err
 		defer l.emit(Event{Type: EventAgentEnd})
 	}
 
+	turnsThisRun := 0
+	autoContinueCount := 0
+	var lastStopReason ai.StopReason
+
+	defer func() {
+		if aeh, ok := l.cfg.Hooks.(AgentEndHook); ok && aeh != nil {
+			var errStr string
+			if runErr != nil {
+				errStr = runErr.Error()
+			}
+			var text string
+			if lastAssistant != nil {
+				text = lastAssistant.PlainText()
+			}
+			_ = aeh.OnAgentEnd(ctx, AgentEndEvent{
+				Error:             errStr,
+				Aborted:           ctx.Err() != nil,
+				StopReason:        lastStopReason,
+				Text:              text,
+				TurnCount:         turnsThisRun,
+				AutoContinueCount: autoContinueCount,
+			})
+		}
+	}()
+
 	if promptMsg != nil {
 		m := *promptMsg
 		l.appendMessage(m)
 		l.emit(Event{Type: EventMessageEnd, Message: &m})
 	}
 
-	var lastAssistant *ai.Message
-	turnsThisRun := 0
 	maxRetries := l.cfg.MaxRetries
 	if maxRetries == 0 {
 		maxRetries = 3
@@ -278,10 +306,13 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (*ai.Message, err
 		var assistantMsg *ai.Message
 		var turnUsage ai.Usage
 		var streamErr error
+		var stopReason ai.StopReason
 		var startTS, firstTokenTS time.Time
 		var req *ai.StreamRequest
+		gotDoneEvent := false
 		compactedOnOverflow := false
 		steeredMidStream := false
+		hookContinued := false
 
 	attemptTurn:
 		for retryAttempt := 0; ; {
@@ -326,6 +357,8 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (*ai.Message, err
 			assistantMsg = nil
 			turnUsage = ai.Usage{}
 			streamErr = nil
+			stopReason = ""
+			gotDoneEvent = false
 			emittedAnyDelta := false
 			var partialText strings.Builder
 
@@ -380,14 +413,18 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (*ai.Message, err
 							emittedAnyDelta = true
 							l.emit(Event{Type: EventMessageUpdate, TurnIdx: turnNo, DeltaKind: "toolcall", ToolCallID: sev.ToolCallID, ToolName: sev.ToolName, Delta: sev.ArgsDelta})
 						case ai.StreamEventDone:
+							gotDoneEvent = true
 							assistantMsg = sev.Message
 							turnUsage = sev.Usage
+							stopReason = sev.StopReason
 						case ai.StreamEventError:
 							streamErr = sev.Err
+							stopReason = ai.StopReasonError
 						}
 					case <-idleTimerC:
 						turnCancel()
 						if ctx.Err() == nil {
+							stopReason = ai.StopReasonError
 							streamErr = fmt.Errorf("%w: no events received for %s", ErrStreamIdleTimeout, idleTimeout)
 						} else {
 							streamErr = ctx.Err()
@@ -447,10 +484,61 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (*ai.Message, err
 				continue attemptTurn
 			}
 
+			lastStopReason = ai.StopReasonError
+			if teh, ok := l.cfg.Hooks.(TurnEndHook); ok && teh != nil {
+				dec, _ := teh.OnTurnEnd(ctx, TurnEndEvent{
+					TurnIdx:           turnNo,
+					StopReason:        ai.StopReasonError,
+					Error:             streamErr.Error(),
+					IsIdleTimeout:     errors.Is(streamErr, ErrStreamIdleTimeout),
+					IsRetryable:       IsRetryableProviderError(streamErr),
+					Aborted:           ctx.Err() != nil,
+					IncompleteStream:  !gotDoneEvent,
+					Text:              partialText.String(),
+					IsEmpty:           strings.TrimSpace(partialText.String()) == "",
+					WillStop:          true,
+					AutoContinueCount: autoContinueCount,
+				})
+				if dec.Continue && ctx.Err() == nil && autoContinueCount < maxHookAutoContinues {
+					if dec.DelayMs > 0 {
+						delayMs := min(dec.DelayMs, maxHookContinueDelayMs)
+						if sleepErr := sleepWithContext(ctx, time.Duration(delayMs)*time.Millisecond); sleepErr != nil {
+							l.emit(Event{Type: EventTurnEnd, TurnIdx: turnNo, Error: sleepErr.Error()})
+							return lastAssistant, sleepErr
+						}
+					}
+					partial := strings.TrimSpace(partialText.String())
+					if partial != "" {
+						partialMsg := ai.Message{
+							Role:      ai.RoleAssistant,
+							Content:   []ai.ContentBlock{ai.TextBlock(partial)},
+							Timestamp: time.Now().UnixMilli(),
+						}
+						l.appendMessage(partialMsg)
+						lastAssistant = &partialMsg
+						l.emit(Event{Type: EventMessageEnd, TurnIdx: turnNo, Message: &partialMsg})
+					}
+					l.emit(Event{Type: EventTurnEnd, TurnIdx: turnNo, Error: streamErr.Error(), Reason: "hook_continue"})
+					msgText := strings.TrimSpace(dec.Message)
+					if msgText == "" && partial != "" {
+						msgText = "Continue."
+					}
+					if msgText != "" {
+						contMsg := ai.NewUserTextMessage(msgText)
+						l.appendMessage(contMsg)
+						contCopy := contMsg
+						l.emit(Event{Type: EventMessageEnd, TurnIdx: turnNo, Message: &contCopy})
+					}
+					autoContinueCount++
+					hookContinued = true
+					break attemptTurn
+				}
+			}
+
 			l.emit(Event{Type: EventTurnEnd, TurnIdx: turnNo, Error: streamErr.Error()})
 			return lastAssistant, streamErr
 		}
-		if steeredMidStream {
+		if steeredMidStream || hookContinued {
 			continue
 		}
 		if assistantMsg == nil {
@@ -504,10 +592,26 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (*ai.Message, err
 		}
 
 		if len(toolCalls) > 0 {
+			lastStopReason = stopReason
 			steeredMsgs, execErr := l.executeToolBatch(ctx, turnNo, toolCalls)
 			l.emit(Event{Type: EventTurnEnd, TurnIdx: turnNo, Telemetry: telemetryPtr})
 			if execErr != nil {
 				return lastAssistant, execErr
+			}
+			if teh, ok := l.cfg.Hooks.(TurnEndHook); ok && teh != nil {
+				_, _ = teh.OnTurnEnd(ctx, TurnEndEvent{
+					TurnIdx:           turnNo,
+					StopReason:        stopReason,
+					Aborted:           ctx.Err() != nil,
+					IncompleteStream:  !gotDoneEvent,
+					Text:              assistantMsg.PlainText(),
+					Thinking:          extractThinkingText(assistantMsg),
+					ToolCallCount:     len(toolCalls),
+					IsEmpty:           isAssistantEmpty(assistantMsg, len(toolCalls)),
+					Usage:             turnUsage,
+					WillStop:          false,
+					AutoContinueCount: autoContinueCount,
+				})
 			}
 			for _, sm := range steeredMsgs {
 				l.appendMessage(sm)
@@ -518,6 +622,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (*ai.Message, err
 			continue
 		}
 
+		lastStopReason = stopReason
 		l.emit(Event{Type: EventTurnEnd, TurnIdx: turnNo, Telemetry: telemetryPtr})
 
 		// Check Steer queue first, then FollowUp queue before ending the run
@@ -536,6 +641,40 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (*ai.Message, err
 				l.emit(Event{Type: EventMessageEnd, Message: &fmCopy})
 			}
 			continue
+		}
+
+		if teh, ok := l.cfg.Hooks.(TurnEndHook); ok && teh != nil {
+			dec, _ := teh.OnTurnEnd(ctx, TurnEndEvent{
+				TurnIdx:           turnNo,
+				StopReason:        stopReason,
+				Aborted:           ctx.Err() != nil,
+				IncompleteStream:  !gotDoneEvent,
+				Text:              assistantMsg.PlainText(),
+				Thinking:          extractThinkingText(assistantMsg),
+				ToolCallCount:     0,
+				IsEmpty:           isAssistantEmpty(assistantMsg, 0),
+				Usage:             turnUsage,
+				WillStop:          true,
+				AutoContinueCount: autoContinueCount,
+			})
+			if dec.Continue && ctx.Err() == nil && autoContinueCount < maxHookAutoContinues {
+				if dec.DelayMs > 0 {
+					delayMs := min(dec.DelayMs, maxHookContinueDelayMs)
+					if sleepErr := sleepWithContext(ctx, time.Duration(delayMs)*time.Millisecond); sleepErr != nil {
+						return lastAssistant, sleepErr
+					}
+				}
+				msgText := strings.TrimSpace(dec.Message)
+				if msgText == "" {
+					msgText = "Continue."
+				}
+				contMsg := ai.NewUserTextMessage(msgText)
+				l.appendMessage(contMsg)
+				contCopy := contMsg
+				l.emit(Event{Type: EventMessageEnd, Message: &contCopy})
+				autoContinueCount++
+				continue
+			}
 		}
 
 		return lastAssistant, nil
@@ -1088,4 +1227,27 @@ func (l *Loop) recordPreEditCheckpoint(ctx context.Context, turnNo int, toolName
 		seq = uint64(max(1, turnNo))
 	}
 	_ = l.cfg.Store.RecordFileCheckpoint(ctx, l.cfg.SessionID, seq, toolCallID, absPath)
+}
+
+func extractThinkingText(msg *ai.Message) string {
+	if msg == nil {
+		return ""
+	}
+	var sb strings.Builder
+	for _, b := range msg.Content {
+		if b.Type == ai.BlockThinking && b.Thinking != "" {
+			sb.WriteString(b.Thinking)
+		}
+	}
+	return sb.String()
+}
+
+func isAssistantEmpty(msg *ai.Message, toolCallCount int) bool {
+	if toolCallCount > 0 {
+		return false
+	}
+	if msg == nil {
+		return true
+	}
+	return strings.TrimSpace(msg.PlainText()) == ""
 }

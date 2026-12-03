@@ -76,6 +76,14 @@ function ScopePillBadge({ scope, workspaceName, locale }: { scope: string; works
       </span>
     );
   }
+  if (scope === 'builtin') {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-ui-xs text-foreground-subtle">
+        <Sparkles className="size-3" />
+        <span>{formatMsg(locale, 'skills.scope.builtin')}</span>
+      </span>
+    );
+  }
   return (
     <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-ui-xs text-foreground-subtle">
       <UserRound className="size-3" />
@@ -113,7 +121,7 @@ export function SkillsManagerSection({ onFlash }: { onFlash: (msg: string) => vo
   const [targetRunner, setTargetRunner] = useState<string>(
     selectedRunnerId || runners.find((r) => r.status === 'online')?.id || runners[0]?.id || '',
   );
-  const [scopeFilter, setScopeFilter] = useState<'all' | 'workspace' | 'user'>('all');
+  const [scopeFilter, setScopeFilter] = useState<'all' | 'workspace' | 'user' | 'builtin'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [discovered, setDiscovered] = useState<DiscoveredSkill[]>([]);
   const [loading, setLoading] = useState(false);
@@ -198,6 +206,7 @@ export function SkillsManagerSection({ onFlash }: { onFlash: (msg: string) => vo
     return discovered.filter((sk) => {
       if (scopeFilter === 'workspace' && sk.scope !== 'workspace') return false;
       if (scopeFilter === 'user' && sk.scope !== 'user' && sk.scope !== 'registry') return false;
+      if (scopeFilter === 'builtin' && sk.scope !== 'builtin') return false;
       if (!q) return true;
       return (
         sk.name.toLowerCase().includes(q) ||
@@ -220,12 +229,17 @@ export function SkillsManagerSection({ onFlash }: { onFlash: (msg: string) => vo
     () => filteredSkills.filter((s) => s.scope === 'registry'),
     [filteredSkills],
   );
+  const builtinSkills = useMemo(
+    () => filteredSkills.filter((s) => s.scope === 'builtin'),
+    [filteredSkills],
+  );
 
   const countByScope = useMemo(
     () => ({
       all: discovered.length,
       workspace: discovered.filter((s) => s.scope === 'workspace').length,
       user: discovered.filter((s) => s.scope === 'user' || s.scope === 'registry').length,
+      builtin: discovered.filter((s) => s.scope === 'builtin').length,
     }),
     [discovered],
   );
@@ -569,6 +583,7 @@ export function SkillsManagerSection({ onFlash }: { onFlash: (msg: string) => vo
                 { id: 'all', labelKey: 'skills.scope.all', count: countByScope.all },
                 { id: 'workspace', labelKey: 'skills.scope.workspace', count: countByScope.workspace },
                 { id: 'user', labelKey: 'skills.scope.user', count: countByScope.user },
+                { id: 'builtin', labelKey: 'skills.scope.builtin', count: countByScope.builtin },
               ] as const
             ).map((tab) => (
               <button
@@ -632,6 +647,15 @@ export function SkillsManagerSection({ onFlash }: { onFlash: (msg: string) => vo
                 title={`${formatMsg(locale, 'skills.group.registry')} (${registrySkills.length})`}
               />
               <SettingsGroupCard>{registrySkills.map(renderSkillRow)}</SettingsGroupCard>
+            </div>
+          ) : null}
+
+          {builtinSkills.length > 0 ? (
+            <div className="space-y-3">
+              <SectionHeading
+                title={`${formatMsg(locale, 'skills.group.builtin')} (${builtinSkills.length})`}
+              />
+              <SettingsGroupCard>{builtinSkills.map(renderSkillRow)}</SettingsGroupCard>
             </div>
           ) : null}
         </div>

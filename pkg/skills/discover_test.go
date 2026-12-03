@@ -76,6 +76,7 @@ description: Deploy Repo A safely
 		HomeDir:        homeDir,
 		Rules:          rules,
 		IncludeContent: true,
+		DisableBuiltin: true,
 	})
 	if len(foundA) != 4 {
 		t.Fatalf("expected 4 discovered entries (including shadowed user shared-review), got %d: %+v", len(foundA), foundA)
@@ -107,9 +108,10 @@ description: Deploy Repo A safely
 
 	// Prompt skills in Workspace A: shared-review (workspace) + ws-deploy (override true); user-only hidden!
 	promptA := VisiblePromptSkills(DiscoverOptions{
-		WorkspacePath: wsA,
-		HomeDir:       homeDir,
-		Rules:         rules,
+		WorkspacePath:  wsA,
+		HomeDir:        homeDir,
+		Rules:          rules,
+		DisableBuiltin: true,
 	})
 	if len(promptA) != 2 {
 		t.Fatalf("expected 2 visible prompt skills in wsA, got %d: %+v", len(promptA), promptA)
@@ -117,9 +119,10 @@ description: Deploy Repo A safely
 
 	// Prompt skills in Workspace B: shared-review (user) + user-only (visible in wsB!)
 	promptB := VisiblePromptSkills(DiscoverOptions{
-		WorkspacePath: wsB,
-		HomeDir:       homeDir,
-		Rules:         rules,
+		WorkspacePath:  wsB,
+		HomeDir:        homeDir,
+		Rules:          rules,
+		DisableBuiltin: true,
 	})
 	if len(promptB) != 2 {
 		t.Fatalf("expected 2 visible prompt skills in wsB, got %d: %+v", len(promptB), promptB)
@@ -142,5 +145,83 @@ func TestSplitFrontmatterYAMLBlockScalars(t *testing.T) {
 	wantFolded := "Control smart home devices via Home Assistant REST API."
 	if meta2["description"] != wantFolded {
 		t.Fatalf("folded block mismatch: got %q, want %q", meta2["description"], wantFolded)
+	}
+}
+
+func TestDiscoverBuiltinHookCreatorSkill(t *testing.T) {
+	tmp := t.TempDir()
+	homeDir := filepath.Join(tmp, "home")
+	dataDir := filepath.Join(tmp, "data")
+	ws := filepath.Join(tmp, "ws")
+
+	found := Discover(DiscoverOptions{
+		WorkspacePath:  ws,
+		HomeDir:        homeDir,
+		DataDir:        dataDir,
+		IncludeContent: true,
+	})
+
+	var hc *DiscoveredSkill
+	for i := range found {
+		if found[i].Name == "hook-creator" {
+			hc = &found[i]
+			break
+		}
+	}
+	if hc == nil {
+		t.Fatalf("expected built-in hook-creator skill to be discovered, got %+v", found)
+	}
+	if hc.Scope != "builtin" || hc.SourceKind != "builtin" {
+		t.Fatalf("unexpected builtin scope/sourceKind: %+v", hc)
+	}
+	if !hc.WorkspaceEnabled || !hc.GlobalEnabled {
+		t.Fatalf("expected built-in hook-creator skill to be enabled by default, got %+v", hc)
+	}
+	wantPath := filepath.Join(dataDir, "builtin-skills", "hook-creator", "SKILL.md")
+	if hc.FilePath != wantPath {
+		t.Fatalf("expected materialized path %q, got %q", wantPath, hc.FilePath)
+	}
+	raw, err := os.ReadFile(wantPath)
+	if err != nil || len(raw) == 0 {
+		t.Fatalf("expected materialized SKILL.md to be readable, err=%v len=%d", err, len(raw))
+	}
+
+	// Workspace override shadows built-in hook-creator
+	writeSkillFile(t, filepath.Join(ws, ".nex", "skills"), "hook-creator", "---\nname: hook-creator\ndescription: Custom override\n---\n# Custom\n")
+	overridden := Discover(DiscoverOptions{
+		WorkspacePath: ws,
+		HomeDir:       homeDir,
+		DataDir:       dataDir,
+	})
+	var wsEntry, builtinEntry *DiscoveredSkill
+	for i := range overridden {
+		if overridden[i].Name == "hook-creator" && overridden[i].Scope == "workspace" {
+			wsEntry = &overridden[i]
+		}
+		if overridden[i].Name == "hook-creator" && overridden[i].Scope == "builtin" {
+			builtinEntry = &overridden[i]
+		}
+	}
+	if wsEntry == nil || wsEntry.ShadowedBy != "" {
+		t.Fatalf("expected workspace hook-creator to win, got %+v", wsEntry)
+	}
+	if builtinEntry == nil || builtinEntry.ShadowedBy != "workspace" {
+		t.Fatalf("expected builtin hook-creator to be shadowed by workspace, got %+v", builtinEntry)
+	}
+
+	// Visibility rule can hide built-in skill
+	falseVal := false
+	promptSkills := VisiblePromptSkills(DiscoverOptions{
+		WorkspacePath: ws,
+		HomeDir:       homeDir,
+		DataDir:       dataDir,
+		Rules: map[string]store.SkillVisibilityRule{
+			"hook-creator": {GlobalEnabled: &falseVal},
+		},
+	})
+	for _, ps := range promptSkills {
+		if ps.Name == "hook-creator" {
+			t.Fatalf("expected hidden hook-creator to be excluded from VisiblePromptSkills")
+		}
 	}
 }
