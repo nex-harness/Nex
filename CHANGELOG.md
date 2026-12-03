@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-02
+
+### Added
+- **Multiple Relay Servers & Per-Runner Relay Selection**: Added multi-relay support in `HostManager` (concurrent control loops, per-relay status, `StartPairingForRelay`), persisted per-target `relay_url` in SSH targets, and added UI controls in Remote Access & Runner settings to assign a specific relay or leave blank for direct connection.
+- **Per-Runner Provider Visibility Isolation**: Added `allowed_runner_ids` to providers so Server `ConfigSnapshot` filters out restricted providers/models and API keys for unauthorized runners, with Runner-aware model filtering and automatic fallback in the chat model picker.
+- **Configurable Execution Turn Limits**: Made main chat max turns unlimited (`0`) by default and added unified Settings controls (synced to Runners via `ConfigSnapshot`) for Main Chat, Subagent, Cron, and Goal Mode turn limits.
+- **Custom `models.dev` URL & Offline Fallback**: Added configurable `models_dev_url` in Settings, shortened first-lookup timeout with failure cooldown, and made `/api/v1/models/sync` gracefully fall back to local cache or embedded seed when upstream is unreachable.
+- **Delete Message & Recall Queued Follow-Up**: Added inline-confirmed message deletion (truncating from selected user message) and a recall-to-edit button on queued follow-up messages.
+
+### Fixed
+- **Runner SSH Dropdown Clipping**: Fixed the SSH action menu on the last runner row being clipped by allowing card overflow and automatically opening upward near the viewport bottom.
+- **Structured MCP Tools Inspector**: Fixed `mcp_tools` context inspection by separating the MCP namespace preamble from tool definition JSONs (and ensuring newline separation in telemetry).
+- **Slash Command Highlighting**: Restricted purple slash highlighting in the composer and user bubbles to known slash commands followed by whitespace/EOL so Unix paths like `/root/...` are no longer highlighted.
+
 ## [0.6.3] - 2026-12-02
 
 ### Fixed
