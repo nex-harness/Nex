@@ -323,6 +323,7 @@ export const enUS = {
   "chat.queueFollowUpRunsAfter": "Queue follow-up (runs after current turn)",
   "chat.queuedFollowUpsRunsAfter": "Queued follow-ups ({length}) — runs after current turn",
   "chat.interruptSteerNow": "Interrupt & steer now",
+  "chat.recallQueuedToEdit": "Recall to composer to edit",
   "chat.steer3": "Steer",
   "chat.removeQueuedFollowUp": "Remove queued follow-up",
   "chat.noMatchingProjects": "No matching projects",

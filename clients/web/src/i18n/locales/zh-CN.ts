@@ -325,6 +325,7 @@ export const zhCN = {
   "chat.queueFollowUpRunsAfter": "排队发送（当前轮完成后自动继续）",
   "chat.queuedFollowUpsRunsAfter": "待执行队列（{length}）— 当前轮完成后自动继续",
   "chat.interruptSteerNow": "立即打断并引导",
+  "chat.recallQueuedToEdit": "撤回到输入框继续编辑",
   "chat.steer3": "立即引导",
   "chat.removeQueuedFollowUp": "移除排队消息",
   "chat.noMatchingProjects": "未找到匹配的项目",

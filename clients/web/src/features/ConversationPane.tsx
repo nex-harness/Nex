@@ -678,7 +678,32 @@ function extractPromptSessionRefs(text: string): string[] {
 }
 
 // Shared tokenizer for `/command`, `@file`, and `#session` tokens in both Composer and UserBubble
-const SPECIAL_TOKEN_REGEX = /(^|[\s\n])(\/[a-zA-Z][a-zA-Z0-9:_-]*|@[a-zA-Z0-9._/~:-]+|#[a-zA-Z][a-zA-Z0-9_-]*)/g;
+const SPECIAL_TOKEN_RE = /(^|[\s\n])(\/[a-zA-Z][a-zA-Z0-9:_-]*(?=$|[\s\n])|@[a-zA-Z0-9._/~:-]+|#[a-zA-Z][a-zA-Z0-9_-]*)/g;
+
+const BUILTIN_SLASH_COMMAND_SET = new Set([
+  '/compact',
+  '/goal',
+  '/plan',
+  '/exit-plan',
+  '/clear',
+  '/help',
+  '/model',
+  '/effort',
+  '/status',
+  '/new',
+  '/fork',
+  '/export',
+  '/skills',
+  '/agents',
+  '/mcp',
+]);
+
+function isKnownSlashCommand(token: string, knownSlashCommands?: ReadonlySet<string>): boolean {
+  const lower = token.toLowerCase();
+  if (BUILTIN_SLASH_COMMAND_SET.has(lower)) return true;
+  if (knownSlashCommands && knownSlashCommands.has(lower)) return true;
+  return false;
+}
 
 function renderHighlightedSpecialTokens(
   raw: string,
@@ -687,13 +712,14 @@ function renderHighlightedSpecialTokens(
     sessions?: Array<{ id: string; title?: string }>;
     locale?: LocaleCode;
     forBackdrop?: boolean;
+    knownSlashCommands?: ReadonlySet<string>;
   },
 ) {
   if (!raw) return null;
   const nodes: ReactNode[] = [];
   let last = 0;
   let keyIdx = 0;
-  for (const m of raw.matchAll(SPECIAL_TOKEN_REGEX)) {
+  for (const m of raw.matchAll(SPECIAL_TOKEN_RE)) {
     const matchStart = m.index ?? 0;
     const prefix = m[1] || '';
     const token = m[2] || '';
@@ -702,6 +728,11 @@ function renderHighlightedSpecialTokens(
       nodes.push(<span key={`t_${keyIdx++}`}>{raw.slice(last, tokenStart)}</span>);
     }
     if (token.startsWith('/')) {
+      if (!isKnownSlashCommand(token, opts?.knownSlashCommands)) {
+        nodes.push(<span key={`plain_cmd_${keyIdx++}`}>{token}</span>);
+        last = tokenStart + token.length;
+        continue;
+      }
       nodes.push(
         <span
           key={`cmd_${keyIdx++}`}
@@ -1943,7 +1974,27 @@ function Composer({
     </div>
   ) : null;
 
-  const hasSpecialTokens = /(^|[\s\n])(\/[a-zA-Z][a-zA-Z0-9:_-]*|@[a-zA-Z0-9._/~:-]+|#[a-zA-Z][a-zA-Z0-9_-]*)/.test(composerText);
+  const knownSlashCommands = useMemo(() => {
+    const set = new Set<string>(BUILTIN_SLASH_COMMAND_SET);
+    for (const cmd of slashCommands) {
+      if (cmd.command) {
+        set.add(cmd.command.toLowerCase());
+      }
+    }
+    return set;
+  }, [slashCommands]);
+
+  const hasSpecialTokens = useMemo(() => {
+    const re = new RegExp(SPECIAL_TOKEN_RE.source, SPECIAL_TOKEN_RE.flags);
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(composerText)) !== null) {
+      const tok = m[2];
+      if (tok[0] !== '/' || isKnownSlashCommand(tok, knownSlashCommands)) {
+        return true;
+      }
+    }
+    return false;
+  }, [composerText, knownSlashCommands]);
   const textarea = (
     <>
       <input
@@ -1987,7 +2038,10 @@ function Composer({
             aria-hidden="true"
             className={`${isDraft ? 'min-h-[52px]' : 'min-h-[24px]'} pointer-events-none absolute inset-0 max-h-[200px] overflow-hidden whitespace-pre-wrap break-words text-ui-base leading-relaxed text-foreground`}
           >
-            {renderHighlightedSpecialTokens(composerText, { forBackdrop: true })}
+            {renderHighlightedSpecialTokens(composerText, {
+              forBackdrop: true,
+              knownSlashCommands,
+            })}
             {composerText.endsWith('\n') ? '\n ' : ''}
           </div>
         )}
@@ -2625,6 +2679,21 @@ function Composer({
         >
           <span className="shrink-0 font-mono text-[10px] text-foreground-subtlest">#{idx + 1}</span>
           <span className="min-w-0 flex-1 truncate text-foreground">{qItem.text}</span>
+          <button
+            type="button"
+            data-testid={`followup-edit-${idx}`}
+            onClick={() => {
+              removeFollowUp(activeSessionId, qItem.id);
+              const existing = composerText.trim();
+              setComposerText(existing ? `${qItem.text}\n${existing}` : qItem.text);
+              window.requestAnimationFrame(() => textareaRef.current?.focus());
+            }}
+            title={formatMsg(locale, 'chat.recallQueuedToEdit')}
+            className="inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+          >
+            <Pencil className="size-3" />
+            <span>{formatMsg(locale, 'common.edit')}</span>
+          </button>
           <button
             type="button"
             data-testid={`followup-steer-${idx}`}
