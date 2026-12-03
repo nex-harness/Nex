@@ -166,35 +166,68 @@ function CopyIconButton({
 
 // ---------- Structured Tool List Renderer (NDJSON Tool Definitions) ----------
 
-function parseToolDefs(raw: string): TraceToolDef[] | null {
+interface ParsedToolsPayload {
+  preamble: string;
+  tools: TraceToolDef[];
+}
+
+function parseToolDefs(raw: string): ParsedToolsPayload | null {
   const trimmed = raw.trim();
-  if (!trimmed) return [];
+  if (!trimmed) return { preamble: '', tools: [] };
   try {
     const parsed = JSON.parse(trimmed);
     if (Array.isArray(parsed)) {
-      return parsed.filter((x) => x && typeof x === 'object' && typeof x.name === 'string') as TraceToolDef[];
+      return {
+        preamble: '',
+        tools: parsed.filter((x) => x && typeof x === 'object' && typeof x.name === 'string') as TraceToolDef[],
+      };
     }
     if (parsed && typeof parsed === 'object' && typeof (parsed as TraceToolDef).name === 'string') {
-      return [parsed as TraceToolDef];
+      return { preamble: '', tools: [parsed as TraceToolDef] };
     }
   } catch {
-    // Try NDJSON (one tool JSON per line, as stored by pkg/agent/telemetry.go)
+    // Try NDJSON or preamble text + embedded JSON objects (e.g. MCP namespaces header + codemode tool JSON)
   }
-  const lines = trimmed.split('\n').filter((l) => l.trim().length > 0);
+
+  const preambleLines: string[] = [];
   const defs: TraceToolDef[] = [];
+  const lines = trimmed.split('\n');
   for (const line of lines) {
+    const l = line.trim();
+    if (!l) continue;
     try {
-      const obj = JSON.parse(line);
+      const obj = JSON.parse(l);
       if (obj && typeof obj === 'object' && typeof obj.name === 'string') {
         defs.push(obj as TraceToolDef);
-      } else {
-        return null;
+        continue;
       }
     } catch {
-      return null;
+      // Handle legacy traces where a tool JSON object was appended directly onto the last preamble line without '\n'
+      const jsonStart = l.indexOf('{"name":');
+      if (jsonStart > 0) {
+        const prefix = l.slice(0, jsonStart).trimEnd();
+        const maybeJson = l.slice(jsonStart);
+        try {
+          const obj = JSON.parse(maybeJson);
+          if (obj && typeof obj === 'object' && typeof obj.name === 'string') {
+            if (prefix) preambleLines.push(prefix);
+            defs.push(obj as TraceToolDef);
+            continue;
+          }
+        } catch {
+          // fall through as preamble text
+        }
+      }
     }
+    preambleLines.push(line);
   }
-  return defs.length > 0 ? defs : null;
+  if (defs.length > 0) {
+    return {
+      preamble: preambleLines.join('\n').trim(),
+      tools: defs,
+    };
+  }
+  return null;
 }
 
 function ToolDefinitionCard({
@@ -565,8 +598,8 @@ export function ContextInspectorModal({
   const filteredTools = useMemo(() => {
     if (!parsedTools) return null;
     const q = search.trim().toLowerCase();
-    if (!q) return parsedTools;
-    return parsedTools.filter(
+    if (!q) return parsedTools.tools;
+    return parsedTools.tools.filter(
       (t) =>
         t.name.toLowerCase().includes(q) ||
         (t.description || '').toLowerCase().includes(q) ||
@@ -625,7 +658,7 @@ export function ContextInspectorModal({
             )}
             {parsedTools && (
               <span className="shrink-0 rounded-full border border-border bg-surface px-2 py-0.5 font-mono text-[11px] tabular-nums text-foreground-subtle">
-                {parsedTools.length} {formatMsg(locale, 'trajectory.tools')}
+                {parsedTools.tools.length} {formatMsg(locale, 'trajectory.tools')}
               </span>
             )}
             {parsedMessages && (
@@ -701,20 +734,29 @@ export function ContextInspectorModal({
               {prettyRaw || '—'}
             </pre>
           ) : filteredTools ? (
-            <div className="space-y-2">
+            <div className="space-y-3">
+              {parsedTools?.preamble && (
+                <div className="rounded-xl border border-border bg-surface/60 px-3.5 py-2.5">
+                  <pre className="whitespace-pre-wrap break-words font-mono text-ui-xs leading-relaxed text-foreground">
+                    {parsedTools.preamble}
+                  </pre>
+                </div>
+              )}
               {filteredTools.length === 0 ? (
                 <div className="py-10 text-center text-ui-sm text-foreground-subtlest">
                   {formatMsg(locale, 'trajectory.noMatchingTools')}
                 </div>
               ) : (
-                filteredTools.map((td, idx) => (
-                  <ToolDefinitionCard
-                    key={`${td.name}-${idx}`}
-                    tool={td}
-                    locale={locale}
-                    defaultOpen={filteredTools.length <= 2}
-                  />
-                ))
+                <div className="space-y-2">
+                  {filteredTools.map((td, idx) => (
+                    <ToolDefinitionCard
+                      key={`${td.name}-${idx}`}
+                      tool={td}
+                      locale={locale}
+                      defaultOpen={filteredTools.length <= 2}
+                    />
+                  ))}
+                </div>
               )}
             </div>
           ) : parsedMessages ? (

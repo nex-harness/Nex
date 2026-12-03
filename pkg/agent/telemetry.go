@@ -95,6 +95,9 @@ func BuildTurnTelemetry(
 		}
 		bytesByCat[cat] += len(raw)
 		if b := contentByCat[cat]; b != nil {
+			if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+				b.WriteByte('\n')
+			}
 			b.Write(raw)
 			b.WriteByte('\n')
 		}
