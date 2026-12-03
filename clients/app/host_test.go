@@ -18,6 +18,8 @@ func TestNormalizeServerURL(t *testing.T) {
 		{"https://nex.tylinux.cn/", "https://nex.tylinux.cn", false},
 		{"  http://127.0.0.1:8080///  ", "http://127.0.0.1:8080", false},
 		{"https://example.com/sub/", "https://example.com/sub", false},
+		{"nex.tylinux.cn", "http://nex.tylinux.cn", false},
+		{"192.168.1.10:8080/", "http://192.168.1.10:8080", false},
 		{"", "", true},
 		{"ftp://example.com", "", true},
 		{"javascript:alert(1)", "", true},

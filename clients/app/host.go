@@ -875,10 +875,34 @@ func (h *HostService) handleDeepLink(rawURL string) bool {
 }
 
 // NormalizeServerURL validates and normalizes an http/https Nex server base URL.
+// If no scheme is provided (e.g. "nex.example.com" or "192.168.1.10:8080"), it defaults to "http://".
 func NormalizeServerURL(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return "", errors.New("server URL is required")
+	}
+	if !strings.Contains(s, "://") {
+		// Reject non-http scheme-like inputs such as "javascript:alert(1)" or "mailto:a@b"
+		// while allowing host:port (e.g. "192.168.1.10:8080" or "localhost:8080").
+		if idx := strings.IndexByte(s, ':'); idx > 0 {
+			after := s[idx+1:]
+			slashIdx := strings.IndexByte(after, '/')
+			portPart := after
+			if slashIdx >= 0 {
+				portPart = after[:slashIdx]
+			}
+			isPort := len(portPart) > 0
+			for i := 0; i < len(portPart); i++ {
+				if portPart[i] < '0' || portPart[i] > '9' {
+					isPort = false
+					break
+				}
+			}
+			if !isPort {
+				return "", fmt.Errorf("server URL must use http:// or https:// (got %q)", s[:idx])
+			}
+		}
+		s = "http://" + s
 	}
 	u, err := url.Parse(s)
 	if err != nil {

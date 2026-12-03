@@ -41,7 +41,22 @@ export function ServerConnectGate() {
   const canCancel = Boolean(activeServerUrl);
 
   const validateAndConnect = async (raw: string) => {
-    const trimmed = raw.trim().replace(/\/+$/, '');
+    let trimmed = raw.trim().replace(/\/+$/, '');
+    if (!trimmed) {
+      setError(formatMsg(locale, 'client.connect.invalidUrl'));
+      return;
+    }
+    if (!trimmed.includes('://')) {
+      const colonIdx = trimmed.indexOf(':');
+      if (colonIdx > 0) {
+        const after = trimmed.slice(colonIdx + 1).split('/')[0];
+        if (!/^\d+$/.test(after)) {
+          setError(formatMsg(locale, 'client.connect.invalidUrl'));
+          return;
+        }
+      }
+      trimmed = `http://${trimmed}`;
+    }
     let parsed: URL;
     try {
       parsed = new URL(trimmed);

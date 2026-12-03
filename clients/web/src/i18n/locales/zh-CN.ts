@@ -1065,6 +1065,7 @@ export const zhCN = {
   "settings.connection.modeRemote": "远程服务端",
   "settings.connection.urlLabel": "服务端地址",
   "settings.connection.switchServer": "切换服务端",
+  "settings.connection.addServer": "添加新服务器…",
   "settings.connection.desktopMode": "桌面端连接模式",
   "settings.connection.desktopModeDesc": "「本地对话」使用本机内置服务端；「连接远程」可与网页端共享同一份实时会话与工作区。",
   "settings.connection.localMode": "本地对话",

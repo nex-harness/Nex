@@ -1063,6 +1063,7 @@ export const enUS = {
   "settings.connection.modeRemote": "Remote Server",
   "settings.connection.urlLabel": "Endpoint",
   "settings.connection.switchServer": "Switch Server",
+  "settings.connection.addServer": "Add new server…",
   "settings.connection.desktopMode": "Desktop Connection Mode",
   "settings.connection.desktopModeDesc": "Choose Local for offline standalone chats, or Remote Server to share live sessions across desktop and web.",
   "settings.connection.localMode": "Local",
