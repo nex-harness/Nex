@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-03
+
+### Added
+- **`turn_end` & `agent_end` JS/TS Hook Lifecycle**: Added `TurnEndHook` / `AgentEndHook` in `pkg/agent` and exposed `nex.on("turn_end", ...)` / `nex.on("agent_end", ...)` plus `ctx.workDir` in `pkg/extension`, enabling plugins to observe turn outcomes and auto-continue on upstream idle timeouts, mid-stream drops, empty responses, and `max_tokens` truncation (with a 20-turn safety cap and abort respect).
+- **Local Disk Plugin Hot-Discovery**: Added `DiscoverLocalPlugins` scanning `<workspace>/.nex/plugins` and `~/.nex/plugins` (`.ts`/`.js` files and `index.ts`/`index.js` directories) in `PrepareSession` before Server registry plugins, taking effect on the next prompt with no restart required.
+- **Built-in `hook-creator` Skill**: Added embedded built-in skill discovery (`pkg/skills/builtin.go`) shipping `hook-creator` (including the unstable-upstream `auto-continue.ts` recipe) and added `builtin` scope filtering in Settings → Skills.
+- **Plugin Editor Presets & Controls**: Added preset templates (`Safety Guard` and `Auto-Continue (Upstream Recovery)`), enable/disable toggle, and edit button in Settings → Plugins.
+
 ## [0.6.5] - 2026-12-03
 
 ### Added
