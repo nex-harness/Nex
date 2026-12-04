@@ -57,6 +57,51 @@ const SETTINGS_SECTION_STORAGE_KEY = 'nex.settingsSection';
 const COMPOSER_DRAFTS_STORAGE_KEY = 'nex.composerDrafts';
 const COMPOSER_DRAFT_NEW_KEY = '__draft__';
 const MAX_CACHED_COMPOSER_DRAFTS = 48;
+const MAX_CACHED_SESSION_STREAMS = 8;
+const MAX_CACHED_SIDE_PANES = 12;
+
+/**
+ * Evict least-recently-touched inactive session streams so long desktop/web
+ * sessions do not accumulate unbounded history/tool outputs in WKWebView RAM.
+ * Running sessions and the currently active session are never evicted.
+ */
+export function pruneSessionStreams(
+  streams: Record<string, SessionStreamState>,
+  activeSessionId: string,
+  maxCached = MAX_CACHED_SESSION_STREAMS,
+): Record<string, SessionStreamState> {
+  const keys = Object.keys(streams);
+  if (keys.length <= maxCached) return streams;
+  const next: Record<string, SessionStreamState> = { ...streams };
+  let excess = keys.length - maxCached;
+  for (const key of keys) {
+    if (excess <= 0) break;
+    if (key === activeSessionId) continue;
+    const st = next[key];
+    if (st && st.running) continue;
+    delete next[key];
+    excess--;
+  }
+  return next;
+}
+
+export function pruneSidePaneCache<T>(
+  cache: Record<string, T>,
+  activeKey: string,
+  maxCached = MAX_CACHED_SIDE_PANES,
+): Record<string, T> {
+  const keys = Object.keys(cache);
+  if (keys.length <= maxCached) return cache;
+  const next: Record<string, T> = { ...cache };
+  let excess = keys.length - maxCached;
+  for (const key of keys) {
+    if (excess <= 0) break;
+    if (key === activeKey) continue;
+    delete next[key];
+    excess--;
+  }
+  return next;
+}
 const UNREAD_SESSIONS_STORAGE_KEY = 'nex.unread.sessions';
 const DRAFT_MODEL_STORAGE_KEY = 'nex.draftModel';
 const DRAFT_EFFORT_STORAGE_KEY = 'nex.draftThinkingEffort';
@@ -1871,7 +1916,7 @@ export const useNexStore = create<AppState>((set, get) => ({
             persistUnreadSessions(nextUnread);
           }
           return {
-            streams: nextStreams,
+            streams: pruneSessionStreams(nextStreams, state.activeSessionId),
             ...(nextSessions !== state.sessions ? { sessions: nextSessions } : {}),
             ...(nextUnread !== state.unreadSessionIds ? { unreadSessionIds: nextUnread } : {}),
           };
@@ -2272,7 +2317,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         selectedModelId: resolvedBefore.modelId,
         thinkingEffort: nextEffort,
         permissionMode: nextPerm,
-        sidePaneBySession: savedSidePaneBySession,
+        sidePaneBySession: pruneSidePaneCache(savedSidePaneBySession, nextKey),
         sidePaneVisible: restoredSidePane.sidePaneVisible,
         rightTabs: restoredSidePane.rightTabs,
         activeRightTabId: restoredSidePane.activeRightTabId,
@@ -2385,7 +2430,7 @@ export const useNexStore = create<AppState>((set, get) => ({
               sessions: s.sessions.map((it) => (it.id === sessionId ? { ...it, status: 'idle' } : it)),
             }
           : {}),
-        streams: { ...s.streams, [sessionId]: st },
+        streams: pruneSessionStreams({ ...s.streams, [sessionId]: st }, s.activeSessionId || sessionId),
       };
     });
     wsClient.sendEnvelope('client.subscribe', { session_id: sessionId, last_seen_seq: st.lastSeq });
@@ -2428,7 +2473,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         selectedModelId: resolvedDraft.modelId,
         thinkingEffort: s.draftThinkingEffort,
         permissionMode: readDraftPermissionMode(),
-        sidePaneBySession: savedSidePaneBySession,
+        sidePaneBySession: pruneSidePaneCache(savedSidePaneBySession, nextKey),
         sidePaneVisible: restoredSidePane.sidePaneVisible,
         rightTabs: restoredSidePane.rightTabs,
         activeRightTabId: restoredSidePane.activeRightTabId,

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"syscall"
 
 	"github.com/egoist/mygo"
@@ -18,6 +19,15 @@ import (
 )
 
 func main() {
+	// Keep Go heap RSS bounded on desktop when neither GOMEMLIMIT nor GOGC is explicitly configured,
+	// preventing multi-hundred-MB spikes from lingering after large session/compaction payloads.
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(512 << 20) // 512 MiB soft limit
+	}
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(50)
+	}
+
 	home, _ := os.UserHomeDir()
 	defaultWorkspace := home
 	if defaultWorkspace == "" {
