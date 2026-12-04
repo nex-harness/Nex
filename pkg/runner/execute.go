@@ -739,7 +739,27 @@ func (n *Node) ExecutePrompt(
 					wfArgs = ""
 				}
 			}
-			if wfDef, found := workflow.Find(workDir, nil, wfName); found {
+			var serverWfs []workflow.Definition
+			if n.store != nil {
+				if recs, err := n.store.ListWorkflows(runCtx); err == nil {
+					for _, rec := range recs {
+						if !rec.Enabled {
+							continue
+						}
+						serverWfs = append(serverWfs, workflow.Definition{
+							Name:           rec.Name,
+							Title:          rec.Title,
+							Description:    rec.Description,
+							Kind:           workflow.Kind(rec.Kind),
+							Source:         workflow.SourceServer,
+							Body:           rec.Body,
+							ThinkingEffort: rec.ThinkingEffort,
+							PermissionMode: rec.PermissionMode,
+						})
+					}
+				}
+			}
+			if wfDef, found := workflow.Find(workDir, serverWfs, wfName); found {
 				if wfDef.Kind == workflow.KindCode {
 					defer func() {
 						sessRec.Status = "idle"

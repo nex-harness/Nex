@@ -32,6 +32,7 @@ import {
   MemoryRecord,
   ModelMeta,
   PluginRecord,
+  WorkflowRecord,
   ProviderRecord,
   QueuedFollowUp,
   RewindResult,
@@ -591,6 +592,7 @@ export interface AppState {
   sshTargets: SSHTargetRecord[];
   skills: SkillRecord[];
   plugins: PluginRecord[];
+  workflows: WorkflowRecord[];
   mcpServers: MCPServerRecord[];
   cronJobs: CronJobRecord[];
   credentials: CredentialRecord[];
@@ -890,6 +892,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   sshTargets: [],
   skills: [],
   plugins: [],
+  workflows: [],
   mcpServers: [],
   cronJobs: [],
   credentials: [],
@@ -2251,12 +2254,13 @@ export const useNexStore = create<AppState>((set, get) => ({
   },
 
   refreshRegistries: async () => {
-    const [agentProfiles, memories, sshTargets, skills, plugins, mcpServers, cronJobs, credentials] = await Promise.all([
+    const [agentProfiles, memories, sshTargets, skills, plugins, workflows, mcpServers, cronJobs, credentials] = await Promise.all([
       apiFetch<AgentProfile[]>('/api/v1/agents').catch(() => []),
       apiFetch<MemoryRecord[]>('/api/v1/memories').catch(() => []),
       apiFetch<SSHTargetRecord[]>('/api/v1/ssh/targets').catch(() => []),
       apiFetch<SkillRecord[]>('/api/v1/skills').catch(() => []),
       apiFetch<PluginRecord[]>('/api/v1/plugins').catch(() => []),
+      apiFetch<WorkflowRecord[]>('/api/v1/workflows').catch(() => []),
       apiFetch<MCPServerRecord[]>('/api/v1/mcp').catch(() => []),
       apiFetch<CronJobRecord[]>('/api/v1/cron').catch(() => []),
       apiFetch<CredentialRecord[]>('/api/v1/credentials').catch(() => []),
@@ -2267,6 +2271,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       sshTargets: sshTargets || [],
       skills: skills || [],
       plugins: plugins || [],
+      workflows: workflows || [],
       mcpServers: mcpServers || [],
       cronJobs: cronJobs || [],
       credentials: credentials || [],

@@ -865,6 +865,22 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 			_ = os.WriteFile(filepath.Join(dir, "bundle.js"), []byte(pl.CompiledJS), 0o600)
 		}
 	}
+	if snap.Workflows != nil {
+		if existingWfs, err := n.store.ListWorkflows(ctx); err == nil {
+			keep := make(map[string]struct{}, len(snap.Workflows))
+			for _, wf := range snap.Workflows {
+				keep[wf.Name] = struct{}{}
+			}
+			for _, ex := range existingWfs {
+				if _, ok := keep[ex.Name]; !ok {
+					_ = n.store.DeleteWorkflow(ctx, ex.ID)
+				}
+			}
+		}
+		for _, wf := range snap.Workflows {
+			_, _ = n.store.UpsertWorkflow(ctx, wf)
+		}
+	}
 	for _, m := range snap.MCPServers {
 		_ = n.store.UpsertMCPServer(ctx, m)
 	}

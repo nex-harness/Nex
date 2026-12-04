@@ -12,6 +12,7 @@ import {
   TurnTelemetry,
   UIPromptOption,
   UIPromptQuestion,
+  WorkflowStepEntry,
 } from './types';
 
 export interface SessionStreamState {
@@ -31,6 +32,7 @@ export interface SessionStreamState {
   pendingUIPrompt: PendingUIPrompt | null;
   todos: TodoItem[];
   goals: GoalEntry[];
+  workflowSteps?: WorkflowStepEntry[];
   backgroundTasks?: BackgroundTaskItem[];
   lastError?: string;
 }
@@ -49,6 +51,7 @@ export function emptyStreamState(): SessionStreamState {
     pendingUIPrompt: null,
     todos: [],
     goals: [],
+    workflowSteps: [],
     backgroundTasks: [],
     lastError: undefined,
   };
@@ -439,6 +442,26 @@ export function applySessionEvent(
         );
       }
       break;
+    }
+
+    case 'workflow_step': {
+      const ws = (p.workflow_step || {}) as Partial<WorkflowStepEntry>;
+      if (!ws.step_id || !ws.workflow_name) break;
+      const entry: WorkflowStepEntry = {
+        workflow_name: ws.workflow_name,
+        step_id: ws.step_id,
+        step_name: ws.step_name || ws.step_id,
+        status: ws.status === 'completed' || ws.status === 'failed' ? ws.status : 'running',
+        duration_ms: ws.duration_ms,
+        output: ws.output,
+        error: ws.error,
+      };
+      const prevSteps: WorkflowStepEntry[] = prev.workflowSteps || [];
+      const idx = prevSteps.findIndex((s) => s.workflow_name === entry.workflow_name && s.step_id === entry.step_id);
+      const updated = idx >= 0
+        ? prevSteps.map((s, i) => (i === idx ? entry : s))
+        : [...prevSteps, entry];
+      return { ...prev, lastSeq: Math.max(prev.lastSeq, ev.seq || 0), workflowSteps: updated };
     }
 
     case 'goal_lifecycle': {

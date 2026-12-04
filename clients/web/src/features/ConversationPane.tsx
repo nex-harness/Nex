@@ -1323,6 +1323,7 @@ function Composer({
   const activeSessionId = useNexStore((s) => s.activeSessionId);
   const skills = useNexStore((s) => s.skills);
   const plugins = useNexStore((s) => s.plugins);
+  const workflows = useNexStore((s) => s.workflows);
   const recentWorkspaces = useNexStore((s) => s.recentWorkspaces);
   const hiddenModelKeys = useNexStore((s) => s.hiddenModelKeys);
   const modelOrder = useNexStore((s) => s.modelOrder);
@@ -1638,6 +1639,19 @@ function Composer({
       }
     }
 
+    for (const wf of workflows) {
+      if (!wf.enabled || !wf.name) continue;
+      const cmd = `/${wf.name}`;
+      if (seen.has(cmd)) continue;
+      seen.add(cmd);
+      list.push({
+        command: cmd,
+        insertText: `${cmd} `,
+        badge: formatMsg(locale, 'chat.workflowBadge'),
+        description: wf.description || wf.title || wf.name,
+      });
+    }
+
     for (const sk of skills) {
       if (!sk.enabled || !sk.name) continue;
       const cmd = `/${sk.name}`;
@@ -1651,7 +1665,7 @@ function Composer({
       });
     }
     return list;
-  }, [plugins, skills, locale]);
+  }, [plugins, workflows, skills, locale]);
 
   const filteredSlashCommands = useMemo(() => {
     if (acTrigger?.kind !== 'slash') return [];
@@ -4253,6 +4267,45 @@ export function ConversationPane() {
                 locale={locale}
                 className="pt-0.5"
               />
+              {currentStream.workflowSteps && currentStream.workflowSteps.length > 0 && (
+                <div
+                  data-testid="workflow-progress-card"
+                  className="rounded-xl border border-border bg-card/70 px-3.5 py-2.5 text-ui-xs shadow-2xs"
+                >
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="font-medium text-foreground">
+                      {formatMsg(locale, 'chat.workflowProgressTitle', {
+                        name: currentStream.workflowSteps[currentStream.workflowSteps.length - 1].workflow_name,
+                      })}
+                    </span>
+                    <span className="text-foreground-subtlest tabular-nums">
+                      {currentStream.workflowSteps.filter((s) => s.status === 'completed').length}/
+                      {currentStream.workflowSteps.length}
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    {currentStream.workflowSteps.map((step) => (
+                      <div key={`${step.workflow_name}:${step.step_id}`} className="flex items-center justify-between gap-2 text-foreground-subtle">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span
+                            className={`inline-block size-1.5 shrink-0 rounded-full ${
+                              step.status === 'completed'
+                                ? 'bg-success'
+                                : step.status === 'failed'
+                                  ? 'bg-destructive'
+                                  : 'animate-pulse bg-brand-blue'
+                            }`}
+                          />
+                          <span className="truncate font-mono">{step.step_name}</span>
+                        </div>
+                        <div className="shrink-0 font-mono text-[11px] text-foreground-subtlest tabular-nums">
+                          {step.duration_ms != null ? `${step.duration_ms}ms` : step.status}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               {!currentStream.running && currentStream.lastError && (
                 <StreamErrorBanner error={currentStream.lastError} locale={locale} />
               )}

@@ -73,6 +73,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/skills/visibility", s.handleSkillVisibility)
 	s.mux.HandleFunc("/api/v1/skills/", s.handleSkillDelete)
 	s.mux.HandleFunc("/api/v1/plugins", s.handlePlugins)
+	s.mux.HandleFunc("/api/v1/workflows", s.handleWorkflows)
+	s.mux.HandleFunc("/api/v1/workflows/", s.handleWorkflowDelete)
 	s.mux.HandleFunc("/api/v1/plugins/", s.handlePluginDelete)
 	s.mux.HandleFunc("/api/v1/mcp", s.handleMCPServers)
 	s.mux.HandleFunc("/api/v1/mcp/discover", s.handleMCPDiscover)
@@ -1648,6 +1650,56 @@ func stripClientUnusedEventPayloads(evs []store.SessionEvent) {
 			evs[i].Payload = slim
 		}
 	}
+}
+
+func (s *Server) handleWorkflows(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		list, err := s.store.ListWorkflows(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, list)
+	case http.MethodPost, http.MethodPut:
+		var rec store.WorkflowRecord
+		if err := json.NewDecoder(r.Body).Decode(&rec); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if strings.TrimSpace(rec.Name) == "" {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("workflow name is required"))
+			return
+		}
+		saved, err := s.store.UpsertWorkflow(r.Context(), rec)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		s.BroadcastConfigSync(r.Context())
+		writeJSON(w, http.StatusOK, saved)
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleWorkflowDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	id := strings.TrimPrefix(r.URL.Path, "/api/v1/workflows/")
+	id = strings.Trim(id, "/")
+	if id == "" {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("workflow id is required"))
+		return
+	}
+	if err := s.store.DeleteWorkflow(r.Context(), id); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.BroadcastConfigSync(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
 }
 
 func (s *Server) handleMemoryDelete(w http.ResponseWriter, r *http.Request) {

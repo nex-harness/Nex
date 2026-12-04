@@ -221,6 +221,29 @@ export interface DiscoveredSkill {
   workspace_overrides?: Record<string, boolean>;
 }
 
+export interface WorkflowRecord {
+  id: string;
+  name: string;
+  title?: string;
+  description: string;
+  kind: 'prompt' | 'code';
+  body: string;
+  thinking_effort?: string;
+  permission_mode?: string;
+  enabled: boolean;
+  updated_at?: number;
+}
+
+export interface WorkflowStepEntry {
+  workflow_name: string;
+  step_id: string;
+  step_name: string;
+  status: 'running' | 'completed' | 'failed';
+  duration_ms?: number;
+  output?: string;
+  error?: string;
+}
+
 export interface PluginRecord {
   id?: string;
   name: string;
@@ -783,6 +806,7 @@ export type SettingsSectionId =
   | 'plugins'
   | 'mcp'
   | 'skills'
+  | 'workflows'
   | 'automations'
   | 'usage'
   | 'archives';

@@ -109,6 +109,19 @@ CREATE TABLE IF NOT EXISTS plugins_registry (
     updated_at          INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS workflows_registry (
+    id                  TEXT PRIMARY KEY,
+    name                TEXT UNIQUE NOT NULL,
+    title               TEXT NOT NULL DEFAULT '',
+    description         TEXT NOT NULL DEFAULT '',
+    kind                TEXT NOT NULL DEFAULT 'prompt',
+    body                TEXT NOT NULL DEFAULT '',
+    thinking_effort     TEXT NOT NULL DEFAULT '',
+    permission_mode     TEXT NOT NULL DEFAULT '',
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    updated_at          INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS mcp_servers (
     id                       TEXT PRIMARY KEY,
     name                     TEXT UNIQUE NOT NULL,

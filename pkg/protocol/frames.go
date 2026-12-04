@@ -277,6 +277,7 @@ type ConfigSnapshot struct {
 	Skills               []store.SkillRecord                  `json:"skills,omitempty"`
 	SkillVisibilityRules map[string]store.SkillVisibilityRule `json:"skill_visibility_rules,omitempty"`
 	Plugins              []store.PluginRecord                 `json:"plugins,omitempty"`
+	Workflows            []store.WorkflowRecord               `json:"workflows,omitempty"`
 	MCPServers           []store.MCPServerRecord              `json:"mcp_servers,omitempty"`
 	CronJobs             []store.CronJobRecord                `json:"cron_jobs,omitempty"`
 	Credentials          []store.CredentialRecord             `json:"credentials,omitempty"`

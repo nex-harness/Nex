@@ -316,6 +316,7 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 	profiles, _ := s.store.ListAgentProfiles(ctx)
 	allSkills, _ := s.store.ListSkills(ctx)
 	allPlugins, _ := s.store.ListPlugins(ctx)
+	allWorkflows, _ := s.store.ListWorkflows(ctx)
 	allMCP, _ := s.store.ListMCPServers(ctx)
 	crons, _ := s.store.ListCronJobs(ctx, runnerID)
 
@@ -392,6 +393,7 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		Skills:               skills,
 		SkillVisibilityRules: skillVisRules,
 		Plugins:              plugins,
+		Workflows:            allWorkflows,
 		MCPServers:           mcps,
 		CronJobs:             crons,
 		Credentials:          creds,
