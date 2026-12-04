@@ -4148,10 +4148,25 @@ export function ConversationPane() {
             if (
               hiddenTurnCount > 0 &&
               !followingRef.current &&
-              el.scrollTop <= 80 &&
+              el.scrollTop <= 160 &&
               !prependScrollAnchorRef.current
             ) {
               loadEarlierTurns(false);
+              return;
+            }
+            if (
+              hiddenTurnCount === 0 &&
+              currentStream.hasMoreHistory &&
+              !currentStream.loadingOlderHistory &&
+              !followingRef.current &&
+              el.scrollTop <= 160 &&
+              activeSessionId
+            ) {
+              prependScrollAnchorRef.current = {
+                prevScrollHeight: el.scrollHeight,
+                prevScrollTop: el.scrollTop,
+              };
+              void loadOlderEvents(activeSessionId);
               return;
             }
             const scrollRect = el.getBoundingClientRect();
@@ -4233,25 +4248,12 @@ export function ConversationPane() {
             </div>
           ) : (
             <div ref={contentRef} className="mx-auto max-w-4xl space-y-5">
-              {hiddenTurnCount === 0 && currentStream.hasMoreHistory && (
+              {hiddenTurnCount === 0 && currentStream.hasMoreHistory && currentStream.loadingOlderHistory && (
                 <div
                   data-testid="load-older-history-bar"
-                  className="flex items-center justify-center gap-2 py-1"
+                  className="flex items-center justify-center gap-2 py-1 text-ui-xs text-foreground-subtlest"
                 >
-                  <button
-                    type="button"
-                    data-testid="load-older-history-btn"
-                    disabled={Boolean(currentStream.loadingOlderHistory)}
-                    onClick={() => activeSessionId && void loadOlderEvents(activeSessionId)}
-                    className="inline-flex h-7 items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-ui-xs font-medium text-foreground-subtle shadow-2xs transition-colors hover:border-border-hover hover:bg-hover hover:text-foreground disabled:opacity-60"
-                  >
-                    <span>
-                      {formatMsg(
-                        locale,
-                        currentStream.loadingOlderHistory ? 'chat.loadingOlderHistory' : 'chat.loadOlderHistory',
-                      )}
-                    </span>
-                  </button>
+                  <span>{formatMsg(locale, 'chat.loadingOlderHistory')}</span>
                 </div>
               )}
               {hiddenTurnCount > 0 && (

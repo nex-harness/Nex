@@ -60,8 +60,8 @@ const COMPOSER_DRAFT_NEW_KEY = '__draft__';
 const MAX_CACHED_COMPOSER_DRAFTS = 48;
 const MAX_CACHED_SESSION_STREAMS = 8;
 const MAX_CACHED_SIDE_PANES = 12;
-const INITIAL_SESSION_EVENTS_LIMIT = 300;
-const OLDER_SESSION_EVENTS_LIMIT = 400;
+const INITIAL_SESSION_EVENTS_LIMIT = 1000;
+const OLDER_SESSION_EVENTS_LIMIT = 800;
 
 /**
  * Evict least-recently-touched inactive session streams so long desktop/web
