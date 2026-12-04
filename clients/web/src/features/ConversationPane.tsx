@@ -1148,6 +1148,7 @@ interface SlashCmdEntry {
   insertText: string;
   badge: string;
   description: string;
+  group: 'builtin' | 'workflow' | 'plugin' | 'skill';
 }
 
 interface AutocompleteTrigger {
@@ -1572,6 +1573,7 @@ function Composer({
         command: '/goal',
         insertText: '/goal ',
         badge: formatMsg(locale, 'chat.builtIn'),
+        group: 'builtin',
         description:
           formatMsg(locale, 'chat.goalDrivenThoroughExecutionLoop'),
       },
@@ -1579,6 +1581,7 @@ function Composer({
         command: '/plan',
         insertText: '/plan ',
         badge: formatMsg(locale, 'chat.builtIn'),
+        group: 'builtin',
         description:
           formatMsg(locale, 'chat.switchToPlanModeExplore'),
       },
@@ -1586,12 +1589,14 @@ function Composer({
         command: '/schedule',
         insertText: '/schedule ',
         badge: formatMsg(locale, 'chat.builtIn'),
+        group: 'builtin',
         description: formatMsg(locale, 'chat.scheduleAutomationDesc'),
       },
       {
         command: '/compact',
         insertText: '/compact ',
         badge: formatMsg(locale, 'chat.builtIn'),
+        group: 'builtin',
         description:
           formatMsg(locale, 'chat.compactConversationContextOptionalFocus'),
       },
@@ -1599,24 +1604,28 @@ function Composer({
         command: '/grill-me',
         insertText: '/grill-me ',
         badge: formatMsg(locale, 'chat.workflowBadge'),
+        group: 'workflow',
         description: formatMsg(locale, 'chat.workflowGrillMeDesc'),
       },
       {
         command: '/boost',
         insertText: '/boost ',
         badge: formatMsg(locale, 'chat.workflowBadge'),
+        group: 'workflow',
         description: formatMsg(locale, 'chat.workflowBoostDesc'),
       },
       {
         command: '/swarm',
         insertText: '/swarm ',
         badge: formatMsg(locale, 'chat.workflowBadge'),
+        group: 'workflow',
         description: formatMsg(locale, 'chat.workflowSwarmDesc'),
       },
       {
         command: '/workflow',
         insertText: '/workflow ',
         badge: formatMsg(locale, 'chat.workflowBadge'),
+        group: 'workflow',
         description: formatMsg(locale, 'chat.workflowRunDesc'),
       },
     ];
@@ -1634,6 +1643,7 @@ function Composer({
           command: name,
           insertText: `${name} `,
           badge: pl.name || 'Plugin',
+          group: 'plugin',
           description: m[2] || (formatMsg(locale, 'chat.pluginCommandFrom', { name: pl.name })),
         });
       }
@@ -1648,6 +1658,7 @@ function Composer({
         command: cmd,
         insertText: `${cmd} `,
         badge: formatMsg(locale, 'chat.workflowBadge'),
+        group: 'workflow',
         description: wf.description || wf.title || wf.name,
       });
     }
@@ -1661,6 +1672,7 @@ function Composer({
         command: cmd,
         insertText: formatMsg(locale, 'chat.useSkill', { name: sk.name }),
         badge: 'Skill',
+        group: 'skill',
         description: sk.description || sk.name,
       });
     }
@@ -1858,27 +1870,45 @@ function Composer({
         <span className="font-mono text-[10px]">↑↓ · Tab/Enter · Esc</span>
       </div>
       {acTrigger.kind === 'slash' ? (
-        filteredSlashCommands.map((cmd, idx) => (
-          <button
-            key={cmd.command}
-            type="button"
-            data-testid={`slash-option-${cmd.command.slice(1)}`}
-            onMouseDown={(e) => {
-              e.preventDefault();
-              applyAutocompleteChoice(cmd.insertText);
-            }}
-            onMouseEnter={() => setActiveAcIdx(idx)}
-            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
-              idx === activeAcIdx ? 'bg-menu-hover text-foreground' : 'text-foreground hover:bg-menu-hover/60'
-            }`}
-          >
-            <span className="shrink-0 font-mono text-ui-sm font-semibold text-brand-blue">{cmd.command}</span>
-            <span className="min-w-0 flex-1 truncate text-ui-xs text-foreground-subtle">{cmd.description}</span>
-            <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 text-[10px] text-foreground-subtlest">
-              {cmd.badge}
-            </span>
-          </button>
-        ))
+        filteredSlashCommands.map((cmd, idx) => {
+          const prevGroup = idx > 0 ? filteredSlashCommands[idx - 1].group : null;
+          const showGroupHeader = cmd.group !== prevGroup;
+          const groupLabel =
+            cmd.group === 'builtin'
+              ? formatMsg(locale, 'chat.builtIn')
+              : cmd.group === 'workflow'
+                ? formatMsg(locale, 'chat.workflowBadge')
+                : cmd.group === 'plugin'
+                  ? 'Plugins'
+                  : 'Skills';
+          return (
+            <div key={cmd.command}>
+              {showGroupHeader && (
+                <div className="px-2.5 pb-0.5 pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-foreground-subtlest">
+                  {groupLabel}
+                </div>
+              )}
+              <button
+                type="button"
+                data-testid={`slash-option-${cmd.command.slice(1)}`}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  applyAutocompleteChoice(cmd.insertText);
+                }}
+                onMouseEnter={() => setActiveAcIdx(idx)}
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                  idx === activeAcIdx ? 'bg-menu-hover text-foreground' : 'text-foreground hover:bg-menu-hover/60'
+                }`}
+              >
+                <span className="shrink-0 font-mono text-ui-sm font-semibold text-brand-blue">{cmd.command}</span>
+                <span className="min-w-0 flex-1 truncate text-ui-xs text-foreground-subtle">{cmd.description}</span>
+                <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 text-[10px] text-foreground-subtlest">
+                  {cmd.badge}
+                </span>
+              </button>
+            </div>
+          );
+        })
       ) : acTrigger.kind === 'session' ? (
         filteredSessions.length === 0 ? (
           <div className="px-2.5 py-2 text-ui-xs text-foreground-subtlest">
