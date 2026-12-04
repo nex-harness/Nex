@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-04
+
+### Added
+- **Grouped Slash Autocomplete Menu**: Organized `/` autocomplete options into clear `Built-in`, `Workflows`, `Plugins`, and `Skills` sections (`clients/web/src/features/ConversationPane.tsx`).
+- **Project Release Workflow**: Added `.nex/workflows/release.md` so `/release patch|minor` automates changelog updates, test verification, tagging, and dual-remote pushing.
+
+### Fixed
+- **Runner Auto-Update & Release Manifest Priority**:
+  - `PATCH /api/v1/runners/{id}` now immediately dispatches a `when_idle` update when `auto_update` is enabled for an online runner with an available update (`pkg/server/api.go`).
+  - `pkg/server/runner_update.go` now compares semver and prefers newer GitHub Release runner manifests over stale local `manifest.json` files.
+- **Desktop Session Export**: Added native `HostService.SaveTextFile` (`mygo.Dialog.Save`) so Markdown and `.nex.json` session exports work reliably in Desktop WKWebView (`clients/app/host.go`, `clients/web/src/core/store.ts`).
+- **Workflows Settings Tab**: Added `'workflows'` to `SETTINGS_SECTION_SET` so opening Settings → Workflows works cleanly.
+- **Conversation History & Autocomplete UX**:
+  - Increased initial session event page to 1000 and replaced manual "Load earlier history" button with automatic top-scroll loading while preserving scroll position.
+  - Auto-scroll active slash/mention autocomplete item into view on keyboard arrow navigation.
+
 ## [0.7.0] - 2026-12-04
 
 ### Added
