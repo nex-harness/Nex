@@ -1287,6 +1287,8 @@ export const zhCN = {
   "runners.runnerSettingsTitle": "Runner 更新设置",
   "runners.editRunnerSettings": "Runner 更新设置",
   "chat.loadEarlierTurns": "加载更早的 {count} 条消息",
+  "chat.loadOlderHistory": "加载更早的历史消息",
+  "chat.loadingOlderHistory": "正在加载更早的历史消息...",
   "chat.showAllTurns": "展开全部 ({total})",
   "settings.providersTabChat": "提供商与聊天模型",
   "settings.providersTabImage": "图片生成",

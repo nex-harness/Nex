@@ -3477,6 +3477,7 @@ export function ConversationPane() {
   const toggleSidebar = useNexStore((s) => s.toggleSidebar);
   const toggleSidePane = useNexStore((s) => s.toggleSidePane);
   const toggleBottomPanel = useNexStore((s) => s.toggleBottomPanel);
+  const loadOlderEvents = useNexStore((s) => s.loadOlderEvents);
   const setComposerText = useNexStore((s) => s.setComposerText);
   const setSelectedRunner = useNexStore((s) => s.setSelectedRunner);
   const setSelectedProvider = useNexStore((s) => s.setSelectedProvider);
@@ -4158,6 +4159,27 @@ export function ConversationPane() {
             </div>
           ) : (
             <div ref={contentRef} className="mx-auto max-w-4xl space-y-5">
+              {hiddenTurnCount === 0 && currentStream.hasMoreHistory && (
+                <div
+                  data-testid="load-older-history-bar"
+                  className="flex items-center justify-center gap-2 py-1"
+                >
+                  <button
+                    type="button"
+                    data-testid="load-older-history-btn"
+                    disabled={Boolean(currentStream.loadingOlderHistory)}
+                    onClick={() => activeSessionId && void loadOlderEvents(activeSessionId)}
+                    className="inline-flex h-7 items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-ui-xs font-medium text-foreground-subtle shadow-2xs transition-colors hover:border-border-hover hover:bg-hover hover:text-foreground disabled:opacity-60"
+                  >
+                    <span>
+                      {formatMsg(
+                        locale,
+                        currentStream.loadingOlderHistory ? 'chat.loadingOlderHistory' : 'chat.loadOlderHistory',
+                      )}
+                    </span>
+                  </button>
+                </div>
+              )}
               {hiddenTurnCount > 0 && (
                 <div
                   data-testid="load-earlier-turns-bar"

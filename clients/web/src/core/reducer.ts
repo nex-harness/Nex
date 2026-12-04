@@ -15,6 +15,9 @@ import {
 } from './types';
 
 export interface SessionStreamState {
+  firstSeq?: number;
+  hasMoreHistory?: boolean;
+  loadingOlderHistory?: boolean;
   lastSeq: number;
   running: boolean;
   runStartedAt?: number;

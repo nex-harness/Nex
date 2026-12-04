@@ -937,11 +937,32 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 		}
 
 	case "events":
-		after, _ := strconv.ParseUint(r.URL.Query().Get("after_seq"), 10, 64)
-		evs, err := s.store.ListSessionEventsAfter(r.Context(), sessID, after)
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		beforeSeq, _ := strconv.ParseUint(r.URL.Query().Get("before_seq"), 10, 64)
+		var (
+			evs     []store.SessionEvent
+			hasMore bool
+			err     error
+		)
+		if limit > 0 || beforeSeq > 0 {
+			if limit <= 0 {
+				limit = 300
+			}
+			if limit > 2000 {
+				limit = 2000
+			}
+			evs, hasMore, err = s.store.ListSessionEventsPage(r.Context(), sessID, beforeSeq, limit)
+		} else {
+			after, _ := strconv.ParseUint(r.URL.Query().Get("after_seq"), 10, 64)
+			evs, err = s.store.ListSessionEventsAfter(r.Context(), sessID, after)
+		}
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
+		}
+		stripClientUnusedEventPayloads(evs)
+		if hasMore {
+			w.Header().Set("X-Nex-Has-More", "true")
 		}
 		writeJSON(w, http.StatusOK, evs)
 
@@ -1598,6 +1619,33 @@ func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, saved)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+// stripClientUnusedEventPayloads removes Runner-only compaction snapshot fields
+// (compacted_messages, pruned_tool_results) from compaction events before sending
+// session history to Web/Desktop clients. Clients only render compaction metadata
+// (before_tokens, after_tokens, summary, etc.), so stripping these avoids transferring
+// tens or hundreds of megabytes on long sessions.
+func stripClientUnusedEventPayloads(evs []store.SessionEvent) {
+	for i := range evs {
+		if evs[i].EventType != "compaction" || len(evs[i].Payload) == 0 {
+			continue
+		}
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(evs[i].Payload, &obj); err != nil {
+			continue
+		}
+		_, hasMsgs := obj["compacted_messages"]
+		_, hasPruned := obj["pruned_tool_results"]
+		if !hasMsgs && !hasPruned {
+			continue
+		}
+		delete(obj, "compacted_messages")
+		delete(obj, "pruned_tool_results")
+		if slim, err := json.Marshal(obj); err == nil {
+			evs[i].Payload = slim
+		}
 	}
 }
 

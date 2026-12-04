@@ -531,6 +531,59 @@ func (s *Store) ListSessionEventsAfter(ctx context.Context, sessionID string, af
 	return queryEventsFromDB(ctx, s.mainDB, sessionID, afterSeq)
 }
 
+// ListSessionEventsPage returns up to limit events for sessionID ordered by seq ASC.
+// If beforeSeq > 0, it returns the latest `limit` events with seq < beforeSeq.
+// Otherwise it returns the latest `limit` events in the session.
+// The returned boolean `hasMore` is true when older events exist before the first returned event.
+func (s *Store) ListSessionEventsPage(ctx context.Context, sessionID string, beforeSeq uint64, limit int) ([]SessionEvent, bool, error) {
+	if limit <= 0 {
+		evs, err := s.ListSessionEventsAfter(ctx, sessionID, 0)
+		return evs, false, err
+	}
+	fetchLimit := limit + 1
+	var rows *sql.Rows
+	var err error
+	if beforeSeq > 0 {
+		rows, err = s.mainDB.QueryContext(ctx, `
+			SELECT session_id, seq, turn_idx, event_type, payload_json, blob_hashes_json, created_at
+			FROM session_events WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?
+		`, sessionID, beforeSeq, fetchLimit)
+	} else {
+		rows, err = s.mainDB.QueryContext(ctx, `
+			SELECT session_id, seq, turn_idx, event_type, payload_json, blob_hashes_json, created_at
+			FROM session_events WHERE session_id = ? ORDER BY seq DESC LIMIT ?
+		`, sessionID, fetchLimit)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	var desc []SessionEvent
+	for rows.Next() {
+		var ev SessionEvent
+		var payloadStr, hashesStr string
+		if err := rows.Scan(&ev.SessionID, &ev.Seq, &ev.TurnIdx, &ev.EventType, &payloadStr, &hashesStr, &ev.CreatedAt); err != nil {
+			return nil, false, err
+		}
+		ev.Payload = json.RawMessage(payloadStr)
+		_ = json.Unmarshal([]byte(hashesStr), &ev.BlobHashes)
+		desc = append(desc, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	hasMore := false
+	if len(desc) > limit {
+		hasMore = true
+		desc = desc[:limit]
+	}
+	// Reverse to seq ASC order
+	for i, j := 0, len(desc)-1; i < j; i, j = i+1, j-1 {
+		desc[i], desc[j] = desc[j], desc[i]
+	}
+	return desc, hasMore, nil
+}
+
 // TruncateSessionEventsFrom deletes all session_events with seq >= fromSeq (alongside
 // corresponding turn_telemetry rows recorded at or after the truncated cutoff) and refreshes
 // latest_context_tokens / updated_at so editing a message rolls back the timeline cleanly.

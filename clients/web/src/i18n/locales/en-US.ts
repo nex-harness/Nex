@@ -1285,6 +1285,8 @@ export const enUS = {
   "runners.runnerSettingsTitle": "Runner Update Settings",
   "runners.editRunnerSettings": "Runner update settings",
   "chat.loadEarlierTurns": "Show {count} earlier messages",
+  "chat.loadOlderHistory": "Load earlier history",
+  "chat.loadingOlderHistory": "Loading earlier history...",
   "chat.showAllTurns": "Show all ({total})",
   "settings.providersTabChat": "Providers & Chat Models",
   "settings.providersTabImage": "Image Generation",

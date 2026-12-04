@@ -59,6 +59,8 @@ const COMPOSER_DRAFT_NEW_KEY = '__draft__';
 const MAX_CACHED_COMPOSER_DRAFTS = 48;
 const MAX_CACHED_SESSION_STREAMS = 8;
 const MAX_CACHED_SIDE_PANES = 12;
+const INITIAL_SESSION_EVENTS_LIMIT = 300;
+const OLDER_SESSION_EVENTS_LIMIT = 400;
 
 /**
  * Evict least-recently-touched inactive session streams so long desktop/web
@@ -693,6 +695,7 @@ export interface AppState {
     sessionId: string,
     opts?: { preserveView?: boolean; preloaded?: [RawSessionEventRow[], TurnTelemetry[]] },
   ) => Promise<void>;
+  loadOlderEvents: (sessionId: string) => Promise<void>;
   startNewSession: (runnerId?: string, workspacePath?: string) => void;
   renameSession: (sessionId: string, newTitle: string) => Promise<void>;
   renameRunner: (runnerId: string, name: string) => Promise<void>;
@@ -2138,7 +2141,9 @@ export const useNexStore = create<AppState>((set, get) => ({
     const savedSessionId = !get().activeSessionId ? readPersistedSessionId() : '';
     const preloadedSessionPromise = savedSessionId
       ? Promise.all([
-          apiFetch<RawSessionEventRow[]>(`/api/v1/sessions/${savedSessionId}/events`).catch(() => []),
+          apiFetch<RawSessionEventRow[]>(
+            `/api/v1/sessions/${savedSessionId}/events?limit=${INITIAL_SESSION_EVENTS_LIMIT}`,
+          ).catch(() => []),
           apiFetch<TurnTelemetry[]>(`/api/v1/sessions/${savedSessionId}/telemetry`).catch(() => []),
         ])
       : null;
@@ -2327,7 +2332,9 @@ export const useNexStore = create<AppState>((set, get) => ({
     const [evs, tels] = opts?.preloaded
       ? opts.preloaded
       : await Promise.all([
-          apiFetch<RawSessionEventRow[]>(`/api/v1/sessions/${sessionId}/events`).catch(() => []),
+          apiFetch<RawSessionEventRow[]>(
+            `/api/v1/sessions/${sessionId}/events?limit=${INITIAL_SESSION_EVENTS_LIMIT}`,
+          ).catch(() => []),
           apiFetch<TurnTelemetry[]>(`/api/v1/sessions/${sessionId}/telemetry`).catch(() => []),
         ]);
     const meta = get().sessions.find((s) => s.id === sessionId);
@@ -2337,6 +2344,13 @@ export const useNexStore = create<AppState>((set, get) => ({
     for (const ev of evs || []) {
       st = applySessionEvent(st, runnerId, ev);
     }
+    const firstSeq = (evs || []).length > 0 ? evs[0].seq : 0;
+    st = {
+      ...st,
+      firstSeq,
+      hasMoreHistory: firstSeq > 1 && (evs || []).length >= INITIAL_SESSION_EVENTS_LIMIT,
+      loadingOlderHistory: false,
+    };
     // If server metadata marks session as idle (e.g., forked or completed historical session),
     // ensure no trailing item or dangling tool call stays stuck in streaming/running state (which also blocks Shiki highlight!).
     if (
@@ -2435,6 +2449,52 @@ export const useNexStore = create<AppState>((set, get) => ({
     });
     wsClient.sendEnvelope('client.subscribe', { session_id: sessionId, last_seen_seq: st.lastSeq });
     void get().refreshGitSummary(false);
+  },
+
+  loadOlderEvents: async (sessionId) => {
+    const current = get().streams[sessionId];
+    if (!current || !current.hasMoreHistory || current.loadingOlderHistory || !current.firstSeq || current.firstSeq <= 1) {
+      return;
+    }
+    const beforeSeq = current.firstSeq;
+    set((s) => {
+      const cur = s.streams[sessionId];
+      if (!cur) return {};
+      return {
+        streams: {
+          ...s.streams,
+          [sessionId]: { ...cur, loadingOlderHistory: true },
+        },
+      };
+    });
+    const olderEvs = await apiFetch<RawSessionEventRow[]>(
+      `/api/v1/sessions/${sessionId}/events?before_seq=${beforeSeq}&limit=${OLDER_SESSION_EVENTS_LIMIT}`,
+    ).catch(() => []);
+    const meta = get().sessions.find((s) => s.id === sessionId);
+    const runnerId = meta?.runner_id || get().selectedRunnerId;
+    let olderState = emptyStreamState();
+    for (const ev of olderEvs || []) {
+      olderState = applySessionEvent(olderState, runnerId, ev);
+    }
+    const sealedOlderItems = sealRunningItems(olderState.items);
+    const newFirstSeq = (olderEvs || []).length > 0 ? olderEvs[0].seq : beforeSeq;
+    const hasMore = newFirstSeq > 1 && (olderEvs || []).length >= OLDER_SESSION_EVENTS_LIMIT;
+    set((s) => {
+      const latest = s.streams[sessionId];
+      if (!latest) return {};
+      return {
+        streams: {
+          ...s.streams,
+          [sessionId]: {
+            ...latest,
+            firstSeq: newFirstSeq,
+            hasMoreHistory: hasMore,
+            loadingOlderHistory: false,
+            items: [...sealedOlderItems, ...latest.items],
+          },
+        },
+      };
+    });
   },
 
   startNewSession: (runnerId, workspacePath) => {
