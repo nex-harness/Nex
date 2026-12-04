@@ -303,21 +303,29 @@ func (s *Server) resolveTargetForPlatform(ctx context.Context, osName, archName 
 	}
 	var releaseAssetURL string
 	if rel != nil {
+		relNewer := false
+		if rel.Version != "" && !protocol.IsDevVersion(rel.Version) {
+			if version == "" || protocol.IsDevVersion(version) {
+				relNewer = true
+			} else if cmp, ok := compareSemver(rel.Version, version); ok && cmp > 0 {
+				relNewer = true
+			}
+		}
 		if re, ok := rel.Binaries[key]; ok {
 			relURL := strings.TrimSpace(re.ReleaseURL)
 			if relURL == "" && rel.ReleaseBaseURL != "" && re.Filename != "" {
 				relURL = strings.TrimRight(rel.ReleaseBaseURL, "/") + "/" + re.Filename
 			}
-			// Prefer Release only when it carries the exact target binary (or when no local binary exists)
-			if relURL != "" && (entry == nil || (re.SHA256 != "" && re.SHA256 == entry.SHA256)) {
+			// Prefer Release when it is newer than local, carries the exact target binary, or when no local binary exists.
+			if relURL != "" && (entry == nil || relNewer || (re.SHA256 != "" && re.SHA256 == entry.SHA256)) {
 				releaseAssetURL = relURL
-				if entry == nil {
+				if entry == nil || relNewer {
 					copyEntry := re
 					entry = &copyEntry
-					if version == "" {
+					if version == "" || relNewer {
 						version = rel.Version
 					}
-					if commitSHA == "" {
+					if commitSHA == "" || relNewer {
 						commitSHA = rel.CommitSHA
 					}
 				}
@@ -621,8 +629,19 @@ func (s *Server) buildCombinedManifest(ctx context.Context) RunnerManifest {
 		}
 	}
 	if rel != nil {
-		if out.Version == "" || (protocol.IsDevVersion(out.Version) && rel.Version != "" && !protocol.IsDevVersion(rel.Version)) {
+		relNewer := false
+		if rel.Version != "" && !protocol.IsDevVersion(rel.Version) {
+			if out.Version == "" || protocol.IsDevVersion(out.Version) {
+				relNewer = true
+			} else if cmp, ok := compareSemver(rel.Version, out.Version); ok && cmp > 0 {
+				relNewer = true
+			}
+		}
+		if relNewer {
 			out.Version = rel.Version
+			if rel.CommitSHA != "" {
+				out.CommitSHA = rel.CommitSHA
+			}
 		}
 		if out.CommitSHA == "" {
 			out.CommitSHA = rel.CommitSHA
