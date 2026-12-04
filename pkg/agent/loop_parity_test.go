@@ -472,8 +472,11 @@ func TestShouldCompactLargeWindowCapsAndMicrocompactPersists(t *testing.T) {
 	for _, ev := range events {
 		if ev.Type == EventCompaction && ev.Reason == "microcompact" {
 			sawMicro = true
-			if len(ev.CompactedMessages) == 0 {
-				t.Fatalf("expected microcompact EventCompaction to carry CompactedMessages for persistence")
+			if len(ev.CompactedMessages) != 0 {
+				t.Fatalf("expected microcompact EventCompaction NOT to duplicate full CompactedMessages, got %d", len(ev.CompactedMessages))
+			}
+			if len(ev.PrunedToolResults) == 0 {
+				t.Fatalf("expected microcompact EventCompaction to carry lightweight PrunedToolResults delta for persistence")
 			}
 			if ev.Compaction == nil || ev.Compaction.Status != "completed" || ev.Compaction.AfterTokens >= ev.Compaction.BeforeTokens {
 				t.Fatalf("expected shrinking microcompact CompactionInfo, got %+v", ev.Compaction)

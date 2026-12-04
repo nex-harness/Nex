@@ -155,16 +155,24 @@ func EstimateContextTokens(sections []ai.SystemSection, systemPrompt string, too
 // recent turns, user messages, assistant text, and all tool_call/tool_result structural pairs.
 // Returns the pruned slice and the count of compacted tool results.
 func MicrocompactMessages(msgs []ai.Message, keepRecent int) ([]ai.Message, int) {
+	out, prunedMap := MicrocompactMessagesDetailed(msgs, keepRecent)
+	return out, len(prunedMap)
+}
+
+// MicrocompactMessagesDetailed trims bulky older non-error tool_result outputs and returns
+// both the pruned message slice and a compact delta map (tool_call_id -> placeholder text)
+// so microcompaction can be persisted as a tiny patch instead of re-writing the entire history.
+func MicrocompactMessagesDetailed(msgs []ai.Message, keepRecent int) ([]ai.Message, map[string]string) {
 	if keepRecent <= 0 {
 		keepRecent = microcompactKeepRecent
 	}
 	if len(msgs) <= keepRecent {
-		return msgs, 0
+		return msgs, nil
 	}
 	cutoff := len(msgs) - keepRecent
 	out := make([]ai.Message, len(msgs))
 	copy(out, msgs)
-	pruned := 0
+	var pruned map[string]string
 
 	for i := 0; i < cutoff; i++ {
 		m := out[i]
@@ -191,9 +199,39 @@ func MicrocompactMessages(msgs []ai.Message, keepRecent int) ([]ai.Message, int)
 			Content:    []ai.ContentBlock{ai.TextBlock(placeholder)},
 			Timestamp:  m.Timestamp,
 		}
-		pruned++
+		if pruned == nil {
+			pruned = make(map[string]string)
+		}
+		if m.ToolCallID != "" {
+			pruned[m.ToolCallID] = placeholder
+		}
 	}
 	return out, pruned
+}
+
+// ApplyPrunedToolResults replays a lightweight microcompact delta map onto a message slice.
+func ApplyPrunedToolResults(msgs []ai.Message, pruned map[string]string) {
+	if len(pruned) == 0 {
+		return
+	}
+	for i := range msgs {
+		m := msgs[i]
+		if m.Role != ai.RoleToolResult || m.ToolCallID == "" {
+			continue
+		}
+		placeholder, ok := pruned[m.ToolCallID]
+		if !ok {
+			continue
+		}
+		msgs[i] = ai.Message{
+			Role:       ai.RoleToolResult,
+			ToolCallID: m.ToolCallID,
+			ToolName:   m.ToolName,
+			IsError:    m.IsError,
+			Content:    []ai.ContentBlock{ai.TextBlock(placeholder)},
+			Timestamp:  m.Timestamp,
+		}
+	}
 }
 
 // PruneOldToolImages preserves raw BlockImage payloads on only the latest keepLast

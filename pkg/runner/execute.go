@@ -305,10 +305,11 @@ func (n *Node) latestRealContextTokens(ctx context.Context, sessionID string) in
 		switch ev.EventType {
 		case string(agent.EventCompaction):
 			var parsed struct {
-				CompactedMessages []ai.Message `json:"compacted_messages"`
+				CompactedMessages []ai.Message      `json:"compacted_messages"`
+				PrunedToolResults map[string]string `json:"pruned_tool_results"`
 			}
-			if json.Unmarshal(ev.Payload, &parsed) == nil && len(parsed.CompactedMessages) > 0 {
-				// History was replaced by a compaction checkpoint; discard pre-compaction observations.
+			if json.Unmarshal(ev.Payload, &parsed) == nil && (len(parsed.CompactedMessages) > 0 || len(parsed.PrunedToolResults) > 0) {
+				// History was replaced or pruned by a compaction checkpoint; discard pre-compaction observations.
 				latest = 0
 			}
 		case string(agent.EventTurnEnd):
@@ -338,11 +339,16 @@ func (n *Node) loadSessionMessages(ctx context.Context, sessionID string) []ai.M
 		switch ev.EventType {
 		case string(agent.EventCompaction):
 			var parsed struct {
-				CompactedMessages []ai.Message `json:"compacted_messages"`
+				CompactedMessages []ai.Message      `json:"compacted_messages"`
+				PrunedToolResults map[string]string `json:"pruned_tool_results"`
 			}
-			if json.Unmarshal(ev.Payload, &parsed) == nil && len(parsed.CompactedMessages) > 0 {
-				msgs = make([]ai.Message, len(parsed.CompactedMessages))
-				copy(msgs, parsed.CompactedMessages)
+			if json.Unmarshal(ev.Payload, &parsed) == nil {
+				if len(parsed.CompactedMessages) > 0 {
+					msgs = make([]ai.Message, len(parsed.CompactedMessages))
+					copy(msgs, parsed.CompactedMessages)
+				} else if len(parsed.PrunedToolResults) > 0 {
+					agent.ApplyPrunedToolResults(msgs, parsed.PrunedToolResults)
+				}
 			}
 		case string(agent.EventMessageEnd):
 			var parsed struct {

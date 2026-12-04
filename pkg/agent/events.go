@@ -74,9 +74,10 @@ type Event struct {
 	ApprovalID        string               `json:"approval_id,omitempty"`
 	Approved          *bool                `json:"approved,omitempty"`
 	Reason            string               `json:"reason,omitempty"`
-	Compaction        *CompactionInfo      `json:"compaction,omitempty"`
-	CompactedMessages []ai.Message         `json:"compacted_messages,omitempty"`
-	Goal              *GoalLifecycleInfo   `json:"goal,omitempty"`
+	Compaction            *CompactionInfo      `json:"compaction,omitempty"`
+	CompactedMessages     []ai.Message         `json:"compacted_messages,omitempty"`
+	PrunedToolResults     map[string]string    `json:"pruned_tool_results,omitempty"` // tool_call_id -> compact placeholder (for lightweight microcompact persistence)
+	Goal                  *GoalLifecycleInfo   `json:"goal,omitempty"`
 	Telemetry         *store.TurnTelemetry `json:"telemetry,omitempty"`
 	UIStatusKey   string               `json:"ui_status_key,omitempty"`
 	UIStatusBadge string               `json:"ui_status_badge,omitempty"`
