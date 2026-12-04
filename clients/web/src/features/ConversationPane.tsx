@@ -1594,6 +1594,30 @@ function Composer({
         description:
           formatMsg(locale, 'chat.compactConversationContextOptionalFocus'),
       },
+      {
+        command: '/grill-me',
+        insertText: '/grill-me ',
+        badge: formatMsg(locale, 'chat.workflowBadge'),
+        description: formatMsg(locale, 'chat.workflowGrillMeDesc'),
+      },
+      {
+        command: '/boost',
+        insertText: '/boost ',
+        badge: formatMsg(locale, 'chat.workflowBadge'),
+        description: formatMsg(locale, 'chat.workflowBoostDesc'),
+      },
+      {
+        command: '/swarm',
+        insertText: '/swarm ',
+        badge: formatMsg(locale, 'chat.workflowBadge'),
+        description: formatMsg(locale, 'chat.workflowSwarmDesc'),
+      },
+      {
+        command: '/workflow',
+        insertText: '/workflow ',
+        badge: formatMsg(locale, 'chat.workflowBadge'),
+        description: formatMsg(locale, 'chat.workflowRunDesc'),
+      },
     ];
 
     const seen = new Set(list.map((c) => c.command));

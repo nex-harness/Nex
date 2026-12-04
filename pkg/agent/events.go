@@ -32,7 +32,19 @@ const (
 	EventBackgroundTasksUpdated EventType = "background_tasks_updated"
 	EventCompaction             EventType = "compaction"
 	EventGoalLifecycle          EventType = "goal_lifecycle"
+	EventWorkflowStep           EventType = "workflow_step"
 )
+
+// WorkflowStepInfo carries structured progress for dynamic code workflows.
+type WorkflowStepInfo struct {
+	WorkflowName string `json:"workflow_name"`
+	StepID       string `json:"step_id"`
+	StepName     string `json:"step_name"`
+	Status       string `json:"status"` // "running" | "completed" | "failed"
+	DurationMS   int64  `json:"duration_ms,omitempty"`
+	Output       string `json:"output,omitempty"`
+	Error        string `json:"error,omitempty"`
+}
 
 // GoalLifecycleInfo carries structured lifecycle and verification metadata for EventGoalLifecycle.
 type GoalLifecycleInfo struct {
@@ -78,6 +90,7 @@ type Event struct {
 	CompactedMessages     []ai.Message         `json:"compacted_messages,omitempty"`
 	PrunedToolResults     map[string]string    `json:"pruned_tool_results,omitempty"` // tool_call_id -> compact placeholder (for lightweight microcompact persistence)
 	Goal                  *GoalLifecycleInfo   `json:"goal,omitempty"`
+	WorkflowStep          *WorkflowStepInfo    `json:"workflow_step,omitempty"`
 	Telemetry         *store.TurnTelemetry `json:"telemetry,omitempty"`
 	UIStatusKey   string               `json:"ui_status_key,omitempty"`
 	UIStatusBadge string               `json:"ui_status_badge,omitempty"`

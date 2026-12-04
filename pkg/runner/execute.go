@@ -17,6 +17,7 @@ import (
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/harness/prompts"
 	"github.com/nex-harness/nex/pkg/harness/tools"
+	"github.com/nex-harness/nex/pkg/harness/workflow"
 	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/skills"
 	"github.com/nex-harness/nex/pkg/store"
@@ -699,7 +700,8 @@ func (n *Node) ExecutePrompt(
 		return summaryMsg, nil
 	}
 
-	// Dispatch plugin-registered `/slash` commands (e.g., `/deploy-check`) when not `/goal`
+	// Dispatch plugin-registered `/slash` commands (e.g., `/deploy-check`) or Nex Workflows
+	// (built-in `/grill-me`, `/boost`, `/swarm`, or `.nex/workflows/*.{md,js,ts}`, or `/workflow <name> [args]`)
 	if _, isGoal := prompts.ParseGoalCommand(p.Text); !isGoal {
 		if cmdName, cmdArgs, isSlash := parseSlashCommand(p.Text); isSlash {
 			if cmdExec, ok := hooks.(slashCommandExecutor); ok && cmdExec.HasCommand(cmdName) {
@@ -724,6 +726,97 @@ func (n *Node) ExecutePrompt(
 				emitRaw(agent.Event{Type: agent.EventMessageEnd, Message: &replyMsg})
 				emitRaw(agent.Event{Type: agent.EventAgentEnd})
 				return &replyMsg, cmdErr
+			}
+
+			// Resolve `/workflow <name> [args]` or direct `/<workflow-name> [args]`
+			wfName, wfArgs := cmdName, cmdArgs
+			if strings.EqualFold(cmdName, "workflow") || strings.EqualFold(cmdName, "run-workflow") {
+				parts := strings.SplitN(strings.TrimSpace(cmdArgs), " ", 2)
+				wfName = strings.TrimSpace(parts[0])
+				if len(parts) > 1 {
+					wfArgs = strings.TrimSpace(parts[1])
+				} else {
+					wfArgs = ""
+				}
+			}
+			if wfDef, found := workflow.Find(workDir, nil, wfName); found {
+				if wfDef.Kind == workflow.KindCode {
+					defer func() {
+						sessRec.Status = "idle"
+						_, _ = n.store.CreateOrUpdateSession(context.Background(), *sessRec)
+					}()
+					emitRaw(agent.Event{Type: agent.EventAgentStart})
+					userMsg := ai.NewUserTextMessage(p.Text)
+					emitRaw(agent.Event{Type: agent.EventMessageEnd, Message: &userMsg})
+
+					wfRes, wfErr := workflow.ExecuteCodeWorkflow(runCtx, wfDef, wfArgs, workflow.RuntimeCallbacks{
+						RunBash: func(bCtx context.Context, command string) (string, error) {
+							var bashTool tools.Tool
+							for _, t := range sessionTools {
+								if t.Name() == "bash" {
+									bashTool = t
+									break
+								}
+							}
+							if bashTool == nil {
+								return "", fmt.Errorf("bash tool unavailable")
+							}
+							argJSON, _ := json.Marshal(map[string]any{"command": command})
+							res, err := bashTool.Execute(bCtx, "wf_bash", argJSON, nil)
+							if err != nil {
+								return res.Output, err
+							}
+							if res.IsError {
+								return res.Output, fmt.Errorf("%s", res.Output)
+							}
+							return res.Output, nil
+						},
+						OnStep: func(stepEv workflow.StepEvent) {
+							emitRaw(agent.Event{
+								Type: agent.EventWorkflowStep,
+								WorkflowStep: &agent.WorkflowStepInfo{
+									WorkflowName: stepEv.WorkflowName,
+									StepID:       stepEv.StepID,
+									StepName:     stepEv.StepName,
+									Status:       string(stepEv.Status),
+									DurationMS:   stepEv.DurationMS,
+									Output:       stepEv.Output,
+									Error:        stepEv.Error,
+								},
+							})
+						},
+					})
+
+					var sb strings.Builder
+					if wfErr != nil {
+						fmt.Fprintf(&sb, "Workflow `/%s` failed: %v", wfDef.Name, wfErr)
+					} else {
+						fmt.Fprintf(&sb, "Workflow `/%s` completed.", wfDef.Name)
+						if wfRes != nil && strings.TrimSpace(wfRes.Output) != "" {
+							fmt.Fprintf(&sb, "\n\n%s", wfRes.Output)
+						}
+					}
+					if wfRes != nil && len(wfRes.Logs) > 0 {
+						fmt.Fprintf(&sb, "\n\n**Logs:**\n```\n%s\n```", strings.Join(wfRes.Logs, "\n"))
+					}
+					replyMsg := ai.Message{
+						Role:      ai.RoleAssistant,
+						Content:   []ai.ContentBlock{ai.TextBlock(sb.String())},
+						Timestamp: time.Now().UnixMilli(),
+					}
+					emitRaw(agent.Event{Type: agent.EventMessageEnd, Message: &replyMsg})
+					emitRaw(agent.Event{Type: agent.EventAgentEnd})
+					return &replyMsg, wfErr
+				}
+
+				// Prompt-based workflow: expand template and optionally override thinking_effort / permission_mode
+				p.Text = workflow.RenderPrompt(wfDef, wfArgs)
+				if wfDef.ThinkingEffort != "" && p.ThinkingEffort == "" {
+					p.ThinkingEffort = ai.ThinkingEffort(wfDef.ThinkingEffort)
+				}
+				if wfDef.PermissionMode != "" {
+					permMode = agent.PermissionMode(wfDef.PermissionMode)
+				}
 			}
 		}
 	}
