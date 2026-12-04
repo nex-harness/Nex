@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-04
+
+### Added
+- **Nex Workflows (Built-in Modes, Markdown Templates & Dynamic TS/JS Code Workflows)**:
+  - Added `pkg/harness/workflow` with curated built-in featured workflows (`/grill-me` Design Interview, `/boost` Deep Reasoning, `/swarm` Parallel Swarm) and automatic discovery of `<workspace>/.nex/workflows/*.{md,js,ts}` and `~/.nex/workflows/`.
+  - Added dynamic TS/JS code workflow runtime powered by `esbuild` + `goja` exposing `wf.step`, `wf.bash`, `wf.agent`, `wf.log`, `wf.args`, and `wf.state`, emitting real-time `workflow_step` events.
+  - Added Server `workflows_registry` persistence, `/api/v1/workflows` CRUD endpoints, `ConfigSnapshot` sync to all Runners, Settings → Workflows management UI, dynamic `/` slash autocomplete, and inline Conversation Workflow Progress Card.
+- **One-Click In-Place Server Self-Update (No `systemd` Required)**:
+  - Added `POST /api/v1/updates/self-update` and `server_can_self_update` capability detection in `/api/v1/updates/check` (`pkg/server/app_update*.go`).
+  - Downloads and extracts the matching release binary, atomically swaps the executable with `.bak` backup, and restarts in place via `syscall.Exec` (or `os.Exit(1)` under systemd), with a one-click "Update server" button in `UpdateBanner`.
+
+### Changed & Fixed
+- **Lightweight Microcompact Delta Persistence**: Replaced full `compacted_messages` duplication on every `microcompact` event with a tiny `pruned_tool_results` delta map (`pkg/agent`, `pkg/runner`), eliminating hundreds of megabytes of SQLite history bloat and WebSocket 16 MB frame limit disconnects.
+- **Paginated Session Events & Payload Stripping**: Added `limit` / `before_seq` pagination to `GET /api/v1/sessions/{id}/events` and stripped client-unused `compacted_messages` / `pruned_tool_results` payloads on the server; Web UI now loads the latest 300 events first with an on-demand "Load earlier history" button.
+- **Desktop & Web Memory Bounding**: Bounded Zustand cached `streams` (max 8 inactive) and `sidePaneBySession` (max 12) in `clients/web/src/core/store.ts`, and configured default `GOMEMLIMIT` (512 MiB) and `GOGC=50` in `cmd/nex-app/main_desktop.go`.
+
 ## [0.6.6] - 2026-12-03
 
 ### Added
