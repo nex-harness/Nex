@@ -1493,6 +1493,8 @@ export const enUS = {
   "update.stagedDesc": "Build {build} is staged on disk. Restart when your current conversation finishes.",
   "update.stagedLater": "Later",
   "update.stagedApplyNow": "Restart & apply",
+  "update.serverUpdateNow": "Update server",
+  "update.serverUpdating": "Updating & restarting...",
   "update.stagedRestarting": "Restarting…",
 } as const;
 

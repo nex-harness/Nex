@@ -898,6 +898,9 @@ export interface AppUpdateCheckResult {
   server_version: string;
   server_is_dev: boolean;
   server_has_update: boolean;
+  server_can_self_update?: boolean;
+  server_download_url?: string;
+  server_asset_name?: string;
   client_version?: string;
   client_platform?: string;
   client_is_dev?: boolean;

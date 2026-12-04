@@ -18,6 +18,8 @@ export function UpdateBanner() {
   const dismissUpdateBanner = useNexStore((s) => s.dismissUpdateBanner);
   const [applyingStaged, setApplyingStaged] = useState(false);
   const [stagedError, setStagedError] = useState('');
+  const [updatingServer, setUpdatingServer] = useState(false);
+  const [serverUpdateError, setServerUpdateError] = useState('');
 
   if (!appUpdate || updateBannerDismissed) return null;
   const hasStaged = Boolean(appUpdate.staged_server_update);
@@ -42,6 +44,20 @@ export function UpdateBanner() {
     } catch (err) {
       setStagedError(err instanceof Error ? err.message : String(err));
       setApplyingStaged(false);
+    }
+  };
+
+  const handleServerSelfUpdate = async () => {
+    setUpdatingServer(true);
+    setServerUpdateError('');
+    try {
+      await apiFetch('/api/v1/updates/self-update', { method: 'POST' });
+      window.setTimeout(() => {
+        window.location.reload();
+      }, 3000);
+    } catch (err) {
+      setServerUpdateError(err instanceof Error ? err.message : String(err));
+      setUpdatingServer(false);
     }
   };
 
@@ -169,6 +185,7 @@ export function UpdateBanner() {
       {updateDownload?.status === 'error' && updateDownload.error && (
         <p className="mt-2 text-ui-xs text-destructive">{updateDownload.error}</p>
       )}
+      {serverUpdateError && <p className="mt-2 text-ui-xs text-destructive">{serverUpdateError}</p>}
 
       {isNative && (
         <label className="mt-3 flex cursor-pointer items-center gap-2 text-ui-xs text-foreground-subtle">
@@ -213,22 +230,39 @@ export function UpdateBanner() {
               <PackageOpen className="size-3" />
               <span>{formatMsg(locale, 'update.installNow')}</span>
             </button>
+          ) : appUpdate.client_has_update && appUpdate.client_download_url ? (
+            <button
+              type="button"
+              data-testid="update-banner-download-btn"
+              disabled={isDownloading}
+              onClick={() => void downloadAppUpdate()}
+              className="inline-flex h-7 items-center gap-1 rounded-lg bg-primary px-2.5 text-ui-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+            >
+              {isDownloading ? (
+                <LoaderCircle className="size-3 animate-spin" />
+              ) : (
+                <Download className="size-3" />
+              )}
+              <span>{formatMsg(locale, isDownloading ? 'update.downloading' : 'update.downloadNow')}</span>
+            </button>
           ) : (
-            appUpdate.client_has_update &&
-            appUpdate.client_download_url && (
+            appUpdate.server_has_update &&
+            appUpdate.server_can_self_update && (
               <button
                 type="button"
-                data-testid="update-banner-download-btn"
-                disabled={isDownloading}
-                onClick={() => void downloadAppUpdate()}
+                data-testid="update-banner-server-self-update-btn"
+                disabled={updatingServer}
+                onClick={() => void handleServerSelfUpdate()}
                 className="inline-flex h-7 items-center gap-1 rounded-lg bg-primary px-2.5 text-ui-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
               >
-                {isDownloading ? (
+                {updatingServer ? (
                   <LoaderCircle className="size-3 animate-spin" />
                 ) : (
-                  <Download className="size-3" />
+                  <RefreshCw className="size-3" />
                 )}
-                <span>{formatMsg(locale, isDownloading ? 'update.downloading' : 'update.downloadNow')}</span>
+                <span>
+                  {formatMsg(locale, updatingServer ? 'update.serverUpdating' : 'update.serverUpdateNow')}
+                </span>
               </button>
             )
           )}

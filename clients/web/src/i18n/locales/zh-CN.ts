@@ -1495,5 +1495,7 @@ export const zhCN = {
   "update.stagedDesc": "服务端新构建 {build} 已就绪，可在当前对话结束后手动重启生效。",
   "update.stagedLater": "稍后",
   "update.stagedApplyNow": "立即重启生效",
+  "update.serverUpdateNow": "立即更新服务端",
+  "update.serverUpdating": "正在更新并重启...",
   "update.stagedRestarting": "正在重启…",
 } satisfies Record<MessageKey, string>;

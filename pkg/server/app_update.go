@@ -1,12 +1,16 @@
 package server
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,6 +42,9 @@ type AppUpdateCheckResult struct {
 	ServerVersion      string             `json:"server_version"`
 	ServerIsDev        bool               `json:"server_is_dev"`
 	ServerHasUpdate    bool               `json:"server_has_update"`
+	ServerCanSelfUpdate bool              `json:"server_can_self_update,omitempty"`
+	ServerDownloadURL  string             `json:"server_download_url,omitempty"`
+	ServerAssetName    string             `json:"server_asset_name,omitempty"`
 	ClientVersion      string             `json:"client_version,omitempty"`
 	ClientPlatform     string             `json:"client_platform,omitempty"`
 	ClientIsDev        bool               `json:"client_is_dev,omitempty"`
@@ -360,6 +367,187 @@ func (s *Server) handleUpdatesCheck(w http.ResponseWriter, r *http.Request) {
 		res.ClientDownloadURL = picked.DownloadURL
 		res.ClientAssetName = picked.Name
 	}
+	if srvAsset := pickServerAsset(assets, runtime.GOOS, runtime.GOARCH); srvAsset != nil {
+		res.ServerDownloadURL = srvAsset.DownloadURL
+		res.ServerAssetName = srvAsset.Name
+		if _, writable := canSelfUpdateExecutable(); writable {
+			res.ServerCanSelfUpdate = true
+		}
+	}
 
 	writeJSON(w, http.StatusOK, res)
+}
+
+func pickServerAsset(assets []ReleaseAssetInfo, goos, goarch string) *ReleaseAssetInfo {
+	suffix := fmt.Sprintf("-%s-%s.tar.gz", strings.ToLower(goos), strings.ToLower(goarch))
+	rawSuffix := fmt.Sprintf("-%s-%s", strings.ToLower(goos), strings.ToLower(goarch))
+	for i := range assets {
+		lower := strings.ToLower(assets[i].Name)
+		if strings.HasPrefix(lower, "nex-server-") && strings.HasSuffix(lower, suffix) {
+			return &assets[i]
+		}
+	}
+	for i := range assets {
+		lower := strings.ToLower(assets[i].Name)
+		if strings.HasPrefix(lower, "nex-server-") && strings.HasSuffix(lower, rawSuffix) {
+			return &assets[i]
+		}
+	}
+	return nil
+}
+
+func copyBinaryFile(src, dst string, mode os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return err
+	}
+	return out.Close()
+}
+
+func extractNexServerFromTarGz(tarGzPath, dstPath string) error {
+	f, err := os.Open(tarGzPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return fmt.Errorf("open gzip: %w", err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("read tar: %w", err)
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		if filepath.Base(hdr.Name) == "nex-server" {
+			out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(out, tr); err != nil {
+				_ = out.Close()
+				_ = os.Remove(dstPath)
+				return err
+			}
+			return out.Close()
+		}
+	}
+	return fmt.Errorf("nex-server binary not found inside archive")
+}
+
+// handleUpdatesSelfUpdate downloads the latest release server binary, atomically replaces
+// the running executable, and restarts in place (using syscall.Exec when not under systemd).
+func (s *Server) handleUpdatesSelfUpdate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	currentExe, writable := canSelfUpdateExecutable()
+	if !writable || currentExe == "" {
+		writeErr(w, http.StatusForbidden, fmt.Errorf("server executable directory is not writable for self-update"))
+		return
+	}
+
+	rel, _, err := s.fetchLatestAppRelease(r.Context(), true)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("fetch latest release: %w", err))
+		return
+	}
+	assets := make([]ReleaseAssetInfo, 0, len(rel.Assets))
+	for _, a := range rel.Assets {
+		if strings.TrimSpace(a.Name) == "" || strings.TrimSpace(a.BrowserDownloadURL) == "" {
+			continue
+		}
+		assets = append(assets, ReleaseAssetInfo{
+			Name:        a.Name,
+			DownloadURL: a.BrowserDownloadURL,
+			Size:        a.Size,
+		})
+	}
+	picked := pickServerAsset(assets, runtime.GOOS, runtime.GOARCH)
+	if picked == nil {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("no nex-server release asset found for %s/%s", runtime.GOOS, runtime.GOARCH))
+		return
+	}
+
+	dlCtx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, picked.DownloadURL, nil)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	req.Header.Set("User-Agent", "nex-server-updater")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("download release asset: %w", err))
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("download release asset HTTP %d", resp.StatusCode))
+		return
+	}
+
+	tmpDir, err := os.MkdirTemp("", "nex-server-update-*")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	downloadedPath := filepath.Join(tmpDir, picked.Name)
+	out, err := os.OpenFile(downloadedPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		_ = os.RemoveAll(tmpDir)
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if _, err := io.Copy(out, resp.Body); err != nil {
+		_ = out.Close()
+		_ = os.RemoveAll(tmpDir)
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("save release asset: %w", err))
+		return
+	}
+	_ = out.Close()
+
+	stagedExe := downloadedPath
+	if strings.HasSuffix(strings.ToLower(picked.Name), ".tar.gz") {
+		stagedExe = filepath.Join(tmpDir, "nex-server")
+		if err := extractNexServerFromTarGz(downloadedPath, stagedExe); err != nil {
+			_ = os.RemoveAll(tmpDir)
+			writeErr(w, http.StatusInternalServerError, fmt.Errorf("extract server binary: %w", err))
+			return
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"restarting": true,
+		"version":    strings.TrimSpace(rel.TagName),
+		"asset":      picked.Name,
+	})
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		if err := s.swapAndRestartServer(currentExe, stagedExe); err != nil {
+			fmt.Fprintf(os.Stderr, "nex-server self-update restart failed: %v\n", err)
+		}
+		_ = os.RemoveAll(tmpDir)
+	}()
 }
