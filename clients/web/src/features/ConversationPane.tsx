@@ -1286,6 +1286,7 @@ function Composer({
   const [mentionLoading, setMentionLoading] = useState(false);
   const [acDismissed, setAcDismissed] = useState(false);
   const [activeAcIdx, setActiveAcIdx] = useState(0);
+  const acMenuRef = useRef<HTMLDivElement | null>(null);
   const [isDraggingImage, setIsDraggingImage] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const modelPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -1760,6 +1761,15 @@ function Composer({
     });
   };
 
+  useEffect(() => {
+    const container = acMenuRef.current;
+    if (!container) return;
+    const activeEl = container.querySelector(`[data-ac-idx="${activeAcIdx}"]`) as HTMLElement | null;
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeAcIdx, acTrigger?.kind, acTrigger?.query]);
+
   const handleAttachFiles = async (fileList: FileList | File[]) => {
     const arr = Array.from(fileList);
     for (const file of arr) {
@@ -1850,6 +1860,7 @@ function Composer({
 
   const autocompletePopover = showAcPopover && acTrigger ? (
     <div
+      ref={acMenuRef}
       data-testid={
         acTrigger.kind === 'slash'
           ? 'composer-slash-menu'
@@ -1890,6 +1901,7 @@ function Composer({
               )}
               <button
                 type="button"
+                data-ac-idx={idx}
                 data-testid={`slash-option-${cmd.command.slice(1)}`}
                 onMouseDown={(e) => {
                   e.preventDefault();
