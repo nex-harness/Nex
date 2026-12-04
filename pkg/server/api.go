@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -691,6 +692,22 @@ func (s *Server) handleRunnerSubroutes(w http.ResponseWriter, r *http.Request) {
 				}
 				writeErr(w, http.StatusInternalServerError, err)
 				return
+			}
+			// If auto_update was just enabled for an online runner that already has an update available,
+			// dispatch a when_idle update immediately instead of waiting for the next reconnect.
+			if body.AutoUpdate != nil && *body.AutoUpdate {
+				go func(rid string) {
+					bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer cancel()
+					meta := s.getRunnerRuntimeMetaCopy(rid)
+					if meta == nil {
+						return
+					}
+					s.evaluateRunnerUpdate(bgCtx, meta)
+					if meta.UpdateStatus == "update_available" || meta.UpdateStatus == "update_required" {
+						_, _ = s.dispatchRunnerUpdate(bgCtx, rid, "when_idle", false)
+					}
+				}(runnerID)
 			}
 		}
 		if body.Color != nil {

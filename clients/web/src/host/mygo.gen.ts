@@ -98,6 +98,8 @@ export const NexHost = {
   pairWithURI: bind<[string, string], HostInfo>("NexHost.PairWithURI", (rawURI: string, deviceName: string) => [rawURI, deviceName]),
   /** PickDirectory opens a native OS folder picker and returns the chosen path, or "" if canceled. */
   pickDirectory: bind<[], string>("NexHost.PickDirectory", () => []),
+  /** SaveTextFile opens a native OS save dialog and writes text content to the chosen path. */
+  saveTextFile: bind<[defaultFilename: string, content: string], string>("NexHost.SaveTextFile", (defaultFilename, content) => [defaultFilename, content]),
   /** ReconnectRemote re-probes network paths (LAN -> Direct -> Relay) on the active paired tunnel. */
   reconnectRemote: bind<[], TransportStatus>("NexHost.ReconnectRemote", () => []),
   /** RemoteStatus returns the live transport status of the active paired-host LocalProxy. */

@@ -491,6 +491,35 @@ func (h *HostService) PickDirectory(ctx context.Context) (string, error) {
 	return paths[0], nil
 }
 
+// SaveTextFile opens a native Save dialog (Desktop) and writes UTF-8 text content to the chosen path.
+// Returns the saved file path, or "" if the user cancelled.
+func (h *HostService) SaveTextFile(ctx context.Context, defaultFilename, content string) (string, error) {
+	h.mu.Lock()
+	ready := h.appReady
+	h.mu.Unlock()
+	if !ready || FormFactorName() == "mobile" {
+		return "", errors.ErrUnsupported
+	}
+	name := strings.TrimSpace(defaultFilename)
+	if name == "" {
+		name = "export.txt"
+	}
+	target, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+		Parent:      mygo.CallerWindow(ctx),
+		DefaultPath: name,
+	})
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(target) == "" {
+		return "", nil
+	}
+	if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
 // OpenExternal opens an http/https URL in the system default browser.
 func (h *HostService) OpenExternal(rawURL string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))

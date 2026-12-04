@@ -3528,6 +3528,7 @@ export function ConversationPane() {
   const renameSession = useNexStore((s) => s.renameSession);
   const archiveSession = useNexStore((s) => s.archiveSession);
   const exportSessionMarkdown = useNexStore((s) => s.exportSessionMarkdown);
+  const exportSessionBundle = useNexStore((s) => s.exportSessionBundle);
 
   const [headerMenu, setHeaderMenu] = useState<'session' | 'help' | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
@@ -4038,14 +4039,7 @@ export function ConversationPane() {
                         type="button"
                         data-testid="export-session-json-btn"
                         onClick={() => {
-                          if (activeSessionId) {
-                            const a = document.createElement('a');
-                            a.href = `/api/v1/sessions/${encodeURIComponent(activeSessionId)}/export-bundle`;
-                            a.download = `${activeSessionId}.nex.json`;
-                            document.body.appendChild(a);
-                            a.click();
-                            a.remove();
-                          }
+                          if (activeSessionId) void exportSessionBundle(activeSessionId);
                           setHeaderMenu(null);
                         }}
                         className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-ui-sm text-foreground hover:bg-menu-hover"

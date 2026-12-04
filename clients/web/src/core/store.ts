@@ -306,6 +306,7 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionId>([
   'plugins',
   'mcp',
   'skills',
+  'workflows',
   'automations',
   'usage',
   'archives',
@@ -708,6 +709,7 @@ export interface AppState {
   ) => Promise<string | null>;
   searchSessions: (query: string) => Promise<SessionSearchHit[]>;
   exportSessionMarkdown: (sessionId: string) => Promise<{ filename: string; markdown: string } | null>;
+  exportSessionBundle: (sessionId: string) => Promise<void>;
   rewindSessionFiles: (sessionId: string, beforeSeq: number) => Promise<RewindResult | null>;
   consolidateMemories: (opts?: {
     providerId?: string;
@@ -3632,7 +3634,8 @@ export const useNexStore = create<AppState>((set, get) => ({
       payload = { filename: `${safeName}.md`, markdown: lines.join('\n') };
     }
 
-    if (typeof document !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+    const savedNatively = await hostBridge.saveTextFile(payload.filename, payload.markdown);
+    if (!savedNatively && typeof document !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
       try {
         const blob = new Blob([payload.markdown], { type: 'text/markdown;charset=utf-8' });
         const url = URL.createObjectURL(blob);
@@ -3648,6 +3651,29 @@ export const useNexStore = create<AppState>((set, get) => ({
       }
     }
     return payload;
+  },
+
+  exportSessionBundle: async (sessionId) => {
+    if (!sessionId) return;
+    try {
+      const bundle = await apiFetch<unknown>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/export-bundle`);
+      const content = JSON.stringify(bundle, null, 2);
+      const filename = `${sessionId}.nex.json`;
+      const savedNatively = await hostBridge.saveTextFile(filename, content);
+      if (!savedNatively && typeof document !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+        const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    } catch {
+      // ignore export error
+    }
   },
 
   rewindSessionFiles: async (sessionId, beforeSeq) => {
