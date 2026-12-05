@@ -24,7 +24,7 @@ Follow these steps strictly and sequentially:
 
 3. **Update Release Files**
    - Update `CHANGELOG.md`: add a new `## [X.Y.Z] - YYYY-MM-DD` section right under `## [Unreleased]`, summarizing the commits since the last tag grouped into `Added`, `Changed`, and `Fixed` (concise, user-facing bullets).
-   - Update `clients/web/package.json`: bump `"version"` to `X.Y.Z` (without leading `v`).
+   - Update `clients/web/package.json` and `mygo.json`: bump `"version"` to `X.Y.Z` (without leading `v`).
 
 4. **Verify Tests & Build**
    - Run `npm --prefix clients/web test && npm --prefix clients/web run build`.
@@ -33,7 +33,7 @@ Follow these steps strictly and sequentially:
 
 5. **Commit, Tag, and Push to Both Remotes**
    - Determine current branch (`git rev-parse --abbrev-ref HEAD`).
-   - Stage `CHANGELOG.md` and `clients/web/package.json`, then commit with message:
+   - Stage `CHANGELOG.md`, `clients/web/package.json`, and `mygo.json`, then commit with message:
      `chore(release): bump version to vX.Y.Z`
    - Create tag `git tag vX.Y.Z`.
    - Push both the current branch and the new tag to **both** `origin` and `gitea`:
