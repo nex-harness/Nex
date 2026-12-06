@@ -217,9 +217,27 @@ chmod +x "${BIN_PATH}.tmp"
 mv "${BIN_PATH}.tmp" "$BIN_PATH"
 
 pkill -f "nex-runner.*-(server|pair)" 2>/dev/null || true
-nohup "$BIN_PATH" %s -data-dir "$DATA_DIR" > "${DATA_DIR}/runner.log" 2>&1 &
-echo "==> Nex Runner started in background (log: ${DATA_DIR}/runner.log)"
-`, strings.ReplaceAll(httpBase, "'", "'\"'\"'"), tokQuery, runFlags)
+if [ "$OS" = "linux" ]; then
+  # Supervised systemd user service + linger (fallback crontab @reboot) so it survives reboots.
+  RUNNER_ID=''
+  NAME=''
+  BIN="$BIN_PATH"
+  WORKSPACE=''
+  INSTALL_DIR="$DATA_DIR"
+  LOG_FILE="${DATA_DIR}/runner.log"
+  PID_FILE="${DATA_DIR}/runner.pid"
+  SERVER_WS=%s
+  TOKEN=%s
+  PAIR_URI=%s
+  # Run in a subshell so the shared script's exit does not end this installer early.
+  ( %s )
+  echo "==> Nex Runner installed as a background service (log: ${DATA_DIR}/runner.log)"
+else
+  nohup "$BIN_PATH" %s -data-dir "$DATA_DIR" > "${DATA_DIR}/runner.log" 2>&1 &
+  echo "==> Nex Runner started in background (log: ${DATA_DIR}/runner.log)"
+fi
+`, strings.ReplaceAll(httpBase, "'", "'\"'\"'"), tokQuery,
+		shellQuote(wsURL), shellQuote(tok), shellQuote(pairURI), linuxRunnerServiceBody, runFlags)
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")

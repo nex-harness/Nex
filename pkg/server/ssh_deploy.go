@@ -1483,22 +1483,23 @@ func (s *Server) handleSSHTargetDeploy(w http.ResponseWriter, r *http.Request, i
 		)
 
 	default:
+		// Linux/BSD: supervised systemd user service + linger (fallback nohup + @reboot) so the runner
+		// restarts on crash/self-restart and comes back after a host reboot.
 		effectiveSecret, _ := s.effectiveRunnerPairingSecret(ctx)
-		connectFlag := "-server " + shellQuote(wsURL)
-		if pairURI != "" {
-			connectFlag = "-pair " + shellQuote(pairURI)
-		} else if effectiveSecret != "" {
-			connectFlag += " -token " + shellQuote(effectiveSecret)
-		}
-		startCmd = fmt.Sprintf(
-			"if [ -f %s ]; then oldpid=$(cat %s); kill \"$oldpid\" 2>/dev/null || true; sleep 0.5; fi; "+
-				"nohup %s -id %s -name %s %s -workspace %s -data-dir %s > %s 2>&1 < /dev/null & "+
-				"newpid=$!; echo \"$newpid\" > %s; sleep 1; "+
-				"if kill -0 \"$newpid\" 2>/dev/null; then echo \"STARTED_PID=$newpid\"; tail -n 10 %s 2>/dev/null || true; else echo 'Runner exited immediately:' >&2; tail -n 20 %s >&2; exit 1; fi",
-			shellQuote(pidFile), shellQuote(pidFile),
-			shellQuote(remoteBin), shellQuote(runnerID), shellQuote(target.Name), connectFlag, shellQuote(workspace), shellQuote(remoteDataDir), shellQuote(logFile),
-			shellQuote(pidFile), shellQuote(logFile), shellQuote(logFile),
-		)
+		logf("Installing autostart (systemd user service + linger, fallback crontab @reboot)...")
+		startCmd = remotePOSIXScriptCommand(buildLinuxRunnerServiceScript(linuxRunnerServiceVars{
+			RunnerID:   runnerID,
+			Name:       target.Name,
+			Bin:        remoteBin,
+			DataDir:    remoteDataDir,
+			Workspace:  workspace,
+			InstallDir: installDir,
+			LogFile:    logFile,
+			PidFile:    pidFile,
+			ServerWS:   wsURL,
+			Token:      effectiveSecret,
+			PairURI:    pairURI,
+		}))
 	}
 
 	startOut, startErr := runSSHCommand(ctx, *target, startCmd)
@@ -1606,7 +1607,7 @@ func (s *Server) handleSSHTargetStop(w http.ResponseWriter, r *http.Request, id 
 		)
 	default:
 		pidFile := joinRemotePath(installDir, "runner.pid", info.OS)
-		stopCmd = fmt.Sprintf("pidf=%s; if [ -f \"$pidf\" ]; then kill $(cat \"$pidf\") 2>/dev/null || true; rm -f \"$pidf\"; echo 'Stopped runner.'; else echo 'No pid file found.'; fi", shellQuote(pidFile))
+		stopCmd = remotePOSIXScriptCommand(buildLinuxRunnerStopScript(runnerID, pidFile))
 	}
 	out, stopErr := runSSHCommand(ctx, *target, stopCmd)
 	if stopErr != nil {
