@@ -21,6 +21,7 @@ import {
   settingsMonoInputClass,
   Toggle,
 } from './SettingsPage';
+import { SettingsWebAccessSection } from './SettingsWebAccess';
 
 function QRCodeSVG({
   value,
@@ -79,6 +80,8 @@ export function SettingsRemoteAccessSection({ onFlash }: { onFlash: (msg: string
   const [tsnetHostname, setTsnetHostname] = useState('');
   const [tsnetMirror, setTsnetMirror] = useState('');
   const [installingTsnet, setInstallingTsnet] = useState(false);
+  // URLs the user unchecked for the next pairing invite (everything else is advertised).
+  const [pairExcluded, setPairExcluded] = useState<Set<string>>(() => new Set());
 
   const loadAll = useCallback(async () => {
     try {
@@ -229,13 +232,36 @@ export function SettingsRemoteAccessSection({ onFlash }: { onFlash: (msg: string
     try {
       const session = await apiFetch<RemotePairingSession>('/api/v1/remote/pair/start', {
         method: 'POST',
-        body: JSON.stringify({ ttl_seconds: 300 }),
+        body: JSON.stringify({
+          ttl_seconds: 300,
+          lan_urls: (status?.lan_urls || []).filter((u) => !pairExcluded.has(u)),
+          direct_urls: (status?.direct_urls || []).filter((u) => !pairExcluded.has(u)),
+        }),
       });
       setPairSession(session);
     } finally {
       setBusy(false);
     }
   };
+
+  const togglePairEndpoint = (url: string) => {
+    setPairExcluded((prev) => {
+      const next = new Set(prev);
+      if (next.has(url)) next.delete(url);
+      else next.add(url);
+      return next;
+    });
+    // The current invite no longer matches the selection; require regeneration.
+    setPairSession(null);
+  };
+
+  const lanAddresses =
+    status?.lan_addresses ??
+    (status?.lan_urls || []).map((u) => ({ url: u, ip: '', interface: '', private: true }));
+  const pairCandidates = [
+    ...lanAddresses.map((a) => ({ url: a.url, kind: 'lan' as const, note: a.interface })),
+    ...(status?.direct_urls || []).map((u) => ({ url: u, kind: 'direct' as const, note: '' })),
+  ];
 
   const handleCopyURI = async () => {
     if (!pairSession?.pair_uri) return;
@@ -269,6 +295,8 @@ export function SettingsRemoteAccessSection({ onFlash }: { onFlash: (msg: string
 
   return (
     <div data-testid="settings-remote-access" className="space-y-6">
+      <SettingsWebAccessSection onFlash={onFlash} onLanChanged={() => void loadAll()} />
+
       <div className="flex items-center justify-between gap-3">
         <SectionHeading title={formatMsg(locale, 'settings.remote.identityHeading')} />
         <button
@@ -307,20 +335,29 @@ export function SettingsRemoteAccessSection({ onFlash }: { onFlash: (msg: string
             </span>
           </div>
         </SettingsRow>
-        {(status?.lan_urls || []).length > 0 && (
+        {lanAddresses.length > 0 ? (
           <SettingsRow label={formatMsg(locale, 'settings.remote.lanEndpoints')}>
-            <div className="flex flex-wrap justify-end gap-1.5">
-              {status!.lan_urls.map((u) => (
-                <span
-                  key={u}
-                  className="rounded-md border border-border bg-surface px-2 py-0.5 font-mono text-ui-xs text-foreground-subtle"
-                >
-                  {u}
+            <div data-testid="remote-lan-endpoints" className="flex flex-col items-end gap-1">
+              {lanAddresses.map((a) => (
+                <span key={a.url} className="flex items-center gap-1.5">
+                  {a.interface && <span className="text-ui-xs text-foreground-subtlest">{a.interface}</span>}
+                  <span className="rounded-md border border-border bg-surface px-2 py-0.5 font-mono text-ui-xs text-foreground-subtle">
+                    {a.url}
+                  </span>
                 </span>
               ))}
             </div>
           </SettingsRow>
-        )}
+        ) : status?.loopback_only ? (
+          <SettingsRow
+            label={formatMsg(locale, 'settings.remote.lanEndpoints')}
+            description={formatMsg(locale, 'settings.remote.lanLoopbackOnly')}
+          >
+            <span data-testid="remote-lan-loopback-only" className="text-ui-xs text-foreground-subtle">
+              {formatMsg(locale, 'settings.remote.lanNotListening')}
+            </span>
+          </SettingsRow>
+        ) : null}
       </SettingsGroupCard>
 
       <SectionHeading title={formatMsg(locale, 'settings.remote.configHeading')} />
@@ -649,6 +686,35 @@ export function SettingsRemoteAccessSection({ onFlash }: { onFlash: (msg: string
           )}
 
           <div className="min-w-0 flex-1 space-y-3">
+            <div className="space-y-1.5" data-testid="remote-pair-endpoints">
+              <p className="text-ui-xs font-medium text-foreground">
+                {formatMsg(locale, 'settings.remote.pairEndpoints')}
+              </p>
+              {pairCandidates.length === 0 ? (
+                <p className="text-ui-xs text-foreground-subtle">
+                  {formatMsg(locale, 'settings.remote.pairNoEndpoints')}
+                </p>
+              ) : (
+                pairCandidates.map((c) => (
+                  <label key={c.url} className="flex cursor-pointer items-center gap-2 text-ui-xs">
+                    <input
+                      type="checkbox"
+                      data-testid="remote-pair-endpoint"
+                      value={c.url}
+                      checked={!pairExcluded.has(c.url)}
+                      onChange={() => togglePairEndpoint(c.url)}
+                      className="size-3.5 accent-primary"
+                    />
+                    <span className="rounded bg-tag px-1.5 py-0.5 text-[10px] font-medium uppercase text-foreground-subtle">
+                      {formatMsg(locale, c.kind === 'lan' ? 'settings.remote.pairKindLan' : 'settings.remote.pairKindDirect')}
+                    </span>
+                    <span className="font-mono text-foreground">{c.url}</span>
+                    {c.note && <span className="text-foreground-subtlest">{c.note}</span>}
+                  </label>
+                ))
+              )}
+            </div>
+
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"

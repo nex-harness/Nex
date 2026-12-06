@@ -863,6 +863,13 @@ export interface TSNetSidecarStatus {
   error?: string;
 }
 
+export interface LANAddress {
+  url: string;
+  ip: string;
+  interface: string;
+  private: boolean;
+}
+
 export interface RemoteHostStatus {
   node_id: string;
   fingerprint: string;
@@ -875,6 +882,8 @@ export interface RemoteHostStatus {
   relays?: RelayEndpointStatus[];
   direct_urls: string[];
   lan_urls: string[];
+  lan_addresses?: LANAddress[];
+  loopback_only?: boolean;
   active_tunnels: number;
   system_tailscale?: SystemTailscaleStatus;
   tsnet?: TSNetSidecarStatus;

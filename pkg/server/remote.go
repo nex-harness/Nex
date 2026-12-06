@@ -61,15 +61,21 @@ func (s *Server) handleRemotePairStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		TTLSeconds int    `json:"ttl_seconds"`
-		RelayURL   string `json:"relay_url,omitempty"`
+		TTLSeconds int      `json:"ttl_seconds"`
+		RelayURL   string   `json:"relay_url,omitempty"`
+		LANURLs    []string `json:"lan_urls,omitempty"`    // optional subset of status.lan_urls to advertise
+		DirectURLs []string `json:"direct_urls,omitempty"` // optional subset of status.direct_urls to advertise
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	ttl := 5 * time.Minute
 	if body.TTLSeconds > 0 && body.TTLSeconds <= 3600 {
 		ttl = time.Duration(body.TTLSeconds) * time.Second
 	}
-	ps, err := s.remoteMgr.StartPairingForRelay(ttl, body.RelayURL)
+	ps, err := s.remoteMgr.StartPairingWithOptions(ttl, remote.PairingOptions{
+		RelayURL:   body.RelayURL,
+		LANURLs:    body.LANURLs,
+		DirectURLs: body.DirectURLs,
+	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -117,7 +123,8 @@ func (s *Server) handleRemotePairComplete(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	if !s.remoteMgr.ConsumePairingToken(req.PairToken) {
+	granted, ok := s.remoteMgr.ConsumePairingGrant(req.PairToken)
+	if !ok {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or expired pair_token"})
 		return
 	}
@@ -151,8 +158,8 @@ func (s *Server) handleRemotePairComplete(w http.ResponseWriter, r *http.Request
 		"fingerprint":  id.Fingerprint,
 		"host_name":    st.HostName,
 		"relay_url":    st.RelayURL,
-		"direct_urls":  st.DirectURLs,
-		"lan_urls":     st.LANURLs,
+		"direct_urls":  granted.DirectURLs,
+		"lan_urls":     granted.LANURLs,
 	})
 }
 

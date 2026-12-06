@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Web Access Password & LAN Access moved to Settings → Remote Access**, alongside pairing.
+- **All local IPv4 addresses are listed** (private LAN, Tailscale/CGNAT, public) with their interface names instead of at most 4 private addresses.
+- **Selectable pairing endpoints**: the pairing card lets you choose which LAN/direct addresses go into the invite, and paired devices only receive the selected addresses.
+
+### Fixed
+- **Desktop Remote Access advertised unreachable LAN URLs**: the desktop embedded server only listens on `127.0.0.1`, yet pairing invites advertised `<LAN IP>:<loopback port>`. LAN and system-Tailscale URLs are now only advertised through the LAN access port when "Allow LAN access" is on.
+
 ## [0.7.2] - 2026-12-06
 
 ### Added

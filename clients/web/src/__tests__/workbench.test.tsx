@@ -1442,12 +1442,12 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       fireEvent.click(screen.getByTestId('auth-submit-btn'));
       await waitFor(() => expect(loginSpy).toHaveBeenCalledWith('mysecret'));
 
-      // 4. General Settings exposes Web Access Password controls
+      // 4. Remote Access Settings exposes Web Access Password controls (moved out of General)
       useNexStore.setState({
         authEnabled: true,
         authenticated: true,
         mainView: 'settings',
-        settingsSection: 'general',
+        settingsSection: 'remote',
       });
       rerender(<App />);
       expect(screen.getByTestId('web-auth-status-badge')).toBeTruthy();

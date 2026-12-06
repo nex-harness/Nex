@@ -206,8 +206,9 @@ func New(cfg Config) (*Server, error) {
 
 	rm, err := remote.NewHostManager(remote.HostManagerOptions{
 		DataDir:    cfg.Store.DataDir(),
-		ListenPort: cfg.ListenPort,
-		Handler:    s.Handler(),
+		ListenPort:   cfg.ListenPort,
+		LoopbackOnly: cfg.LANAccessSupported,
+		Handler:      s.Handler(),
 		DeviceAuthorizer: func(pubkeyFP string) (string, bool) {
 			dev, dErr := cfg.Store.GetPairedDeviceByFP(context.Background(), pubkeyFP)
 			if dErr != nil || dev == nil {

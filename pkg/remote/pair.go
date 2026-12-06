@@ -85,8 +85,17 @@ func ParsePairingURI(raw string) (PairingInvite, error) {
 	}, nil
 }
 
-// DiscoverLANURLs returns up to 4 sorted private IPv4 HTTP URLs for the host's local network interfaces.
-func DiscoverLANURLs(port int) []string {
+// LANAddress is one reachable IPv4 address of the host together with its interface name.
+type LANAddress struct {
+	URL       string `json:"url"`
+	IP        string `json:"ip"`
+	Interface string `json:"interface"`
+	Private   bool   `json:"private"`
+}
+
+// DiscoverLANAddresses lists every non-loopback, non-link-local IPv4 address on up interfaces
+// (private LAN, CGNAT/Tailscale, and public), private addresses first.
+func DiscoverLANAddresses(port int) []LANAddress {
 	if port <= 0 {
 		return nil
 	}
@@ -95,7 +104,7 @@ func DiscoverLANURLs(port int) []string {
 		return nil
 	}
 	seen := map[string]struct{}{}
-	out := []string{}
+	out := []LANAddress{}
 	for _, iface := range ifaces {
 		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 			continue
@@ -110,22 +119,53 @@ func DiscoverLANURLs(port int) []string {
 				continue
 			}
 			ip4 := ipNet.IP.To4()
-			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
-				continue
-			}
-			if !ip4.IsPrivate() {
+			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() || ip4.IsUnspecified() {
 				continue
 			}
 			u := fmt.Sprintf("http://%s:%d", ip4.String(), port)
-			if _, exists := seen[u]; !exists {
-				seen[u] = struct{}{}
-				out = append(out, u)
+			if _, exists := seen[u]; exists {
+				continue
 			}
+			seen[u] = struct{}{}
+			out = append(out, LANAddress{URL: u, IP: ip4.String(), Interface: iface.Name, Private: ip4.IsPrivate()})
 		}
 	}
-	sort.Strings(out)
-	if len(out) > 4 {
-		out = out[:4]
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Private != out[j].Private {
+			return out[i].Private
+		}
+		if out[i].Interface != out[j].Interface {
+			return out[i].Interface < out[j].Interface
+		}
+		return out[i].IP < out[j].IP
+	})
+	return out
+}
+
+// DiscoverLANURLs returns the URLs of DiscoverLANAddresses.
+func DiscoverLANURLs(port int) []string {
+	addrs := DiscoverLANAddresses(port)
+	if len(addrs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		out = append(out, a.URL)
+	}
+	return out
+}
+
+// filterURLs keeps the entries of candidates that appear in selected (order follows candidates).
+func filterURLs(candidates, selected []string) []string {
+	want := make(map[string]struct{}, len(selected))
+	for _, s := range cleanURLList(selected) {
+		want[s] = struct{}{}
+	}
+	out := []string{}
+	for _, c := range candidates {
+		if _, ok := want[strings.TrimRight(strings.TrimSpace(c), "/")]; ok {
+			out = append(out, c)
+		}
 	}
 	return out
 }

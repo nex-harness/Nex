@@ -16,8 +16,6 @@ import {
   GripVertical,
   HardDrive,
   KeyRound,
-  Lock,
-  LogOut,
   Monitor,
   Moon,
   Package,
@@ -35,7 +33,6 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
-import { isStrongPassword } from '../core/passwordPolicy';
 import { apiFetch } from '../core/protocol';
 import { useNexStore } from '../core/store';
 import { ModelMeta, ProviderRecord, SettingsSectionId, UserPreferences } from '../core/types';
@@ -56,12 +53,6 @@ import { SettingsWorkflows } from './SettingsWorkflows';
 import { ClassifierSettingsCard, ImageGenerationSettingsCard, VoiceInputSettingsCard } from './SettingsMultimodal';
 import { SettingsRemoteAccessSection } from './SettingsRemoteAccess';
 import { RunnersSettingsSection } from './SettingsRunners';
-import {
-  lanErrorMessage,
-  PasswordPolicyChecklist,
-  SettingsLANAccessCard,
-  useLANAccessStatus,
-} from './SettingsLANAccess';
 
 /* -------------------------------------------------------------------------- */
 /* Shared settings primitives (also consumed by the sibling settings files)    */
@@ -407,9 +398,6 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
     appUpdate,
     checkingAppUpdate,
     checkForAppUpdates,
-    authEnabled,
-    updateWebPassword,
-    logoutWeb,
     refreshInitialData,
     updateThemeQuick,
     providers,
@@ -422,13 +410,6 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
   const [archiveDays, setArchiveDays] = useState(
     preferences.auto_archive_after_days > 0 ? preferences.auto_archive_after_days : 30,
   );
-  const [currentPwd, setCurrentPwd] = useState('');
-  const [newPwd, setNewPwd] = useState('');
-  const [confirmPwd, setConfirmPwd] = useState('');
-  const [pwdError, setPwdError] = useState('');
-  const [pwdBusy, setPwdBusy] = useState(false);
-  const { status: lanStatus, setStatus: setLanStatus, reload: reloadLanStatus } = useLANAccessStatus();
-  const lanEnabled = Boolean(lanStatus?.supported && lanStatus.enabled);
   const [notifyPerm, setNotifyPerm] = useState(() => hostBridge.getNotificationPermission());
   const [globalInstr, setGlobalInstr] = useState('');
   const [globalInstrPath, setGlobalInstrPath] = useState('~/.nex/AGENTS.md');
@@ -496,58 +477,6 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
     } else {
       onFlash(formatMsg(locale, 'settings.notifications.testUnsupported'));
     }
-  };
-
-  const handleSavePassword = async () => {
-    setPwdError('');
-    if (newPwd.length < 4) {
-      setPwdError(formatMsg(locale, 'settings.passwordMustBeAtLeast'));
-      return;
-    }
-    if (lanEnabled && !isStrongPassword(newPwd)) {
-      setPwdError(formatMsg(locale, 'settings.lan.errWeakPassword'));
-      return;
-    }
-    if (newPwd !== confirmPwd) {
-      setPwdError(formatMsg(locale, 'settings.passwordsDoNotMatch'));
-      return;
-    }
-    setPwdBusy(true);
-    const res = await updateWebPassword(currentPwd, newPwd);
-    setPwdBusy(false);
-    void reloadLanStatus();
-    if (!res.ok) {
-      setPwdError(
-        res.error ? lanErrorMessage(locale, new Error(res.error)) : formatMsg(locale, 'settings.failedToSavePassword'),
-      );
-      return;
-    }
-    setCurrentPwd('');
-    setNewPwd('');
-    setConfirmPwd('');
-    onFlash(formatMsg(locale, 'settings.webAccessPasswordUpdated'));
-  };
-
-  const handleClearPassword = async () => {
-    setPwdError('');
-    if (!currentPwd) {
-      setPwdError(formatMsg(locale, 'settings.enterCurrentPasswordToDisable'));
-      return;
-    }
-    setPwdBusy(true);
-    const res = await updateWebPassword(currentPwd, '');
-    setPwdBusy(false);
-    void reloadLanStatus();
-    if (!res.ok) {
-      setPwdError(
-        res.error ? lanErrorMessage(locale, new Error(res.error)) : formatMsg(locale, 'settings.failedToRemovePassword'),
-      );
-      return;
-    }
-    setCurrentPwd('');
-    setNewPwd('');
-    setConfirmPwd('');
-    onFlash(formatMsg(locale, 'settings.webAccessPasswordDisabled'));
   };
 
   const savePreferences = async (patch: Partial<UserPreferences>) => {
@@ -1198,133 +1127,6 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
         </SettingsRow>
       </SettingsGroupCard>
 
-      <SectionHeading
-        title={formatMsg(locale, 'settings.webAccessPassword')}
-        description={
-          formatMsg(locale, 'settings.requireAPasswordWhenOpening')
-        }
-      />
-
-      <SettingsGroupCard>
-        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
-          <div className="flex items-center gap-2.5">
-            <Lock className="size-4 text-foreground-subtle" />
-            <span className="text-ui-base font-medium text-foreground">
-              {formatMsg(locale, 'settings.passwordProtection')}
-            </span>
-            <span
-              data-testid="web-auth-status-badge"
-              className={`rounded-md px-2 py-0.5 text-ui-xs font-medium ${
-                authEnabled
-                  ? 'bg-success-surface text-success-surface-fg'
-                  : 'bg-surface text-foreground-subtle'
-              }`}
-            >
-              {authEnabled
-                ? formatMsg(locale, 'common.enabled2')
-                : formatMsg(locale, 'common.disabled2')}
-            </span>
-          </div>
-          {authEnabled && (
-            <button
-              type="button"
-              data-testid="web-logout-btn"
-              onClick={() => void logoutWeb()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover"
-            >
-              <LogOut className="size-3.5" />
-              <span>{formatMsg(locale, 'settings.lockLogOut')}</span>
-            </button>
-          )}
-        </div>
-
-        <div className="space-y-3 border-t border-border px-5 py-4">
-          <div className={`grid grid-cols-1 gap-3 ${authEnabled ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
-            {authEnabled && (
-              <label className="block space-y-1">
-                <span className="text-ui-xs text-foreground-subtle">
-                  {formatMsg(locale, 'settings.currentPassword')}
-                </span>
-                <input
-                  type="password"
-                  data-testid="web-password-current"
-                  value={currentPwd}
-                  onChange={(e) => setCurrentPwd(e.target.value)}
-                  placeholder={formatMsg(locale, 'settings.requiredToChangeRemove')}
-                  className={settingsInputClass}
-                />
-              </label>
-            )}
-            <label className="block space-y-1">
-              <span className="text-ui-xs text-foreground-subtle">
-                {authEnabled
-                  ? formatMsg(locale, 'settings.newPassword')
-                  : formatMsg(locale, 'settings.setPassword')}
-              </span>
-              <input
-                type="password"
-                data-testid="web-password-new"
-                value={newPwd}
-                onChange={(e) => setNewPwd(e.target.value)}
-                placeholder={formatMsg(
-                  locale,
-                  lanEnabled ? 'settings.lan.strongPasswordPlaceholder' : 'settings.atLeast4Characters',
-                )}
-                className={settingsInputClass}
-              />
-            </label>
-            <label className="block space-y-1">
-              <span className="text-ui-xs text-foreground-subtle">
-                {formatMsg(locale, 'settings.confirmPassword')}
-              </span>
-              <input
-                type="password"
-                data-testid="web-password-confirm"
-                value={confirmPwd}
-                onChange={(e) => setConfirmPwd(e.target.value)}
-                placeholder={formatMsg(locale, 'settings.repeatNewPassword')}
-                className={settingsInputClass}
-              />
-            </label>
-          </div>
-
-          {lanStatus?.supported && newPwd && <PasswordPolicyChecklist password={newPwd} />}
-
-          {pwdError && (
-            <p className="text-ui-xs text-destructive">{pwdError}</p>
-          )}
-
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            {authEnabled && (
-              <button
-                type="button"
-                data-testid="web-password-clear-btn"
-                disabled={pwdBusy || lanEnabled}
-                title={lanEnabled ? formatMsg(locale, 'settings.lan.disableBeforeRemovingPassword') : undefined}
-                onClick={() => void handleClearPassword()}
-                className="h-8 rounded-lg border border-destructive/30 px-3 text-ui-xs font-medium text-destructive transition-colors hover:bg-destructive-surface disabled:opacity-50"
-              >
-                {formatMsg(locale, 'settings.disablePassword')}
-              </button>
-            )}
-            <button
-              type="button"
-              data-testid="web-password-save-btn"
-              disabled={pwdBusy || !newPwd}
-              onClick={() => void handleSavePassword()}
-              className="h-8 rounded-lg bg-foreground px-3.5 text-ui-xs font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-45"
-            >
-              {authEnabled
-                ? formatMsg(locale, 'settings.updatePassword')
-                : formatMsg(locale, 'settings.enablePassword')}
-            </button>
-          </div>
-        </div>
-      </SettingsGroupCard>
-
-      {lanStatus?.supported && (
-        <SettingsLANAccessCard status={lanStatus} onStatus={setLanStatus} onFlash={onFlash} />
-      )}
     </div>
   );
 }

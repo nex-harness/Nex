@@ -172,11 +172,15 @@ func (s *Server) lanAccessStatus(ctx context.Context) map[string]any {
 	port := s.lanPort
 	lastErr := s.lanErr
 	s.lanMu.Unlock()
-	urls := []string{}
+	addrs := []remote.LANAddress{}
 	if listening {
-		if found := remote.DiscoverLANURLs(port); len(found) > 0 {
-			urls = found
+		if found := remote.DiscoverLANAddresses(port); len(found) > 0 {
+			addrs = found
 		}
+	}
+	urls := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		urls = append(urls, a.URL)
 	}
 	return map[string]any{
 		"supported":        s.cfg.LANAccessSupported,
@@ -184,6 +188,7 @@ func (s *Server) lanAccessStatus(ctx context.Context) map[string]any {
 		"port":             cfg.Port,
 		"listening":        listening,
 		"urls":             urls,
+		"addresses":        addrs,
 		"error":            lastErr,
 		"password_enabled": strings.TrimSpace(auth.PasswordHash) != "",
 		"password_strong":  strings.TrimSpace(auth.PasswordHash) != "" && auth.PasswordStrong,

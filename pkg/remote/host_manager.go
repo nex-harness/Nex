@@ -102,6 +102,8 @@ type HostStatus struct {
 	Relays           []RelayEndpointStatus `json:"relays,omitempty"`
 	DirectURLs       []string              `json:"direct_urls"`
 	LANURLs          []string              `json:"lan_urls"`
+	LANAddresses     []LANAddress          `json:"lan_addresses"`
+	LoopbackOnly     bool                  `json:"loopback_only"` // main listener is 127.0.0.1-only and no LAN port is open
 	ActiveTunnels    int                   `json:"active_tunnels"`
 	SystemTailscale  SystemTailscaleStatus `json:"system_tailscale"`
 	TSNet            TSNetSidecarStatus    `json:"tsnet"`
@@ -126,6 +128,7 @@ type PairingSession struct {
 type HostManagerOptions struct {
 	DataDir          string
 	ListenPort       int
+	LoopbackOnly     bool // ListenPort is bound to 127.0.0.1 only: advertise LAN/tailnet URLs only via SetLANPort
 	Handler          http.Handler
 	DeviceAuthorizer func(pubkeyFP string) (deviceID string, ok bool)
 }
@@ -136,6 +139,7 @@ type HostManager struct {
 	identity   *Identity
 	listenPort int
 	lanPort    int // optional all-interfaces port advertised for LAN pairing (desktop LAN access)
+	loopback   bool
 	handler    http.Handler
 	authorizer func(pubkeyFP string) (deviceID string, ok bool)
 	tsnet      *TSNetHostRunner
@@ -146,7 +150,7 @@ type HostManager struct {
 	relayConnected bool
 	lastRelayErr   string
 	relayStates    map[string]*RelayEndpointStatus
-	pairingTokens  map[string]time.Time
+	pairingTokens  map[string]pairingGrant
 	activeSessions map[string]map[*yamux.Session]struct{}
 	closed         bool
 }
@@ -165,12 +169,13 @@ func NewHostManager(opts HostManagerOptions) (*HostManager, error) {
 		dataDir:        opts.DataDir,
 		identity:       id,
 		listenPort:     opts.ListenPort,
+		loopback:       opts.LoopbackOnly,
 		handler:        opts.Handler,
 		authorizer:     opts.DeviceAuthorizer,
 		tsnet:          NewTSNetHostRunner(opts.DataDir),
 		cfg:            DefaultHostConfig(),
 		relayStates:    make(map[string]*RelayEndpointStatus),
-		pairingTokens:  make(map[string]time.Time),
+		pairingTokens:  make(map[string]pairingGrant),
 		activeSessions: make(map[string]map[*yamux.Session]struct{}),
 	}, nil
 }
@@ -356,12 +361,37 @@ func (m *HostManager) trackSession(pubkeyFP string, sess *yamux.Session) func() 
 
 // StartPairing mints a single-use pairing token (default 5 min TTL) and returns a QR-ready PairingSession.
 func (m *HostManager) StartPairing(ttl time.Duration) (PairingSession, error) {
-	return m.StartPairingForRelay(ttl, "")
+	return m.StartPairingWithOptions(ttl, PairingOptions{})
 }
 
 // StartPairingForRelay mints a pairing session targeting a specific configured relay URL
 // (falling back to the primary relay if overrideRelayURL is empty).
 func (m *HostManager) StartPairingForRelay(ttl time.Duration, overrideRelayURL string) (PairingSession, error) {
+	return m.StartPairingWithOptions(ttl, PairingOptions{RelayURL: overrideRelayURL})
+}
+
+// PairingOptions narrows what a pairing invite advertises. Nil URL slices mean "all candidates";
+// non-nil slices keep only the listed candidates (unknown URLs are ignored).
+type PairingOptions struct {
+	RelayURL   string
+	LANURLs    []string
+	DirectURLs []string
+}
+
+// PairingEndpoints are the addresses granted to a device by a specific pairing invite.
+type PairingEndpoints struct {
+	LANURLs    []string
+	DirectURLs []string
+}
+
+type pairingGrant struct {
+	expiresAt time.Time
+	endpoints PairingEndpoints
+}
+
+// StartPairingWithOptions mints a single-use pairing session advertising the selected endpoints.
+func (m *HostManager) StartPairingWithOptions(ttl time.Duration, opts PairingOptions) (PairingSession, error) {
+	overrideRelayURL := opts.RelayURL
 	if ttl <= 0 {
 		ttl = 5 * time.Minute
 	}
@@ -374,7 +404,6 @@ func (m *HostManager) StartPairingForRelay(ttl time.Duration, overrideRelayURL s
 
 	m.mu.Lock()
 	m.pruneExpiredTokensLocked(time.Now())
-	m.pairingTokens[token] = exp
 	cfg := m.cfg
 	listenPort := m.listenPort
 	lanPort := m.lanDiscoveryPortLocked()
@@ -384,7 +413,7 @@ func (m *HostManager) StartPairingForRelay(ttl time.Duration, overrideRelayURL s
 	if cfg.PreferLAN && lanPort > 0 {
 		lanURLs = DiscoverLANURLs(lanPort)
 	}
-	sysTS := ProbeSystemTailscale(context.Background(), listenPort)
+	sysTS := ProbeSystemTailscale(context.Background(), lanPort)
 	tsStatus := TSNetSidecarStatus{}
 	if m.tsnet != nil {
 		tsStatus = m.tsnet.Status()
@@ -398,6 +427,19 @@ func (m *HostManager) StartPairingForRelay(ttl time.Duration, overrideRelayURL s
 		}
 	}
 	mergedDirect = cleanURLList(mergedDirect)
+	if opts.LANURLs != nil {
+		lanURLs = filterURLs(lanURLs, opts.LANURLs)
+	}
+	if opts.DirectURLs != nil {
+		mergedDirect = filterURLs(mergedDirect, opts.DirectURLs)
+	}
+
+	m.mu.Lock()
+	m.pairingTokens[token] = pairingGrant{
+		expiresAt: exp,
+		endpoints: PairingEndpoints{LANURLs: lanURLs, DirectURLs: mergedDirect},
+	}
+	m.mu.Unlock()
 
 	chosenRelayURL := cfg.RelayURL
 	chosenRelayToken := cfg.RelayToken
@@ -447,25 +489,31 @@ func (m *HostManager) HasActivePairingToken() bool {
 
 // ConsumePairingToken validates and atomically consumes a single-use pairing token.
 func (m *HostManager) ConsumePairingToken(token string) bool {
+	_, ok := m.ConsumePairingGrant(token)
+	return ok
+}
+
+// ConsumePairingGrant consumes a single-use pairing token and returns the endpoints its invite advertised.
+func (m *HostManager) ConsumePairingGrant(token string) (PairingEndpoints, bool) {
 	trimmed := strings.TrimSpace(token)
 	if trimmed == "" {
-		return false
+		return PairingEndpoints{}, false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.pruneExpiredTokensLocked(time.Now())
-	for k := range m.pairingTokens {
+	for k, g := range m.pairingTokens {
 		if len(k) == len(trimmed) && subtle.ConstantTimeCompare([]byte(k), []byte(trimmed)) == 1 {
 			delete(m.pairingTokens, k)
-			return true
+			return g.endpoints, true
 		}
 	}
-	return false
+	return PairingEndpoints{}, false
 }
 
 func (m *HostManager) pruneExpiredTokensLocked(now time.Time) {
-	for k, exp := range m.pairingTokens {
-		if now.After(exp) {
+	for k, g := range m.pairingTokens {
+		if now.After(g.expiresAt) {
 			delete(m.pairingTokens, k)
 		}
 	}
@@ -513,11 +561,17 @@ func (m *HostManager) Status() HostStatus {
 	}
 	m.mu.Unlock()
 
-	var lanURLs []string
+	lanAddrs := []LANAddress{}
+	lanURLs := []string{}
 	if cfg.PreferLAN && lanPort > 0 {
-		lanURLs = DiscoverLANURLs(lanPort)
+		if found := DiscoverLANAddresses(lanPort); len(found) > 0 {
+			lanAddrs = found
+		}
+		for _, a := range lanAddrs {
+			lanURLs = append(lanURLs, a.URL)
+		}
 	}
-	sysTS := ProbeSystemTailscale(context.Background(), listenPort)
+	sysTS := ProbeSystemTailscale(context.Background(), lanPort)
 	tsStatus := TSNetSidecarStatus{}
 	if m.tsnet != nil {
 		tsStatus = m.tsnet.Status()
@@ -535,9 +589,6 @@ func (m *HostManager) Status() HostStatus {
 	if direct == nil {
 		direct = []string{}
 	}
-	if lanURLs == nil {
-		lanURLs = []string{}
-	}
 	return HostStatus{
 		NodeID:           m.identity.NodeID,
 		Fingerprint:      m.identity.Fingerprint,
@@ -550,6 +601,8 @@ func (m *HostManager) Status() HostStatus {
 		Relays:           relayStatuses,
 		DirectURLs:       direct,
 		LANURLs:          lanURLs,
+		LANAddresses:     lanAddrs,
+		LoopbackOnly:     lanPort <= 0 && listenPort > 0,
 		ActiveTunnels:    active,
 		SystemTailscale:  sysTS,
 		TSNet:            tsStatus,
@@ -557,7 +610,8 @@ func (m *HostManager) Status() HostStatus {
 	}
 }
 
-// SetLANPort sets the all-interfaces port advertised as LAN URLs (0 falls back to ListenPort).
+// SetLANPort sets the all-interfaces port advertised as LAN URLs. With 0, non-loopback hosts fall
+// back to ListenPort while LoopbackOnly hosts advertise no LAN/tailnet URLs at all.
 func (m *HostManager) SetLANPort(port int) {
 	m.mu.Lock()
 	m.lanPort = port
@@ -567,6 +621,9 @@ func (m *HostManager) SetLANPort(port int) {
 func (m *HostManager) lanDiscoveryPortLocked() int {
 	if m.lanPort > 0 {
 		return m.lanPort
+	}
+	if m.loopback {
+		return 0
 	}
 	return m.listenPort
 }
