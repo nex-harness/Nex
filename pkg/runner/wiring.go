@@ -126,7 +126,8 @@ func (w *DefaultRuntimeWiring) CallRemoteMCP(ctx context.Context, namespace, too
 		ToolName:  toolName,
 		Arguments: args,
 	})
-	resp, err := w.node.CallServerRPC(ctx, reqEnv, 30*time.Second)
+	// Generous timeout: cross-runner relayed MCP calls may run long tools on the install runner.
+	resp, err := w.node.CallServerRPC(ctx, reqEnv, 120*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -138,6 +139,19 @@ func (w *DefaultRuntimeWiring) CallRemoteMCP(ctx context.Context, namespace, too
 		return nil, fmt.Errorf("%s", out.Error)
 	}
 	return out.Result, nil
+}
+
+// ExecuteRelayedMCPCall runs an MCP tool installed on this runner for another runner (Server relay).
+// Only MCPs configured locally (not relay entries themselves) are eligible, which prevents relay loops.
+func (w *DefaultRuntimeWiring) ExecuteRelayedMCPCall(ctx context.Context, namespace, toolName string, args json.RawMessage) (json.RawMessage, error) {
+	if !w.mcpPool.IsLocallyInstalled(namespace) {
+		return nil, fmt.Errorf("MCP %q is not installed on this runner", namespace)
+	}
+	res, err := w.mcpPool.Call(ctx, namespace, toolName, args)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(res)
 }
 
 // --- scheduler.JobExecutor ---

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -438,7 +439,14 @@ func (s *Server) handleRunnerRemoteMCPCall(ctx context.Context, rc *runnerConn, 
 		return
 	}
 	var respPayload protocol.MCPRemoteResultPayload
-	if s.cfg.RemoteMCP == nil {
+	if rec, err := s.store.GetMCPServer(ctx, req.Namespace); err == nil && rec.HostMode != "server_hosted" {
+		res, rErr := s.relayMCPCallToRunner(ctx, rc.id, *rec, req)
+		if rErr != nil {
+			respPayload.Error = rErr.Error()
+		} else {
+			respPayload.Result = res
+		}
+	} else if s.cfg.RemoteMCP == nil {
 		respPayload.Error = "no server-hosted MCP executor configured"
 	} else {
 		res, err := s.cfg.RemoteMCP.CallTool(ctx, req.Namespace, req.ToolName, req.Arguments)
@@ -451,6 +459,53 @@ func (s *Server) handleRunnerRemoteMCPCall(ctx context.Context, rc *runnerConn, 
 	replyEnv, _ := protocol.NewEnvelope(protocol.TypeMCPRemoteResult, respPayload)
 	replyEnv.ReplyTo = env.ID
 	_ = rc.sendJSON(ctx, replyEnv)
+}
+
+// mcpRelayCallTimeout bounds a cross-runner MCP call (runner A -> Server -> runner B); kept below the
+// requesting runner's own CallRemoteMCP timeout so A always receives a structured error.
+const mcpRelayCallTimeout = 110 * time.Second
+
+// relayMCPCallToRunner forwards a runner_local MCP tool call from a runner without the MCP installed
+// to an online runner that has it installed (requires ShareRemote on the MCP record).
+func (s *Server) relayMCPCallToRunner(ctx context.Context, callerID string, rec store.MCPServerRecord, req protocol.MCPRemoteCallPayload) (json.RawMessage, error) {
+	if !rec.ShareRemote {
+		return nil, fmt.Errorf("MCP %q is not shared with other runners", rec.Name)
+	}
+	var candidates []string
+	for _, rid := range rec.TargetRunners {
+		if rid == callerID || !s.isRunnerOnline(rid) {
+			continue
+		}
+		if meta := s.getRunnerRuntimeMetaCopy(rid); meta == nil || !hasRunnerCapability(meta.Capabilities, protocol.CapabilityMCPRelay) {
+			continue
+		}
+		candidates = append(candidates, rid)
+	}
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("MCP %q is unavailable: no online runner with it installed (installed on: %s)", rec.Name, strings.Join(rec.TargetRunners, ", "))
+	}
+	var lastErr error
+	for _, rid := range candidates {
+		env, err := protocol.NewEnvelope(protocol.TypeMCPRemoteCall, req)
+		if err != nil {
+			return nil, err
+		}
+		env.RunnerID = rid
+		reply, err := s.callRunnerRPC(ctx, rid, env, mcpRelayCallTimeout)
+		if err != nil {
+			lastErr = fmt.Errorf("relay to runner %s: %w", rid, err)
+			continue
+		}
+		var out protocol.MCPRemoteResultPayload
+		if err := json.Unmarshal(reply.Payload, &out); err != nil {
+			return nil, err
+		}
+		if out.Error != "" {
+			return nil, fmt.Errorf("%s", out.Error)
+		}
+		return out.Result, nil
+	}
+	return nil, lastErr
 }
 
 func (s *Server) handleRunnerMemorySync(ctx context.Context, env protocol.Envelope) {

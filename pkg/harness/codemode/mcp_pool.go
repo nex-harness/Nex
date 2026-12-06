@@ -805,6 +805,18 @@ func (p *Pool) LookupEntry(namespace, toolName string) (ToolEntry, bool) {
 	return ToolEntry{}, false
 }
 
+// IsLocallyInstalled reports whether namespace is an MCP server spawned/connected by this runner itself
+// (runner_local config or file-discovered), as opposed to server-hosted or cross-runner relay entries.
+func (p *Pool) IsLocallyInstalled(namespace string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, inProc := p.customLocal[namespace]; inProc {
+		return false
+	}
+	rec, ok := p.servers[namespace]
+	return ok && (rec.HostMode == "" || rec.HostMode == "runner_local")
+}
+
 // Call invokes either a runner-local MCP tool (lazily spawning stdio if needed) or a server-hosted remote MCP tool.
 func (p *Pool) Call(ctx context.Context, namespace, toolName string, args json.RawMessage) (any, error) {
 	p.mu.Lock()
@@ -819,8 +831,11 @@ func (p *Pool) Call(ctx context.Context, namespace, toolName string, args json.R
 		return nil, fmt.Errorf("unknown MCP namespace %q", namespace)
 	}
 
-	if srvRec.HostMode == "server_hosted" {
+	if srvRec.HostMode == "server_hosted" || srvRec.HostMode == store.MCPHostModeRunnerRelay {
 		if p.remoteCaller == nil || !p.remoteCaller.IsOnline() {
+			if srvRec.HostMode == store.MCPHostModeRunnerRelay {
+				return nil, fmt.Errorf("MCP tool %s.%s is installed on another runner and offline_unavailable while Runner is disconnected", namespace, toolName)
+			}
 			return nil, fmt.Errorf("MCP tool %s.%s is server-hosted and offline_unavailable while Runner is disconnected", namespace, toolName)
 		}
 		rawRes, err := p.remoteCaller.CallRemoteMCP(ctx, namespace, toolName, args)

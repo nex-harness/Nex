@@ -188,6 +188,8 @@ func (s *Server) handleMCPImport(w http.ResponseWriter, r *http.Request) {
 		Scope         string          `json:"scope"`
 		WorkspacePath string          `json:"workspace_path"`
 		HostMode      string          `json:"host_mode"`
+		TargetRunners []string        `json:"target_runners"`
+		ShareRemote   bool            `json:"share_remote"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
@@ -313,6 +315,8 @@ func (s *Server) handleMCPImport(w http.ResponseWriter, r *http.Request) {
 			Exposure:      store.NormalizeMCPExposure(spec.Exposure),
 			Scope:         defaultScope,
 			WorkspacePath: store.NormalizeWorkspaceKey(body.WorkspacePath),
+			TargetRunners: body.TargetRunners,
+			ShareRemote:   body.ShareRemote,
 			IdleTTLSec:    spec.IdleTTLSec,
 			Enabled:       enabled,
 		}
@@ -386,7 +390,17 @@ func (s *Server) handleMCPSubroutes(w http.ResponseWriter, r *http.Request) {
 		probedRemotely := false
 		if rec.HostMode == "runner_local" {
 			targetRunner := runnerID
-			if targetRunner == "" {
+			if !store.MCPInstalledOnRunner(*rec, targetRunner) {
+				// Probe on a runner where the MCP is actually installed
+				targetRunner = ""
+				for _, rid := range rec.TargetRunners {
+					if s.isRunnerOnline(rid) {
+						targetRunner = rid
+						break
+					}
+				}
+			}
+			if targetRunner == "" && len(rec.TargetRunners) == 0 {
 				targetRunner = s.firstOnlineRunnerID()
 			}
 			if targetRunner != "" && s.isRunnerOnline(targetRunner) {

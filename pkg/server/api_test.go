@@ -713,3 +713,60 @@ func TestProviderAllowedRunnersFiltersConfigSnapshot(t *testing.T) {
 		t.Fatalf("expected run_laptop to only see global-prov models, got %+v", snapOther.Models)
 	}
 }
+
+func TestMCPTargetRunnersAndShareRemoteSnapshot(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	_ = st.UpsertMCPServer(ctx, store.MCPServerRecord{Name: "everywhere", Command: "npx", Enabled: true})
+	_ = st.UpsertMCPServer(ctx, store.MCPServerRecord{
+		Name: "ida", Command: "uvx", Env: map[string]string{"TOKEN": "secret"},
+		TargetRunners: []string{"run_mac"}, ShareRemote: true, Enabled: true,
+	})
+	_ = st.UpsertMCPServer(ctx, store.MCPServerRecord{
+		Name: "private", Command: "local-only", TargetRunners: []string{"run_mac"}, Enabled: true,
+	})
+
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := func(runnerID string) map[string]store.MCPServerRecord {
+		snap, err := srv.buildConfigSnapshot(ctx, runnerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]store.MCPServerRecord{}
+		for _, m := range snap.MCPServers {
+			out[m.Name] = m
+		}
+		return out
+	}
+
+	mac := byName("run_mac")
+	if len(mac) != 3 || mac["ida"].HostMode != "runner_local" || mac["ida"].Command != "uvx" || mac["ida"].Env["TOKEN"] != "secret" {
+		t.Fatalf("install runner must receive full local config for all 3 MCPs, got %+v", mac)
+	}
+	if !mac["ida"].ShareRemote {
+		t.Fatalf("share_remote must round-trip through store, got %+v", mac["ida"])
+	}
+
+	linux := byName("run_linux")
+	if _, ok := linux["private"]; ok {
+		t.Fatalf("unshared MCP must not reach non-install runners")
+	}
+	if linux["everywhere"].HostMode != "runner_local" {
+		t.Fatalf("MCP without target runners is installed everywhere, got %+v", linux["everywhere"])
+	}
+	relay, ok := linux["ida"]
+	if !ok || relay.HostMode != store.MCPHostModeRunnerRelay {
+		t.Fatalf("shared MCP must reach other runners as relay entry, got %+v", linux)
+	}
+	if relay.Command != "" || len(relay.Env) != 0 || relay.URL != "" || len(relay.Headers) != 0 {
+		t.Fatalf("relay entry must not leak install runner command/env/url/headers: %+v", relay)
+	}
+}

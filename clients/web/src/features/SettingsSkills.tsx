@@ -3,6 +3,7 @@ import {
   Folder,
   Globe,
   LoaderCircle,
+  Monitor,
   RefreshCw,
   RotateCcw,
   Search,
@@ -15,6 +16,7 @@ import { useNexStore } from '../core/store';
 import type { DiscoveredSkill } from '../core/types';
 import { formatMsg } from '../i18n/messages';
 import { HighlightedCode, MarkdownRenderer } from './MarkdownRenderer';
+import { groupWorkspacesByRunner, runnerDisplayName } from './runnerWorkspaces';
 import { SectionHeading, SettingsGroupCard, settingsInputClass, settingsSelectClass } from './SettingsPage';
 
 function workspaceLeaf(p: string): string {
@@ -103,18 +105,18 @@ export function SkillsManagerSection({ onFlash }: { onFlash: (msg: string) => vo
     skills: legacySkills,
   } = useNexStore();
 
-  const knownWorkspaces = useMemo(() => {
-    const set = new Set<string>();
-    const push = (p?: string) => {
-      const clean = (p || '').trim().replace(/\/+$/, '');
-      if (clean) set.add(clean);
-    };
-    push(selectedWorkspacePath);
-    for (const rw of recentWorkspaces) push(rw.path);
-    for (const s of sessions) push(s.workspace_path);
-    for (const r of runners) push(r.workspace_default);
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [recentWorkspaces, runners, selectedWorkspacePath, sessions]);
+  const workspaceGroups = useMemo(
+    () => groupWorkspacesByRunner({ runners, recentWorkspaces, sessions, selectedRunnerId, selectedWorkspacePath }),
+    [recentWorkspaces, runners, selectedRunnerId, selectedWorkspacePath, sessions],
+  );
+  const knownWorkspaces = useMemo(
+    () => Array.from(new Set(workspaceGroups.flatMap((g) => g.paths))),
+    [workspaceGroups],
+  );
+  const runnerLabel = (rid: string) =>
+    rid
+      ? runnerDisplayName(rid, runners.find((r) => r.id === rid))
+      : formatMsg(locale, 'workspaces.unknownRunner');
 
   // Empty string means Global (default visibility across all workspaces)
   const [targetWorkspace, setTargetWorkspace] = useState<string>(selectedWorkspacePath || '');
@@ -383,8 +385,23 @@ export function SkillsManagerSection({ onFlash }: { onFlash: (msg: string) => vo
                   {formatMsg(locale, 'skills.noKnownWorkspaces')}
                 </p>
               ) : (
+                <div className="space-y-2.5">
+                  {workspaceGroups.map((group) => (
+                <div key={group.runnerId || '__unknown__'}>
+                  <div className="mb-1 flex items-center gap-1.5 px-1 text-[11px] text-foreground-subtle">
+                    <Monitor className="size-3 shrink-0" />
+                    <span className="font-medium text-foreground">{runnerLabel(group.runnerId)}</span>
+                    {group.runner ? (
+                      <span className="font-mono text-foreground-subtlest">
+                        {group.runner.os}/{group.runner.arch}
+                      </span>
+                    ) : null}
+                    {group.runner && group.runner.status !== 'online' ? (
+                      <span className="text-foreground-subtlest">· {formatMsg(locale, 'workspaces.runnerOffline')}</span>
+                    ) : null}
+                  </div>
                 <div className="divide-y divide-border/50 rounded-lg border border-border/70 bg-surface/50">
-                  {knownWorkspaces.map((ws) => {
+                  {group.paths.map((ws) => {
                     const hasOv =
                       sk.workspace_overrides != null &&
                       Object.prototype.hasOwnProperty.call(sk.workspace_overrides, ws);
@@ -431,6 +448,9 @@ export function SkillsManagerSection({ onFlash }: { onFlash: (msg: string) => vo
                       </div>
                     );
                   })}
+                </div>
+                </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -530,10 +550,14 @@ export function SkillsManagerSection({ onFlash }: { onFlash: (msg: string) => vo
                   className={settingsSelectClass}
                 >
                   <option value="">{formatMsg(locale, 'skills.globalDefault')}</option>
-                  {knownWorkspaces.map((ws) => (
-                    <option key={ws} value={ws}>
-                      {workspaceLeaf(ws)} — {ws}
-                    </option>
+                  {workspaceGroups.map((g) => (
+                    <optgroup key={g.runnerId || '__unknown__'} label={runnerLabel(g.runnerId)}>
+                      {g.paths.map((ws) => (
+                        <option key={`${g.runnerId}:${ws}`} value={ws}>
+                          {workspaceLeaf(ws)} — {ws}
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
               </label>

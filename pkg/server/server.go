@@ -346,18 +346,33 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 	}
 	var mcps []store.MCPServerRecord
 	for _, m := range allMCP {
-		if (m.Enabled || len(m.WorkspaceOverrides) > 0) && matchesRunner(m.Scope, m.TargetRunners) {
-			cp := m
-			if cp.HostMode == "server_hosted" {
-				// Never expose SaaS MCP credentials/env to remote runners
-				cp.Command = ""
-				cp.Args = nil
-				cp.Env = nil
-				cp.Headers = nil
-				cp.URL = ""
-			}
-			mcps = append(mcps, cp)
+		if !m.Enabled && len(m.WorkspaceOverrides) == 0 {
+			continue
 		}
+		cp := m
+		if !store.MCPInstalledOnRunner(m, runnerID) {
+			// Not installed here: optionally expose a credential-free relay entry routed via Server to an install runner.
+			if !m.ShareRemote || m.HostMode == "server_hosted" {
+				continue
+			}
+			cp.HostMode = store.MCPHostModeRunnerRelay
+			cp.Command = ""
+			cp.Args = nil
+			cp.Env = nil
+			cp.Headers = nil
+			cp.URL = ""
+			mcps = append(mcps, cp)
+			continue
+		}
+		if cp.HostMode == "server_hosted" {
+			// Never expose SaaS MCP credentials/env to remote runners
+			cp.Command = ""
+			cp.Args = nil
+			cp.Env = nil
+			cp.Headers = nil
+			cp.URL = ""
+		}
+		mcps = append(mcps, cp)
 	}
 
 	allCreds, _ := s.store.ListCredentials(ctx)

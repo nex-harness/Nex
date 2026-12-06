@@ -255,7 +255,8 @@ type MCPServerRecord struct {
 	Scope              string            `json:"scope"`    // "global" | "workspace" | "runner"
 	WorkspacePath      string            `json:"workspace_path,omitempty"`
 	WorkspaceOverrides map[string]bool   `json:"workspace_overrides,omitempty"`
-	TargetRunners      []string          `json:"target_runners"`
+	TargetRunners      []string          `json:"target_runners"` // runner_local: runners where the MCP is installed (empty = all runners)
+	ShareRemote        bool              `json:"share_remote"`   // runner_local: expose tools to other runners via Server relay to an install runner
 	IdleTTLSec         int               `json:"idle_ttl_sec"`
 	Enabled            bool              `json:"enabled"`
 	CatalogCache       json.RawMessage   `json:"catalog_cache"`
@@ -263,6 +264,24 @@ type MCPServerRecord struct {
 	LastError          string            `json:"last_error,omitempty"`
 	LastCheckedAt      int64             `json:"last_checked_at,omitempty"`
 	UpdatedAt          int64             `json:"updated_at"`
+}
+
+// MCPHostModeRunnerRelay marks a snapshot-only MCP entry that is installed on another runner and
+// reached through the Server relay (never persisted; the Server derives it per runner from ShareRemote).
+const MCPHostModeRunnerRelay = "runner_relay"
+
+// MCPInstalledOnRunner reports whether a runner_local MCP is installed on runnerID.
+// An empty TargetRunners list means the MCP is installed on every runner.
+func MCPInstalledOnRunner(r MCPServerRecord, runnerID string) bool {
+	if len(r.TargetRunners) == 0 {
+		return true
+	}
+	for _, t := range r.TargetRunners {
+		if t == runnerID {
+			return true
+		}
+	}
+	return false
 }
 
 func NormalizeMCPExposure(exp string) string {
@@ -349,17 +368,17 @@ func (s *Store) UpsertMCPServer(ctx context.Context, r MCPServerRecord) error {
 	_, err := s.mainDB.ExecContext(ctx, `
 		INSERT INTO mcp_servers (
 			id, name, description, host_mode, transport, command, args_json, env_json, url, headers_json,
-			exposure, scope, workspace_path, workspace_overrides_json, target_runners_json, idle_ttl_sec,
+			exposure, scope, workspace_path, workspace_overrides_json, target_runners_json, share_remote, idle_ttl_sec,
 			enabled, catalog_cache_json, last_status, last_error, last_checked_at, updated_at
 		)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(name) DO UPDATE SET
 			description=excluded.description, host_mode=excluded.host_mode, transport=excluded.transport,
 			command=excluded.command, args_json=excluded.args_json, env_json=excluded.env_json,
 			url=excluded.url, headers_json=excluded.headers_json, exposure=excluded.exposure,
 			scope=excluded.scope, workspace_path=excluded.workspace_path,
 			workspace_overrides_json=excluded.workspace_overrides_json, target_runners_json=excluded.target_runners_json,
-			idle_ttl_sec=excluded.idle_ttl_sec, enabled=excluded.enabled,
+			share_remote=excluded.share_remote, idle_ttl_sec=excluded.idle_ttl_sec, enabled=excluded.enabled,
 			catalog_cache_json=CASE WHEN excluded.catalog_cache_json = '[]' AND mcp_servers.catalog_cache_json != '[]' THEN mcp_servers.catalog_cache_json ELSE excluded.catalog_cache_json END,
 			last_status=CASE WHEN excluded.last_status = '' THEN mcp_servers.last_status ELSE excluded.last_status END,
 			last_error=CASE WHEN excluded.last_status = '' THEN mcp_servers.last_error ELSE excluded.last_error END,
@@ -367,7 +386,7 @@ func (s *Store) UpsertMCPServer(ctx context.Context, r MCPServerRecord) error {
 			updated_at=excluded.updated_at
 	`, r.ID, r.Name, r.Description, r.HostMode, r.Transport, r.Command, string(argsJSON), string(envJSON),
 		r.URL, string(headersJSON), r.Exposure, r.Scope, r.WorkspacePath, string(wsOvJSON), string(trJSON),
-		r.IdleTTLSec, b2i(r.Enabled), string(cat), r.LastStatus, r.LastError, r.LastCheckedAt, r.UpdatedAt)
+		b2i(r.ShareRemote), r.IdleTTLSec, b2i(r.Enabled), string(cat), r.LastStatus, r.LastError, r.LastCheckedAt, r.UpdatedAt)
 	if err == nil {
 		_, _ = s.BumpConfigRev(ctx)
 	}
@@ -377,10 +396,10 @@ func (s *Store) UpsertMCPServer(ctx context.Context, r MCPServerRecord) error {
 func scanMCPServerRow(scan func(dest ...any) error) (MCPServerRecord, error) {
 	var r MCPServerRecord
 	var argsS, envS, headersS, wsOvS, trS, catS string
-	var en int
+	var en, share int
 	if err := scan(
 		&r.ID, &r.Name, &r.Description, &r.HostMode, &r.Transport, &r.Command, &argsS, &envS,
-		&r.URL, &headersS, &r.Exposure, &r.Scope, &r.WorkspacePath, &wsOvS, &trS,
+		&r.URL, &headersS, &r.Exposure, &r.Scope, &r.WorkspacePath, &wsOvS, &trS, &share,
 		&r.IdleTTLSec, &en, &catS, &r.LastStatus, &r.LastError, &r.LastCheckedAt, &r.UpdatedAt,
 	); err != nil {
 		return r, err
@@ -393,10 +412,11 @@ func scanMCPServerRow(scan func(dest ...any) error) (MCPServerRecord, error) {
 	r.Exposure = NormalizeMCPExposure(r.Exposure)
 	r.CatalogCache = json.RawMessage(catS)
 	r.Enabled = en == 1
+	r.ShareRemote = share == 1
 	return r, nil
 }
 
-const mcpSelectColumns = `id, name, description, host_mode, transport, command, args_json, env_json, url, headers_json, exposure, scope, workspace_path, workspace_overrides_json, target_runners_json, idle_ttl_sec, enabled, catalog_cache_json, last_status, last_error, last_checked_at, updated_at`
+const mcpSelectColumns = `id, name, description, host_mode, transport, command, args_json, env_json, url, headers_json, exposure, scope, workspace_path, workspace_overrides_json, target_runners_json, share_remote, idle_ttl_sec, enabled, catalog_cache_json, last_status, last_error, last_checked_at, updated_at`
 
 func (s *Store) GetMCPServer(ctx context.Context, name string) (*MCPServerRecord, error) {
 	row := s.mainDB.QueryRowContext(ctx, `SELECT `+mcpSelectColumns+` FROM mcp_servers WHERE name = ?`, name)

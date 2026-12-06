@@ -138,6 +138,7 @@ CREATE TABLE IF NOT EXISTS mcp_servers (
     workspace_path           TEXT NOT NULL DEFAULT '',
     workspace_overrides_json TEXT NOT NULL DEFAULT '{}',
     target_runners_json      TEXT NOT NULL DEFAULT '[]',
+    share_remote             INTEGER NOT NULL DEFAULT 0,
     idle_ttl_sec             INTEGER NOT NULL DEFAULT 300,
     enabled                  INTEGER NOT NULL DEFAULT 1,
     catalog_cache_json       TEXT NOT NULL DEFAULT '[]',

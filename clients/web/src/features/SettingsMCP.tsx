@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Folder,
   LoaderCircle,
+  Monitor,
   PackagePlus,
   Pencil,
   Plus,
@@ -20,6 +21,7 @@ import { apiFetch } from '../core/protocol';
 import { useNexStore } from '../core/store';
 import type { MCPExposure, MCPProbeResult, MCPServerRecord, MCPToolEntry } from '../core/types';
 import { formatMsg } from '../i18n/messages';
+import { groupWorkspacesByRunner, normalizeWorkspacePath, runnerDisplayName } from './runnerWorkspaces';
 import {
   SectionHeading,
   SettingsGroupCard,
@@ -149,6 +151,8 @@ interface MCPFormState {
   exposure: MCPExposure;
   idle_ttl_sec: number;
   enabled: boolean;
+  target_runners: string[];
+  share_remote: boolean;
 }
 
 const EMPTY_FORM: MCPFormState = {
@@ -166,6 +170,8 @@ const EMPTY_FORM: MCPFormState = {
   exposure: 'codemode',
   idle_ttl_sec: 300,
   enabled: true,
+  target_runners: [],
+  share_remote: false,
 };
 
 function workspaceLeaf(p: string): string {
@@ -190,6 +196,8 @@ function recordToForm(m: MCPServerRecord): MCPFormState {
     exposure: (m.exposure || 'codemode') as MCPExposure,
     idle_ttl_sec: m.idle_ttl_sec || 300,
     enabled: m.enabled,
+    target_runners: Array.isArray(m.target_runners) ? m.target_runners : [],
+    share_remote: Boolean(m.share_remote),
   };
 }
 
@@ -285,19 +293,33 @@ export function MCPManagerSection({ onFlash }: { onFlash: (msg: string) => void 
     refreshRegistries,
   } = useNexStore();
 
-  const knownWorkspaces = useMemo(() => {
-    const set = new Set<string>();
-    const push = (p?: string) => {
-      const clean = (p || '').trim().replace(/\/+$/, '');
-      if (clean) set.add(clean);
-    };
-    push(selectedWorkspacePath);
-    for (const rw of recentWorkspaces) push(rw.path);
-    for (const s of sessions) push(s.workspace_path);
-    for (const r of runners) push(r.workspace_default);
-    for (const m of mcpServers) push(m.workspace_path);
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [mcpServers, recentWorkspaces, runners, selectedWorkspacePath, sessions]);
+  const workspaceGroups = useMemo(
+    () =>
+      groupWorkspacesByRunner({
+        runners,
+        recentWorkspaces,
+        sessions,
+        selectedRunnerId,
+        selectedWorkspacePath,
+        extraPaths: mcpServers.map((m) => m.workspace_path || ''),
+      }),
+    [mcpServers, recentWorkspaces, runners, selectedRunnerId, selectedWorkspacePath, sessions],
+  );
+  const knownWorkspaces = useMemo(
+    () => Array.from(new Set(workspaceGroups.flatMap((g) => g.paths))).sort((a, b) => a.localeCompare(b)),
+    [workspaceGroups],
+  );
+  const runnerLabel = (rid: string) =>
+    rid
+      ? runnerDisplayName(rid, runners.find((r) => r.id === rid))
+      : formatMsg(locale, 'workspaces.unknownRunner');
+  // How an MCP reaches a given runner: launched locally, relayed via Server, or not at all.
+  const runnerAccess = (m: MCPServerRecord, rid: string): 'installed' | 'relay' | 'none' => {
+    if (m.host_mode === 'server_hosted' || !rid) return 'installed';
+    const targets = m.target_runners || [];
+    if (targets.length === 0 || targets.includes(rid)) return 'installed';
+    return m.share_remote ? 'relay' : 'none';
+  };
 
   const [targetWorkspace, setTargetWorkspace] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -454,6 +476,9 @@ export function MCPManagerSection({ onFlash }: { onFlash: (msg: string) => void 
           workspace_path: form.scope === 'workspace' ? form.workspace_path.trim() : '',
           idle_ttl_sec: Number(form.idle_ttl_sec) || 300,
           enabled: form.enabled,
+          target_runners: form.host_mode === 'runner_local' ? form.target_runners : [],
+          share_remote:
+            form.host_mode === 'runner_local' && form.target_runners.length > 0 && form.share_remote,
         }),
       });
       await refreshRegistries();
@@ -492,6 +517,9 @@ export function MCPManagerSection({ onFlash }: { onFlash: (msg: string) => void 
           scope: form.scope,
           workspace_path: form.scope === 'workspace' ? form.workspace_path.trim() : '',
           host_mode: form.host_mode,
+          target_runners: form.host_mode === 'runner_local' ? form.target_runners : [],
+          share_remote:
+            form.host_mode === 'runner_local' && form.target_runners.length > 0 && form.share_remote,
         }),
       });
       await refreshRegistries();
@@ -610,6 +638,76 @@ export function MCPManagerSection({ onFlash }: { onFlash: (msg: string) => void 
     [filteredServers],
   );
 
+  const renderInstallRunnersPicker = () => {
+    if (form.host_mode !== 'runner_local') return null;
+    const chip = (selected: boolean) =>
+      `h-7 rounded-lg border px-2.5 text-ui-xs transition-colors ${
+        selected
+          ? 'border-brand-blue/50 bg-brand-blue/10 font-medium text-brand-blue'
+          : 'border-border bg-surface text-foreground-subtle hover:text-foreground'
+      }`;
+    return (
+      <div className="space-y-2" data-testid="mcp-install-runners">
+        <div className="space-y-1.5">
+          <span className="text-ui-xs text-foreground-subtle">
+            {formatMsg(locale, 'mcp.installRunners')}
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => setForm((p) => ({ ...p, target_runners: [], share_remote: false }))}
+              className={chip(form.target_runners.length === 0)}
+            >
+              {formatMsg(locale, 'mcp.installRunnersAll')}
+            </button>
+            {runners.map((r) => {
+              const selected = form.target_runners.includes(r.id);
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  data-testid={`mcp-install-runner-${r.id}`}
+                  onClick={() =>
+                    setForm((p) => {
+                      const next = selected
+                        ? p.target_runners.filter((x) => x !== r.id)
+                        : [...p.target_runners, r.id];
+                      return { ...p, target_runners: next, share_remote: next.length > 0 && p.share_remote };
+                    })
+                  }
+                  className={chip(selected)}
+                >
+                  {r.name || r.id}
+                  <span className="ml-1 font-mono text-[10px] text-foreground-subtlest">{r.os}</span>
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-ui-xs text-foreground-subtlest">
+            {formatMsg(locale, 'mcp.installRunnersHint')}
+          </p>
+        </div>
+        {form.target_runners.length > 0 ? (
+          <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-background/60 px-3 py-2">
+            <div className="min-w-0">
+              <div className="text-ui-xs font-medium text-foreground">
+                {formatMsg(locale, 'mcp.shareRemote')}
+              </div>
+              <p className="mt-0.5 text-[11px] text-foreground-subtlest">
+                {formatMsg(locale, 'mcp.shareRemoteHint')}
+              </p>
+            </div>
+            <ToggleSwitch
+              checked={form.share_remote}
+              label={formatMsg(locale, 'mcp.shareRemote')}
+              onChange={(next) => setForm((p) => ({ ...p, share_remote: next }))}
+            />
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
   const renderStatusDot = (m: MCPServerRecord, effectiveEnabled: boolean) => {
     const exp = (m.exposure || 'codemode') as MCPExposure;
     let colorClass = 'bg-foreground-subtlest/50';
@@ -676,6 +774,24 @@ export function MCPManagerSection({ onFlash }: { onFlash: (msg: string) => void 
                 <span className="rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground-subtlest">
                   {m.host_mode}
                 </span>
+                {m.host_mode !== 'server_hosted' && (m.target_runners || []).length > 0 ? (
+                  <span
+                    data-testid={`mcp-installed-on-${m.name}`}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-ui-xs text-foreground-subtle"
+                  >
+                    <Monitor className="size-3" />
+                    <span>
+                      {formatMsg(locale, 'mcp.badge.installedOn', {
+                        runners: (m.target_runners || []).map((rid) => runnerLabel(rid)).join(', '),
+                      })}
+                    </span>
+                  </span>
+                ) : null}
+                {m.host_mode !== 'server_hosted' && m.share_remote && (m.target_runners || []).length > 0 ? (
+                  <span className="rounded-full border border-brand-blue/30 bg-brand-blue/10 px-2 py-0.5 text-ui-xs text-brand-blue">
+                    {formatMsg(locale, 'mcp.badge.shared')}
+                  </span>
+                ) : null}
                 {cachedTools.length > 0 ? (
                   <span className="text-ui-xs text-foreground-subtlest">
                     {formatMsg(locale, 'mcp.toolCount', { count: cachedTools.length })}
@@ -816,13 +932,51 @@ export function MCPManagerSection({ onFlash }: { onFlash: (msg: string) => void 
                   {formatMsg(locale, 'skills.noKnownWorkspaces')}
                 </p>
               ) : (
+                <div className="space-y-2.5">
+                  {workspaceGroups.map((group) => {
+                    const access = runnerAccess(m, group.runnerId);
+                    return (
+                <div key={group.runnerId || '__unknown__'} data-testid={`mcp-runner-group-${m.name}-${group.runnerId || 'unknown'}`}>
+                  <div className="mb-1 flex items-center gap-1.5 px-1 text-[11px] text-foreground-subtle">
+                    <Monitor className="size-3 shrink-0" />
+                    <span className="font-medium text-foreground">{runnerLabel(group.runnerId)}</span>
+                    {group.runner ? (
+                      <span className="font-mono text-foreground-subtlest">
+                        {group.runner.os}/{group.runner.arch}
+                      </span>
+                    ) : null}
+                    {group.runner && group.runner.status !== 'online' ? (
+                      <span className="text-foreground-subtlest">· {formatMsg(locale, 'workspaces.runnerOffline')}</span>
+                    ) : null}
+                    {group.runnerId && m.host_mode !== 'server_hosted' && (m.target_runners || []).length > 0 ? (
+                      <span
+                        className={`ml-auto rounded px-1.5 py-0.5 ${
+                          access === 'installed'
+                            ? 'bg-emerald-500/10 text-emerald-600'
+                            : access === 'relay'
+                              ? 'bg-brand-blue/10 text-brand-blue'
+                              : 'bg-foreground-subtlest/10 text-foreground-subtlest'
+                        }`}
+                      >
+                        {formatMsg(
+                          locale,
+                          access === 'installed'
+                            ? 'mcp.runnerInstalled'
+                            : access === 'relay'
+                              ? 'mcp.runnerRelay'
+                              : 'mcp.runnerUnavailable',
+                        )}
+                      </span>
+                    ) : null}
+                  </div>
                 <div className="divide-y divide-border/50 rounded-lg border border-border/70 bg-surface/50">
-                  {knownWorkspaces.map((ws) => {
+                  {group.paths.map((ws) => {
                     const st = isEffectiveEnabled(m, ws);
+                    const unavailable = access === 'none';
                     return (
                       <div
                         key={ws}
-                        className="flex items-center justify-between gap-3 px-3 py-2 text-ui-xs"
+                        className={`flex items-center justify-between gap-3 px-3 py-2 text-ui-xs ${unavailable ? 'opacity-50' : ''}`}
                       >
                         <div className="flex min-w-0 items-center gap-2">
                           <Folder className="size-3.5 shrink-0 text-foreground-subtlest" />
@@ -856,7 +1010,8 @@ export function MCPManagerSection({ onFlash }: { onFlash: (msg: string) => void 
                             </span>
                           )}
                           <ToggleSwitch
-                            checked={st.enabled}
+                            checked={st.enabled && !unavailable}
+                            disabled={unavailable}
                             label={`${m.name} in ${ws}`}
                             onChange={(next) =>
                               void updateVisibility(m.name, {
@@ -868,6 +1023,10 @@ export function MCPManagerSection({ onFlash }: { onFlash: (msg: string) => void 
                           />
                         </div>
                       </div>
+                    );
+                  })}
+                </div>
+                </div>
                     );
                   })}
                 </div>
@@ -989,10 +1148,14 @@ export function MCPManagerSection({ onFlash }: { onFlash: (msg: string) => void 
                   className={settingsSelectClass}
                 >
                   <option value="">{formatMsg(locale, 'skills.globalDefault')}</option>
-                  {knownWorkspaces.map((ws) => (
-                    <option key={ws} value={ws}>
-                      {workspaceLeaf(ws)} — {ws}
-                    </option>
+                  {workspaceGroups.map((g) => (
+                    <optgroup key={g.runnerId || '__unknown__'} label={runnerLabel(g.runnerId)}>
+                      {g.paths.map((ws) => (
+                        <option key={`${g.runnerId}:${ws}`} value={ws}>
+                          {workspaceLeaf(ws)} — {ws}
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
               </label>
@@ -1384,6 +1547,8 @@ export function MCPManagerSection({ onFlash }: { onFlash: (msg: string) => void 
                     {formatMsg(locale, 'mcp.exposure.hint')}
                   </p>
 
+                  {renderInstallRunnersPicker()}
+
                   {form.transport === 'stdio' ? (
                     <>
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -1532,6 +1697,7 @@ export function MCPManagerSection({ onFlash }: { onFlash: (msg: string) => void 
                       </select>
                     </label>
                   </div>
+                  {renderInstallRunnersPicker()}
                   <textarea
                     data-testid="mcp-json-textarea"
                     rows={12}

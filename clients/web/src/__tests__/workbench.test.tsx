@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { MarkdownRenderer } from '../features/MarkdownRenderer';
@@ -1039,6 +1039,68 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     expect((screen.getByTestId('mcp-form-name') as HTMLInputElement).value).toBe('playwright');
     fireEvent.click(screen.getByTestId('mcp-tab-json'));
     expect(screen.getByTestId('mcp-json-textarea')).toBeTruthy();
+  });
+
+  it('scopes MCP installs to runners, offers cross-runner sharing, and groups workspaces by runner', () => {
+    const runnerBase = {
+      shell: 'zsh',
+      version: '0.7.1',
+      tags: [],
+      last_seen_at: Date.now(),
+      synced_config_rev: 1,
+    };
+    useNexStore.setState({
+      locale: 'en-US',
+      mainView: 'settings',
+      settingsSection: 'mcp',
+      selectedRunnerId: 'run_mac',
+      selectedWorkspacePath: '/Users/me/Nex',
+      recentWorkspaces: [
+        { runnerId: 'run_mac', path: '/Users/me/Nex' },
+        { runnerId: 'run_linux', path: '/home/me/NexProject' },
+      ],
+      runners: [
+        { ...runnerBase, id: 'run_mac', name: 'macM4', hostname: 'mac', os: 'darwin', arch: 'arm64', status: 'online', workspace_default: '/Users/me' },
+        { ...runnerBase, id: 'run_linux', name: 'Manjaro', hostname: 'manjaro', os: 'linux', arch: 'amd64', status: 'online', workspace_default: '/home/me' },
+      ],
+      mcpServers: [
+        {
+          name: 'ida',
+          host_mode: 'runner_local',
+          transport: 'stdio',
+          command: 'uvx',
+          args: ['ida-mcp'],
+          env: {},
+          url: '',
+          exposure: 'codemode',
+          scope: 'global',
+          target_runners: ['run_mac'],
+          share_remote: true,
+          idle_ttl_sec: 300,
+          enabled: true,
+        },
+      ],
+    });
+    render(<App />);
+
+    expect(screen.getByTestId('mcp-installed-on-ida').textContent).toContain('macM4');
+    fireEvent.click(within(screen.getByTestId('mcp-row-ida')).getByText('ida'));
+    const macGroup = screen.getByTestId('mcp-runner-group-ida-run_mac');
+    const linuxGroup = screen.getByTestId('mcp-runner-group-ida-run_linux');
+    expect(within(macGroup).getByText('Installed')).toBeTruthy();
+    expect(within(macGroup).getByText('/Users/me/Nex')).toBeTruthy();
+    expect(within(linuxGroup).getByText('Via relay')).toBeTruthy();
+    expect(within(linuxGroup).getByText('/home/me/NexProject')).toBeTruthy();
+    expect(within(linuxGroup).queryByText('/Users/me/Nex')).toBeNull();
+
+    // Edit modal: install-runner chips reflect target_runners and sharing toggle is shown
+    fireEvent.click(within(screen.getByTestId('mcp-row-ida')).getByLabelText('Edit'));
+    const picker = screen.getByTestId('mcp-install-runners');
+    expect(within(picker).getByRole('switch', { name: 'Share with other runners' }).getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(within(picker).getByText('All runners'));
+    expect(within(screen.getByTestId('mcp-install-runners')).queryByRole('switch')).toBeNull();
+    fireEvent.click(screen.getByTestId('mcp-install-runner-run_linux'));
+    expect(within(screen.getByTestId('mcp-install-runners')).getByRole('switch').getAttribute('aria-checked')).toBe('false');
   });
 
   it('supports clickable file_path:line_number links and follow-up message queueing while running', () => {

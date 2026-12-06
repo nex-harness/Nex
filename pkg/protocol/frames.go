@@ -16,8 +16,12 @@ const (
 	MinRunnerProtocolVersion = 1
 )
 
+// CapabilityMCPRelay means the runner can execute mcp.remote_call frames relayed by the Server
+// on behalf of other runners (cross-runner MCP sharing).
+const CapabilityMCPRelay = "mcp_relay_v1"
+
 // DefaultRunnerCapabilities advertises core runner capabilities for server-side compatibility gating.
-var DefaultRunnerCapabilities = []string{"self_update_v1", "ask_user_v2", "browser_v1"}
+var DefaultRunnerCapabilities = []string{"self_update_v1", "ask_user_v2", "browser_v1", CapabilityMCPRelay}
 
 // IsDevVersion reports whether a runner or server build string represents a development build.
 func IsDevVersion(version string) bool {
@@ -459,7 +463,8 @@ type BlobDataPayload struct {
 	Error string `json:"error,omitempty"`
 }
 
-// MCPRemoteCallPayload routes a server-hosted MCP tool call from Runner's goja Code Mode to Server.
+// MCPRemoteCallPayload routes a server-hosted or cross-runner MCP tool call from Runner's goja Code Mode to Server
+// (Runner -> Server), and from Server to the runner that has the MCP installed (Server -> Runner relay).
 type MCPRemoteCallPayload struct {
 	Namespace string          `json:"namespace"`
 	ToolName  string          `json:"tool_name"`

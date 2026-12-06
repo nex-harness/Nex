@@ -281,7 +281,7 @@ export interface MCPServerRecord {
   id?: string;
   name: string;
   description?: string;
-  host_mode: 'runner_local' | 'server_hosted';
+  host_mode: 'runner_local' | 'server_hosted' | 'runner_relay';
   transport: 'stdio' | 'http';
   command: string;
   args: string[];
@@ -293,6 +293,8 @@ export interface MCPServerRecord {
   workspace_path?: string;
   workspace_overrides?: Record<string, boolean>;
   target_runners: string[];
+  /** runner_local only: expose tools to non-install runners via Server relay. */
+  share_remote?: boolean;
   idle_ttl_sec: number;
   enabled: boolean;
   catalog_cache?: MCPToolEntry[];

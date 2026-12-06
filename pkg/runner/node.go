@@ -93,6 +93,11 @@ type activeWorkCounter interface {
 	ActiveCount() int
 }
 
+// mcpRelayExecutor executes runner_local MCP tool calls relayed by the Server on behalf of other runners.
+type mcpRelayExecutor interface {
+	ExecuteRelayedMCPCall(ctx context.Context, namespace, toolName string, args json.RawMessage) (json.RawMessage, error)
+}
+
 type backgroundSubagentController interface {
 	ListBackgroundSubagents(parentSessionID string) []protocol.BackgroundTaskInfo
 	CancelBackgroundSubagent(taskID, initiator string) (parentSessionID string, ok bool)
@@ -881,6 +886,19 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 			_, _ = n.store.UpsertWorkflow(ctx, wf)
 		}
 	}
+	// Prune MCP entries no longer delivered to this runner (uninstalled, unshared, or deleted) so an
+	// offline restart does not resurrect stale servers or cross-runner relay entries.
+	if existingMCP, err := n.store.ListMCPServers(ctx); err == nil {
+		keep := make(map[string]struct{}, len(snap.MCPServers))
+		for _, m := range snap.MCPServers {
+			keep[m.Name] = struct{}{}
+		}
+		for _, ex := range existingMCP {
+			if _, ok := keep[ex.Name]; !ok {
+				_ = n.store.DeleteResourceByName(ctx, "mcp_servers", "name", ex.Name)
+			}
+		}
+	}
 	for _, m := range snap.MCPServers {
 		_ = n.store.UpsertMCPServer(ctx, m)
 	}
@@ -1352,6 +1370,24 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 				p := scheduler.BuildPromptForCron(req.Job)
 				_, _ = n.ExecutePrompt(context.Background(), p, "cron", false)
 			}()
+		}()
+
+	case protocol.TypeMCPRemoteCall:
+		go func() {
+			var req protocol.MCPRemoteCallPayload
+			var res protocol.MCPRemoteResultPayload
+			if err := json.Unmarshal(env.Payload, &req); err != nil {
+				res.Error = "invalid mcp.remote_call payload: " + err.Error()
+			} else if ex, ok := n.cfg.Extensions.(mcpRelayExecutor); !ok {
+				res.Error = "runner does not support relayed MCP calls"
+			} else if out, err := ex.ExecuteRelayedMCPCall(ctx, req.Namespace, req.ToolName, req.Arguments); err != nil {
+				res.Error = err.Error()
+			} else {
+				res.Result = out
+			}
+			reply, _ := protocol.NewEnvelope(protocol.TypeMCPRemoteResult, res)
+			reply.ReplyTo = env.ID
+			_ = n.sendEnvelope(ctx, reply)
 		}()
 
 	case protocol.TypeMCPProbe:
