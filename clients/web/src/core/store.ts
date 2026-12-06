@@ -738,6 +738,7 @@ export interface AppState {
   listWorkspaceDir: (relPath: string) => Promise<DirEntry[]>;
   browseRunnerDirs: (runnerId: string, dirPath?: string, includeHidden?: boolean) => Promise<BrowseDirsResult>;
   searchWorkspaceFiles: (query: string) => Promise<string[]>;
+  listWorkspaceWorkflows: () => Promise<WorkflowRecord[]>;
   refreshGitSummary: (includeDiffs?: boolean) => Promise<GitSummary | null>;
   gitStage: (relPath?: string) => Promise<void>;
   gitUnstage: (relPath?: string) => Promise<void>;
@@ -3367,6 +3368,28 @@ export const useNexStore = create<AppState>((set, get) => ({
       { runner_id: rid },
     );
     return resp.payload?.files || [];
+  },
+
+  listWorkspaceWorkflows: async () => {
+    const rid = get().selectedRunnerId;
+    if (!rid || !wsClient.connected) return [];
+    const resp = await wsClient.requestRPC<
+      { action: string; workspace_path?: string },
+      { workflows: Array<Omit<WorkflowRecord, 'id' | 'enabled' | 'body'> & { source?: string; body?: string }> }
+    >(
+      'workspace.req',
+      {
+        action: 'workflows_list',
+        workspace_path: get().selectedWorkspacePath || undefined,
+      },
+      { runner_id: rid },
+    );
+    return (resp.payload?.workflows || []).map((wf) => ({
+      ...wf,
+      id: `${wf.source || 'workspace'}:${wf.name}`,
+      body: wf.body || '',
+      enabled: true,
+    }));
   },
 
   refreshGitSummary: async (includeDiffs = false) => {

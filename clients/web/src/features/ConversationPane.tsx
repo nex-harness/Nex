@@ -56,7 +56,7 @@ import { type CSSProperties, type ReactNode, memo, useCallback, useEffect, useLa
 import { clampEffortIndex, formatEffortLabel, resolveEffortLevels } from '../core/effort';
 import { emptyStreamState } from '../core/reducer';
 import { useNexStore } from '../core/store';
-import { ChatTurnItem, ModelMeta, ThinkingEffort, ToolCallCard } from '../core/types';
+import { ChatTurnItem, ModelMeta, ThinkingEffort, ToolCallCard, WorkflowRecord } from '../core/types';
 import { formatMsg, type LocaleCode, type MessageKey } from '../i18n/messages';
 import { AboutModal } from './AboutModal';
 import { ChatLoading } from './ChatLoading';
@@ -1336,6 +1336,8 @@ function Composer({
   const removeComposerAttachment = useNexStore((s) => s.removeComposerAttachment);
   const openImagePreview = useNexStore((s) => s.openImagePreview);
   const searchWorkspaceFiles = useNexStore((s) => s.searchWorkspaceFiles);
+  const listWorkspaceWorkflows = useNexStore((s) => s.listWorkspaceWorkflows);
+  const [workspaceWorkflows, setWorkspaceWorkflows] = useState<WorkflowRecord[]>([]);
   const followUpQueues = useNexStore((s) => s.followUpQueues);
   const removeFollowUp = useNexStore((s) => s.removeFollowUp);
   const promoteFollowUpToSteer = useNexStore((s) => s.promoteFollowUpToSteer);
@@ -1650,7 +1652,8 @@ function Composer({
       }
     }
 
-    for (const wf of workflows) {
+    // Workspace/global .nex/workflows/* take precedence over server-managed ones (mirrors Runner resolution).
+    for (const wf of [...workspaceWorkflows, ...workflows]) {
       if (!wf.enabled || !wf.name) continue;
       const cmd = `/${wf.name}`;
       if (seen.has(cmd)) continue;
@@ -1678,7 +1681,24 @@ function Composer({
       });
     }
     return list;
-  }, [plugins, workflows, skills, locale]);
+  }, [plugins, workflows, workspaceWorkflows, skills, locale]);
+
+  // Discover workspace-local .nex/workflows/* from the Runner whenever the `/` menu opens.
+  const slashMenuOpen = acTrigger?.kind === 'slash';
+  useEffect(() => {
+    if (!slashMenuOpen || !selectedRunnerId || !listWorkspaceWorkflows) return;
+    let cancelled = false;
+    void listWorkspaceWorkflows()
+      .then((defs) => {
+        if (!cancelled) setWorkspaceWorkflows(defs || []);
+      })
+      .catch(() => {
+        if (!cancelled) setWorkspaceWorkflows([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [slashMenuOpen, selectedRunnerId, selectedWorkspacePath, listWorkspaceWorkflows]);
 
   const filteredSlashCommands = useMemo(() => {
     if (acTrigger?.kind !== 'slash') return [];

@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/nex-harness/nex/pkg/harness/tools"
+	"github.com/nex-harness/nex/pkg/harness/workflow"
 )
 
 const (
@@ -27,7 +28,7 @@ const (
 
 // Request dispatches workspace FS and Git Review actions on a Runner.
 type Request struct {
-	Action        string `json:"action"` // "fs_list" | "fs_browse_dirs" | "fs_search" | "fs_read_preview" | "git_summary" | "git_diff" | "git_stage" | "git_unstage" | "git_discard" | "git_commit" | "git_branches" | "git_checkout"
+	Action        string `json:"action"` // "fs_list" | "fs_browse_dirs" | "fs_search" | "fs_read_preview" | "workflows_list" | "git_summary" | "git_diff" | "git_stage" | "git_unstage" | "git_discard" | "git_commit" | "git_branches" | "git_checkout"
 	WorkspacePath string `json:"workspace_path,omitempty"`
 	RelPath       string `json:"rel_path,omitempty"`
 	Query         string `json:"query,omitempty"`
@@ -157,6 +158,17 @@ func (s *Service) HandleRequest(ctx context.Context, defaultWorkDir string, rawP
 		resp, err = s.SearchFiles(ctx, root, req.Query, req.Limit)
 	case "fs_read_preview":
 		resp, err = s.ReadPreview(ctx, root, req.RelPath)
+	case "workflows_list":
+		defs := workflow.Discover(root, nil)
+		out := make([]workflow.Definition, 0, len(defs))
+		for _, d := range defs {
+			if d.Source == workflow.SourceBuiltin {
+				continue
+			}
+			d.Body = "" // omit body for lightweight slash autocomplete discovery
+			out = append(out, d)
+		}
+		resp = map[string]any{"workflows": out}
 	case "git_summary":
 		resp, err = s.GitSummary(ctx, root, false, "")
 	case "git_diff":

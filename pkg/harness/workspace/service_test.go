@@ -72,6 +72,40 @@ func TestWorkspaceTreeSearchPreviewTraversalGuardAndGitDiff(t *testing.T) {
 		t.Fatalf("fs_search failed: %s err=%v", string(rawSearch), err)
 	}
 
+	// 3b. Workspace workflow discovery for slash autocomplete (bodies stripped, builtins excluded)
+	_ = os.MkdirAll(filepath.Join(dir, ".nex", "workflows"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, ".nex", "workflows", "release.md"), []byte("---\ndescription: Cut a release\n---\nSECRET BODY {{args}}\n"), 0o644)
+	rawWf, err := svc.HandleRequest(ctx, dir, json.RawMessage(`{"action":"workflows_list"}`))
+	if err != nil {
+		t.Fatalf("workflows_list failed: %v", err)
+	}
+	var wfResp struct {
+		Workflows []struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			Source      string `json:"source"`
+			Body        string `json:"body"`
+		} `json:"workflows"`
+	}
+	if err := json.Unmarshal(rawWf, &wfResp); err != nil {
+		t.Fatalf("decode workflows_list: %v (%s)", err, string(rawWf))
+	}
+	foundRelease := false
+	for _, w := range wfResp.Workflows {
+		if w.Source == "builtin" {
+			t.Fatalf("workflows_list must not include builtins: %+v", w)
+		}
+		if w.Body != "" {
+			t.Fatalf("workflows_list must strip bodies: %+v", w)
+		}
+		if w.Name == "release" && w.Source == "workspace" && w.Description == "Cut a release" {
+			foundRelease = true
+		}
+	}
+	if !foundRelease {
+		t.Fatalf("expected workspace release workflow, got %s", string(rawWf))
+	}
+
 	// 4. Multi-type New Tab File Previews (Go code, Markdown, PNG Image, Binary guard)
 	codePrev, err := svc.ReadPreview(ctx, dir, "pkg/main.go")
 	if err != nil || codePrev.PreviewAs != "text" || codePrev.Language != "go" {
