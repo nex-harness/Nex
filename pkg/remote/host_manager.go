@@ -135,6 +135,7 @@ type HostManager struct {
 	dataDir    string
 	identity   *Identity
 	listenPort int
+	lanPort    int // optional all-interfaces port advertised for LAN pairing (desktop LAN access)
 	handler    http.Handler
 	authorizer func(pubkeyFP string) (deviceID string, ok bool)
 	tsnet      *TSNetHostRunner
@@ -376,11 +377,12 @@ func (m *HostManager) StartPairingForRelay(ttl time.Duration, overrideRelayURL s
 	m.pairingTokens[token] = exp
 	cfg := m.cfg
 	listenPort := m.listenPort
+	lanPort := m.lanDiscoveryPortLocked()
 	m.mu.Unlock()
 
 	var lanURLs []string
-	if cfg.PreferLAN && listenPort > 0 {
-		lanURLs = DiscoverLANURLs(listenPort)
+	if cfg.PreferLAN && lanPort > 0 {
+		lanURLs = DiscoverLANURLs(lanPort)
 	}
 	sysTS := ProbeSystemTailscale(context.Background(), listenPort)
 	tsStatus := TSNetSidecarStatus{}
@@ -495,6 +497,7 @@ func (m *HostManager) Status() HostStatus {
 	connected := m.relayConnected
 	lastErr := m.lastRelayErr
 	listenPort := m.listenPort
+	lanPort := m.lanDiscoveryPortLocked()
 	active := 0
 	for _, set := range m.activeSessions {
 		active += len(set)
@@ -511,8 +514,8 @@ func (m *HostManager) Status() HostStatus {
 	m.mu.Unlock()
 
 	var lanURLs []string
-	if cfg.PreferLAN && listenPort > 0 {
-		lanURLs = DiscoverLANURLs(listenPort)
+	if cfg.PreferLAN && lanPort > 0 {
+		lanURLs = DiscoverLANURLs(lanPort)
 	}
 	sysTS := ProbeSystemTailscale(context.Background(), listenPort)
 	tsStatus := TSNetSidecarStatus{}
@@ -552,6 +555,20 @@ func (m *HostManager) Status() HostStatus {
 		TSNet:            tsStatus,
 		Config:           cfg,
 	}
+}
+
+// SetLANPort sets the all-interfaces port advertised as LAN URLs (0 falls back to ListenPort).
+func (m *HostManager) SetLANPort(port int) {
+	m.mu.Lock()
+	m.lanPort = port
+	m.mu.Unlock()
+}
+
+func (m *HostManager) lanDiscoveryPortLocked() int {
+	if m.lanPort > 0 {
+		return m.lanPort
+	}
+	return m.listenPort
 }
 
 // ProbeTSNet returns live System Tailscale status plus managed nex-tsnet sidecar readiness.

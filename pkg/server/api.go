@@ -37,6 +37,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/auth/login", s.handleAuthLogin)
 	s.mux.HandleFunc("/api/v1/auth/logout", s.handleAuthLogout)
 	s.mux.HandleFunc("/api/v1/auth/password", s.handleAuthPassword)
+	s.mux.HandleFunc("/api/v1/lan-access", s.handleLANAccess)
 	s.mux.HandleFunc("/api/v1/preferences", s.handlePreferences)
 	s.mux.HandleFunc("/api/v1/instructions/global", s.handleGlobalInstructions)
 	s.mux.HandleFunc("/api/v1/providers", s.handleProviders)

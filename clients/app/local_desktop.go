@@ -165,6 +165,7 @@ func StartAllInOne(ctx context.Context, baseDataDir, workspaceDir, listenAddr st
 		StaticFS:             webui.DistFS(),
 		Version:              appVer,
 		OnRestartLocalRunner: inst.RestartEmbeddedRunner,
+		LANAccessSupported:   true,
 	})
 	if err != nil {
 		rootCancel()

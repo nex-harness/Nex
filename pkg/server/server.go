@@ -48,6 +48,7 @@ type Config struct {
 	EnableRelay            bool                                            // Mount stateless zero-trust /relay/v1/* endpoints onto this server
 	RelayToken             string                                          // Optional shared token protecting /relay/v1/*
 	OnRestartLocalRunner   func(ctx context.Context) error                 // Optional hook registered by Desktop AllInOneInstance to hot-restart the embedded local runner
+	LANAccessSupported     bool                                            // Desktop embedded server: allow opt-in 0.0.0.0 LAN listener guarded by a strong Web password
 }
 
 type runnerConn struct {
@@ -133,6 +134,11 @@ type Server struct {
 	appUpdateCache   appUpdateCache
 	dlTokensMu       sync.Mutex
 	dlTokens         map[string]time.Time
+
+	lanMu   sync.Mutex
+	lanSrv  *http.Server
+	lanPort int
+	lanErr  string
 
 	reconcileDelay       time.Duration
 	abortFallbackTimeout time.Duration
@@ -220,6 +226,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	rm.ApplyConfig(rcfg)
 	s.remoteMgr = rm
+	s.restoreLANAccess(ctx)
 
 	return s, nil
 }
@@ -231,6 +238,7 @@ func (s *Server) RemoteManager() *remote.HostManager {
 
 // Close releases background remote-access tunnels and relay links cleanly.
 func (s *Server) Close() error {
+	s.stopLANListener()
 	if s.remoteMgr != nil {
 		return s.remoteMgr.Close()
 	}

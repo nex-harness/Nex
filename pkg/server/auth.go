@@ -32,8 +32,9 @@ type webAuthToken struct {
 }
 
 type webAuthConfig struct {
-	PasswordHash string         `json:"password_hash"`
-	Tokens       []webAuthToken `json:"tokens,omitempty"`
+	PasswordHash   string         `json:"password_hash"`
+	PasswordStrong bool           `json:"password_strong,omitempty"` // set when the password met isStrongPassword at creation time
+	Tokens         []webAuthToken `json:"tokens,omitempty"`
 }
 
 // pbkdf2SHA256 implements RFC 2898 PBKDF2-HMAC-SHA256 using only Go stdlib (zero external deps).
@@ -357,9 +358,15 @@ func (s *Server) handleAuthPassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	newPwd := body.NewPassword
+	lanOn := s.lanAccessEnabled(r.Context())
 	if newPwd == "" {
+		if lanOn {
+			writeErrCode(w, http.StatusConflict, lanErrPasswordRequired, "disable LAN access before removing the Web password")
+			return
+		}
 		// Disable password protection
 		cfg.PasswordHash = ""
+		cfg.PasswordStrong = false
 		cfg.Tokens = nil
 		if err := s.saveWebAuthConfig(r.Context(), cfg); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
@@ -378,6 +385,11 @@ func (s *Server) handleAuthPassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("password must be at least 4 characters"))
 		return
 	}
+	strong := isStrongPassword(newPwd)
+	if lanOn && !strong {
+		writeErrCode(w, http.StatusBadRequest, lanErrWeakPassword, "LAN access is enabled: password must be at least 20 characters and include upper-case, lower-case, digit, and special characters")
+		return
+	}
 
 	hash, err := hashWebPassword(newPwd)
 	if err != nil {
@@ -391,6 +403,7 @@ func (s *Server) handleAuthPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	cfg.PasswordHash = hash
+	cfg.PasswordStrong = strong
 	cfg.Tokens = []webAuthToken{{
 		Token:     tok,
 		CreatedAt: now.UnixMilli(),

@@ -35,6 +35,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
+import { isStrongPassword } from '../core/passwordPolicy';
 import { apiFetch } from '../core/protocol';
 import { useNexStore } from '../core/store';
 import { ModelMeta, ProviderRecord, SettingsSectionId, UserPreferences } from '../core/types';
@@ -55,6 +56,12 @@ import { SettingsWorkflows } from './SettingsWorkflows';
 import { ClassifierSettingsCard, ImageGenerationSettingsCard, VoiceInputSettingsCard } from './SettingsMultimodal';
 import { SettingsRemoteAccessSection } from './SettingsRemoteAccess';
 import { RunnersSettingsSection } from './SettingsRunners';
+import {
+  lanErrorMessage,
+  PasswordPolicyChecklist,
+  SettingsLANAccessCard,
+  useLANAccessStatus,
+} from './SettingsLANAccess';
 
 /* -------------------------------------------------------------------------- */
 /* Shared settings primitives (also consumed by the sibling settings files)    */
@@ -420,6 +427,8 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
   const [confirmPwd, setConfirmPwd] = useState('');
   const [pwdError, setPwdError] = useState('');
   const [pwdBusy, setPwdBusy] = useState(false);
+  const { status: lanStatus, setStatus: setLanStatus, reload: reloadLanStatus } = useLANAccessStatus();
+  const lanEnabled = Boolean(lanStatus?.supported && lanStatus.enabled);
   const [notifyPerm, setNotifyPerm] = useState(() => hostBridge.getNotificationPermission());
   const [globalInstr, setGlobalInstr] = useState('');
   const [globalInstrPath, setGlobalInstrPath] = useState('~/.nex/AGENTS.md');
@@ -495,6 +504,10 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
       setPwdError(formatMsg(locale, 'settings.passwordMustBeAtLeast'));
       return;
     }
+    if (lanEnabled && !isStrongPassword(newPwd)) {
+      setPwdError(formatMsg(locale, 'settings.lan.errWeakPassword'));
+      return;
+    }
     if (newPwd !== confirmPwd) {
       setPwdError(formatMsg(locale, 'settings.passwordsDoNotMatch'));
       return;
@@ -502,8 +515,11 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
     setPwdBusy(true);
     const res = await updateWebPassword(currentPwd, newPwd);
     setPwdBusy(false);
+    void reloadLanStatus();
     if (!res.ok) {
-      setPwdError(res.error || (formatMsg(locale, 'settings.failedToSavePassword')));
+      setPwdError(
+        res.error ? lanErrorMessage(locale, new Error(res.error)) : formatMsg(locale, 'settings.failedToSavePassword'),
+      );
       return;
     }
     setCurrentPwd('');
@@ -521,8 +537,11 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
     setPwdBusy(true);
     const res = await updateWebPassword(currentPwd, '');
     setPwdBusy(false);
+    void reloadLanStatus();
     if (!res.ok) {
-      setPwdError(res.error || (formatMsg(locale, 'settings.failedToRemovePassword')));
+      setPwdError(
+        res.error ? lanErrorMessage(locale, new Error(res.error)) : formatMsg(locale, 'settings.failedToRemovePassword'),
+      );
       return;
     }
     setCurrentPwd('');
@@ -1247,7 +1266,10 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
                 data-testid="web-password-new"
                 value={newPwd}
                 onChange={(e) => setNewPwd(e.target.value)}
-                placeholder={formatMsg(locale, 'settings.atLeast4Characters')}
+                placeholder={formatMsg(
+                  locale,
+                  lanEnabled ? 'settings.lan.strongPasswordPlaceholder' : 'settings.atLeast4Characters',
+                )}
                 className={settingsInputClass}
               />
             </label>
@@ -1266,6 +1288,8 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
             </label>
           </div>
 
+          {lanStatus?.supported && newPwd && <PasswordPolicyChecklist password={newPwd} />}
+
           {pwdError && (
             <p className="text-ui-xs text-destructive">{pwdError}</p>
           )}
@@ -1275,7 +1299,8 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
               <button
                 type="button"
                 data-testid="web-password-clear-btn"
-                disabled={pwdBusy}
+                disabled={pwdBusy || lanEnabled}
+                title={lanEnabled ? formatMsg(locale, 'settings.lan.disableBeforeRemovingPassword') : undefined}
                 onClick={() => void handleClearPassword()}
                 className="h-8 rounded-lg border border-destructive/30 px-3 text-ui-xs font-medium text-destructive transition-colors hover:bg-destructive-surface disabled:opacity-50"
               >
@@ -1296,6 +1321,10 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
           </div>
         </div>
       </SettingsGroupCard>
+
+      {lanStatus?.supported && (
+        <SettingsLANAccessCard status={lanStatus} onStatus={setLanStatus} onFlash={onFlash} />
+      )}
     </div>
   );
 }
