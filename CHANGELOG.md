@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-06
+
+### Added
+- **Desktop LAN Access**: Settings → General now offers an opt-in "Allow LAN access" switch for the desktop embedded server, binding an extra `0.0.0.0:<port>` listener (default `18081`) so another Nex desktop app or browser on the LAN can connect directly by URL (`pkg/server/lan_access.go`, `clients/web/src/features/SettingsLANAccess.tsx`).
+  - Requires a strong Web access password (≥20 characters with upper-case, lower-case, digit and special characters); while enabled, weak password changes and password removal are refused, with a live policy checklist in the password form.
+  - The LAN listener re-checks the strong password on every request, never exposes `/llm-proxy/*`, persists across restarts, and its port is advertised for Remote Access LAN pairing.
+- **Per-Runner MCP Install Targets with Cross-Runner Relay**: MCP servers can be installed on selected runners and optionally shared; other runners receive a credential-free relay entry and the Server forwards `mcp.remote_call` to an online install runner. Settings shows per-runner Installed / Via relay / Not installed status, and MCP/Skills workspace visibility is grouped by runner.
+- **Workspace Workflows in Slash Autocomplete**: `<workspace>/.nex/workflows/*` now appear in `/` autocomplete via the runner `workflows_list` call.
+
+### Fixed
+- **Stream Liveness & Empty Replies**: SSE keepalives (Anthropic `ping`, Responses `response.created`/`in_progress`, `:` comments) now reset the stream idle watchdog (capped at 10 minutes without real progress), and streams that end without content return a retryable `ErrStreamEndedEmpty` instead of a silent empty reply.
+- **Linux Runners Survive Reboots**: SSH deploy and `install.sh` install a `systemd --user` service (`Restart=always`) with linger, move connection secrets into a `chmod 600` `runner.env`, and fall back to `nohup` + `@reboot` crontab when linger is unavailable.
+- **SSH Deploy from Dev Builds**: Local/dev server builds now resolve the latest GitHub Release runner binary for SSH deploy.
+
 ## [0.7.1] - 2026-12-04
 
 ### Added
