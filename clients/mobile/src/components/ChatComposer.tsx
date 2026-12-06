@@ -13,7 +13,9 @@ import * as ImagePicker from 'expo-image-picker';
 import {
   ArrowUp,
   Cpu,
+  Folder,
   ImagePlus,
+  Monitor,
   ShieldAlert,
   Square,
   X,
@@ -28,7 +30,10 @@ export function ChatComposer({
   running,
   modelLabel,
   runnerLabel,
-  onOpenPicker,
+  workspaceLabel,
+  runnerOnline,
+  onOpenModelPicker,
+  onOpenRunnerWorkspacePicker,
   onSend,
   onAbort,
 }: {
@@ -36,7 +41,10 @@ export function ChatComposer({
   running: boolean;
   modelLabel: string;
   runnerLabel: string;
-  onOpenPicker: () => void;
+  workspaceLabel: string;
+  runnerOnline: boolean;
+  onOpenModelPicker: () => void;
+  onOpenRunnerWorkspacePicker: () => void;
   onSend: (text: string, attachments: MobileComposerAttachment[]) => Promise<void>;
   onAbort: () => void;
 }) {
@@ -94,6 +102,25 @@ export function ChatComposer({
         </ScrollView>
       )}
 
+      {/* Dedicated Runner + Workspace bar (decoupled from Model picker) */}
+      <View style={styles.contextStrip}>
+        <Pressable
+          onPress={onOpenRunnerWorkspacePicker}
+          testID="composer-runner-ws-pill"
+          style={[styles.contextPill, { backgroundColor: colors.surface, borderColor: colors.border }]}
+        >
+          <Monitor size={12} color={runnerOnline ? colors.success : colors.foregroundSubtlest} />
+          <Text numberOfLines={1} style={[styles.contextPillText, { color: colors.foreground }]}>
+            {runnerLabel || formatMsg(locale, 'mobile.chat.selectRunner')}
+          </Text>
+          <Text style={{ color: colors.foregroundSubtlest, fontSize: 11 }}>/</Text>
+          <Folder size={12} color={colors.foregroundSubtle} />
+          <Text numberOfLines={1} style={[styles.contextPillWs, { color: colors.foregroundSubtle }]}>
+            {workspaceLabel || formatMsg(locale, 'mobile.chat.selectWorkspace')}
+          </Text>
+        </Pressable>
+      </View>
+
       <View style={[styles.box, { backgroundColor: colors.input, borderColor: colors.borderStrong }]}>
         <TextInput
           value={text}
@@ -112,12 +139,13 @@ export function ChatComposer({
               <ImagePlus size={18} color={colors.foregroundSubtle} />
             </Pressable>
             <Pressable
-              onPress={onOpenPicker}
+              onPress={onOpenModelPicker}
+              testID="composer-model-pill"
               style={[styles.pillBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
             >
               <Cpu size={13} color={colors.foregroundSubtle} />
               <Text numberOfLines={1} style={[styles.pillText, { color: colors.foregroundSubtle }]}>
-                {modelLabel || 'Model'} · {runnerLabel || 'Runner'}
+                {modelLabel || formatMsg(locale, 'mobile.chat.selectModel')}
               </Text>
             </Pressable>
           </View>
@@ -155,12 +183,14 @@ export function ChatComposer({
 }
 
 export function ApprovalBanner({
+  locale,
   toolName,
   reason,
   command,
   onApprove,
   onDeny,
 }: {
+  locale: LocaleCode;
   toolName: string;
   reason?: string;
   command?: string;
@@ -178,7 +208,7 @@ export function ApprovalBanner({
       <View style={styles.approvalHead}>
         <ShieldAlert size={16} color={colors.warning} />
         <Text style={[styles.approvalTitle, { color: colors.foreground }]}>
-          Approval required · {toolName}
+          {formatMsg(locale, 'mobile.chat.approvalRequired', { tool: toolName })}
         </Text>
       </View>
       {Boolean(reason) && (
@@ -197,7 +227,9 @@ export function ApprovalBanner({
           }}
           style={[styles.approvalBtn, { borderColor: colors.borderStrong, backgroundColor: colors.surface }]}
         >
-          <Text style={[styles.approvalBtnText, { color: colors.foreground }]}>Deny</Text>
+          <Text style={[styles.approvalBtnText, { color: colors.foreground }]}>
+            {formatMsg(locale, 'mobile.chat.deny')}
+          </Text>
         </Pressable>
         <Pressable
           onPress={() => {
@@ -206,7 +238,9 @@ export function ApprovalBanner({
           }}
           style={[styles.approvalBtn, { backgroundColor: colors.primary, borderColor: colors.primary }]}
         >
-          <Text style={[styles.approvalBtnText, { color: colors.primaryForeground }]}>Approve</Text>
+          <Text style={[styles.approvalBtnText, { color: colors.primaryForeground }]}>
+            {formatMsg(locale, 'mobile.chat.approve')}
+          </Text>
         </Pressable>
       </View>
     </View>
@@ -219,7 +253,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.md,
     paddingTop: SPACING.sm,
     paddingBottom: SPACING.sm,
-    gap: SPACING.sm,
+    gap: 6,
   },
   attRow: {
     gap: 8,
@@ -243,6 +277,29 @@ const styles = StyleSheet.create({
     borderRadius: 9,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  contextStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  contextPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: RADIUS.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: '100%',
+  },
+  contextPillText: {
+    fontSize: 12,
+    fontWeight: '600',
+    flexShrink: 0,
+  },
+  contextPillWs: {
+    fontSize: 12,
+    flexShrink: 1,
   },
   box: {
     borderRadius: RADIUS.lg,

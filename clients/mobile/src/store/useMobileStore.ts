@@ -12,6 +12,7 @@ import {
   setRuntimeAuthToken,
   setRuntimeServerUrl,
   wsClient,
+  type BrowseDirsResult,
   type ChatImageBlock,
   type Envelope,
   type LocaleCode,
@@ -26,6 +27,26 @@ import type { ThemePreference } from '@/theme/ThemeProvider';
 import { hydrateNativeStorage } from '@/platform/storage';
 
 export type MobilePermissionMode = SessionRecord['permission_mode'];
+
+export interface SavedServerProfile {
+  id: string;
+  name: string;
+  url: string;
+  token?: string;
+  lastUsedAt: number;
+}
+
+export interface RecentWorkspaceEntry {
+  runnerId: string;
+  path: string;
+}
+
+export interface MobileComposerAttachment {
+  id: string;
+  uri: string;
+  mimeType: string;
+  dataB64: string;
+}
 
 function appendOptimisticUserTurn(
   cur: SessionStreamState | undefined,
@@ -51,21 +72,6 @@ function appendOptimisticUserTurn(
   };
 }
 
-export interface SavedServerProfile {
-  id: string;
-  name: string;
-  url: string;
-  token?: string;
-  lastUsedAt: number;
-}
-
-export interface MobileComposerAttachment {
-  id: string;
-  uri: string;
-  mimeType: string;
-  dataB64: string;
-}
-
 export interface MobileState {
   hydrated: boolean;
   connected: boolean;
@@ -82,6 +88,7 @@ export interface MobileState {
   runners: RunnerRecord[];
   models: ModelMeta[];
   sessions: SessionRecord[];
+  recentWorkspaces: RecentWorkspaceEntry[];
   activeSessionId: string;
   selectedRunnerId: string;
   selectedWorkspacePath: string;
@@ -95,7 +102,11 @@ export interface MobileState {
   errorBanner: string;
 
   bootstrap: () => Promise<void>;
-  connectToServer: (url: string, opts?: { name?: string; token?: string }) => Promise<{ ok: boolean; needsLogin?: boolean; error?: string }>;
+  connectToServer: (
+    url: string,
+    opts?: { name?: string; token?: string },
+  ) => Promise<{ ok: boolean; needsLogin?: boolean; error?: string }>;
+  switchServer: (profile: SavedServerProfile) => Promise<{ ok: boolean; needsLogin?: boolean; error?: string }>;
   loginWithPassword: (password: string) => Promise<{ ok: boolean; error?: string }>;
   logout: () => Promise<void>;
   disconnectServer: () => void;
@@ -108,13 +119,15 @@ export interface MobileState {
   selectSession: (sessionId: string) => Promise<void>;
   startNewChat: (runnerId?: string, workspacePath?: string) => void;
   selectRunner: (runnerId: string, workspacePath?: string) => void;
+  selectWorkspace: (path: string, runnerId?: string) => void;
+  browseRunnerDirs: (runnerId: string, path?: string) => Promise<BrowseDirsResult | null>;
   selectModel: (providerId: string, modelId: string) => void;
   setThinkingEffort: (effort: ThinkingEffort) => void;
   setPermissionMode: (mode: MobilePermissionMode) => void;
   sendMessage: (text: string, attachments?: MobileComposerAttachment[]) => Promise<void>;
   abortActiveSession: () => void;
   resolveApproval: (approvalId: string, approved: boolean) => void;
-  resolveUIPrompt: (requestId: string, confirmed: boolean, value?: string, canceled?: boolean) => void;
+  resolveUIPrompt: (requestId: string, confirmed: boolean, value: string, canceled?: boolean) => void;
   onAppForeground: () => Promise<void>;
   clearErrorBanner: () => void;
 }
@@ -129,10 +142,20 @@ function normalizeServerUrl(raw: string): string {
   return `https://${trimmed}`;
 }
 
+export function normalizeWorkspacePath(raw?: string): string {
+  return (raw || '').trim().replace(/[\\/]+$/, '');
+}
+
+export function workspaceLeaf(raw?: string): string {
+  const clean = normalizeWorkspacePath(raw);
+  if (!clean) return '';
+  const parts = clean.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || clean;
+}
+
 export function parsePairingQR(raw: string): { url: string; token?: string; name?: string } | null {
   const s = raw.trim();
   if (!s) return null;
-  // Support nex://connect?url=...&token=...&name=... or nex://pair?url=... or plain http(s) URL
   try {
     if (/^nex:\/\//i.test(s)) {
       const normalized = s.replace(/^nex:\/\//i, 'https://nex.local/');
@@ -167,6 +190,33 @@ function loadSavedServers(): SavedServerProfile[] {
 
 function persistSavedServers(list: SavedServerProfile[]): void {
   safeStorageSet('nex.mobile.servers', JSON.stringify(list.slice(0, 12)));
+}
+
+function loadRecentWorkspaces(): RecentWorkspaceEntry[] {
+  const raw = safeStorageGet('nex.mobile.recentWorkspaces');
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistRecentWorkspaces(list: RecentWorkspaceEntry[]): void {
+  safeStorageSet('nex.mobile.recentWorkspaces', JSON.stringify(list.slice(0, 30)));
+}
+
+function recordRecentWorkspace(
+  list: RecentWorkspaceEntry[],
+  runnerId: string,
+  path: string,
+): RecentWorkspaceEntry[] {
+  const clean = normalizeWorkspacePath(path);
+  if (!runnerId || !clean) return list;
+  const next = [{ runnerId, path: clean }, ...list.filter((e) => !(e.runnerId === runnerId && e.path === clean))];
+  persistRecentWorkspaces(next);
+  return next;
 }
 
 function makeSessionId(): string {
@@ -238,6 +288,7 @@ export const useMobileStore = create<MobileState>((set, get) => ({
   runners: [],
   models: [],
   sessions: [],
+  recentWorkspaces: [],
   activeSessionId: '',
   selectedRunnerId: '',
   selectedWorkspacePath: '',
@@ -257,37 +308,69 @@ export const useMobileStore = create<MobileState>((set, get) => ({
     const savedUrl = safeStorageGet('nex.server.url') || '';
     const savedToken = safeStorageGet('nex.auth.token') || '';
     const savedServers = loadSavedServers();
+    const recentWorkspaces = loadRecentWorkspaces();
     const rawLocale = safeStorageGet('nex.mobile.locale') || '';
     const locale: LocaleCode = isSupportedLocale(rawLocale) ? rawLocale : DEFAULT_LOCALE;
     const rawTheme = safeStorageGet('nex.mobile.theme');
     const themePreference: ThemePreference =
       rawTheme === 'dark' || rawTheme === 'light' || rawTheme === 'system' ? rawTheme : 'system';
     const expandThinking = safeStorageGet('nex.mobile.expandThinking') === '1';
+    const savedWorkspacePath = safeStorageGet('nex.mobile.selectedWorkspacePath') || '';
 
     set({
-      hydrated: true,
       serverUrl: savedUrl,
       savedServers,
+      recentWorkspaces,
       locale,
       themePreference,
       expandThinking,
+      selectedWorkspacePath: savedWorkspacePath,
     });
 
     if (savedUrl) {
       await get().connectToServer(savedUrl, { token: savedToken || undefined });
     }
+    set({ hydrated: true });
   },
 
   connectToServer: async (rawUrl, opts) => {
     const url = normalizeServerUrl(rawUrl);
     if (!url) return { ok: false, error: 'Server URL is required' };
-    set({ connecting: true, authError: '', errorBanner: '' });
+
+    const switching = Boolean(get().serverUrl && get().serverUrl !== url);
+    if (switching) {
+      wsClient.disconnect();
+    }
+
+    const existingProfile = get().savedServers.find((p) => p.url === url);
+    const effectiveToken = opts?.token !== undefined ? opts.token : existingProfile?.token || '';
+
+    set({
+      connecting: true,
+      authError: '',
+      errorBanner: '',
+      ...(switching
+        ? {
+            connected: false,
+            runners: [],
+            models: [],
+            sessions: [],
+            activeSessionId: '',
+            selectedRunnerId: '',
+            selectedWorkspacePath: '',
+            streams: {},
+          }
+        : {}),
+    });
 
     setRuntimeServerUrl(url);
     safeStorageSet('nex.server.url', url);
-    if (opts?.token) {
-      setRuntimeAuthToken(opts.token);
-      safeStorageSet('nex.auth.token', opts.token);
+    if (effectiveToken) {
+      setRuntimeAuthToken(effectiveToken);
+      safeStorageSet('nex.auth.token', effectiveToken);
+    } else if (switching) {
+      setRuntimeAuthToken('');
+      safeStorageRemove('nex.auth.token');
     }
 
     try {
@@ -302,9 +385,9 @@ export const useMobileStore = create<MobileState>((set, get) => ({
       })();
       const nextProfile: SavedServerProfile = {
         id: url,
-        name: opts?.name?.trim() || existing.find((p) => p.url === url)?.name || hostLabel,
+        name: opts?.name?.trim() || existingProfile?.name || hostLabel,
         url,
-        token: opts?.token || existing.find((p) => p.url === url)?.token,
+        token: effectiveToken || existingProfile?.token,
         lastUsedAt: Date.now(),
       };
       const updatedServers = [nextProfile, ...existing.filter((p) => p.url !== url)];
@@ -332,6 +415,10 @@ export const useMobileStore = create<MobileState>((set, get) => ({
     }
   },
 
+  switchServer: async (profile) => {
+    return get().connectToServer(profile.url, { name: profile.name, token: profile.token });
+  },
+
   loginWithPassword: async (password) => {
     set({ connecting: true, authError: '' });
     try {
@@ -339,9 +426,16 @@ export const useMobileStore = create<MobileState>((set, get) => ({
         method: 'POST',
         body: JSON.stringify({ password }),
       });
+      const currentUrl = get().serverUrl;
       if (res.token) {
         setRuntimeAuthToken(res.token);
         safeStorageSet('nex.auth.token', res.token);
+        // Save per-server token so switching back later works seamlessly
+        const updatedServers = get().savedServers.map((srv) =>
+          srv.url === currentUrl ? { ...srv, token: res.token, lastUsedAt: Date.now() } : srv,
+        );
+        persistSavedServers(updatedServers);
+        set({ savedServers: updatedServers });
       }
       set({ connecting: false, authenticated: true, authError: '' });
       wsClient.connect();
@@ -387,6 +481,8 @@ export const useMobileStore = create<MobileState>((set, get) => ({
       runners: [],
       models: [],
       activeSessionId: '',
+      selectedRunnerId: '',
+      selectedWorkspacePath: '',
       streams: {},
     });
   },
@@ -436,15 +532,40 @@ export const useMobileStore = create<MobileState>((set, get) => ({
         enabledModels.find((m) => m.provider_id === savedProv && m.id === savedMod) ||
         enabledModels[0];
 
+      // Pick a workspace belonging to chosenRunner if current workspace is unset
+      const nextRunnerId = chosenRunner?.id || prev.selectedRunnerId;
+      let nextWorkspace = prev.selectedWorkspacePath;
+      if (!nextWorkspace && nextRunnerId) {
+        const recentForRunner = prev.recentWorkspaces.find((rw) => rw.runnerId === nextRunnerId);
+        const sessForRunner = (sessions || []).find((s) => s.runner_id === nextRunnerId && s.workspace_path);
+        nextWorkspace =
+          recentForRunner?.path ||
+          sessForRunner?.workspace_path ||
+          chosenRunner?.workspace_default ||
+          '';
+      }
+
+      // If no active session yet and sessions exist, load the most recent non-archived one
+      const nextActiveSessionId = prev.activeSessionId;
+
       set({
         runners: runners || [],
         models: enabledModels,
         sessions: sessions || [],
-        selectedRunnerId: chosenRunner?.id || prev.selectedRunnerId,
-        selectedWorkspacePath: prev.selectedWorkspacePath || chosenRunner?.workspace_default || '',
+        selectedRunnerId: nextRunnerId,
+        selectedWorkspacePath: nextWorkspace,
         selectedProviderId: chosenModel?.provider_id || prev.selectedProviderId,
         selectedModelId: chosenModel?.id || prev.selectedModelId,
       });
+
+      if (!nextActiveSessionId) {
+        const latest = (sessions || [])
+          .filter((s) => !s.archived_at)
+          .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))[0];
+        if (latest) {
+          void get().selectSession(latest.id);
+        }
+      }
     } catch (err) {
       set({ errorBanner: err instanceof Error ? err.message : String(err) });
     }
@@ -453,27 +574,34 @@ export const useMobileStore = create<MobileState>((set, get) => ({
   selectSession: async (sessionId) => {
     if (!sessionId) return;
     const sess = get().sessions.find((s) => s.id === sessionId);
-    set({
+    const nextRunnerId = sess?.runner_id || get().selectedRunnerId;
+    const nextWorkspace = sess?.workspace_path || get().selectedWorkspacePath;
+    set((prev) => ({
       activeSessionId: sessionId,
       loadingSessionId: sessionId,
-      ...(sess
-        ? {
-            selectedRunnerId: sess.runner_id || get().selectedRunnerId,
-            selectedWorkspacePath: sess.workspace_path || get().selectedWorkspacePath,
-            selectedProviderId: sess.provider_id || get().selectedProviderId,
-            selectedModelId: sess.model_id || get().selectedModelId,
-          }
-        : {}),
-    });
+      selectedRunnerId: nextRunnerId,
+      selectedWorkspacePath: nextWorkspace,
+      selectedProviderId: sess?.provider_id || prev.selectedProviderId,
+      selectedModelId: sess?.model_id || prev.selectedModelId,
+      recentWorkspaces:
+        nextRunnerId && nextWorkspace
+          ? recordRecentWorkspace(prev.recentWorkspaces, nextRunnerId, nextWorkspace)
+          : prev.recentWorkspaces,
+    }));
 
     try {
+      const existing = get().streams[sessionId];
+      const afterSeq = existing && existing.lastSeq > 0 ? existing.lastSeq : 0;
+      const query =
+        afterSeq > 0
+          ? `after_seq=${afterSeq}&limit=${INITIAL_EVENTS_LIMIT}`
+          : `limit=${INITIAL_EVENTS_LIMIT}`;
       const events = await apiFetch<RawSessionEventRow[]>(
-        `/api/v1/sessions/${encodeURIComponent(sessionId)}/events?limit=${INITIAL_EVENTS_LIMIT}`,
+        `/api/v1/sessions/${encodeURIComponent(sessionId)}/events?${query}`,
       );
-      let stream = emptyStreamState();
-      const runnerId = sess?.runner_id || get().selectedRunnerId;
+      let stream = afterSeq > 0 && existing ? existing : emptyStreamState();
       for (const ev of events || []) {
-        stream = applySessionEvent(stream, runnerId, ev);
+        stream = applySessionEvent(stream, nextRunnerId, ev);
       }
       if (sess?.status !== 'running') {
         stream = { ...stream, running: false, items: sealRunningItems(stream.items) };
@@ -491,26 +619,81 @@ export const useMobileStore = create<MobileState>((set, get) => ({
   },
 
   startNewChat: (runnerId, workspacePath) => {
-    const runners = get().runners;
+    const state = get();
     const chosen =
-      (runnerId ? runners.find((r) => r.id === runnerId) : undefined) ||
-      runners.find((r) => r.id === get().selectedRunnerId) ||
-      runners.find((r) => r.status === 'online') ||
-      runners[0];
+      (runnerId ? state.runners.find((r) => r.id === runnerId) : undefined) ||
+      state.runners.find((r) => r.id === state.selectedRunnerId) ||
+      state.runners.find((r) => r.status === 'online') ||
+      state.runners[0];
+    const nextRunnerId = chosen?.id || state.selectedRunnerId;
+    const nextWs =
+      workspacePath !== undefined
+        ? workspacePath
+        : runnerId && runnerId !== state.selectedRunnerId
+          ? state.recentWorkspaces.find((rw) => rw.runnerId === nextRunnerId)?.path ||
+            chosen?.workspace_default ||
+            ''
+          : state.selectedWorkspacePath || chosen?.workspace_default || '';
+
     set({
       activeSessionId: '',
-      selectedRunnerId: chosen?.id || get().selectedRunnerId,
-      selectedWorkspacePath: workspacePath ?? chosen?.workspace_default ?? get().selectedWorkspacePath,
+      selectedRunnerId: nextRunnerId,
+      selectedWorkspacePath: nextWs,
     });
   },
 
   selectRunner: (runnerId, workspacePath) => {
-    const runner = get().runners.find((r) => r.id === runnerId);
+    const state = get();
+    const runner = state.runners.find((r) => r.id === runnerId);
+    const sameRunner = runnerId === state.selectedRunnerId;
+    const recentForRunner = state.recentWorkspaces.find((rw) => rw.runnerId === runnerId);
+    const sessForRunner = state.sessions.find((s) => s.runner_id === runnerId && s.workspace_path);
+    const nextWs = normalizeWorkspacePath(
+      workspacePath ??
+        (sameRunner ? state.selectedWorkspacePath : '') ??
+        recentForRunner?.path ??
+        sessForRunner?.workspace_path ??
+        runner?.workspace_default ??
+        '',
+    );
+    const resolvedWs =
+      nextWs || recentForRunner?.path || sessForRunner?.workspace_path || runner?.workspace_default || '';
     safeStorageSet('nex.mobile.selectedRunnerId', runnerId);
-    set({
+    safeStorageSet('nex.mobile.selectedWorkspacePath', resolvedWs);
+    set((prev) => ({
       selectedRunnerId: runnerId,
-      selectedWorkspacePath: workspacePath ?? runner?.workspace_default ?? '',
-    });
+      selectedWorkspacePath: resolvedWs,
+      recentWorkspaces: resolvedWs
+        ? recordRecentWorkspace(prev.recentWorkspaces, runnerId, resolvedWs)
+        : prev.recentWorkspaces,
+    }));
+  },
+
+  selectWorkspace: (path, runnerId) => {
+    const rid = runnerId || get().selectedRunnerId;
+    const clean = normalizeWorkspacePath(path);
+    if (!clean) return;
+    if (rid) safeStorageSet('nex.mobile.selectedRunnerId', rid);
+    safeStorageSet('nex.mobile.selectedWorkspacePath', clean);
+    set((prev) => ({
+      selectedRunnerId: rid || prev.selectedRunnerId,
+      selectedWorkspacePath: clean,
+      recentWorkspaces: rid ? recordRecentWorkspace(prev.recentWorkspaces, rid, clean) : prev.recentWorkspaces,
+    }));
+  },
+
+  browseRunnerDirs: async (runnerId, path) => {
+    if (!runnerId || !wsClient.connected) return null;
+    try {
+      const resp = await wsClient.requestRPC<{ action: string; path?: string }, BrowseDirsResult>(
+        'workspace.req',
+        { action: 'fs_browse_dirs', path: path || '' },
+        { runner_id: runnerId },
+      );
+      return resp.payload || null;
+    } catch {
+      return null;
+    }
   },
 
   selectModel: (providerId, modelId) => {
@@ -566,6 +749,9 @@ export const useMobileStore = create<MobileState>((set, get) => ({
       set((prev) => ({
         activeSessionId: sessionId,
         sessions: [newSess, ...prev.sessions],
+        recentWorkspaces: s.selectedWorkspacePath
+          ? recordRecentWorkspace(prev.recentWorkspaces, runnerId, s.selectedWorkspacePath)
+          : prev.recentWorkspaces,
         streams: {
           ...prev.streams,
           [sessionId]: appendOptimisticUserTurn(emptyStreamState(), promptText, images),
@@ -574,7 +760,6 @@ export const useMobileStore = create<MobileState>((set, get) => ({
     } else {
       const cur = s.streams[sessionId];
       if (cur?.running) {
-        // Steer running turn
         const steerPayload = {
           text: promptText,
           provider_id: s.selectedProviderId,
@@ -630,21 +815,35 @@ export const useMobileStore = create<MobileState>((set, get) => ({
   },
 
   resolveApproval: (approvalId, approved) => {
-    const { activeSessionId, selectedRunnerId } = get();
+    const { activeSessionId, selectedRunnerId, sessions } = get();
+    const sess = sessions.find((s) => s.id === activeSessionId);
     wsClient.sendEnvelope(
       'approval.resolve',
       { approval_id: approvalId, approved },
-      { session_id: activeSessionId, runner_id: selectedRunnerId },
+      { session_id: activeSessionId, runner_id: sess?.runner_id || selectedRunnerId },
     );
   },
 
   resolveUIPrompt: (requestId, confirmed, value, canceled = false) => {
-    const { activeSessionId, selectedRunnerId } = get();
+    const { activeSessionId, selectedRunnerId, sessions } = get();
+    const sess = sessions.find((s) => s.id === activeSessionId);
     wsClient.sendEnvelope(
       'ui_prompt.resolve',
       { request_id: requestId, confirmed, value, canceled },
-      { session_id: activeSessionId, runner_id: selectedRunnerId },
+      { session_id: activeSessionId, runner_id: sess?.runner_id || selectedRunnerId },
     );
+    if (activeSessionId) {
+      set((prev) => {
+        const cur = prev.streams[activeSessionId];
+        if (!cur) return {};
+        return {
+          streams: {
+            ...prev.streams,
+            [activeSessionId]: { ...cur, pendingUIPrompt: null },
+          },
+        };
+      });
+    }
   },
 
   onAppForeground: async () => {

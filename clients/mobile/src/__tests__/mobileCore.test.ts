@@ -9,7 +9,6 @@ import {
   setPlatformStorage,
 } from '@nex/shared';
 
-// Pure helper test without native module side effects
 function parsePairingQRForTest(raw: string): { url: string; token?: string; name?: string } | null {
   const s = raw.trim();
   if (!s) return null;
@@ -97,8 +96,16 @@ describe('@nex/shared integration in React Native runtime', () => {
       'tool',
       'browser_group',
     ]);
-    expect(formatMsg('zh-CN', 'chat.explored')).toBe('已探索');
-    expect(formatMsg('en-US', 'chat.explored')).toBe('Explored');
+  });
+
+  it('provides localized zh-CN and en-US copy for mobile sessions, pickers, and server switching', () => {
+    expect(formatMsg('zh-CN', 'mobile.sessions.tabRecent')).toBe('最近');
+    expect(formatMsg('zh-CN', 'mobile.sessions.tabByRunner')).toBe('按设备');
+    expect(formatMsg('en-US', 'mobile.sessions.tabByRunner')).toBe('By Runner');
+    expect(formatMsg('zh-CN', 'mobile.picker.runnerTitle')).toBe('选择设备与工作区');
+    expect(formatMsg('zh-CN', 'mobile.picker.modelTitle')).toBe('模型与思考强度');
+    expect(formatMsg('zh-CN', 'mobile.settings.switchServer')).toBe('切换');
+    expect(formatMsg('en-US', 'mobile.chat.approvalRequired', { tool: 'bash' })).toContain('bash');
   });
 
   it('parses nex:// and https:// pairing QR strings', () => {

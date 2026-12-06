@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   Modal,
   Pressable,
@@ -7,39 +7,60 @@ import {
   Text,
   View,
 } from 'react-native';
-import { Check, Cpu, Monitor, X } from 'lucide-react-native';
-import type { ModelMeta, RunnerRecord, ThinkingEffort } from '@nex/shared';
+import { Check, Cpu, X } from 'lucide-react-native';
+import {
+  formatEffortLabel,
+  formatMsg,
+  resolveEffortLevels,
+  type LocaleCode,
+  type ModelMeta,
+  type ThinkingEffort,
+} from '@nex/shared';
+import type { MobilePermissionMode } from '@/store/useMobileStore';
 import { RADIUS, SPACING } from '@/theme/tokens';
 import { useTheme } from '@/theme/ThemeProvider';
 
-const EFFORTS: ThinkingEffort[] = ['low', 'medium', 'high'];
+const PERMISSION_MODES: Array<{ value: MobilePermissionMode; key: 'mobile.picker.modeInteractive' | 'mobile.picker.modePlan' | 'mobile.picker.modeFullAccess' }> = [
+  { value: 'interactive', key: 'mobile.picker.modeInteractive' },
+  { value: 'plan', key: 'mobile.picker.modePlan' },
+  { value: 'full_access', key: 'mobile.picker.modeFullAccess' },
+];
 
-export function ModelRunnerSheet({
+/**
+ * Pure Model / Thinking Effort / Permission Mode sheet.
+ * Runner & Workspace selection is deliberately decoupled into RunnerWorkspaceSheet.
+ */
+export function ModelPickerSheet({
   visible,
   onClose,
-  runners,
+  locale,
   models,
-  selectedRunnerId,
   selectedProviderId,
   selectedModelId,
   thinkingEffort,
-  onSelectRunner,
+  permissionMode,
   onSelectModel,
   onSelectEffort,
+  onSelectPermissionMode,
 }: {
   visible: boolean;
   onClose: () => void;
-  runners: RunnerRecord[];
+  locale: LocaleCode;
   models: ModelMeta[];
-  selectedRunnerId: string;
   selectedProviderId: string;
   selectedModelId: string;
   thinkingEffort: ThinkingEffort;
-  onSelectRunner: (runnerId: string) => void;
+  permissionMode: MobilePermissionMode;
   onSelectModel: (providerId: string, modelId: string) => void;
   onSelectEffort: (effort: ThinkingEffort) => void;
+  onSelectPermissionMode: (mode: MobilePermissionMode) => void;
 }) {
   const colors = useTheme();
+  const selectedModel = useMemo(
+    () => models.find((m) => m.provider_id === selectedProviderId && m.id === selectedModelId),
+    [models, selectedProviderId, selectedModelId],
+  );
+  const effortOptions = useMemo(() => resolveEffortLevels(selectedModel), [selectedModel]);
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
@@ -49,52 +70,62 @@ export function ModelRunnerSheet({
           style={[styles.sheet, { backgroundColor: colors.panel, borderTopColor: colors.border }]}
         >
           <View style={[styles.header, { borderBottomColor: colors.border }]}>
-            <Text style={[styles.title, { color: colors.foreground }]}>Runner & Model</Text>
+            <Text style={[styles.title, { color: colors.foreground }]}>
+              {formatMsg(locale, 'mobile.picker.modelTitle')}
+            </Text>
             <Pressable onPress={onClose} hitSlop={8}>
               <X size={20} color={colors.foregroundSubtle} />
             </Pressable>
           </View>
 
           <ScrollView contentContainerStyle={styles.content}>
-            <Text style={[styles.sectionLabel, { color: colors.foregroundSubtlest }]}>RUNNERS</Text>
-            <View style={styles.list}>
-              {runners.map((r) => {
-                const active = r.id === selectedRunnerId;
-                return (
-                  <Pressable
-                    key={r.id}
-                    onPress={() => onSelectRunner(r.id)}
-                    style={[
-                      styles.row,
-                      {
-                        backgroundColor: active ? colors.cardSelected : colors.card,
-                        borderColor: active ? colors.brandBlue : colors.border,
-                      },
-                    ]}
-                  >
-                    <Monitor size={15} color={r.status === 'online' ? colors.success : colors.foregroundSubtlest} />
-                    <View style={styles.rowBody}>
-                      <Text style={[styles.rowTitle, { color: colors.foreground }]}>{r.name || r.id}</Text>
-                      <Text style={[styles.rowSub, { color: colors.foregroundSubtlest }]}>
-                        {r.os}/{r.arch} · {r.status}
-                      </Text>
-                    </View>
-                    {active && <Check size={16} color={colors.brandBlue} />}
-                  </Pressable>
-                );
-              })}
-            </View>
+            {effortOptions.length > 0 && (
+              <>
+                <Text style={[styles.sectionLabel, { color: colors.foregroundSubtlest }]}>
+                  {formatMsg(locale, 'mobile.picker.thinkingEffort')}
+                </Text>
+                <View style={styles.segmentedRow}>
+                  {effortOptions.map((opt) => {
+                    const active = opt.value === thinkingEffort;
+                    return (
+                      <Pressable
+                        key={opt.value}
+                        onPress={() => onSelectEffort(opt.value)}
+                        style={[
+                          styles.segBtn,
+                          {
+                            backgroundColor: active ? colors.primary : colors.card,
+                            borderColor: active ? colors.primary : colors.border,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.segText,
+                            { color: active ? colors.primaryForeground : colors.foreground },
+                          ]}
+                        >
+                          {formatEffortLabel(opt, locale)}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </>
+            )}
 
-            <Text style={[styles.sectionLabel, { color: colors.foregroundSubtlest }]}>THINKING EFFORT</Text>
-            <View style={styles.effortRow}>
-              {EFFORTS.map((eff) => {
-                const active = eff === thinkingEffort;
+            <Text style={[styles.sectionLabel, { color: colors.foregroundSubtlest }]}>
+              {formatMsg(locale, 'mobile.picker.permissionMode')}
+            </Text>
+            <View style={styles.segmentedRow}>
+              {PERMISSION_MODES.map((m) => {
+                const active = m.value === permissionMode;
                 return (
                   <Pressable
-                    key={eff}
-                    onPress={() => onSelectEffort(eff)}
+                    key={m.value}
+                    onPress={() => onSelectPermissionMode(m.value)}
                     style={[
-                      styles.effortBtn,
+                      styles.segBtn,
                       {
                         backgroundColor: active ? colors.primary : colors.card,
                         borderColor: active ? colors.primary : colors.border,
@@ -103,25 +134,30 @@ export function ModelRunnerSheet({
                   >
                     <Text
                       style={[
-                        styles.effortText,
+                        styles.segText,
                         { color: active ? colors.primaryForeground : colors.foreground },
                       ]}
                     >
-                      {eff}
+                      {formatMsg(locale, m.key)}
                     </Text>
                   </Pressable>
                 );
               })}
             </View>
 
-            <Text style={[styles.sectionLabel, { color: colors.foregroundSubtlest }]}>MODELS</Text>
+            <Text style={[styles.sectionLabel, { color: colors.foregroundSubtlest }]}>
+              {formatMsg(locale, 'mobile.picker.models')}
+            </Text>
             <View style={styles.list}>
               {models.map((m) => {
                 const active = m.provider_id === selectedProviderId && m.id === selectedModelId;
                 return (
                   <Pressable
                     key={`${m.provider_id}::${m.id}`}
-                    onPress={() => onSelectModel(m.provider_id, m.id)}
+                    onPress={() => {
+                      onSelectModel(m.provider_id, m.id);
+                      onClose();
+                    }}
                     style={[
                       styles.row,
                       {
@@ -158,7 +194,7 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   sheet: {
-    maxHeight: '78%',
+    maxHeight: '80%',
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     borderTopWidth: StyleSheet.hairlineWidth,
@@ -185,6 +221,25 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     letterSpacing: 0.6,
     marginTop: 4,
+    textTransform: 'uppercase',
+  },
+  segmentedRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  segBtn: {
+    flex: 1,
+    height: 36,
+    borderRadius: RADIUS.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+  },
+  segText: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    textTransform: 'capitalize',
   },
   list: {
     gap: 8,
@@ -209,22 +264,5 @@ const styles = StyleSheet.create({
   rowSub: {
     fontSize: 12,
     marginTop: 2,
-  },
-  effortRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  effortBtn: {
-    flex: 1,
-    height: 36,
-    borderRadius: RADIUS.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  effortText: {
-    fontSize: 13,
-    fontWeight: '600',
-    textTransform: 'capitalize',
   },
 });

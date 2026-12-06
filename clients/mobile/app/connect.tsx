@@ -12,9 +12,10 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import { ArrowRight, KeyRound, QrCode, Server, Trash2, X } from 'lucide-react-native';
+import { ArrowLeft, ArrowRight, KeyRound, QrCode, Server, Trash2, X } from 'lucide-react-native';
+import { formatMsg } from '@nex/shared';
 import { parsePairingQR, useMobileStore } from '@/store/useMobileStore';
 import { MONO_FONT, RADIUS, SPACING } from '@/theme/tokens';
 import { useTheme } from '@/theme/ThemeProvider';
@@ -22,6 +23,9 @@ import { useTheme } from '@/theme/ThemeProvider';
 export default function ConnectScreen() {
   const colors = useTheme();
   const router = useRouter();
+  const params = useLocalSearchParams<{ mode?: string }>();
+  const isAddMode = params.mode === 'add';
+  const locale = useMobileStore((s) => s.locale);
   const serverUrl = useMobileStore((s) => s.serverUrl);
   const savedServers = useMobileStore((s) => s.savedServers);
   const connecting = useMobileStore((s) => s.connecting);
@@ -32,11 +36,24 @@ export default function ConnectScreen() {
   const loginWithPassword = useMobileStore((s) => s.loginWithPassword);
   const removeSavedServer = useMobileStore((s) => s.removeSavedServer);
 
-  const [urlInput, setUrlInput] = useState(serverUrl || 'https://nex.tylinux.cn');
+  const [urlInput, setUrlInput] = useState(isAddMode ? '' : serverUrl || 'https://nex.tylinux.cn');
   const [passwordInput, setPasswordInput] = useState('');
-  const [needsPassword, setNeedsPassword] = useState(Boolean(serverUrl && authEnabled && !authenticated));
+  const [needsPassword, setNeedsPassword] = useState(Boolean(!isAddMode && serverUrl && authEnabled && !authenticated));
   const [scannerOpen, setScannerOpen] = useState(false);
   const [cameraPerm, requestCameraPerm] = useCameraPermissions();
+
+  React.useEffect(() => {
+    if (!isAddMode && serverUrl && authenticated) {
+      router.replace('/chat');
+    }
+  }, [isAddMode, serverUrl, authenticated, router]);
+
+  React.useEffect(() => {
+    if (!isAddMode && serverUrl && authEnabled && !authenticated) {
+      setUrlInput(serverUrl);
+      setNeedsPassword(true);
+    }
+  }, [isAddMode, serverUrl, authEnabled, authenticated]);
 
   const handleConnect = async (overrideUrl?: string, opts?: { token?: string; name?: string }) => {
     const res = await connectToServer(overrideUrl ?? urlInput, opts);
@@ -67,6 +84,13 @@ export default function ConnectScreen() {
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
+      {isAddMode && (
+        <View style={styles.topBackRow}>
+          <Pressable onPress={() => router.back()} hitSlop={10} style={styles.backBtn}>
+            <ArrowLeft size={20} color={colors.foreground} />
+          </Pressable>
+        </View>
+      )}
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -78,12 +102,14 @@ export default function ConnectScreen() {
             </View>
             <Text style={[styles.title, { color: colors.foreground }]}>Nex</Text>
             <Text style={[styles.subtitle, { color: colors.foregroundSubtle }]}>
-              Connect to your Nex Server to supervise runners, review diffs, and chat on the go.
+              {formatMsg(locale, 'mobile.connect.subtitle')}
             </Text>
           </View>
 
           <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <Text style={[styles.label, { color: colors.foregroundSubtle }]}>Server URL</Text>
+            <Text style={[styles.label, { color: colors.foregroundSubtle }]}>
+              {formatMsg(locale, 'mobile.connect.serverUrl')}
+            </Text>
             <View style={[styles.inputRow, { backgroundColor: colors.input, borderColor: colors.borderStrong }]}>
               <Server size={16} color={colors.foregroundSubtlest} />
               <TextInput
@@ -92,7 +118,7 @@ export default function ConnectScreen() {
                   setUrlInput(t);
                   setNeedsPassword(false);
                 }}
-                placeholder="https://nex.example.com or http://192.168.1.10:8080"
+                placeholder={formatMsg(locale, 'mobile.connect.serverUrlPlaceholder')}
                 placeholderTextColor={colors.foregroundSubtlest}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -105,14 +131,14 @@ export default function ConnectScreen() {
             {needsPassword && (
               <>
                 <Text style={[styles.label, { color: colors.foregroundSubtle, marginTop: 10 }]}>
-                  Server Password
+                  {formatMsg(locale, 'mobile.connect.password')}
                 </Text>
                 <View style={[styles.inputRow, { backgroundColor: colors.input, borderColor: colors.borderStrong }]}>
                   <KeyRound size={16} color={colors.foregroundSubtlest} />
                   <TextInput
                     value={passwordInput}
                     onChangeText={setPasswordInput}
-                    placeholder="Enter server password"
+                    placeholder={formatMsg(locale, 'mobile.connect.passwordPlaceholder')}
                     placeholderTextColor={colors.foregroundSubtlest}
                     secureTextEntry
                     autoCapitalize="none"
@@ -139,7 +165,7 @@ export default function ConnectScreen() {
                 ) : (
                   <>
                     <Text style={[styles.primaryBtnText, { color: colors.primaryForeground }]}>
-                      {needsPassword ? 'Sign In' : 'Connect'}
+                      {formatMsg(locale, needsPassword ? 'mobile.connect.signIn' : 'mobile.connect.connect')}
                     </Text>
                     <ArrowRight size={16} color={colors.primaryForeground} />
                   </>
@@ -149,7 +175,7 @@ export default function ConnectScreen() {
               <Pressable
                 onPress={() => void openScanner()}
                 style={[styles.qrBtn, { borderColor: colors.borderStrong, backgroundColor: colors.surface }]}
-                accessibilityLabel="Scan QR code"
+                accessibilityLabel={formatMsg(locale, 'mobile.connect.scanQr')}
               >
                 <QrCode size={18} color={colors.foreground} />
               </Pressable>
@@ -159,33 +185,54 @@ export default function ConnectScreen() {
           {savedServers.length > 0 && (
             <View style={styles.savedSection}>
               <Text style={[styles.sectionTitle, { color: colors.foregroundSubtlest }]}>
-                RECENT SERVERS
+                {formatMsg(locale, 'mobile.connect.recentServers')}
               </Text>
               <View style={styles.savedList}>
-                {savedServers.map((srv) => (
-                  <Pressable
-                    key={srv.id}
-                    onPress={() => {
-                      setUrlInput(srv.url);
-                      void handleConnect(srv.url, { token: srv.token, name: srv.name });
-                    }}
-                    style={[styles.savedRow, { backgroundColor: colors.card, borderColor: colors.border }]}
-                  >
-                    <View style={styles.savedMeta}>
-                      <Text style={[styles.savedName, { color: colors.foreground }]}>{srv.name}</Text>
-                      <Text numberOfLines={1} style={[styles.savedUrl, { color: colors.foregroundSubtlest }]}>
-                        {srv.url}
-                      </Text>
-                    </View>
+                {savedServers.map((srv) => {
+                  const isCurrent = srv.url === serverUrl && authenticated;
+                  return (
                     <Pressable
-                      onPress={() => removeSavedServer(srv.id)}
-                      hitSlop={10}
-                      style={styles.deleteBtn}
+                      key={srv.id}
+                      onPress={() => {
+                        setUrlInput(srv.url);
+                        void handleConnect(srv.url, { token: srv.token, name: srv.name });
+                      }}
+                      style={[
+                        styles.savedRow,
+                        {
+                          backgroundColor: colors.card,
+                          borderColor: isCurrent ? colors.brandBlue : colors.border,
+                        },
+                      ]}
                     >
-                      <Trash2 size={15} color={colors.foregroundSubtlest} />
+                      <View style={styles.savedMeta}>
+                        <View style={styles.savedNameRow}>
+                          <Text style={[styles.savedName, { color: colors.foreground }]}>{srv.name}</Text>
+                          {isCurrent && (
+                            <View style={[styles.currentBadge, { backgroundColor: colors.successSurface }]}>
+                              <Text style={{ color: colors.success, fontSize: 10.5, fontWeight: '600' }}>
+                                {formatMsg(locale, 'mobile.connect.currentBadge')}
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+                        <Text numberOfLines={1} style={[styles.savedUrl, { color: colors.foregroundSubtlest }]}>
+                          {srv.url}
+                        </Text>
+                      </View>
+                      <Pressable
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          removeSavedServer(srv.id);
+                        }}
+                        hitSlop={10}
+                        style={styles.deleteBtn}
+                      >
+                        <Trash2 size={15} color={colors.foregroundSubtlest} />
+                      </Pressable>
                     </Pressable>
-                  </Pressable>
-                ))}
+                  );
+                })}
               </View>
             </View>
           )}
@@ -195,7 +242,7 @@ export default function ConnectScreen() {
       <Modal visible={scannerOpen} animationType="slide" onRequestClose={() => setScannerOpen(false)}>
         <SafeAreaView style={[styles.safe, { backgroundColor: '#000' }]}>
           <View style={styles.scannerHeader}>
-            <Text style={styles.scannerTitle}>Scan Pairing QR</Text>
+            <Text style={styles.scannerTitle}>{formatMsg(locale, 'mobile.connect.scanQr')}</Text>
             <Pressable onPress={() => setScannerOpen(false)} hitSlop={12}>
               <X size={22} color="#FFF" />
             </Pressable>
@@ -220,9 +267,20 @@ export default function ConnectScreen() {
 const styles = StyleSheet.create({
   safe: { flex: 1 },
   flex: { flex: 1 },
+  topBackRow: {
+    paddingHorizontal: SPACING.md,
+    paddingTop: SPACING.sm,
+  },
+  backBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   scroll: {
     padding: SPACING.xl,
-    paddingTop: 48,
+    paddingTop: 32,
     gap: 24,
   },
   hero: {
@@ -311,6 +369,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
     letterSpacing: 0.6,
+    textTransform: 'uppercase',
   },
   savedList: {
     gap: 8,
@@ -328,9 +387,19 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
   },
+  savedNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   savedName: {
     fontSize: 14.5,
     fontWeight: '600',
+  },
+  currentBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: RADIUS.pill,
   },
   savedUrl: {
     fontSize: 12,

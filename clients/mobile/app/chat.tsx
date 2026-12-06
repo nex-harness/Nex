@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -9,11 +9,14 @@ import {
   StyleSheet,
   Text,
   View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { FlashList } from '@shopify/flash-list';
+import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import {
+  ArrowDown,
   Menu,
   Plus,
   Settings,
@@ -21,11 +24,13 @@ import {
   WifiOff,
   X,
 } from 'lucide-react-native';
-import { emptyStreamState, type ChatTurnItem } from '@nex/shared';
-import { useMobileStore } from '@/store/useMobileStore';
+import { emptyStreamState, formatMsg, type ChatTurnItem } from '@nex/shared';
+import { useMobileStore, workspaceLeaf } from '@/store/useMobileStore';
 import { TurnItemRow } from '@/components/TurnItemRow';
 import { ApprovalBanner, ChatComposer } from '@/components/ChatComposer';
-import { ModelRunnerSheet } from '@/components/ModelRunnerSheet';
+import { ModelPickerSheet } from '@/components/ModelPickerSheet';
+import { RunnerWorkspaceSheet } from '@/components/RunnerWorkspaceSheet';
+import { UIPromptCard } from '@/components/UIPromptCard';
 import { RADIUS, SPACING } from '@/theme/tokens';
 import { useTheme } from '@/theme/ThemeProvider';
 
@@ -38,25 +43,35 @@ export default function ChatScreen() {
   const runners = useMobileStore((s) => s.runners);
   const models = useMobileStore((s) => s.models);
   const sessions = useMobileStore((s) => s.sessions);
+  const recentWorkspaces = useMobileStore((s) => s.recentWorkspaces);
   const activeSessionId = useMobileStore((s) => s.activeSessionId);
   const selectedRunnerId = useMobileStore((s) => s.selectedRunnerId);
+  const selectedWorkspacePath = useMobileStore((s) => s.selectedWorkspacePath);
   const selectedProviderId = useMobileStore((s) => s.selectedProviderId);
   const selectedModelId = useMobileStore((s) => s.selectedModelId);
   const thinkingEffort = useMobileStore((s) => s.thinkingEffort);
+  const permissionMode = useMobileStore((s) => s.permissionMode);
   const streams = useMobileStore((s) => s.streams);
   const loadingSessionId = useMobileStore((s) => s.loadingSessionId);
   const errorBanner = useMobileStore((s) => s.errorBanner);
   const clearErrorBanner = useMobileStore((s) => s.clearErrorBanner);
   const startNewChat = useMobileStore((s) => s.startNewChat);
   const selectRunner = useMobileStore((s) => s.selectRunner);
+  const selectWorkspace = useMobileStore((s) => s.selectWorkspace);
+  const browseRunnerDirs = useMobileStore((s) => s.browseRunnerDirs);
   const selectModel = useMobileStore((s) => s.selectModel);
   const setThinkingEffort = useMobileStore((s) => s.setThinkingEffort);
+  const setPermissionMode = useMobileStore((s) => s.setPermissionMode);
   const sendMessage = useMobileStore((s) => s.sendMessage);
   const abortActiveSession = useMobileStore((s) => s.abortActiveSession);
   const resolveApproval = useMobileStore((s) => s.resolveApproval);
+  const resolveUIPrompt = useMobileStore((s) => s.resolveUIPrompt);
 
-  const [pickerOpen, setPickerOpen] = useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [runnerPickerOpen, setRunnerPickerOpen] = useState(false);
   const [previewImage, setPreviewImage] = useState('');
+  const [showJumpBottom, setShowJumpBottom] = useState(false);
+  const listRef = useRef<FlashListRef<ChatTurnItem> | null>(null);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId),
@@ -65,20 +80,32 @@ export default function ChatScreen() {
   const stream = activeSessionId ? streams[activeSessionId] || emptyStreamState() : emptyStreamState();
   const selectedRunner = runners.find((r) => r.id === selectedRunnerId);
   const selectedModel = models.find((m) => m.provider_id === selectedProviderId && m.id === selectedModelId);
+  const wsLeaf = workspaceLeaf(selectedWorkspacePath);
 
   const isLoading = Boolean(activeSessionId && loadingSessionId === activeSessionId && stream.items.length === 0);
 
+  const handleScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    const distanceFromBottom = contentSize.height - (contentOffset.y + layoutMeasurement.height);
+    setShowJumpBottom(distanceFromBottom > 180);
+  };
+
+  const scrollToBottom = () => {
+    listRef.current?.scrollToEnd({ animated: true });
+    setShowJumpBottom(false);
+  };
+
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]} edges={['top', 'bottom']}>
-      {/* Top Bar */}
+      {/* Top Bar: tapping center opens Runner & Workspace sheet directly */}
       <View style={[styles.header, { backgroundColor: colors.header, borderBottomColor: colors.border }]}>
         <Pressable onPress={() => router.push('/sessions')} hitSlop={10} style={styles.headerBtn}>
           <Menu size={20} color={colors.foreground} />
         </Pressable>
 
-        <Pressable onPress={() => setPickerOpen(true)} style={styles.headerCenter}>
+        <Pressable onPress={() => setRunnerPickerOpen(true)} style={styles.headerCenter}>
           <Text numberOfLines={1} style={[styles.headerTitle, { color: colors.foreground }]}>
-            {activeSession?.title || 'New Task'}
+            {activeSession?.title || formatMsg(locale, 'mobile.chat.newTask')}
           </Text>
           <View style={styles.headerSubRow}>
             {connected ? (
@@ -87,7 +114,8 @@ export default function ChatScreen() {
               <WifiOff size={11} color={colors.warning} />
             )}
             <Text numberOfLines={1} style={[styles.headerSub, { color: colors.foregroundSubtlest }]}>
-              {selectedRunner?.name || selectedRunnerId || 'No runner'} · {selectedModel?.display_name || selectedModelId || 'Model'}
+              {selectedRunner?.name || selectedRunnerId || formatMsg(locale, 'mobile.chat.noRunner')}
+              {wsLeaf ? ` · ${wsLeaf}` : ''}
             </Text>
           </View>
         </Pressable>
@@ -126,16 +154,21 @@ export default function ChatScreen() {
             </View>
           ) : stream.items.length === 0 ? (
             <View style={styles.emptyWrap}>
-              <Text style={[styles.emptyTitle, { color: colors.foreground }]}>Ready when you are.</Text>
+              <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
+                {formatMsg(locale, 'mobile.chat.emptyTitle')}
+              </Text>
               <Text style={[styles.emptySub, { color: colors.foregroundSubtle }]}>
-                Pick a runner and ask Nex to inspect code, run checks, or kick off a task.
+                {formatMsg(locale, 'mobile.chat.emptySubtitle')}
               </Text>
             </View>
           ) : (
             <FlashList<ChatTurnItem>
+              ref={listRef}
               data={stream.items}
               keyExtractor={(it) => it.id}
               contentContainerStyle={styles.listContent}
+              onScroll={handleScroll}
+              scrollEventThrottle={100}
               renderItem={({ item }) => (
                 <TurnItemRow
                   item={item}
@@ -146,10 +179,27 @@ export default function ChatScreen() {
               )}
             />
           )}
+
+          {showJumpBottom && (
+            <Pressable
+              onPress={scrollToBottom}
+              style={[
+                styles.jumpBtn,
+                { backgroundColor: colors.surfaceElevated, borderColor: colors.borderStrong },
+              ]}
+              accessibilityLabel={formatMsg(locale, 'mobile.chat.scrollToBottom')}
+            >
+              <ArrowDown size={15} color={colors.foreground} />
+              <Text style={[styles.jumpBtnText, { color: colors.foreground }]}>
+                {formatMsg(locale, 'mobile.chat.scrollToBottom')}
+              </Text>
+            </Pressable>
+          )}
         </View>
 
         {stream.pendingApproval && (
           <ApprovalBanner
+            locale={locale}
             toolName={stream.pendingApproval.toolName}
             command={(() => {
               try {
@@ -164,29 +214,56 @@ export default function ChatScreen() {
           />
         )}
 
+        {stream.pendingUIPrompt && (
+          <UIPromptCard
+            prompt={stream.pendingUIPrompt}
+            locale={locale}
+            onResolve={resolveUIPrompt}
+          />
+        )}
+
         <ChatComposer
           locale={locale}
           running={stream.running}
           modelLabel={selectedModel?.display_name || selectedModelId}
           runnerLabel={selectedRunner?.name || selectedRunnerId}
-          onOpenPicker={() => setPickerOpen(true)}
+          workspaceLabel={wsLeaf}
+          runnerOnline={selectedRunner?.status === 'online'}
+          onOpenModelPicker={() => setModelPickerOpen(true)}
+          onOpenRunnerWorkspacePicker={() => setRunnerPickerOpen(true)}
           onSend={sendMessage}
           onAbort={abortActiveSession}
         />
       </KeyboardAvoidingView>
 
-      <ModelRunnerSheet
-        visible={pickerOpen}
-        onClose={() => setPickerOpen(false)}
-        runners={runners}
+      {/* Decoupled Model + Effort + Permission sheet */}
+      <ModelPickerSheet
+        visible={modelPickerOpen}
+        onClose={() => setModelPickerOpen(false)}
+        locale={locale}
         models={models}
-        selectedRunnerId={selectedRunnerId}
         selectedProviderId={selectedProviderId}
         selectedModelId={selectedModelId}
         thinkingEffort={thinkingEffort}
-        onSelectRunner={(rid) => selectRunner(rid)}
+        permissionMode={permissionMode}
         onSelectModel={(pid, mid) => selectModel(pid, mid)}
         onSelectEffort={setThinkingEffort}
+        onSelectPermissionMode={setPermissionMode}
+      />
+
+      {/* Decoupled Runner + Workspace sheet */}
+      <RunnerWorkspaceSheet
+        visible={runnerPickerOpen}
+        onClose={() => setRunnerPickerOpen(false)}
+        locale={locale}
+        runners={runners}
+        sessions={sessions}
+        recentWorkspaces={recentWorkspaces}
+        selectedRunnerId={selectedRunnerId}
+        selectedWorkspacePath={selectedWorkspacePath}
+        onSelectRunner={(rid) => selectRunner(rid)}
+        onSelectWorkspace={(path, rid) => selectWorkspace(path, rid)}
+        onBrowseDirs={browseRunnerDirs}
       />
 
       <Modal visible={Boolean(previewImage)} transparent animationType="fade" onRequestClose={() => setPreviewImage('')}>
@@ -276,6 +353,22 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.lg,
     paddingTop: SPACING.lg,
     paddingBottom: SPACING.lg,
+  },
+  jumpBtn: {
+    position: 'absolute',
+    right: SPACING.lg,
+    bottom: SPACING.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: RADIUS.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  jumpBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
   imgBackdrop: {
     flex: 1,

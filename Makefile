@@ -65,3 +65,15 @@ build-client-ios:
 
 build-client-android:
 	PATH="$(NODE_PATH_DIR):$$PATH" ./scripts/build-clients.sh android
+
+mobile-test:
+	cd clients/mobile && yarn typecheck && yarn test
+
+mobile-dev-ios:
+	cd clients/mobile && npx expo start --ios
+
+mobile-dev-android:
+	cd clients/mobile && npx expo start --android
+
+mobile-export:
+	cd clients/mobile && npx expo export --platform all

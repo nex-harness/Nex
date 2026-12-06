@@ -11,10 +11,12 @@ const PRELOAD_KEYS = [
   'nex.server.url',
   'nex.auth.token',
   'nex.mobile.servers',
+  'nex.mobile.recentWorkspaces',
   'nex.mobile.locale',
   'nex.mobile.theme',
   'nex.mobile.expandThinking',
   'nex.mobile.selectedRunnerId',
+  'nex.mobile.selectedWorkspacePath',
   'nex.mobile.selectedModel',
 ];
 

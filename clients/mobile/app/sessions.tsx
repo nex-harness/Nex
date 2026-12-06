@@ -10,11 +10,13 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { Monitor, Plus, Search, X } from 'lucide-react-native';
-import { formatRelativeTimeShort } from '@nex/shared';
-import { useMobileStore } from '@/store/useMobileStore';
+import { ChevronRight, Clock, Monitor, Plus, Search, X } from 'lucide-react-native';
+import { formatMsg, formatRelativeTimeShort, type SessionRecord } from '@nex/shared';
+import { useMobileStore, workspaceLeaf } from '@/store/useMobileStore';
 import { RADIUS, SPACING } from '@/theme/tokens';
 import { useTheme } from '@/theme/ThemeProvider';
+
+type SessionsViewMode = 'recent' | 'by_runner';
 
 export default function SessionsScreen() {
   const colors = useTheme();
@@ -27,26 +29,48 @@ export default function SessionsScreen() {
   const selectSession = useMobileStore((s) => s.selectSession);
   const startNewChat = useMobileStore((s) => s.startNewChat);
 
+  const [viewMode, setViewMode] = useState<SessionsViewMode>('recent');
+  const [collapsedRunners, setCollapsedRunners] = useState<Record<string, boolean>>({});
   const [query, setQuery] = useState('');
   const [refreshing, setRefreshing] = useState(false);
 
   const runnerMap = useMemo(() => new Map(runners.map((r) => [r.id, r])), [runners]);
 
-  const grouped = useMemo(() => {
+  const filteredSessions = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const filtered = sessions
+    return sessions
       .filter((s) => !s.archived_at)
-      .filter((s) => !q || (s.title || '').toLowerCase().includes(q) || (s.workspace_path || '').toLowerCase().includes(q))
+      .filter(
+        (s) =>
+          !q ||
+          (s.title || '').toLowerCase().includes(q) ||
+          (s.workspace_path || '').toLowerCase().includes(q) ||
+          (runnerMap.get(s.runner_id)?.name || '').toLowerCase().includes(q),
+      )
       .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
+  }, [sessions, query, runnerMap]);
 
-    const map = new Map<string, typeof filtered>();
-    for (const s of filtered) {
+  const groupedByRunner = useMemo(() => {
+    const map = new Map<string, SessionRecord[]>();
+    for (const s of filteredSessions) {
       const key = s.runner_id || '__unknown__';
       if (!map.has(key)) map.set(key, []);
       map.get(key)!.push(s);
     }
-    return Array.from(map.entries());
-  }, [sessions, query]);
+    // Sort online runners first, then by latest session updated_at
+    return Array.from(map.entries()).sort(([idA, listA], [idB, listB]) => {
+      const rA = runnerMap.get(idA);
+      const rB = runnerMap.get(idB);
+      const onA = rA?.status === 'online' ? 0 : 1;
+      const onB = rB?.status === 'online' ? 0 : 1;
+      if (onA !== onB) return onA - onB;
+      return (listB[0]?.updated_at || 0) - (listA[0]?.updated_at || 0);
+    });
+  }, [filteredSessions, runnerMap]);
+
+  const toggleRunnerGroup = (runnerId: string) => {
+    setCollapsedRunners((prev) => ({ ...prev, [runnerId]: !prev[runnerId] }));
+  };
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -54,10 +78,61 @@ export default function SessionsScreen() {
     setRefreshing(false);
   };
 
+  const renderSessionRow = (sess: SessionRecord, idx: number, showRunnerTag: boolean) => {
+    const active = sess.id === activeSessionId;
+    const ws = workspaceLeaf(sess.workspace_path);
+    const runner = runnerMap.get(sess.runner_id);
+    const runnerName = runner?.name || sess.runner_id;
+    return (
+      <Pressable
+        key={sess.id}
+        onPress={() => {
+          void selectSession(sess.id);
+          router.back();
+        }}
+        style={[
+          styles.sessRow,
+          idx > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+          active && { backgroundColor: colors.cardSelected },
+        ]}
+      >
+        <View style={styles.sessBody}>
+          <Text numberOfLines={1} style={[styles.sessTitle, { color: colors.foreground }]}>
+            {sess.title || formatMsg(locale, 'mobile.sessions.untitled')}
+          </Text>
+          <View style={styles.sessMetaRow}>
+            {showRunnerTag && Boolean(runnerName) && (
+              <View style={[styles.runnerTag, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                <View
+                  style={[
+                    styles.statusDot,
+                    { backgroundColor: runner?.status === 'online' ? colors.success : colors.foregroundSubtlest },
+                  ]}
+                />
+                <Text numberOfLines={1} style={[styles.runnerTagText, { color: colors.foregroundSubtle }]}>
+                  {runnerName}
+                </Text>
+              </View>
+            )}
+            <Text numberOfLines={1} style={[styles.sessSub, { color: colors.foregroundSubtlest }]}>
+              {ws ? `${ws} · ` : ''}
+              {sess.updated_at ? formatRelativeTimeShort(sess.updated_at, locale) : ''}
+            </Text>
+          </View>
+        </View>
+        {sess.status === 'running' && (
+          <View style={[styles.runningDot, { backgroundColor: colors.brandBlue }]} />
+        )}
+      </Pressable>
+    );
+  };
+
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
       <View style={[styles.header, { borderBottomColor: colors.border }]}>
-        <Text style={[styles.title, { color: colors.foreground }]}>Sessions</Text>
+        <Text style={[styles.title, { color: colors.foreground }]}>
+          {formatMsg(locale, 'mobile.sessions.title')}
+        </Text>
         <View style={styles.headerRight}>
           <Pressable
             onPress={() => {
@@ -67,7 +142,9 @@ export default function SessionsScreen() {
             style={[styles.newBtn, { backgroundColor: colors.primary }]}
           >
             <Plus size={14} color={colors.primaryForeground} />
-            <Text style={[styles.newBtnText, { color: colors.primaryForeground }]}>New</Text>
+            <Text style={[styles.newBtnText, { color: colors.primaryForeground }]}>
+              {formatMsg(locale, 'mobile.sessions.new')}
+            </Text>
           </Pressable>
           <Pressable onPress={() => router.back()} hitSlop={10} style={styles.closeBtn}>
             <X size={20} color={colors.foregroundSubtle} />
@@ -75,13 +152,59 @@ export default function SessionsScreen() {
         </View>
       </View>
 
-      <View style={styles.searchWrap}>
+      {/* Recent / By Runner view switcher + Search */}
+      <View style={styles.controlsWrap}>
+        <View style={[styles.modeSwitch, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <Pressable
+            onPress={() => setViewMode('recent')}
+            testID="sessions-tab-recent"
+            style={[
+              styles.modeTab,
+              viewMode === 'recent' && { backgroundColor: colors.card, borderColor: colors.border },
+            ]}
+          >
+            <Clock
+              size={13}
+              color={viewMode === 'recent' ? colors.foreground : colors.foregroundSubtlest}
+            />
+            <Text
+              style={[
+                styles.modeTabText,
+                { color: viewMode === 'recent' ? colors.foreground : colors.foregroundSubtle },
+              ]}
+            >
+              {formatMsg(locale, 'mobile.sessions.tabRecent')}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => setViewMode('by_runner')}
+            testID="sessions-tab-runner"
+            style={[
+              styles.modeTab,
+              viewMode === 'by_runner' && { backgroundColor: colors.card, borderColor: colors.border },
+            ]}
+          >
+            <Monitor
+              size={13}
+              color={viewMode === 'by_runner' ? colors.foreground : colors.foregroundSubtlest}
+            />
+            <Text
+              style={[
+                styles.modeTabText,
+                { color: viewMode === 'by_runner' ? colors.foreground : colors.foregroundSubtle },
+              ]}
+            >
+              {formatMsg(locale, 'mobile.sessions.tabByRunner')}
+            </Text>
+          </Pressable>
+        </View>
+
         <View style={[styles.searchBox, { backgroundColor: colors.input, borderColor: colors.border }]}>
           <Search size={15} color={colors.foregroundSubtlest} />
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="Search sessions or workspace…"
+            placeholder={formatMsg(locale, 'mobile.sessions.searchPlaceholder')}
             placeholderTextColor={colors.foregroundSubtlest}
             style={[styles.searchInput, { color: colors.foreground }]}
           />
@@ -92,61 +215,69 @@ export default function SessionsScreen() {
         contentContainerStyle={styles.content}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void handleRefresh()} />}
       >
-        {grouped.length === 0 ? (
-          <Text style={[styles.empty, { color: colors.foregroundSubtlest }]}>No sessions yet</Text>
+        {filteredSessions.length === 0 ? (
+          <Text style={[styles.empty, { color: colors.foregroundSubtlest }]}>
+            {formatMsg(locale, 'mobile.sessions.empty')}
+          </Text>
+        ) : viewMode === 'recent' ? (
+          <View style={[styles.groupCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            {filteredSessions.map((sess, idx) => renderSessionRow(sess, idx, true))}
+          </View>
         ) : (
-          grouped.map(([runnerId, list]) => {
+          groupedByRunner.map(([runnerId, list]) => {
             const runner = runnerMap.get(runnerId);
+            const collapsed = Boolean(collapsedRunners[runnerId]);
+            const label =
+              runner?.name ||
+              (runnerId === '__unknown__'
+                ? formatMsg(locale, 'mobile.sessions.unknownRunner')
+                : runnerId);
             return (
               <View key={runnerId} style={styles.group}>
-                <View style={styles.groupHead}>
+                <Pressable
+                  onPress={() => toggleRunnerGroup(runnerId)}
+                  testID={`sessions-runner-toggle-${runnerId}`}
+                  style={styles.groupHead}
+                >
+                  <ChevronRight
+                    size={15}
+                    color={colors.foregroundSubtlest}
+                    style={!collapsed ? styles.chevronOpen : undefined}
+                  />
                   <Monitor
                     size={13}
                     color={runner?.status === 'online' ? colors.success : colors.foregroundSubtlest}
                   />
-                  <Text style={[styles.groupTitle, { color: colors.foregroundSubtle }]}>
-                    {runner?.name || runnerId}
-                  </Text>
+                  <Text style={[styles.groupTitle, { color: colors.foreground }]}>{label}</Text>
                   {runner && (
                     <Text style={[styles.groupMeta, { color: colors.foregroundSubtlest }]}>
                       {runner.os}/{runner.arch}
                     </Text>
                   )}
-                </View>
+                  <View style={styles.flexSpacer} />
+                  <Text style={[styles.countText, { color: colors.foregroundSubtlest }]}>
+                    {formatMsg(locale, 'mobile.sessions.count', { count: list.length })}
+                  </Text>
+                  {runnerId !== '__unknown__' && (
+                    <Pressable
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        startNewChat(runnerId);
+                        router.back();
+                      }}
+                      hitSlop={8}
+                      style={[styles.groupNewBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
+                    >
+                      <Plus size={12} color={colors.foregroundSubtle} />
+                    </Pressable>
+                  )}
+                </Pressable>
 
-                <View style={[styles.groupCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                  {list.map((sess, idx) => {
-                    const active = sess.id === activeSessionId;
-                    const wsLeaf = (sess.workspace_path || '').split(/[\\/]/).filter(Boolean).pop() || '';
-                    return (
-                      <Pressable
-                        key={sess.id}
-                        onPress={() => {
-                          void selectSession(sess.id);
-                          router.back();
-                        }}
-                        style={[
-                          styles.sessRow,
-                          idx > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
-                          active && { backgroundColor: colors.cardSelected },
-                        ]}
-                      >
-                        <View style={styles.sessBody}>
-                          <Text numberOfLines={1} style={[styles.sessTitle, { color: colors.foreground }]}>
-                            {sess.title || 'Untitled session'}
-                          </Text>
-                          <Text numberOfLines={1} style={[styles.sessSub, { color: colors.foregroundSubtlest }]}>
-                            {wsLeaf ? `${wsLeaf} · ` : ''}
-                            {sess.updated_at ? formatRelativeTimeShort(sess.updated_at, locale) : ''}
-                          </Text>
-                        </View>
-                        {sess.status === 'running' && (
-                          <View style={[styles.runningDot, { backgroundColor: colors.brandBlue }]} />
-                        )}
-                      </Pressable>
-                    );
-                  })}
-                </View>
+                {!collapsed && (
+                  <View style={[styles.groupCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                    {list.map((sess, idx) => renderSessionRow(sess, idx, false))}
+                  </View>
+                )}
               </View>
             );
           })
@@ -188,9 +319,32 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   closeBtn: { padding: 4 },
-  searchWrap: {
+  controlsWrap: {
     paddingHorizontal: SPACING.lg,
     paddingTop: SPACING.md,
+    gap: 10,
+  },
+  modeSwitch: {
+    flexDirection: 'row',
+    padding: 3,
+    borderRadius: RADIUS.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 4,
+  },
+  modeTab: {
+    flex: 1,
+    height: 32,
+    borderRadius: RADIUS.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'transparent',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  modeTabText: {
+    fontSize: 13,
+    fontWeight: '600',
   },
   searchBox: {
     flexDirection: 'row',
@@ -207,7 +361,7 @@ const styles = StyleSheet.create({
   },
   content: {
     padding: SPACING.lg,
-    gap: 18,
+    gap: 14,
   },
   empty: {
     textAlign: 'center',
@@ -220,13 +374,30 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: 4,
+    paddingVertical: 4,
+  },
+  chevronOpen: {
+    transform: [{ rotate: '90deg' }],
   },
   groupTitle: {
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '600',
   },
   groupMeta: {
     fontSize: 11.5,
+  },
+  flexSpacer: { flex: 1 },
+  countText: {
+    fontSize: 11.5,
+  },
+  groupNewBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 4,
   },
   groupCard: {
     borderRadius: RADIUS.md,
@@ -243,14 +414,39 @@ const styles = StyleSheet.create({
   sessBody: {
     flex: 1,
     minWidth: 0,
+    gap: 3,
   },
   sessTitle: {
     fontSize: 14.5,
     fontWeight: '500',
   },
+  sessMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  runnerTag: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 1.5,
+    borderRadius: RADIUS.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxWidth: 110,
+  },
+  statusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  runnerTagText: {
+    fontSize: 11,
+    fontWeight: '500',
+  },
   sessSub: {
+    flex: 1,
     fontSize: 12,
-    marginTop: 2,
   },
   runningDot: {
     width: 8,
