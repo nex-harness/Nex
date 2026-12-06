@@ -69,6 +69,7 @@ import {
 } from './ConversationStatusPanel';
 import { DirectoryBrowserModal } from './DirectoryBrowserModal';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { buildTurnTimeline, type TurnTimelineNode } from './turnTimeline';
 import { VoiceInputButton } from './VoiceInputButton';
 
 function getGreetingKey(hour: number): MessageKey {
@@ -132,7 +133,14 @@ function ToolIndeterminateBar({ active }: { active: boolean }) {
 function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boolean }) {
   const locale = useNexStore((s) => s.locale);
   const openFileInPreviewTab = useNexStore((s) => s.openFileInPreviewTab);
-  const [open, setOpen] = useState(false);
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const open = manualOpen ?? tc.status === 'error';
+  const setOpen = (updater: boolean | ((v: boolean) => boolean)) => {
+    setManualOpen((prev) => {
+      const current = prev ?? tc.status === 'error';
+      return typeof updater === 'function' ? updater(current) : updater;
+    });
+  };
 
   const args = parseToolArgs(tc);
   const running = tc.status === 'running';
@@ -960,116 +968,298 @@ function toolActivityLabel(tc: ToolCallCard, locale: LocaleCode): string {
   return formatMsg(locale, 'chat.running2', { name: tc.name });
 }
 
-function WorkGroup({
-  item,
+function ThinkingDisclosure({
+  node,
   locale,
-  open,
-  onToggle,
+  defaultExpanded,
 }: {
-  item: ChatTurnItem;
+  node: Extract<TurnTimelineNode, { kind: 'thinking' }>;
   locale: LocaleCode;
-  open: boolean;
-  onToggle: () => void;
+  defaultExpanded: boolean;
 }) {
-  const activeTool = [...item.toolCalls].reverse().find((tc) => tc.status === 'running');
-  const stepCount = item.toolCalls.length + (item.thinking ? 1 : 0);
-  // Keep collapsed WorkGroup clean & height-stable: fold error tools inside too,
-  // only keep image attachments visible outside.
-  const isProminentTool = (tc: ToolCallCard) => Boolean(tc.images && tc.images.length > 0);
-  const visibleTools = item.toolCalls.filter(isProminentTool);
-  const hiddenTools = item.toolCalls.filter((tc) => !isProminentTool(tc));
+  const isStreaming = Boolean(node.streaming);
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const open = manualOpen !== null ? manualOpen : defaultExpanded || isStreaming;
 
-  const latestThinkingLine = useMemo(() => {
-    if (!item.thinking) return '';
-    const lines = item.thinking
+  const durationSec = useMemo(() => {
+    if (!node.startedAt || !node.endedAt || node.endedAt <= node.startedAt) return 0;
+    return Math.max(1, Math.round((node.endedAt - node.startedAt) / 1000));
+  }, [node.startedAt, node.endedAt]);
+
+  const latestLine = useMemo(() => {
+    const lines = node.text
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean);
-    return lines.length > 0 ? truncateText(lines[lines.length - 1], 120) : '';
-  }, [item.thinking]);
+    return lines.length > 0 ? truncateText(lines[lines.length - 1], 110) : '';
+  }, [node.text]);
 
-  const shimmerText = activeTool
-    ? toolActivityLabel(activeTool, locale)
-    : item.thinking
-      ? formatMsg(locale, 'chat.thinking')
-      : formatMsg(locale, 'chat.working');
-
-  const hasThinking = Boolean(item.thinking && item.thinking.trim());
-  const hasTools = item.toolCalls.length > 0;
-  const completedLabel =
-    hasThinking && !hasTools
-      ? formatMsg(locale, 'chat.thoughtProcess')
-      : formatMsg(locale, 'chat.workedOnSteps', { stepCount });
+  const headerLabel = isStreaming
+    ? formatMsg(locale, 'chat.thinking')
+    : durationSec > 0
+      ? formatMsg(locale, 'chat.thoughtForSeconds', { seconds: durationSec })
+      : formatMsg(locale, 'chat.thoughtProcess');
 
   return (
-    <div className="min-w-0">
+    <div className="min-w-0" data-testid="thinking-disclosure">
       <button
         type="button"
-        data-testid="workgroup-header"
-        onClick={onToggle}
-        className="flex min-h-7 w-full max-w-full items-center gap-2 py-0.5 text-left text-ui-base text-foreground-subtle transition-colors hover:text-foreground"
+        data-testid="thinking-header"
+        onClick={() => setManualOpen((prev) => !(prev !== null ? prev : defaultExpanded || isStreaming))}
+        className="flex min-h-7 w-full max-w-full items-center gap-2 py-0.5 text-left text-ui-sm text-foreground-subtle transition-colors hover:text-foreground"
       >
         <span className="flex size-4 shrink-0 items-center justify-center">
-          {item.streaming ? (
+          {isStreaming ? (
             <LoaderCircle className="size-3.5 animate-spin text-foreground-subtlest" />
-          ) : hasThinking && !hasTools ? (
-            <Sparkles className="size-3.5 text-foreground-subtlest" />
           ) : (
-            <Check className="size-3.5 text-foreground-subtlest" />
+            <Sparkles className="size-3.5 text-foreground-subtlest" />
           )}
         </span>
-        {item.streaming ? (
-          <span className="max-w-[18rem] shrink-0 truncate animated-gradient-text">{shimmerText}</span>
-        ) : (
-          <span className="shrink-0 truncate">{completedLabel}</span>
-        )}
-        {item.streaming && hiddenTools.length > 0 && !open && (
-          <span className="shrink-0 rounded-md bg-tag px-1.5 py-0.5 text-ui-xs tabular-nums text-foreground-subtlest">
-            {hiddenTools.length}
-          </span>
-        )}
-        <ChevronRight className={`size-3.5 shrink-0 transition-transform ${open ? 'rotate-90' : ''}`} />
-        {!open && item.streaming && hasThinking && !activeTool && latestThinkingLine && (
+        <span className={`shrink-0 truncate ${isStreaming ? 'animated-gradient-text' : ''}`}>{headerLabel}</span>
+        <ChevronRight className={`size-3.5 shrink-0 text-foreground-subtlest transition-transform ${open ? 'rotate-90' : ''}`} />
+        {!open && latestLine && (
           <span
-            data-testid="workgroup-thinking-inline"
+            data-testid="thinking-preview-line"
             className="min-w-0 flex-1 truncate text-ui-xs text-foreground-subtlest"
           >
-            {latestThinkingLine}
+            {latestLine}
           </span>
         )}
       </button>
-
       {open && (
-        <div data-testid="workgroup-body" className="nex-collapsible" data-open={true}>
+        <div data-testid="thinking-body" className="nex-collapsible" data-open={true}>
           <div className="nex-collapsible-inner">
-            <div className="ml-1.5 mb-3 mt-2 space-y-2 border-l border-border pl-3.5">
-              {hasThinking && (
-                <div className="space-y-1">
-                  {hasTools && (
-                    <div className="text-ui-xs font-medium text-foreground-subtlest">
-                      {formatMsg(locale, 'chat.thinking2')}
-                    </div>
-                  )}
-                  <div className="max-h-72 overflow-auto whitespace-pre-wrap py-0.5 text-ui-base leading-[1.65] tracking-wide text-foreground-subtle">
-                    {item.thinking}
-                  </div>
-                </div>
-              )}
-              {hiddenTools.map((tc) => (
-                <ToolSummaryRow key={tc.id} tc={tc} />
+            <div className="ml-1.5 mb-2 mt-1 max-h-64 overflow-auto whitespace-pre-wrap border-l border-border pl-3.5 py-0.5 text-ui-sm leading-[1.65] tracking-wide text-foreground-subtle">
+              {node.text}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ExploreToolsGroup({
+  tools,
+  locale,
+}: {
+  tools: ToolCallCard[];
+  locale: LocaleCode;
+}) {
+  const [open, setOpen] = useState(false);
+
+  // A single read-only tool doesn't need an extra wrapper — render it directly.
+  if (tools.length === 1) {
+    return <ToolSummaryRow tc={tools[0]} dense />;
+  }
+
+  const activeTool = [...tools].reverse().find((tc) => tc.status === 'running');
+  const running = Boolean(activeTool);
+
+  const summary = useMemo(() => {
+    let reads = 0;
+    let searches = 0;
+    let other = 0;
+    for (const tc of tools) {
+      if (tc.name === 'read') reads++;
+      else if (tc.name === 'grep' || tc.name === 'glob' || tc.name === 'search_sessions' || tc.name === 'websearch') {
+        searches++;
+      } else {
+        other++;
+      }
+    }
+    const parts: string[] = [];
+    if (reads > 0) parts.push(formatMsg(locale, 'chat.explore.reads', { count: reads }));
+    if (searches > 0) parts.push(formatMsg(locale, 'chat.explore.searches', { count: searches }));
+    if (other > 0) parts.push(formatMsg(locale, 'chat.explore.other', { count: other }));
+    return parts.join(', ');
+  }, [tools, locale]);
+
+  return (
+    <div className="min-w-0" data-testid="explore-group">
+      <button
+        type="button"
+        data-testid="explore-group-header"
+        onClick={() => setOpen((v) => !v)}
+        className="flex min-h-7 w-full max-w-full items-center gap-2 py-0.5 text-left text-ui-sm text-foreground-subtle transition-colors hover:text-foreground"
+      >
+        <span className="flex size-4 shrink-0 items-center justify-center">
+          {running ? (
+            <LoaderCircle className="size-3.5 animate-spin text-foreground-subtlest" />
+          ) : (
+            <Search className="size-3.5 text-foreground-subtlest" />
+          )}
+        </span>
+        <span className={`shrink-0 ${running ? 'animated-gradient-text' : ''}`}>
+          {running ? (activeTool ? toolActivityLabel(activeTool, locale) : formatMsg(locale, 'chat.exploring')) : formatMsg(locale, 'chat.explored')}
+        </span>
+        {summary && <span className="min-w-0 truncate text-ui-xs text-foreground-subtlest">{summary}</span>}
+        <ChevronRight className={`size-3.5 shrink-0 text-foreground-subtlest transition-transform ${open ? 'rotate-90' : ''}`} />
+      </button>
+      {open && (
+        <div data-testid="explore-group-body" className="nex-collapsible" data-open={true}>
+          <div className="nex-collapsible-inner">
+            <div className="ml-1.5 mb-1.5 mt-1 space-y-1 border-l border-border pl-3.5">
+              {tools.map((tc) => (
+                <ToolSummaryRow key={tc.id} tc={tc} dense />
               ))}
             </div>
           </div>
         </div>
       )}
+    </div>
+  );
+}
 
-      {visibleTools.length > 0 && (
-        <div className="mt-0.5 flex flex-col gap-0.5">
-          {visibleTools.map((tc) => (
-            <ToolSummaryRow key={tc.id} tc={tc} />
+function BrowserSessionGroup({
+  tools,
+  locale,
+}: {
+  tools: ToolCallCard[];
+  locale: LocaleCode;
+}) {
+  const hasError = tools.some((tc) => tc.status === 'error');
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const open = manualOpen ?? hasError;
+
+  if (tools.length === 1) {
+    return <ToolSummaryRow tc={tools[0]} />;
+  }
+
+  const running = tools.some((tc) => tc.status === 'running');
+  const latestUrl = useMemo(() => {
+    for (let i = tools.length - 1; i >= 0; i--) {
+      const a = parseToolArgs(tools[i]);
+      if (typeof a.url === 'string' && a.url.trim()) return a.url.trim();
+    }
+    return '';
+  }, [tools]);
+
+  const latestImages = useMemo(() => {
+    const imgs: Array<{ key: string; src: string }> = [];
+    for (const tc of tools) {
+      for (let i = 0; i < (tc.images || []).length; i++) {
+        const img = tc.images![i];
+        const src =
+          img.image_url || (img.data_b64 ? `data:${img.mime_type || 'image/png'};base64,${img.data_b64}` : '');
+        if (src) imgs.push({ key: `${tc.id}-${i}`, src });
+      }
+    }
+    return imgs;
+  }, [tools]);
+
+  return (
+    <div
+      data-testid="browser-session-group"
+      className="min-w-0 rounded-xl border border-border bg-surface/50 px-3 py-2"
+    >
+      <button
+        type="button"
+        data-testid="browser-group-header"
+        onClick={() => setManualOpen((prev) => !(prev ?? hasError))}
+        className="flex w-full max-w-full items-center gap-2 text-left text-ui-sm text-foreground-subtle transition-colors hover:text-foreground"
+      >
+        {running ? (
+          <LoaderCircle className="size-3.5 shrink-0 animate-spin text-foreground-subtlest" />
+        ) : (
+          <Globe className="size-3.5 shrink-0 text-foreground-subtlest" />
+        )}
+        <span className={`shrink-0 font-medium ${running ? 'animated-gradient-text' : 'text-foreground-subtle'}`}>
+          {formatMsg(locale, running ? 'tool.browsing' : 'tool.browser')}
+        </span>
+        <span className="shrink-0 rounded-md bg-tag px-1.5 py-0.5 text-ui-xs tabular-nums text-foreground-subtlest">
+          {formatMsg(locale, 'chat.browser.steps', { count: tools.length })}
+        </span>
+        {latestUrl && (
+          <span className="min-w-0 flex-1 truncate font-mono text-ui-xs text-foreground-subtlest">
+            {truncateText(latestUrl, 64)}
+          </span>
+        )}
+        {hasError && (
+          <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-destructive/12 px-1.5 py-0.5 text-[11px] font-medium leading-none text-destructive">
+            <AlertCircle className="size-3 shrink-0" />
+            <span>{formatMsg(locale, 'common.failed')}</span>
+          </span>
+        )}
+        <ChevronRight className={`size-3.5 shrink-0 text-foreground-subtlest transition-transform ${open ? 'rotate-90' : ''}`} />
+      </button>
+
+      {!open && latestImages.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {latestImages.map((img, idx) => (
+            <button
+              key={img.key}
+              type="button"
+              data-testid={`tool-image-${idx}`}
+              onClick={() =>
+                useNexStore.getState().openImagePreview({
+                  src: img.src,
+                  alt: `browser-screenshot-${idx + 1}`,
+                })
+              }
+              className="group/thumb overflow-hidden rounded-lg border border-border bg-card transition-colors hover:border-foreground-subtle"
+            >
+              <img src={img.src} alt={`browser-screenshot-${idx + 1}`} className="max-h-28 w-auto object-cover" />
+            </button>
           ))}
         </div>
       )}
+
+      {open && (
+        <div data-testid="browser-group-body" className="nex-collapsible" data-open={true}>
+          <div className="nex-collapsible-inner">
+            <div className="mt-2 space-y-1.5 border-t border-border/70 pt-2">
+              {tools.map((tc) => (
+                <ToolSummaryRow key={tc.id} tc={tc} dense />
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AssistantTurnTimeline({
+  item,
+  locale,
+  expandThinking,
+}: {
+  item: ChatTurnItem;
+  locale: LocaleCode;
+  expandThinking: boolean;
+}) {
+  const nodes = useMemo(() => buildTurnTimeline(item), [item]);
+  if (nodes.length === 0) return null;
+
+  return (
+    <div className="min-w-0 w-full space-y-2.5" data-testid="assistant-timeline">
+      {nodes.map((node) => {
+        if (node.kind === 'thinking') {
+          return (
+            <ThinkingDisclosure
+              key={node.id}
+              node={node}
+              locale={locale}
+              defaultExpanded={expandThinking}
+            />
+          );
+        }
+        if (node.kind === 'text') {
+          return (
+            <div key={node.id} data-testid="assistant-prose" className="min-w-0 w-full">
+              <MarkdownRenderer content={node.text} streaming={Boolean(node.streaming)} />
+            </div>
+          );
+        }
+        if (node.kind === 'explore_group') {
+          return <ExploreToolsGroup key={node.id} tools={node.tools} locale={locale} />;
+        }
+        if (node.kind === 'browser_group') {
+          return <BrowserSessionGroup key={node.id} tools={node.tools} locale={locale} />;
+        }
+        return <ToolSummaryRow key={node.id} tc={node.tool} />;
+      })}
     </div>
   );
 }
@@ -3297,7 +3487,6 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
   locale: LocaleCode;
   registerRef: (id: string, el: HTMLDivElement | null) => void;
 }) {
-  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const [copiedReply, setCopiedReply] = useState(false);
   const [rewindArmed, setRewindArmed] = useState(false);
   const [rewinding, setRewinding] = useState(false);
@@ -3310,8 +3499,6 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
   const forkSession = useNexStore((s) => s.forkSession);
   const rewindSessionFiles = useNexStore((s) => s.rewindSessionFiles);
   const expandThinking = useNexStore((s) => s.preferences.expand_thinking);
-  const defaultOpen = Boolean(expandThinking && item.thinking);
-  const workExpanded = manualOpen ?? defaultOpen;
   const hasExitPlanCall = item.toolCalls.some((tc) => tc.name === 'exit_plan_mode');
   const hasFileMutations = item.toolCalls.some((tc) => tc.name === 'write' || tc.name === 'edit');
   const rewindBeforeSeq = item.startSeq || item.seq || 0;
@@ -3337,17 +3524,8 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
       ) : item.role === 'goal' ? (
         <GoalDivider item={item} locale={locale} />
       ) : (
-        <div className={`group/assistant min-w-0 w-full space-y-4 ${item.streaming ? 'nex-stream-in' : ''}`}>
-          {(item.thinking || item.toolCalls.length > 0) && (
-            <WorkGroup
-              item={item}
-              locale={locale}
-              open={workExpanded}
-              onToggle={() => setManualOpen((prev) => !(prev ?? defaultOpen))}
-            />
-          )}
-
-          {item.text && <MarkdownRenderer content={item.text} streaming={Boolean(item.streaming)} />}
+        <div className={`group/assistant min-w-0 w-full space-y-3 ${item.streaming ? 'nex-stream-in' : ''}`}>
+          <AssistantTurnTimeline item={item} locale={locale} expandThinking={Boolean(expandThinking)} />
 
           <ChangeSummaryCard item={item} />
 

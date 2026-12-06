@@ -1,4 +1,5 @@
 import {
+  AssistantTimelinePart,
   BackgroundTaskItem,
   ChatTurnItem,
   CompactionCard,
@@ -136,17 +137,33 @@ export function sealRunningItems(items: ChatTurnItem[]): ChatTurnItem[] {
       it.streaming ||
       it.optimistic ||
       it.compaction?.status === 'compacting' ||
-      it.toolCalls.some((tc) => tc.status === 'running'),
+      it.toolCalls.some((tc) => tc.status === 'running') ||
+      Boolean(it.parts?.some((pt) => (pt.kind === 'thinking' || pt.kind === 'text') && pt.streaming)),
   );
   if (!needsSeal) return items;
+  const now = Date.now();
   return items.map((it) => {
     const hasRunningTool = it.toolCalls.some((tc) => tc.status === 'running');
     const hasRunningCompaction = it.compaction?.status === 'compacting';
-    if (!it.streaming && !it.optimistic && !hasRunningTool && !hasRunningCompaction) return it;
+    const hasStreamingPart = Boolean(
+      it.parts?.some((pt) => (pt.kind === 'thinking' || pt.kind === 'text') && pt.streaming),
+    );
+    if (!it.streaming && !it.optimistic && !hasRunningTool && !hasRunningCompaction && !hasStreamingPart) return it;
     return {
       ...it,
       streaming: false,
       optimistic: false,
+      ...(hasStreamingPart && it.parts
+        ? {
+            parts: it.parts.map((pt) =>
+              pt.kind === 'thinking' && pt.streaming
+                ? { ...pt, streaming: false, endedAt: pt.endedAt ?? now }
+                : pt.kind === 'text' && pt.streaming
+                  ? { ...pt, streaming: false }
+                  : pt,
+            ),
+          }
+        : {}),
       ...(hasRunningCompaction && it.compaction
         ? { compaction: { ...it.compaction, status: 'failed' as const } }
         : {}),
@@ -598,9 +615,19 @@ export function applySessionEvent(
     }
 
     case 'message_start': {
-      // Keep multi-step tool-calling turns grouped into a single assistant item so
-      // intermediate narration + tool calls stay inside one collapsible WorkGroup.
-      cloneOrAppendTailAssistant();
+      // Keep multi-step tool-calling turns grouped into a single assistant item while preserving
+      // every thinking block, user-facing prose block, and tool call chronologically in `parts`.
+      const target = cloneOrAppendTailAssistant();
+      const ts = eventTimestamp();
+      if (target.parts && target.parts.some((pt) => (pt.kind === 'thinking' || pt.kind === 'text') && pt.streaming)) {
+        target.parts = target.parts.map((pt) =>
+          pt.kind === 'thinking' && pt.streaming
+            ? { ...pt, streaming: false, endedAt: pt.endedAt ?? ts }
+            : pt.kind === 'text' && pt.streaming
+              ? { ...pt, streaming: false }
+              : pt,
+        );
+      }
       break;
     }
 
@@ -608,10 +635,52 @@ export function applySessionEvent(
       const target = cloneOrAppendTailAssistant();
       const kind = String(p.delta_kind || '');
       const delta = String(p.delta || '');
-      if (kind === 'text') {
+      const ts = eventTimestamp();
+      if (kind === 'text' && delta) {
         target.text += delta;
-      } else if (kind === 'thinking') {
+        const nextParts = (target.parts || []).slice();
+        // Finish any preceding streaming thinking block once prose starts.
+        for (let i = nextParts.length - 1; i >= 0; i--) {
+          const prevPart = nextParts[i];
+          if (prevPart.kind === 'thinking' && prevPart.streaming) {
+            nextParts[i] = { ...prevPart, streaming: false, endedAt: prevPart.endedAt ?? ts };
+          }
+        }
+        const tailPart = nextParts[nextParts.length - 1];
+        if (tailPart && tailPart.kind === 'text' && tailPart.streaming) {
+          nextParts[nextParts.length - 1] = { ...tailPart, text: tailPart.text + delta };
+        } else {
+          nextParts.push({
+            id: `txt_${ev.seq || Date.now()}_${nextParts.length}`,
+            kind: 'text',
+            text: delta,
+            streaming: true,
+          });
+        }
+        target.parts = nextParts;
+      } else if (kind === 'thinking' && delta) {
         target.thinking += delta;
+        const nextParts = (target.parts || []).slice();
+        const tailPart = nextParts[nextParts.length - 1];
+        if (tailPart && tailPart.kind === 'thinking' && tailPart.streaming) {
+          nextParts[nextParts.length - 1] = { ...tailPart, text: tailPart.text + delta };
+        } else {
+          // Close any earlier streaming text part before starting a new thinking block.
+          for (let i = nextParts.length - 1; i >= 0; i--) {
+            const prevPart = nextParts[i];
+            if (prevPart.kind === 'text' && prevPart.streaming) {
+              nextParts[i] = { ...prevPart, streaming: false };
+            }
+          }
+          nextParts.push({
+            id: `thk_${ev.seq || Date.now()}_${nextParts.length}`,
+            kind: 'thinking',
+            text: delta,
+            streaming: true,
+            startedAt: ts,
+          });
+        }
+        target.parts = nextParts;
       }
       break;
     }
@@ -715,6 +784,7 @@ export function applySessionEvent(
         }
       } else if (msg.role === 'assistant') {
         const blocks = msg.content || [];
+        const ts = eventTimestamp();
         const stepText = blocks
           .filter((b) => b.type === 'text')
           .map((b) => String(b.text || ''))
@@ -723,48 +793,50 @@ export function applySessionEvent(
           .filter((b) => b.type === 'thinking')
           .map((b) => String(b.thinking || ''))
           .join('');
-        const hasToolCalls = blocks.some((b) => b.type === 'tool_call');
 
         const target = cloneOrAppendTailAssistant();
         if (ev.seq) {
           target.seq = ev.seq;
         }
 
-        if (hasToolCalls) {
-          // Intermediate tool-calling step (e.g. DeepSeek/Claude narration before tool calls):
-          // fold narration text into the collapsible thinking/work process instead of fragmenting
-          // the timeline into separate reply bubbles.
-          const stepNote = [stepThink.trim(), stepText.trim()].filter(Boolean).join('\n\n');
-          if (stepNote) {
-            target.thinking =
-              target.thinking && !target.thinking.includes(stepNote)
-                ? `${target.thinking}\n\n${stepNote}`.trim()
-                : stepNote;
-          }
-          // Clear live text buffer so only the final non-tool reply renders outside WorkGroup.
-          target.text = '';
-        } else {
-          // Final assistant reply for this turn
-          if (stepText) {
-            target.text = stepText;
-          }
-          if (stepThink) {
-            target.thinking =
-              target.thinking && !target.thinking.includes(stepThink)
-                ? `${target.thinking}\n\n${stepThink}`.trim()
-                : stepThink;
+        // Preserve exact chronological order of thinking / text / tool_call blocks for this step.
+        // Drop any live streaming tail parts belonging to this step before committing authoritative blocks.
+        const nextParts: AssistantTimelinePart[] = (target.parts || []).slice();
+        let streamingThinkingStart: number | undefined;
+        while (nextParts.length > 0) {
+          const tail = nextParts[nextParts.length - 1];
+          if ((tail.kind === 'thinking' || tail.kind === 'text') && tail.streaming) {
+            if (tail.kind === 'thinking' && tail.startedAt && streamingThinkingStart === undefined) {
+              streamingThinkingStart = tail.startedAt;
+            }
+            nextParts.pop();
+          } else {
+            break;
           }
         }
-
+        // Also close any non-tail thinking part that finished right before a streaming text part of the same step:
+        // if blocks contains thinking and the tail of nextParts is a thinking part whose text is a prefix/match
+        // of the first thinking block from this step, replace it in-place rather than duplicating.
+        const stepBlocks: Array<
+          | { kind: 'thinking'; text: string }
+          | { kind: 'text'; text: string }
+          | { kind: 'tool'; callId: string }
+        > = [];
         let nextTools = target.toolCalls;
         for (const b of blocks) {
-          if (b.type === 'tool_call') {
+          if (b.type === 'thinking') {
+            const t = String(b.thinking || '');
+            if (t.trim()) stepBlocks.push({ kind: 'thinking', text: t });
+          } else if (b.type === 'text') {
+            const t = String(b.text || '');
+            if (t.trim()) stepBlocks.push({ kind: 'text', text: t });
+          } else if (b.type === 'tool_call') {
             const callId = String(b.tool_call_id || '');
             const toolName = String(b.tool_name || '');
             if (isTodoWriteTool(toolName)) {
               applyTodos(parseArgumentTodos(b.arguments));
             }
-            if (!nextTools.some((tc) => tc.id === callId)) {
+            if (callId && !nextTools.some((tc) => tc.id === callId)) {
               if (nextTools === target.toolCalls) nextTools = target.toolCalls.slice();
               nextTools.push({
                 id: callId,
@@ -774,9 +846,88 @@ export function applySessionEvent(
                 streamOutput: '',
               });
             }
+            if (callId) {
+              stepBlocks.push({ kind: 'tool', callId });
+            }
           }
         }
+
+        // If a thinking part was already sealed during live message_update (when text deltas began),
+        // reconcile it with the authoritative thinking block from this step's message_end instead of duplicating.
+        if (
+          stepBlocks.length > 0 &&
+          stepBlocks[0].kind === 'thinking' &&
+          nextParts.length > 0
+        ) {
+          const tail = nextParts[nextParts.length - 1];
+          if (
+            tail.kind === 'thinking' &&
+            (tail.text === stepBlocks[0].text ||
+              stepBlocks[0].text.startsWith(tail.text) ||
+              tail.text.startsWith(stepBlocks[0].text))
+          ) {
+            if (tail.startedAt && streamingThinkingStart === undefined) {
+              streamingThinkingStart = tail.startedAt;
+            }
+            nextParts.pop();
+          }
+        }
+
+        for (let idx = 0; idx < stepBlocks.length; idx++) {
+          const sb = stepBlocks[idx];
+          if (sb.kind === 'thinking') {
+            nextParts.push({
+              id: `thk_${ev.seq || Date.now()}_${nextParts.length}`,
+              kind: 'thinking',
+              text: sb.text,
+              streaming: false,
+              startedAt: streamingThinkingStart,
+              endedAt: streamingThinkingStart ? ts : undefined,
+            });
+            streamingThinkingStart = undefined;
+          } else if (sb.kind === 'text') {
+            nextParts.push({
+              id: `txt_${ev.seq || Date.now()}_${nextParts.length}`,
+              kind: 'text',
+              text: sb.text,
+              streaming: false,
+            });
+          } else if (!nextParts.some((pt) => pt.kind === 'tool' && pt.toolCallId === sb.callId)) {
+            nextParts.push({
+              id: `tool_${sb.callId}`,
+              kind: 'tool',
+              toolCallId: sb.callId,
+            });
+          }
+        }
+
+        target.parts = nextParts;
         target.toolCalls = nextTools;
+
+        // Keep aggregate `text` (all user-facing prose) and `thinking` (reasoning only) in sync
+        // for copy/export/search/plan-approval consumers.
+        const allProse = nextParts
+          .filter((pt): pt is Extract<AssistantTimelinePart, { kind: 'text' }> => pt.kind === 'text')
+          .map((pt) => pt.text)
+          .filter((t) => t.trim().length > 0);
+        if (allProse.length > 0) {
+          target.text = allProse.join('\n\n');
+        } else if (stepText.trim()) {
+          target.text = stepText;
+        } else {
+          target.text = '';
+        }
+
+        const allThinking = nextParts
+          .filter((pt): pt is Extract<AssistantTimelinePart, { kind: 'thinking' }> => pt.kind === 'thinking')
+          .map((pt) => pt.text)
+          .filter((t) => t.trim().length > 0);
+        if (allThinking.length > 0) {
+          target.thinking = allThinking.join('\n\n');
+        } else if (stepThink.trim()) {
+          target.thinking = stepThink;
+        }
+
         target.streaming = running;
       }
       break;

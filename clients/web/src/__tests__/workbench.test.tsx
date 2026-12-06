@@ -5292,8 +5292,8 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     }
   });
 
-  it('keeps collapsed WorkGroup fixed-height without popping running tools and splits post-prose tool steps chronologically', () => {
-    const sid = 'sess_workgroup_stable_1';
+  it('renders thinking, user-facing prose, explore groups, side-effect tools, and browser groups in chronological order', () => {
+    const sid = 'sess_timeline_chronological_1';
     let stream = applySessionEvent(emptyStreamState(), 'run_mac', {
       session_id: sid,
       seq: 1,
@@ -5308,7 +5308,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       event_type: 'message_end',
       payload: { message: { role: 'user', content: [{ type: 'text', text: 'Investigate' }] } },
     });
-    // Step 1: thinking + text ("机制基本都收集齐了。") + tool call
+    // Step 1: thinking + user-facing interim prose + two read-only explore tools
     stream = applySessionEvent(stream, 'run_mac', {
       session_id: sid,
       seq: 3,
@@ -5342,6 +5342,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
             { type: 'thinking', thinking: 'Checking step 1' },
             { type: 'text', text: '机制基本都收集齐了。' },
             { type: 'tool_call', tool_call_id: 'tc_1', tool_name: 'read', arguments: { file_path: 'a.go' } },
+            { type: 'tool_call', tool_call_id: 'tc_1b', tool_name: 'grep', arguments: { pattern: 'foo' } },
           ],
         },
       },
@@ -5353,18 +5354,25 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       event_type: 'tool_execution_end',
       payload: { tool_call_id: 'tc_1', tool_name: 'read', tool_result: { output: 'ok', is_error: false } },
     });
-
-    // Step 2: new message_start AFTER visible prose -> splits into a new assistant block below prose!
     stream = applySessionEvent(stream, 'run_mac', {
       session_id: sid,
       seq: 8,
+      turn_idx: 1,
+      event_type: 'tool_execution_end',
+      payload: { tool_call_id: 'tc_1b', tool_name: 'grep', tool_result: { output: 'a.go:1:foo', is_error: false } },
+    });
+
+    // Step 2: side-effecting bash command + two consecutive browser actions
+    stream = applySessionEvent(stream, 'run_mac', {
+      session_id: sid,
+      seq: 9,
       turn_idx: 2,
       event_type: 'message_start',
       payload: {},
     });
     stream = applySessionEvent(stream, 'run_mac', {
       session_id: sid,
-      seq: 9,
+      seq: 10,
       turn_idx: 2,
       event_type: 'message_end',
       payload: {
@@ -5372,24 +5380,48 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
           role: 'assistant',
           content: [
             { type: 'tool_call', tool_call_id: 'tc_2', tool_name: 'bash', arguments: { command: 'go test ./...' } },
+            { type: 'tool_call', tool_call_id: 'tc_3', tool_name: 'browser', arguments: { action: 'open', url: 'http://127.0.0.1:8080' } },
+            { type: 'tool_call', tool_call_id: 'tc_4', tool_name: 'browser', arguments: { action: 'screenshot' } },
           ],
         },
       },
     });
     stream = applySessionEvent(stream, 'run_mac', {
       session_id: sid,
-      seq: 10,
+      seq: 11,
       turn_idx: 2,
       event_type: 'tool_execution_start',
       payload: { tool_call_id: 'tc_2', tool_name: 'bash' },
     });
+    stream = applySessionEvent(stream, 'run_mac', {
+      session_id: sid,
+      seq: 12,
+      turn_idx: 2,
+      event_type: 'tool_execution_end',
+      payload: {
+        tool_call_id: 'tc_4',
+        tool_name: 'browser',
+        tool_result: {
+          output: 'captured',
+          is_error: false,
+          extra_blocks: [{ type: 'image', mime_type: 'image/png', data_b64: 'AAAA' }],
+        },
+      },
+    });
 
-    // Expect user + unified assistant item (intermediate narration folded into thinking + all tool calls)
+    // User-facing interim prose stays in `text` (never folded into `thinking`) and chronological `parts` are preserved
     expect(stream.items).toHaveLength(2);
-    expect(stream.items[1]?.thinking).toContain('机制基本都收集齐了。');
-    expect(stream.items[1]?.text).toBe('');
-    expect(stream.items[1]?.toolCalls.map((t) => t.id)).toEqual(['tc_1', 'tc_2']);
-    expect(stream.items[1]?.toolCalls[1]?.status).toBe('running');
+    expect(stream.items[1]?.thinking).toBe('Checking step 1');
+    expect(stream.items[1]?.text).toContain('机制基本都收集齐了。');
+    expect(stream.items[1]?.parts?.map((p) => p.kind)).toEqual([
+      'thinking',
+      'text',
+      'tool',
+      'tool',
+      'tool',
+      'tool',
+      'tool',
+    ]);
 
     useNexStore.setState({
       serverConnectRequired: false,
@@ -5403,7 +5435,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
         {
           id: sid,
           runner_id: 'run_mac',
-          title: 'Stable WorkGroup',
+          title: 'Chronological Timeline',
           workspace_path: '/tmp/ws',
           status: 'running',
           created_at: 1000,
@@ -5414,13 +5446,27 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     });
 
     render(<App />);
-    // Collapsed WorkGroup does not expand body or pop ordinary running bash tool outside
-    expect(screen.queryByTestId('workgroup-body')).toBeNull();
-    const headers = screen.getAllByTestId('workgroup-header');
-    expect(headers).toHaveLength(1);
-    // Click unified WorkGroup header to inspect its folded narration and running bash tool inside workgroup-body
-    fireEvent.click(headers[0]!);
-    expect(screen.getByTestId('workgroup-body').textContent).toContain('go test ./...');
+    const timeline = screen.getByTestId('assistant-timeline');
+    // 1. Completed thinking block is collapsed by default, click to inspect
+    expect(screen.queryByTestId('thinking-body')).toBeNull();
+    fireEvent.click(screen.getByTestId('thinking-header'));
+    expect(screen.getByTestId('thinking-body').textContent).toContain('Checking step 1');
+
+    // 2. Interim user-facing prose is always visible outside any collapse
+    expect(screen.getByTestId('assistant-prose').textContent).toContain('机制基本都收集齐了。');
+
+    // 3. Consecutive read + grep coalesce into a single explore group
+    expect(screen.queryByTestId('explore-group-body')).toBeNull();
+    fireEvent.click(screen.getByTestId('explore-group-header'));
+    expect(screen.getByTestId('explore-group-body').textContent).toContain('a.go');
+
+    // 4. Side-effecting bash tool stays surfaced directly in the timeline
+    expect(timeline.textContent).toContain('go test ./...');
+
+    // 5. Consecutive browser calls coalesce into a single BrowserSessionGroup with screenshot thumbnail
+    const browserGroup = screen.getByTestId('browser-session-group');
+    expect(browserGroup.textContent).toContain('http://127.0.0.1:8080');
+    expect(within(browserGroup).getByTestId('tool-image-0')).toBeTruthy();
   });
 
   it('strips active workspace prefix when opening an absolute file path and renders preview tab', async () => {

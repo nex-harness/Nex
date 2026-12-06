@@ -504,6 +504,27 @@ export interface CompactionCard {
   error?: string;
 }
 
+export type AssistantTimelinePart =
+  | {
+      id: string;
+      kind: 'thinking';
+      text: string;
+      streaming?: boolean;
+      startedAt?: number;
+      endedAt?: number;
+    }
+  | {
+      id: string;
+      kind: 'text';
+      text: string;
+      streaming?: boolean;
+    }
+  | {
+      id: string;
+      kind: 'tool';
+      toolCallId: string;
+    };
+
 export interface ChatTurnItem {
   id: string;
   seq?: number;
@@ -511,6 +532,8 @@ export interface ChatTurnItem {
   role: 'user' | 'assistant' | 'compaction' | 'goal';
   text: string;
   thinking: string;
+  /** Ordered stream of thinking, user-facing prose, and tool references for chronological turn rendering. */
+  parts?: AssistantTimelinePart[];
   images?: ChatImageBlock[];
   toolCalls: ToolCallCard[];
   compaction?: CompactionCard;
