@@ -321,6 +321,7 @@ func (p *OpenAIResponsesProvider) consumeStream(ctx context.Context, body io.Rea
 	}
 
 	scanner := NewSSEScanner(body)
+	beat := newHeartbeat(emit)
 	var textBuf strings.Builder
 	funcCallsByItem := make(map[string]*pendingFuncCall)
 	funcCallsByIdx := make(map[int]*pendingFuncCall)
@@ -346,6 +347,10 @@ func (p *OpenAIResponsesProvider) consumeStream(ctx context.Context, body io.Rea
 				return
 			}
 			emitErr(err)
+			return
+		}
+		// Any frame (incl. response.created/in_progress and ":" keepalives) proves liveness.
+		if !beat() {
 			return
 		}
 
@@ -635,6 +640,10 @@ func (p *OpenAIResponsesProvider) consumeStream(ctx context.Context, body io.Rea
 	if !doneEmitted {
 		if textBuf.Len() > 0 {
 			assembledBlocks = append(assembledBlocks, TextBlock(textBuf.String()))
+		}
+		if len(assembledBlocks) == 0 {
+			emitErr(ErrStreamEndedEmpty)
+			return
 		}
 		hasToolCall := false
 		for _, b := range assembledBlocks {

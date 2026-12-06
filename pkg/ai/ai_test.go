@@ -18,6 +18,10 @@ func TestSSEScannerLargeFrames(t *testing.T) {
 	raw := fmt.Sprintf(": keepalive comment\n\nevent: chunk\ndata: %s\ndata: line2\n\n", largeText)
 
 	sc := NewSSEScanner(strings.NewReader(raw))
+	// Standalone comments surface as keepalive frames before the data frame.
+	if f, err := sc.Next(context.Background()); err != nil || !f.Comment {
+		t.Fatalf("expected leading comment frame, got %+v err=%v", f, err)
+	}
 	frame, err := sc.Next(context.Background())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

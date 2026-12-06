@@ -5,11 +5,17 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/nex-harness/nex/pkg/ai"
 )
 
 // DefaultStreamIdleTimeout is how long a single provider stream turn can go without
 // receiving any SSE/stream event before being aborted as an idle hang.
 const DefaultStreamIdleTimeout = 90 * time.Second
+
+// maxPingOnlyWait bounds how long keepalive pings alone (no content deltas) may keep
+// the idle watchdog from firing, so a proxy that pings forever cannot hang a turn.
+const maxPingOnlyWait = 10 * time.Minute
 
 // ErrStreamIdleTimeout indicates the upstream LLM provider accepted the request
 // (or was mid-stream) but stopped sending any events within the idle timeout window.
@@ -50,7 +56,7 @@ func IsRetryableProviderError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, ErrStreamIdleTimeout) {
+	if errors.Is(err, ErrStreamIdleTimeout) || errors.Is(err, ai.ErrStreamEndedEmpty) {
 		return true
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

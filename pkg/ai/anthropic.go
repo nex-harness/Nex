@@ -371,6 +371,7 @@ func (p *AnthropicProvider) consumeStream(ctx context.Context, body io.ReadClose
 	}
 
 	scanner := NewSSEScanner(body)
+	beat := newHeartbeat(emit)
 	blocksByIdx := make(map[int]*anthropicBlockAcc)
 	var orderedIndices []int
 	var usage Usage
@@ -393,6 +394,10 @@ func (p *AnthropicProvider) consumeStream(ctx context.Context, body io.ReadClose
 				return
 			}
 			emitErr(err)
+			return
+		}
+		// Any frame (incl. Anthropic "ping" and ":" keepalives) proves liveness.
+		if !beat() {
 			return
 		}
 
@@ -556,6 +561,10 @@ func (p *AnthropicProvider) consumeStream(ctx context.Context, body io.ReadClose
 
 	if !doneEmitted {
 		msg := assembleAnthropicMessage(orderedIndices, blocksByIdx)
+		if len(msg.Content) == 0 {
+			emitErr(ErrStreamEndedEmpty)
+			return
+		}
 		emit(StreamEvent{
 			Type:       StreamEventDone,
 			Message:    msg,

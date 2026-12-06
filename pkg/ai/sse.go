@@ -4,14 +4,40 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"strings"
+	"time"
 )
+
+// ErrStreamEndedEmpty indicates the upstream closed the stream without a terminal
+// completion event and without producing any content (e.g. a proxy dropped the
+// connection). It is treated as a transient, retryable failure rather than an empty reply.
+var ErrStreamEndedEmpty = errors.New("upstream stream ended without completion or content")
+
+// heartbeatInterval throttles StreamEventPing so keepalive frames reset idle
+// watchdogs without adding a channel send for every delta.
+const heartbeatInterval = 5 * time.Second
+
+// newHeartbeat returns a func that emits a StreamEventPing at most once per heartbeatInterval.
+// It returns false only when emit fails (consumer gone / context canceled).
+func newHeartbeat(emit func(StreamEvent) bool) func() bool {
+	var last time.Time
+	return func() bool {
+		now := time.Now()
+		if now.Sub(last) < heartbeatInterval {
+			return true
+		}
+		last = now
+		return emit(StreamEvent{Type: StreamEventPing})
+	}
+}
 
 // SSEFrame represents a single Server-Sent Events message frame.
 type SSEFrame struct {
-	Event string
-	Data  string
+	Event   string
+	Data    string
+	Comment bool // standalone ":" comment line (commonly used as keepalive)
 }
 
 // SSEScanner reads arbitrarily large SSE frames without the 64KB bufio.Scanner limit.
@@ -58,7 +84,11 @@ func (s *SSEScanner) Next(ctx context.Context) (SSEFrame, error) {
 			continue
 		}
 
-		if !strings.HasPrefix(trimmed, ":") {
+		if strings.HasPrefix(trimmed, ":") {
+			if !hasData && eventName == "" {
+				return SSEFrame{Comment: true}, nil
+			}
+		} else {
 			field, val, hasColon := strings.Cut(trimmed, ":")
 			if hasColon && strings.HasPrefix(val, " ") {
 				val = val[1:]

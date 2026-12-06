@@ -382,6 +382,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 					idleTimer = time.NewTimer(idleTimeout)
 					idleTimerC = idleTimer.C
 				}
+				lastProgress := time.Now()
 			readStream:
 				for {
 					select {
@@ -389,7 +390,11 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 						if !ok {
 							break readStream
 						}
-						if idleTimer != nil {
+						if sev.Type != ai.StreamEventPing {
+							lastProgress = time.Now()
+						}
+						// Pings keep the stream alive only up to maxPingOnlyWait without real progress.
+						if idleTimer != nil && (sev.Type != ai.StreamEventPing || time.Since(lastProgress) < maxPingOnlyWait) {
 							if !idleTimer.Stop() {
 								select {
 								case <-idleTimer.C:
@@ -434,6 +439,12 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 				}
 				if idleTimer != nil {
 					idleTimer.Stop()
+				}
+				// A stream that closed with neither a terminal event nor an error must not be
+				// recorded as a silent empty reply.
+				if streamErr == nil && !gotDoneEvent && !emittedAnyDelta && turnCtx.Err() == nil {
+					streamErr = ai.ErrStreamEndedEmpty
+					stopReason = ai.StopReasonError
 				}
 			}
 

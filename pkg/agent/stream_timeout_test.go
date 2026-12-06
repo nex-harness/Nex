@@ -127,6 +127,100 @@ func TestLoopStreamIdleTimeoutDoesNotKillActiveLongStream(t *testing.T) {
 	}
 }
 
+func TestLoopStreamPingsKeepSlowFirstTokenAlive(t *testing.T) {
+	prov := &streamTimeoutMockProvider{
+		handler: func(_ int, ctx context.Context, ch chan<- ai.StreamEvent) {
+			// ~150ms of keepalive pings before first token; idle timeout is 45ms.
+			for i := 0; i < 8; i++ {
+				select {
+				case <-time.After(20 * time.Millisecond):
+				case <-ctx.Done():
+					ch <- ai.StreamEvent{Type: ai.StreamEventError, Err: ctx.Err()}
+					return
+				}
+				ch <- ai.StreamEvent{Type: ai.StreamEventPing}
+			}
+			msg := &ai.Message{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("slow but alive")}}
+			ch <- ai.StreamEvent{Type: ai.StreamEventTextDelta, TextDelta: "slow but alive"}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonEndTurn}
+		},
+	}
+
+	loop := NewLoop(LoopConfig{
+		SessionID:         "sess_ping_alive",
+		Model:             "claude-sonnet-4-5",
+		Provider:          prov,
+		MaxRetries:        2,
+		RetryBaseDelay:    5 * time.Millisecond,
+		StreamIdleTimeout: 45 * time.Millisecond,
+	}, nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	msg, err := loop.Run(ctx, userMsgPtr("big context"))
+	if err != nil {
+		t.Fatalf("expected pings to keep the stream alive, got err=%v", err)
+	}
+	if prov.CallCount() != 1 {
+		t.Fatalf("expected single provider call, got %d", prov.CallCount())
+	}
+	if msg == nil || len(msg.Content) == 0 || msg.Content[0].Text != "slow but alive" {
+		t.Fatalf("unexpected assistant message: %+v", msg)
+	}
+}
+
+func TestLoopEmptyClosedStreamIsRetriedThenReportedNotSilent(t *testing.T) {
+	prov := &streamTimeoutMockProvider{
+		handler: func(_ int, _ context.Context, ch chan<- ai.StreamEvent) {
+			// Upstream closes without Done, error, or content.
+			ch <- ai.StreamEvent{Type: ai.StreamEventStart}
+		},
+	}
+
+	var mu sync.Mutex
+	var events []Event
+	loop := NewLoop(LoopConfig{
+		SessionID:         "sess_empty_close",
+		Model:             "claude-sonnet-4-5",
+		Provider:          prov,
+		MaxRetries:        2,
+		RetryBaseDelay:    5 * time.Millisecond,
+		StreamIdleTimeout: 200 * time.Millisecond,
+		OnEvent: func(ev Event) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+		},
+	}, nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	_, err := loop.Run(ctx, userMsgPtr("hello?"))
+	if !errors.Is(err, ai.ErrStreamEndedEmpty) {
+		t.Fatalf("expected ErrStreamEndedEmpty, got %v", err)
+	}
+	if prov.CallCount() != 3 {
+		t.Fatalf("expected 1 call + 2 retries, got %d", prov.CallCount())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	sawTurnErr := false
+	for _, ev := range events {
+		if ev.Type == EventMessageEnd && ev.Message != nil && ev.Message.Role == ai.RoleAssistant {
+			t.Fatalf("must not record an empty assistant reply, got %+v", ev.Message)
+		}
+		if ev.Type == EventTurnEnd && ev.Error != "" {
+			sawTurnErr = true
+		}
+	}
+	if !sawTurnErr {
+		t.Fatalf("expected EventTurnEnd to carry the error, got events=%+v", events)
+	}
+}
+
 func TestLoopStreamIdleTimeoutMidStreamStopsWithErrorWithoutRetry(t *testing.T) {
 	prov := &streamTimeoutMockProvider{
 		handler: func(_ int, ctx context.Context, ch chan<- ai.StreamEvent) {

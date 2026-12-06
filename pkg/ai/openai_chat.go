@@ -364,6 +364,8 @@ func (p *OpenAIChatProvider) consumeStream(ctx context.Context, body io.ReadClos
 		}
 	}
 
+	beat := newHeartbeat(emit)
+	sawTerminal := false // [DONE] or a finish_reason
 	for {
 		if ctx.Err() != nil {
 			emitErr(ctx.Err())
@@ -383,9 +385,14 @@ func (p *OpenAIChatProvider) consumeStream(ctx context.Context, body io.ReadClos
 			return
 		}
 		trimmed := strings.TrimSpace(line)
+		// Any non-blank line (incl. ":" keepalive comments) proves liveness.
+		if trimmed != "" && !beat() {
+			return
+		}
 		if strings.HasPrefix(trimmed, "data:") {
 			data := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
 			if data == "[DONE]" {
+				sawTerminal = true
 				break
 			}
 			if data != "" {
@@ -416,6 +423,7 @@ func (p *OpenAIChatProvider) consumeStream(ctx context.Context, body io.ReadClos
 				for _, choice := range chunk.Choices {
 					if choice.FinishReason != "" {
 						stopReason = choice.FinishReason
+						sawTerminal = true
 					}
 					reasonDelta := choice.Delta.ReasoningContent
 					if reasonDelta == "" {
@@ -476,6 +484,11 @@ func (p *OpenAIChatProvider) consumeStream(ctx context.Context, body io.ReadClos
 		if err == io.EOF {
 			break
 		}
+	}
+
+	if !sawTerminal && thinkingBuf.Len() == 0 && textBuf.Len() == 0 && len(tcByIndex) == 0 {
+		emitErr(ErrStreamEndedEmpty)
+		return
 	}
 
 	var blocks []ContentBlock

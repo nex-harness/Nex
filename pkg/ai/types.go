@@ -251,6 +251,9 @@ const (
 	StreamEventToolCallEnd   StreamEventType = "toolcall_end"
 	StreamEventDone          StreamEventType = "done"
 	StreamEventError         StreamEventType = "error"
+	// StreamEventPing carries no content; it signals that the upstream connection is
+	// alive (keepalive/status frames, SSE comments) so idle watchdogs can be reset.
+	StreamEventPing StreamEventType = "ping"
 )
 
 // StreamEvent represents an incremental chunk or terminal result from an LLM stream.
