@@ -1,5 +1,8 @@
 # 17. Mobile Native Client Spec (React Native + Expo)
 
+> **Status:** Phase 0 (`clients/shared`) + Phase 1 (`clients/mobile`) implemented on branch `feat/mobile-rn`.
+> **Confirmed Decisions:** Mobile-only (iOS & Android; Desktop remains Web/MyGo) · Native `StyleSheet` + semantic Theme Tokens (no NativeWind compiler layer) · Shares chronological timeline model (`turnTimeline.ts`) with Web.
+
 ## 1. Background & Goals
 
 Nex-v3 currently ships mobile builds via `mygo` WebView (`clients/app`), which maximizes code reuse but inherits WebView limitations on iOS and Android (keyboard avoidance jitter, scroll physics, native haptics, camera/notification integration, and cold-start overhead).
