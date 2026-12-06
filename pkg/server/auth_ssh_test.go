@@ -357,24 +357,43 @@ func TestRunnerReleaseDownloadURLAndLocalDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := srv.runnerReleaseDownloadURL("linux", "arm64")
+	got := srv.runnerReleaseDownloadURL(t.Context(), "linux", "arm64")
 	want := "https://github.com/nex-harness/Nex/releases/download/v0.2.0/nex-runner-v0.2.0-linux-arm64"
 	if got != want {
 		t.Fatalf("runnerReleaseDownloadURL(0.2.0) = %q, want %q", got, want)
 	}
 
-	// 2. Dev server falls back to releases/latest/download
-	srvDev, err := New(Config{Store: st, Version: "0.2.0-dev+abc1234"})
+	// 2. Local/dev builds resolve the latest published GitHub Release (no "-local" tag exists on GitHub)
+	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"tag_name":"v0.7.1","assets":[{"name":"nex-runner-v0.7.1-windows-amd64.exe","browser_download_url":"https://example.test/nex-runner-v0.7.1-windows-amd64.exe"}]}`))
+	}))
+	defer mockAPI.Close()
+	for _, ver := range []string{"0.7.1-local", "0.2.0-dev+abc1234"} {
+		srvLocal, err := New(Config{Store: st, Version: ver, AppReleaseAPIURL: mockAPI.URL, HTTPClient: mockAPI.Client()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotLocal := srvLocal.runnerReleaseDownloadURL(t.Context(), "windows", "amd64")
+		if gotLocal != "https://example.test/nex-runner-v0.7.1-windows-amd64.exe" {
+			t.Fatalf("runnerReleaseDownloadURL(%s) = %q, want latest release asset", ver, gotLocal)
+		}
+		gotNoAsset := srvLocal.runnerReleaseDownloadURL(t.Context(), "linux", "amd64")
+		if gotNoAsset != "https://github.com/nex-harness/Nex/releases/download/v0.7.1/nex-runner-v0.7.1-linux-amd64" {
+			t.Fatalf("runnerReleaseDownloadURL(%s, linux) = %q, want latest release tag URL", ver, gotNoAsset)
+		}
+	}
+
+	// 3. Local build with GitHub API unreachable falls back to the core semver tag
+	srvOffline, err := New(Config{Store: st, Version: "v0.7.1-local", AppReleaseAPIURL: "http://127.0.0.1:1/unreachable"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotDev := srvDev.runnerReleaseDownloadURL("windows", "amd64")
-	wantDev := "https://github.com/nex-harness/Nex/releases/latest/download/nex-runner-windows-amd64.exe"
-	if gotDev != wantDev {
-		t.Fatalf("runnerReleaseDownloadURL(dev) = %q, want %q", gotDev, wantDev)
+	gotOffline := srvOffline.runnerReleaseDownloadURL(t.Context(), "linux", "amd64")
+	if gotOffline != "https://github.com/nex-harness/Nex/releases/download/v0.7.1/nex-runner-v0.7.1-linux-amd64" {
+		t.Fatalf("runnerReleaseDownloadURL(offline local) = %q", gotOffline)
 	}
 
-	// 3. Local download via NEX_RUNNER_RELEASE_BASE_URL caches binary for SCP upload
+	// 4. Local download via NEX_RUNNER_RELEASE_BASE_URL caches binary for SCP upload
 	mockRel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/nex-runner-linux-amd64" {
 			w.WriteHeader(http.StatusNotFound)

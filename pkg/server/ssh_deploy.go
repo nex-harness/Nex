@@ -1041,26 +1041,45 @@ func buildDarwinLaunchAgentPlist(label, binPath, runnerID, name, wsURL, pairURI,
 
 const defaultGitHubReleaseDownloadBase = "https://github.com/nex-harness/Nex/releases"
 
-// runnerReleaseDownloadURL builds the GitHub Release download URL for a runner binary
-// matching the current Server version (e.g. v0.4.0 -> .../releases/download/v0.4.0/nex-runner-v0.4.0-linux-amd64).
-// For dev/unversioned servers, it falls back to .../releases/latest/download/nex-runner-<os>-<arch>.
-func (s *Server) runnerReleaseDownloadURL(targetOS, targetArch string) string {
+// runnerReleaseDownloadURL builds the GitHub Release download URL for a runner binary.
+// Official release servers map to their own tag (e.g. 0.4.0 -> .../releases/download/v0.4.0/nex-runner-v0.4.0-linux-amd64).
+// Local/dev builds (e.g. 0.7.1-local, 0.2.0-dev+abc) have no matching GitHub Release, so they resolve
+// the latest published release via the GitHub API; if that is unreachable, they fall back to the core semver tag.
+func (s *Server) runnerReleaseDownloadURL(ctx context.Context, targetOS, targetArch string) string {
 	base := strings.TrimRight(strings.TrimSpace(os.Getenv("NEX_RUNNER_RELEASE_BASE_URL")), "/")
 	if base != "" {
 		return base + "/" + runnerBinaryFileName(targetOS, targetArch)
 	}
-	ver := strings.TrimSpace(s.cfg.Version)
-	if ver == "" || ver == "dev" || strings.Contains(strings.ToLower(ver), "dev") {
-		return defaultGitHubReleaseDownloadBase + "/latest/download/" + runnerBinaryFileName(targetOS, targetArch)
+	releaseURL := func(tag string) string {
+		return fmt.Sprintf("%s/download/%s/%s", defaultGitHubReleaseDownloadBase, tag, runnerVersionedFileName(tag, targetOS, targetArch))
 	}
-	tag := "v" + strings.TrimPrefix(ver, "v")
-	return fmt.Sprintf("%s/download/%s/%s", defaultGitHubReleaseDownloadBase, tag, runnerVersionedFileName(tag, targetOS, targetArch))
+	ver := strings.TrimPrefix(strings.TrimSpace(s.cfg.Version), "v")
+	if _, ok := parseSemverTuple(ver); ok && !strings.ContainsAny(ver, "-+") {
+		return releaseURL("v" + ver)
+	}
+	if rel, _, err := s.fetchLatestAppRelease(ctx, false); err == nil {
+		want := runnerVersionedFileName(rel.TagName, targetOS, targetArch)
+		for _, a := range rel.Assets {
+			if a.Name == want && strings.TrimSpace(a.BrowserDownloadURL) != "" {
+				return a.BrowserDownloadURL
+			}
+		}
+		return releaseURL(rel.TagName)
+	}
+	coreVer := ver
+	if idx := strings.IndexAny(coreVer, "-+"); idx >= 0 {
+		coreVer = coreVer[:idx]
+	}
+	if core, ok := parseSemverTuple(coreVer); ok {
+		return releaseURL(fmt.Sprintf("v%d.%d.%d", core[0], core[1], core[2]))
+	}
+	return defaultGitHubReleaseDownloadBase + "/latest/download/" + runnerBinaryFileName(targetOS, targetArch)
 }
 
 // downloadRunnerBinaryFromRelease downloads the matching nex-runner binary from GitHub Release
 // into the server's local staged binaries directory so it can be uploaded via SCP.
 func (s *Server) downloadRunnerBinaryFromRelease(ctx context.Context, targetOS, targetArch string, logf func(string, ...any)) (string, error) {
-	url := s.runnerReleaseDownloadURL(targetOS, targetArch)
+	url := s.runnerReleaseDownloadURL(ctx, targetOS, targetArch)
 	fileName := runnerBinaryFileName(targetOS, targetArch)
 	dir := s.sshBinariesDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -1262,7 +1281,7 @@ func (s *Server) handleSSHTargetDeploy(w http.ResponseWriter, r *http.Request, i
 
 	// Step 3: Deliver binary via Remote Download (GitHub Release) OR Local Download + SCP
 	if target.InstallMode == "remote_install" {
-		dlURL := s.runnerReleaseDownloadURL(info.OS, info.Arch)
+		dlURL := s.runnerReleaseDownloadURL(ctx, info.OS, info.Arch)
 		logf("Remote downloading runner (%s/%s) from GitHub Release: %s", info.OS, info.Arch, dlURL)
 
 		var dlCmd string
