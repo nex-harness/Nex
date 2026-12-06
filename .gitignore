@@ -2,6 +2,7 @@
 /bin/
 /dist/
 /.mygo/
+clients/macos/NexCompanion/.build/
 *.exe
 *.dll
 *.so

@@ -15,6 +15,7 @@ import {
   MessageSquare,
   MessageSquareText,
   Minus,
+  Monitor,
   PanelRightClose,
   Plus,
   RefreshCw,
@@ -29,6 +30,7 @@ import { wsClient } from '../core/wsClient';
 import { formatMsg, type LocaleCode } from '../i18n/messages';
 import { GhosttyTerminal } from './GhosttyTerminal';
 import { BrowserTabPanel } from './BrowserTabPanel';
+import { ComputerTabPanel } from './ComputerTabPanel';
 import { highlightSourceLine, MarkdownRenderer } from './MarkdownRenderer';
 
 const TAB_ICON: Record<WorkbenchTabKind, ReactNode> = {
@@ -40,6 +42,7 @@ const TAB_ICON: Record<WorkbenchTabKind, ReactNode> = {
   side_chat: <MessageSquareText className="size-3.5" />,
   subagent: <Bot className="size-3.5" />,
   browser: <Globe className="size-3.5" />,
+  computer: <Monitor className="size-3.5" />,
 };
 
 export function WorkbenchSidebar() {
@@ -89,6 +92,7 @@ export function WorkbenchSidebar() {
     { kind: 'files', label: formatMsg(locale, 'fileManager.title'), icon: <Folder className="size-3.5" /> },
     { kind: 'terminal', label: formatMsg(locale, 'terminal.title'), icon: <SquareTerminal className="size-3.5" /> },
     { kind: 'browser', label: formatMsg(locale, 'sidePane.browser'), icon: <Globe className="size-3.5" /> },
+    { kind: 'computer', label: formatMsg(locale, 'sidePane.computer'), icon: <Monitor className="size-3.5" /> },
   ];
 
   return (
@@ -245,6 +249,8 @@ export function WorkbenchSidebar() {
 
         {activeTab?.kind === 'browser' && <BrowserTabPanel />}
 
+        {activeTab?.kind === 'computer' && <ComputerTabPanel />}
+
         {activeTab?.kind === 'subagent' && activeTab.subagent && (
           <div className="nex-view-enter flex h-full flex-col overflow-y-auto p-4 text-ui-base">
             <div className="flex items-center gap-2 border-b border-border pb-3">
@@ -373,6 +379,12 @@ function TabLauncher({
           title={formatMsg(locale, 'sidePane.browser')}
           description={formatMsg(locale, 'sidePane.launcher.browser')}
           onClick={() => onOpen('browser')}
+        />
+        <LauncherRow
+          icon={<Monitor className="size-5" />}
+          title={formatMsg(locale, 'sidePane.computer')}
+          description={formatMsg(locale, 'sidePane.launcher.computer')}
+          onClick={() => onOpen('computer')}
         />
         <LauncherRow
           icon={<MessageSquareText className="size-5" />}

@@ -9,10 +9,20 @@ import (
 // Built-in subagent roles. These are stable identifiers used by the subagent
 // manager and persisted on child sessions (AgentProfileSlug).
 const (
-	SubagentExplore = "explore"
-	SubagentWorker  = "worker"
-	SubagentBrowser = "browser"
+	SubagentExplore  = "explore"
+	SubagentWorker   = "worker"
+	SubagentBrowser  = "browser"
+	SubagentComputer = "computer"
 )
+
+// ComputerSystemGuidance provides concise workflow and safety guardrails injected
+// whenever Computer Use is enabled on the session.
+const ComputerSystemGuidance = `# Computer Use Guidelines
+
+- Use the built-in ` + "`computer`" + ` tool to inspect and control the local desktop via screenshots, mouse, and keyboard (powered by Nex.app companion).
+- Always start with ` + "`computer(action=\"screenshot\")`" + ` (or ` + "`active_window`" + `) before clicking so coordinates are calibrated to the latest scaled screenshot space.
+- Prefer keyboard shortcuts (` + "`key`" + ` such as ` + "`cmd+space`" + `, ` + "`cmd+l`" + `, ` + "`cmd+c`" + `) when faster and more reliable than pixel clicking.
+- **Human handoff**: If you encounter login screens, 2FA, CAPTCHAs, system password prompts, or payment/destructive confirmations, ALWAYS call ` + "`computer(action=\"request_handoff\", reason=...)`" + ` so the user can complete it directly.`
 
 // BrowserSystemGuidance provides concise workflow and safety guardrails injected
 // whenever Browser Use is enabled on the session.
@@ -96,6 +106,20 @@ Complete the assigned browser workflow cleanly using the ` + "`browser`" + ` too
 # Response
 - Summarize what was observed or verified on the page (final URL, title, key state, console/network errors if any) concisely for the parent agent.`
 
+// computerPrompt is the desktop Computer Use specialist.
+const computerPrompt = `You are a Computer Use subagent for Nex: a focused desktop automation specialist.
+
+# Role
+Complete the assigned desktop workflow cleanly using the ` + "`computer`" + ` tool, isolating noisy screenshots from the parent conversation.
+
+# Method
+- Start with ` + "`computer(action=\"screenshot\")`" + ` to see the screen and establish coordinate scaling.
+- Use ` + "`click`" + `, ` + "`double_click`" + `, ` + "`right_click`" + `, ` + "`drag`" + `, ` + "`scroll`" + `, ` + "`type`" + `, and ` + "`key`" + ` carefully; verify each step from the returned screenshot and ` + "`active_window`" + ` metadata.
+- If login, 2FA, CAPTCHA, or sensitive confirmation is encountered, call ` + "`computer(action=\"request_handoff\", reason=...)`" + `.
+
+# Response
+- Summarize what was accomplished or observed on the desktop concisely for the parent agent.`
+
 // SubagentSystemPrompt returns the stable system prompt for a built-in subagent
 // role. Unknown roles fall back to the Worker prompt, since a spawned agent that
 // was granted write access must know it is expected to implement and verify.
@@ -106,6 +130,8 @@ func SubagentSystemPrompt(agentType string) string {
 		base = explorePrompt
 	case SubagentBrowser:
 		base = browserPrompt
+	case SubagentComputer:
+		base = computerPrompt
 	case SubagentWorker, "":
 		base = workerPrompt
 	default:
@@ -117,7 +143,7 @@ func SubagentSystemPrompt(agentType string) string {
 // IsSubagentRole reports whether agentType maps to a built-in subagent role.
 func IsSubagentRole(agentType string) bool {
 	switch strings.ToLower(strings.TrimSpace(agentType)) {
-	case SubagentExplore, SubagentWorker, SubagentBrowser, "reviewer", "researcher":
+	case SubagentExplore, SubagentWorker, SubagentBrowser, SubagentComputer, "reviewer", "researcher":
 		return true
 	}
 	return false

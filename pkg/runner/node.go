@@ -23,6 +23,7 @@ import (
 	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/harness/browser"
+	"github.com/nex-harness/nex/pkg/harness/computer"
 	"github.com/nex-harness/nex/pkg/harness/codemode"
 	"github.com/nex-harness/nex/pkg/harness/scheduler"
 	"github.com/nex-harness/nex/pkg/harness/tools"
@@ -57,6 +58,18 @@ type BrowserHandler interface {
 	Close()
 }
 
+// ComputerHandler handles desktop Computer Use automation, live streaming, and human handoff.
+type ComputerHandler interface {
+	Enabled() bool
+	UpdateConfig(cfg computer.Config)
+	SessionTool(sessionID, workDir string) tools.Tool
+	HandleControl(ctx context.Context, rawPayload json.RawMessage) (computer.SessionStatePayload, error)
+	HandleInput(ctx context.Context, rawPayload json.RawMessage) error
+	HandleHandoffResolution(sessionID string, resumed bool) bool
+	Probe(ctx context.Context) computer.ProbeResult
+	Close()
+}
+
 // SessionExtensionBuilder builds extra session tools, system sections, and hooks (wired in M4 for Plugins, CodeMode MCP, Skills, Subagents).
 type SessionExtensionBuilder interface {
 	PrepareSession(ctx context.Context, sess store.SessionRecord, node *Node, hasUI bool) (extraTools []tools.Tool, extraSections []ai.SystemSection, hooks agent.Hooks, cleanup func(), err error)
@@ -85,6 +98,7 @@ type Config struct {
 	WorkspaceRPC     WorkspaceRPCHandler
 	PTY              PTYHandler
 	Browser          BrowserHandler
+	Computer         ComputerHandler
 	Extensions       SessionExtensionBuilder
 	OnBeforeRestart  func()
 }
@@ -905,6 +919,24 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 		cfg.DownloadMirror = snap.BrowserSettings.DownloadMirror
 		n.cfg.Browser.UpdateConfig(cfg)
 	}
+	if snap.ComputerSettings != nil && n.cfg.Computer != nil {
+		cfg := computer.DefaultConfig()
+		cfg.Enabled = snap.ComputerSettings.Enabled
+		if snap.ComputerSettings.Mode != "" {
+			cfg.Mode = computer.Mode(snap.ComputerSettings.Mode)
+		}
+		if snap.ComputerSettings.MaxLongEdge > 0 {
+			cfg.MaxLongEdge = snap.ComputerSettings.MaxLongEdge
+		}
+		cfg.AutoScreenshot = snap.ComputerSettings.AutoScreenshot
+		if snap.ComputerSettings.StreamFPS > 0 {
+			cfg.StreamFPS = snap.ComputerSettings.StreamFPS
+		}
+		if snap.ComputerSettings.StreamQuality > 0 {
+			cfg.StreamQuality = snap.ComputerSettings.StreamQuality
+		}
+		n.cfg.Computer.UpdateConfig(cfg)
+	}
 	if snap.MultimodalSettings != nil && n.store != nil {
 		prefs, err := n.store.GetUserPreferences(ctx)
 		if err != nil {
@@ -1584,6 +1616,60 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 				reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": err.Error()})
 			} else {
 				reply, _ = protocol.NewEnvelope(protocol.TypeBrowserClearData, map[string]any{"ok": true, "mode": req.Mode})
+			}
+			reply.ReplyTo = env.ID
+			_ = n.sendEnvelope(ctx, reply)
+		}()
+
+	case protocol.TypeComputerControl:
+		go func() {
+			var reply protocol.Envelope
+			if n.cfg.Computer == nil {
+				reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "computer subsystem not initialized"})
+			} else {
+				st, err := n.cfg.Computer.HandleControl(ctx, env.Payload)
+				if err != nil {
+					reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": err.Error()})
+				} else {
+					reply, _ = protocol.NewEnvelope(protocol.TypeComputerState, st)
+					reply.SessionID = st.SessionID
+				}
+			}
+			reply.ReplyTo = env.ID
+			_ = n.sendEnvelope(ctx, reply)
+		}()
+
+	case protocol.TypeComputerInput:
+		if n.cfg.Computer != nil {
+			go func() {
+				_ = n.cfg.Computer.HandleInput(ctx, env.Payload)
+			}()
+		}
+
+	case protocol.TypeComputerHandoff:
+		if n.cfg.Computer != nil {
+			var req struct {
+				SessionID string `json:"session_id"`
+				Action    string `json:"action"`
+			}
+			if json.Unmarshal(env.Payload, &req) == nil {
+				sid := req.SessionID
+				if sid == "" {
+					sid = env.SessionID
+				}
+				resumed := strings.ToLower(strings.TrimSpace(req.Action)) != "cancel"
+				n.cfg.Computer.HandleHandoffResolution(sid, resumed)
+			}
+		}
+
+	case protocol.TypeComputerProbe:
+		go func() {
+			var reply protocol.Envelope
+			if n.cfg.Computer == nil {
+				reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "computer subsystem not initialized"})
+			} else {
+				res := n.cfg.Computer.Probe(ctx)
+				reply, _ = protocol.NewEnvelope(protocol.TypeComputerProbe, res)
 			}
 			reply.ReplyTo = env.ID
 			_ = n.sendEnvelope(ctx, reply)

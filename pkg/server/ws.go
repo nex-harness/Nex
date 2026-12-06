@@ -321,6 +321,48 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 					})
 				}
 			}
+
+		case protocol.TypeComputerState:
+			var st struct {
+				StreamID string `json:"stream_id"`
+			}
+			if json.Unmarshal(env.Payload, &st) == nil && st.StreamID != "" {
+				s.mu.Lock()
+				s.computerToRunner[st.StreamID] = hello.RunnerID
+				s.mu.Unlock()
+			}
+			s.broadcastToAllClients(ctx, env)
+
+		case protocol.TypeComputerHandoff:
+			s.broadcastToAllClients(ctx, env)
+			var hst struct {
+				SessionID string `json:"session_id"`
+				StreamID  string `json:"stream_id"`
+				State     string `json:"state"`
+				Reason    string `json:"reason,omitempty"`
+				Message   string `json:"message,omitempty"`
+			}
+			if json.Unmarshal(env.Payload, &hst) == nil && hst.State == "awaiting_human" && hst.SessionID != "" {
+				sessionTitle := ""
+				isChild := false
+				if sess, err := s.store.GetSession(ctx, hst.SessionID); err == nil && sess != nil {
+					if sess.ParentSessionID != "" {
+						isChild = true
+					}
+					sessionTitle = strings.TrimSpace(sess.Title)
+				}
+				if !isChild {
+					s.emitClientNotification(ctx, protocol.ClientNotificationPayload{
+						SessionID:    hst.SessionID,
+						RunnerID:     hello.RunnerID,
+						Kind:         "computer_handoff",
+						SessionTitle: sessionTitle,
+						Title:        strings.TrimSpace(hst.Reason),
+						Body:         strings.TrimSpace(hst.Message),
+						RequestID:    hst.StreamID,
+					})
+				}
+			}
 		}
 	}
 }
@@ -496,8 +538,9 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 		id:              "cli_" + uuid.NewString(),
 		ws:              ws,
 		subscribed:      map[string]bool{"*": true},
-		ptyAttached:     make(map[string]bool),
-		browserAttached: make(map[string]bool),
+		ptyAttached:      make(map[string]bool),
+		browserAttached:  make(map[string]bool),
+		computerAttached: make(map[string]bool),
 	}
 
 	s.mu.Lock()
@@ -508,6 +551,10 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 		watchedTabs := make([]string, 0, len(cc.browserAttached))
 		for tid := range cc.browserAttached {
 			watchedTabs = append(watchedTabs, tid)
+		}
+		watchedComputers := make([]string, 0, len(cc.computerAttached))
+		for sid := range cc.computerAttached {
+			watchedComputers = append(watchedComputers, sid)
 		}
 		cc.subMu.RUnlock()
 
@@ -541,6 +588,33 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 					stopEnv, _ := protocol.NewEnvelope(protocol.TypeBrowserControl, map[string]any{
 						"action": "stream_stop",
 						"tab_id": tid,
+					})
+					_ = rc.sendJSON(context.Background(), stopEnv)
+				}
+			}
+		}
+
+		for _, sid := range watchedComputers {
+			stillWatched := false
+			for _, other := range remaining {
+				other.subMu.RLock()
+				if other.computerAttached[sid] {
+					stillWatched = true
+				}
+				other.subMu.RUnlock()
+				if stillWatched {
+					break
+				}
+			}
+			if !stillWatched {
+				s.mu.RLock()
+				rid := s.computerToRunner[sid]
+				rc := s.runners[rid]
+				s.mu.RUnlock()
+				if rc != nil {
+					stopEnv, _ := protocol.NewEnvelope(protocol.TypeComputerControl, map[string]any{
+						"action":    "stream_stop",
+						"stream_id": sid,
 					})
 					_ = rc.sendJSON(context.Background(), stopEnv)
 				}
@@ -589,11 +663,13 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 			s.handleClientAbort(ctx, cc, env)
 
 		case protocol.TypeSessionSteer, protocol.TypeSessionFollowUp, protocol.TypeSessionBgTaskStop,
-			protocol.TypeApprovalResolve, protocol.TypeUIResolve, protocol.TypeBrowserInput, protocol.TypeBrowserHandoff:
+			protocol.TypeApprovalResolve, protocol.TypeUIResolve, protocol.TypeBrowserInput, protocol.TypeBrowserHandoff,
+			protocol.TypeComputerInput, protocol.TypeComputerHandoff:
 			s.forwardControlToRunner(ctx, cc, env)
 
 		case protocol.TypeWorkspaceReq, protocol.TypePTYOpen, protocol.TypePTYResize, protocol.TypePTYClose, protocol.TypePTYList,
-			protocol.TypeBrowserControl, protocol.TypeBrowserProbe, protocol.TypeBrowserClearData:
+			protocol.TypeBrowserControl, protocol.TypeBrowserProbe, protocol.TypeBrowserClearData,
+			protocol.TypeComputerControl, protocol.TypeComputerProbe:
 			go s.proxyClientRPC(ctx, cc, env)
 
 		case protocol.TypeBrowserInstall:
@@ -871,6 +947,28 @@ func (s *Server) proxyClientRPCWithTimeout(ctx context.Context, cc *clientConn, 
 			}
 		}
 	}
+	if env.Type == protocol.TypeComputerControl {
+		var ccReq struct {
+			Action   string `json:"action"`
+			StreamID string `json:"stream_id"`
+		}
+		if json.Unmarshal(env.Payload, &ccReq) == nil && ccReq.StreamID != "" {
+			if ccReq.Action == "stream_start" {
+				cc.subMu.Lock()
+				cc.computerAttached[ccReq.StreamID] = true
+				cc.subMu.Unlock()
+				if runnerID != "" {
+					s.mu.Lock()
+					s.computerToRunner[ccReq.StreamID] = runnerID
+					s.mu.Unlock()
+				}
+			} else if ccReq.Action == "stream_stop" || ccReq.Action == "emergency_stop" {
+				cc.subMu.Lock()
+				delete(cc.computerAttached, ccReq.StreamID)
+				cc.subMu.Unlock()
+			}
+		}
+	}
 	resp, err := s.callRunnerRPC(ctx, runnerID, env, timeout)
 	if err != nil {
 		errEnv, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": err.Error()})
@@ -912,6 +1010,26 @@ func (s *Server) proxyClientRPCWithTimeout(ctx context.Context, cc *clientConn, 
 			if env.Type == protocol.TypeBrowserControl && json.Unmarshal(env.Payload, &bcReq) == nil && bcReq.Action == "stream_start" && st.ActiveTabID != "" {
 				cc.subMu.Lock()
 				cc.browserAttached[st.ActiveTabID] = true
+				cc.subMu.Unlock()
+			}
+		}
+	}
+	if resp.Type == protocol.TypeComputerState {
+		var st struct {
+			StreamID string `json:"stream_id"`
+		}
+		if json.Unmarshal(resp.Payload, &st) == nil && st.StreamID != "" {
+			if runnerID != "" {
+				s.mu.Lock()
+				s.computerToRunner[st.StreamID] = runnerID
+				s.mu.Unlock()
+			}
+			var ccReq struct {
+				Action string `json:"action"`
+			}
+			if env.Type == protocol.TypeComputerControl && json.Unmarshal(env.Payload, &ccReq) == nil && ccReq.Action == "stream_start" {
+				cc.subMu.Lock()
+				cc.computerAttached[st.StreamID] = true
 				cc.subMu.Unlock()
 			}
 		}
@@ -974,6 +1092,24 @@ func (s *Server) forwardBinaryFromRunner(ctx context.Context, runnerID string, f
 		for _, c := range clients {
 			c.subMu.RLock()
 			attached := c.browserAttached[streamID]
+			c.subMu.RUnlock()
+			if attached {
+				_ = c.sendBinary(ctx, frame)
+			}
+		}
+
+	case protocol.ComputerBinaryScreencast:
+		s.mu.Lock()
+		s.computerToRunner[streamID] = runnerID
+		clients := make([]*clientConn, 0, len(s.clients))
+		for _, c := range s.clients {
+			clients = append(clients, c)
+		}
+		s.mu.Unlock()
+
+		for _, c := range clients {
+			c.subMu.RLock()
+			attached := c.computerAttached[streamID]
 			c.subMu.RUnlock()
 			if attached {
 				_ = c.sendBinary(ctx, frame)

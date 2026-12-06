@@ -553,6 +553,14 @@ func (n *Node) ExecutePrompt(
 			Content:  prompts.BrowserSystemGuidance,
 		})
 	}
+	if n.cfg.Computer != nil && n.cfg.Computer.Enabled() {
+		sessionTools = append(sessionTools, n.cfg.Computer.SessionTool(sessRec.ID, workDir))
+		sections = append(sections, ai.SystemSection{
+			Category: agent.CatSkills,
+			Name:     "control_computer",
+			Content:  prompts.ComputerSystemGuidance,
+		})
+	}
 
 	var hooks agent.Hooks
 	var extCleanup func()

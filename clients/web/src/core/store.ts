@@ -19,6 +19,9 @@ import {
   BrowserHandoffState,
   BrowserProbeResult,
   BrowserSessionState,
+  ComputerHandoffState,
+  ComputerProbeResult,
+  ComputerSessionState,
   ChatImageBlock,
   ClientNotificationPayload,
   ComposerAttachment,
@@ -253,6 +256,7 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionId>([
   'credentials',
   'remote',
   'browser',
+  'computer',
   'agents',
   'memories',
   'plugins',
@@ -577,6 +581,9 @@ export interface AppState {
   browserAutoOpenedSessions: Record<string, boolean>;
   browserProbes: Record<string, BrowserProbeResult>;
   browserInstalling: Record<string, boolean>;
+  computerStates: Record<string, ComputerSessionState>;
+  computerAutoOpenedSessions: Record<string, boolean>;
+  computerProbes: Record<string, ComputerProbeResult>;
   notificationToasts: InAppNotificationToast[];
   appUpdate: AppUpdateCheckResult | null;
   checkingAppUpdate: boolean;
@@ -727,6 +734,32 @@ export interface AppState {
   resolveBrowserHandoff: (sessionId: string, tabId: string, resumed: boolean) => void;
   probeRunnerBrowser: (runnerId: string) => Promise<BrowserProbeResult | null>;
   installRunnerBrowser: (runnerId: string, mirror?: string) => Promise<BrowserProbeResult | null>;
+  openComputerTab: () => void;
+  sendComputerControl: (req: {
+    session_id?: string;
+    stream_id?: string;
+    action: string;
+    display_id?: string;
+    fps?: number;
+    quality?: number;
+  }) => Promise<ComputerSessionState | null>;
+  sendComputerInput: (ev: {
+    session_id?: string;
+    stream_id?: string;
+    kind: 'mouse' | 'wheel' | 'key';
+    type?: string;
+    x?: number;
+    y?: number;
+    button?: string;
+    click_count?: number;
+    delta_x?: number;
+    delta_y?: number;
+    key?: string;
+    text?: string;
+    modifiers?: number;
+  }) => void;
+  resolveComputerHandoff: (sessionId: string, resumed: boolean) => void;
+  probeRunnerComputer: (runnerId: string) => Promise<ComputerProbeResult | null>;
   triggerRunnerUpdate: (
     runnerId: string,
     opts?: { mode?: 'when_idle' | 'immediate'; force?: boolean },
@@ -789,6 +822,11 @@ function formatClientNotificationCopy(
       return {
         title: formatMsg(locale, 'notify.browserHandoffTitle', { session: sessionLabel }),
         body: [payload.title?.trim(), payload.body?.trim()].filter(Boolean).join(' — ') || formatMsg(locale, 'notify.browserHandoffDefaultBody'),
+      };
+    case 'computer_handoff':
+      return {
+        title: formatMsg(locale, 'notify.computerHandoffTitle', { session: sessionLabel }),
+        body: [payload.title?.trim(), payload.body?.trim()].filter(Boolean).join(' — ') || formatMsg(locale, 'notify.computerHandoffDefaultBody'),
       };
   }
 }
@@ -915,6 +953,9 @@ export const useNexStore = create<AppState>((set, get) => ({
   browserAutoOpenedSessions: {},
   browserProbes: {},
   browserInstalling: {},
+  computerStates: {},
+  computerAutoOpenedSessions: {},
+  computerProbes: {},
   notificationToasts: [],
   appUpdate: null,
   checkingAppUpdate: false,
@@ -2025,6 +2066,48 @@ export const useNexStore = create<AppState>((set, get) => ({
           }
           return;
         }
+        if (env.type === 'computer.state' && env.payload) {
+          const st = env.payload as ComputerSessionState;
+          const sid = st.session_id || env.session_id || '';
+          if (!sid) return;
+          const hadAutoOpened = Boolean(get().computerAutoOpenedSessions[sid]);
+          set((state) => ({
+            computerStates: { ...state.computerStates, [sid]: st },
+            ...(st.active && sid === state.activeSessionId && !hadAutoOpened
+              ? { computerAutoOpenedSessions: { ...state.computerAutoOpenedSessions, [sid]: true } }
+              : {}),
+          }));
+          if (sid === get().activeSessionId && st.active && !hadAutoOpened) {
+            get().openComputerTab();
+          }
+          return;
+        }
+        if (env.type === 'computer.handoff' && env.payload) {
+          const hst = env.payload as ComputerHandoffState;
+          const sid = hst.session_id || env.session_id || '';
+          if (!sid) return;
+          set((state) => {
+            const prev = state.computerStates[sid] || {
+              session_id: sid,
+              stream_id: hst.stream_id || `cu_${sid}`,
+              active: true,
+              streaming: false,
+            };
+            return {
+              computerStates: {
+                ...state.computerStates,
+                [sid]: {
+                  ...prev,
+                  handoff: hst.state === 'awaiting_human' ? hst : null,
+                },
+              },
+            };
+          });
+          if (sid === get().activeSessionId && hst.state === 'awaiting_human') {
+            get().openComputerTab();
+          }
+          return;
+        }
         if (env.type === 'session.event' && env.payload) {
           const raw = env.payload as RawSessionEventRow;
           const sid = raw.session_id || env.session_id || '';
@@ -2948,7 +3031,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   openRightTab: async (kind, title) => {
     const wasOpen = get().sidePaneVisible;
     const existing = get().rightTabs.find(
-      (t) => t.kind === kind && (kind === 'files' || kind === 'review' || kind === 'browser'),
+      (t) => t.kind === kind && (kind === 'files' || kind === 'review' || kind === 'browser' || kind === 'computer'),
     );
     if (existing) {
       set((s) => ({
@@ -2970,6 +3053,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       side_chat: formatMsg(get().locale, 'sidePane.selectionChat'),
       subagent: 'Subagent',
       browser: formatMsg(get().locale, 'sidePane.browser'),
+      computer: formatMsg(get().locale, 'sidePane.computer'),
     };
 
     if (kind === 'new_tab') {
@@ -3600,6 +3684,115 @@ export const useNexStore = create<AppState>((set, get) => ({
         ...insertConcreteRightTab(s.rightTabs, s.activeRightTabId, wasOpen, tab),
       };
     });
+  },
+
+  openComputerTab: () => {
+    set((s) => {
+      const wasOpen = s.sidePaneVisible;
+      const existing = s.rightTabs.find((t) => t.kind === 'computer');
+      if (existing) {
+        return {
+          sidePaneVisible: true,
+          activeRightTabId: existing.id,
+          rightTabs: wasOpen ? s.rightTabs : s.rightTabs.filter((t) => t.kind !== 'new_tab'),
+        };
+      }
+      const tab: WorkbenchTab = {
+        id: 'tab_computer',
+        kind: 'computer',
+        title: formatMsg(s.locale, 'sidePane.computer'),
+        closable: true,
+      };
+      return {
+        sidePaneVisible: true,
+        ...insertConcreteRightTab(s.rightTabs, s.activeRightTabId, wasOpen, tab),
+      };
+    });
+  },
+
+  sendComputerControl: async (req) => {
+    const rid = get().selectedRunnerId;
+    const sid = req.session_id || get().activeSessionId || 'default';
+    if (!rid || !wsClient.connected) return null;
+    try {
+      const resp = await wsClient.requestRPC<typeof req & { session_id: string }, ComputerSessionState>(
+        'computer.control',
+        { ...req, session_id: sid },
+        { runner_id: rid, session_id: sid },
+      );
+      if (resp.payload) {
+        const st = resp.payload;
+        const targetSid = st.session_id || sid;
+        set((s) => {
+          const prev = s.computerStates[targetSid];
+          return {
+            computerStates: {
+              ...s.computerStates,
+              [targetSid]: {
+                ...st,
+                handoff: st.handoff !== undefined ? st.handoff : (prev?.handoff ?? null),
+              },
+            },
+          };
+        });
+        return st;
+      }
+    } catch {
+      // ignore transient RPC errors
+    }
+    return null;
+  },
+
+  sendComputerInput: (ev) => {
+    const rid = get().selectedRunnerId;
+    const sid = ev.session_id || get().activeSessionId || 'default';
+    if (!rid || !wsClient.connected) return;
+    wsClient.sendEnvelope('computer.input', { ...ev, session_id: sid }, { runner_id: rid, session_id: sid });
+  },
+
+  resolveComputerHandoff: (sessionId, resumed) => {
+    const rid = get().selectedRunnerId;
+    if (!rid || !wsClient.connected) return;
+    wsClient.sendEnvelope(
+      'computer.handoff',
+      { session_id: sessionId, action: resumed ? 'resume' : 'cancel' },
+      { runner_id: rid, session_id: sessionId },
+    );
+    set((s) => {
+      const prev = s.computerStates[sessionId];
+      if (!prev) return {};
+      return {
+        computerStates: {
+          ...s.computerStates,
+          [sessionId]: { ...prev, handoff: null },
+        },
+      };
+    });
+  },
+
+  probeRunnerComputer: async (runnerId) => {
+    if (!runnerId) return null;
+    try {
+      const resp = await wsClient.requestRPC<Record<string, never>, ComputerProbeResult>(
+        'computer.probe',
+        {},
+        { runner_id: runnerId },
+      );
+      if (resp.payload) {
+        set((s) => ({ computerProbes: { ...s.computerProbes, [runnerId]: resp.payload! } }));
+        return resp.payload;
+      }
+    } catch (err) {
+      const errRes: ComputerProbeResult = {
+        available: false,
+        companion_ready: false,
+        permissions: { screen_recording: false, accessibility: false },
+        message: String(err),
+      };
+      set((s) => ({ computerProbes: { ...s.computerProbes, [runnerId]: errRes } }));
+      return errRes;
+    }
+    return null;
   },
 
   sendBrowserControl: async (req) => {

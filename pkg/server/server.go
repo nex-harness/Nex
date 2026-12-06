@@ -86,8 +86,9 @@ type clientConn struct {
 	sendMu          sync.Mutex
 	subMu           sync.RWMutex
 	subscribed      map[string]bool // session_id -> true; "*" means all root updates
-	ptyAttached     map[string]bool // pty_id -> true
-	browserAttached map[string]bool // browser tab_id -> true
+	ptyAttached      map[string]bool // pty_id -> true
+	browserAttached  map[string]bool // browser tab_id -> true
+	computerAttached map[string]bool // computer stream_id -> true
 }
 
 func (cc *clientConn) sendJSON(ctx context.Context, env protocol.Envelope) error {
@@ -126,6 +127,7 @@ type Server struct {
 	clients          map[string]*clientConn
 	ptyToRunner      map[string]string
 	browserToRunner  map[string]string
+	computerToRunner map[string]string
 	planNotifiedSess map[string]bool
 	pendingRPC       map[string]chan protocol.Envelope
 	modelsCache      modelsDevCache
@@ -185,6 +187,7 @@ func New(cfg Config) (*Server, error) {
 		clients:          make(map[string]*clientConn),
 		ptyToRunner:      make(map[string]string),
 		browserToRunner:  make(map[string]string),
+		computerToRunner: make(map[string]string),
 		planNotifiedSess: make(map[string]bool),
 		pendingRPC:       make(map[string]chan protocol.Envelope),
 	}
@@ -412,6 +415,14 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 			AttachURL:      prefs.BrowserAttachURL,
 			ExecutablePath: prefs.BrowserExecutablePath,
 			DownloadMirror: prefs.BrowserDownloadMirror,
+		},
+		ComputerSettings: &protocol.ComputerConfigSync{
+			Enabled:        prefs.ComputerEnabled,
+			Mode:           prefs.ComputerMode,
+			MaxLongEdge:    prefs.ComputerMaxLongEdge,
+			AutoScreenshot: prefs.ComputerAutoScreenshot,
+			StreamFPS:      prefs.ComputerStreamFPS,
+			StreamQuality:  prefs.ComputerStreamQuality,
 		},
 		MultimodalSettings: &protocol.MultimodalConfigSync{
 			ImageMode:                  prefs.ImageMode,

@@ -137,60 +137,66 @@ func (s *Store) DataDir() string { return s.dataDir }
 type MultimodalProviderProfile struct {
 	ID      string   `json:"id"`
 	Name    string   `json:"name"`
-	Driver  string   `json:"driver"`             // image: openai_images|openrouter_images|xai_images|minimax_images; classifier: typesafe_system_one|openrouter_system_one
-	BaseURL string   `json:"base_url"`           // Optional custom API endpoint
-	APIKey  string   `json:"api_key,omitempty"`  // Bearer API key (optional for local llama.cpp)
-	Models  []string `json:"models,omitempty"`   // Configured model IDs under this provider
+	Driver  string   `json:"driver"`            // image: openai_images|openrouter_images|xai_images|minimax_images; classifier: typesafe_system_one|openrouter_system_one
+	BaseURL string   `json:"base_url"`          // Optional custom API endpoint
+	APIKey  string   `json:"api_key,omitempty"` // Bearer API key (optional for local llama.cpp)
+	Models  []string `json:"models,omitempty"`  // Configured model IDs under this provider
 }
 
 type UserPreferences struct {
-	Theme                 string `json:"theme"`                    // "dark" | "light" | "system"
-	CodeTheme             string `json:"code_theme"`               // e.g. "github-dark"
-	FontFamily            string `json:"font_family"`              // UI body font
-	MonoFontFamily        string `json:"mono_font_family"`         // Code & terminal font
-	ExpandThinking        bool   `json:"expand_thinking"`          // Auto-expand thinking blocks
-	RunnerBadgeStyle      string   `json:"runner_badge_style,omitempty"` // "tinted" | "neutral"
-	RunnerOrder           []string `json:"runner_order,omitempty"`       // custom sidebar runner order (runner IDs)
-	AutoArchiveAfterDays     int    `json:"auto_archive_after_days"`      // 0 = disabled
-	CronAutoArchiveAfterDays int    `json:"cron_auto_archive_after_days"` // Shorter retention for sess_cron_* runs (default 7 days; 0 = disabled)
-	MemoryAutoExtract     bool   `json:"memory_auto_extract"`      // Background auto-extract after turns
-	MemoryProviderID      string `json:"memory_provider_id"`       // Optional dedicated provider for extract/dream
-	MemoryModelID         string `json:"memory_model_id"`          // Optional dedicated fast model for extract/dream
-	BrowserEnabled        bool   `json:"browser_enabled"`          // Enable Browser Use capability
-	BrowserMode           string `json:"browser_mode"`             // "managed_cdp" | "attach_cdp"
-	BrowserHeadless       bool   `json:"browser_headless"`         // Launch Chromium headless (default true)
-	BrowserProfileMode    string `json:"browser_profile_mode"`     // "persistent" | "ephemeral"
-	BrowserAttachURL      string `json:"browser_attach_url"`       // Optional CDP HTTP/WS endpoint for attach_cdp
-	BrowserExecutablePath string `json:"browser_executable_path"`  // Optional override Chrome/Chromium path
-	BrowserDownloadMirror string `json:"browser_download_mirror"`  // Optional Chrome for Testing mirror URL
-	NotifyEnabled         bool   `json:"notify_enabled"`           // Master toggle for Web / Desktop / Mobile notifications
-	NotifyOnComplete      bool   `json:"notify_on_complete"`       // Notify when a session run finishes
-	NotifyOnInput         bool   `json:"notify_on_input"`          // Notify when question, approval, plan review, or handoff waits on user
-	NotifyOnlyBackground  bool   `json:"notify_only_background"`   // Suppress notification when focused on the same active session
-	ImageMode             string `json:"image_mode"`               // "" | "provider" | "standalone"
-	ImageDriver           string `json:"image_driver"`             // "openai_images" | "openrouter_images" | "xai_images" | "minimax_images"
-	ImageBaseURL          string `json:"image_base_url"`           // Standalone image API endpoint
-	ImageAPIKey           string `json:"image_api_key"`            // Standalone image API key
-	ImageProviderID       string `json:"image_provider_id"`        // Optional dedicated provider for image generation (e.g. "openrouter", "openai", "xai", "minimax")
-	ImageModelID          string `json:"image_model_id"`           // Optional default image model ID (e.g. "google/gemini-2.5-flash-image", "gpt-image-1", "grok-2-image", "image-01")
-	ClassifierMode        string `json:"classifier_mode"`          // "" | "provider" | "standalone"
-	ClassifierDriver      string `json:"classifier_driver"`        // "typesafe_system_one" | "openrouter_system_one"
-	ClassifierProviderID  string `json:"classifier_provider_id"`   // Optional dedicated provider for Jev/System One classifier
-	ClassifierModelID     string `json:"classifier_model_id"`      // Optional default classifier model ID (e.g. "jev-latest", "typesafe/jev-1.14")
-	ClassifierBaseURL     string `json:"classifier_base_url"`      // Standalone/custom System One endpoint (e.g. https://api.typesafe.ai/v1 or http://127.0.0.1:9931/v1)
-	ClassifierAPIKey      string `json:"classifier_api_key"`       // Standalone classifier API key
-	JevAutoApproveEnabled      bool                        `json:"jev_auto_approve_enabled"`             // Use Jev guardrail to auto-approve safe gray-area tool calls
-	JevAutoRouterEnabled       bool                        `json:"jev_auto_router_enabled"`              // Use Jev classifier to auto-select model tier / thinking effort
-	ImageProviders             []MultimodalProviderProfile `json:"image_providers,omitempty"`            // Multi-provider profiles for image generation
-	ActiveImageProviderID      string                      `json:"active_image_provider_id,omitempty"`   // Single active image provider ID
-	ActiveImageModelID         string                      `json:"active_image_model_id,omitempty"`      // Single active image model ID
-	ClassifierProviders        []MultimodalProviderProfile `json:"classifier_providers,omitempty"`       // Multi-provider profiles for Jev/System One classifiers
-	ActiveClassifierProviderID string                      `json:"active_classifier_provider_id,omitempty"` // Single active classifier provider ID
-	ActiveClassifierModelID    string                      `json:"active_classifier_model_id,omitempty"`    // Single active classifier model ID
-	GlobalInstructions         string                      `json:"global_instructions,omitempty"`           // Global AGENTS.md content appended to all sessions
-	ChatMaxTurns                 int                         `json:"chat_max_turns"`                  // 0 = unlimited
-	SubagentMaxTurns             int                         `json:"subagent_max_turns"`              // 0 = unlimited, default 40
-	CronMaxTurns                 int                         `json:"cron_max_turns"`                  // 0 = unlimited, default 40
+	Theme                        string                      `json:"theme"`                                   // "dark" | "light" | "system"
+	CodeTheme                    string                      `json:"code_theme"`                              // e.g. "github-dark"
+	FontFamily                   string                      `json:"font_family"`                             // UI body font
+	MonoFontFamily               string                      `json:"mono_font_family"`                        // Code & terminal font
+	ExpandThinking               bool                        `json:"expand_thinking"`                         // Auto-expand thinking blocks
+	RunnerBadgeStyle             string                      `json:"runner_badge_style,omitempty"`            // "tinted" | "neutral"
+	RunnerOrder                  []string                    `json:"runner_order,omitempty"`                  // custom sidebar runner order (runner IDs)
+	AutoArchiveAfterDays         int                         `json:"auto_archive_after_days"`                 // 0 = disabled
+	CronAutoArchiveAfterDays     int                         `json:"cron_auto_archive_after_days"`            // Shorter retention for sess_cron_* runs (default 7 days; 0 = disabled)
+	MemoryAutoExtract            bool                        `json:"memory_auto_extract"`                     // Background auto-extract after turns
+	MemoryProviderID             string                      `json:"memory_provider_id"`                      // Optional dedicated provider for extract/dream
+	MemoryModelID                string                      `json:"memory_model_id"`                         // Optional dedicated fast model for extract/dream
+	BrowserEnabled               bool                        `json:"browser_enabled"`                         // Enable Browser Use capability
+	BrowserMode                  string                      `json:"browser_mode"`                            // "managed_cdp" | "attach_cdp"
+	BrowserHeadless              bool                        `json:"browser_headless"`                        // Launch Chromium headless (default true)
+	BrowserProfileMode           string                      `json:"browser_profile_mode"`                    // "persistent" | "ephemeral"
+	BrowserAttachURL             string                      `json:"browser_attach_url"`                      // Optional CDP HTTP/WS endpoint for attach_cdp
+	BrowserExecutablePath        string                      `json:"browser_executable_path"`                 // Optional override Chrome/Chromium path
+	BrowserDownloadMirror        string                      `json:"browser_download_mirror"`                 // Optional Chrome for Testing mirror URL
+	ComputerEnabled              bool                        `json:"computer_enabled"`                        // Enable Remote Computer Use capability
+	ComputerMode                 string                      `json:"computer_mode"`                           // "companion" | "fallback"
+	ComputerMaxLongEdge          int                         `json:"computer_max_long_edge"`                  // Downscale long edge of captured screenshots (px)
+	ComputerAutoScreenshot       bool                        `json:"computer_auto_screenshot"`                // Auto-observe screen after mutating actions
+	ComputerStreamFPS            int                         `json:"computer_stream_fps"`                     // Live desktop stream frame rate
+	ComputerStreamQuality        int                         `json:"computer_stream_quality"`                 // Live desktop stream JPEG quality (1-100)
+	NotifyEnabled                bool                        `json:"notify_enabled"`                          // Master toggle for Web / Desktop / Mobile notifications
+	NotifyOnComplete             bool                        `json:"notify_on_complete"`                      // Notify when a session run finishes
+	NotifyOnInput                bool                        `json:"notify_on_input"`                         // Notify when question, approval, plan review, or handoff waits on user
+	NotifyOnlyBackground         bool                        `json:"notify_only_background"`                  // Suppress notification when focused on the same active session
+	ImageMode                    string                      `json:"image_mode"`                              // "" | "provider" | "standalone"
+	ImageDriver                  string                      `json:"image_driver"`                            // "openai_images" | "openrouter_images" | "xai_images" | "minimax_images"
+	ImageBaseURL                 string                      `json:"image_base_url"`                          // Standalone image API endpoint
+	ImageAPIKey                  string                      `json:"image_api_key"`                           // Standalone image API key
+	ImageProviderID              string                      `json:"image_provider_id"`                       // Optional dedicated provider for image generation (e.g. "openrouter", "openai", "xai", "minimax")
+	ImageModelID                 string                      `json:"image_model_id"`                          // Optional default image model ID (e.g. "google/gemini-2.5-flash-image", "gpt-image-1", "grok-2-image", "image-01")
+	ClassifierMode               string                      `json:"classifier_mode"`                         // "" | "provider" | "standalone"
+	ClassifierDriver             string                      `json:"classifier_driver"`                       // "typesafe_system_one" | "openrouter_system_one"
+	ClassifierProviderID         string                      `json:"classifier_provider_id"`                  // Optional dedicated provider for Jev/System One classifier
+	ClassifierModelID            string                      `json:"classifier_model_id"`                     // Optional default classifier model ID (e.g. "jev-latest", "typesafe/jev-1.14")
+	ClassifierBaseURL            string                      `json:"classifier_base_url"`                     // Standalone/custom System One endpoint (e.g. https://api.typesafe.ai/v1 or http://127.0.0.1:9931/v1)
+	ClassifierAPIKey             string                      `json:"classifier_api_key"`                      // Standalone classifier API key
+	JevAutoApproveEnabled        bool                        `json:"jev_auto_approve_enabled"`                // Use Jev guardrail to auto-approve safe gray-area tool calls
+	JevAutoRouterEnabled         bool                        `json:"jev_auto_router_enabled"`                 // Use Jev classifier to auto-select model tier / thinking effort
+	ImageProviders               []MultimodalProviderProfile `json:"image_providers,omitempty"`               // Multi-provider profiles for image generation
+	ActiveImageProviderID        string                      `json:"active_image_provider_id,omitempty"`      // Single active image provider ID
+	ActiveImageModelID           string                      `json:"active_image_model_id,omitempty"`         // Single active image model ID
+	ClassifierProviders          []MultimodalProviderProfile `json:"classifier_providers,omitempty"`          // Multi-provider profiles for Jev/System One classifiers
+	ActiveClassifierProviderID   string                      `json:"active_classifier_provider_id,omitempty"` // Single active classifier provider ID
+	ActiveClassifierModelID      string                      `json:"active_classifier_model_id,omitempty"`    // Single active classifier model ID
+	GlobalInstructions           string                      `json:"global_instructions,omitempty"`           // Global AGENTS.md content appended to all sessions
+	ChatMaxTurns                 int                         `json:"chat_max_turns"`                          // 0 = unlimited
+	SubagentMaxTurns             int                         `json:"subagent_max_turns"`                      // 0 = unlimited, default 40
+	CronMaxTurns                 int                         `json:"cron_max_turns"`                          // 0 = unlimited, default 40
 	GoalMaxRounds                int                         `json:"goal_max_rounds"`
 	GoalMaxTurnsPerRound         int                         `json:"goal_max_turns_per_round"`
 	GoalMaxConsecutiveNoProgress int                         `json:"goal_max_consecutive_no_progress"`
@@ -200,13 +206,13 @@ type UserPreferences struct {
 	AutoDownloadUpdates          bool                        `json:"auto_download_updates"`
 	SkippedUpdateVersion         string                      `json:"skipped_update_version,omitempty"`
 	STTEnabled                   bool                        `json:"stt_enabled"`
-	STTEngine                    string                      `json:"stt_engine,omitempty"`      // "auto" | "api" | "browser"
-	STTBaseURL                   string                      `json:"stt_base_url,omitempty"`    // OpenAI-compatible base URL (e.g. https://api.openai.com/v1, https://api.groq.com/openai/v1)
-	STTAPIKey                    string                      `json:"stt_api_key,omitempty"`     // API key (server-side only)
-	STTModel                     string                      `json:"stt_model,omitempty"`       // e.g. gpt-4o-mini-transcribe, whisper-1, whisper-large-v3-turbo
-	STTLanguage                  string                      `json:"stt_language,omitempty"`    // "" (auto) | "zh" | "en" | etc.
-	STTAutoSend                  bool                        `json:"stt_auto_send"`             // Auto-send transcribed text immediately
-	ModelsDevURL                 string                      `json:"models_dev_url,omitempty"`  // Custom models.dev JSON URL (empty => https://models.dev/api.json)
+	STTEngine                    string                      `json:"stt_engine,omitempty"`     // "auto" | "api" | "browser"
+	STTBaseURL                   string                      `json:"stt_base_url,omitempty"`   // OpenAI-compatible base URL (e.g. https://api.openai.com/v1, https://api.groq.com/openai/v1)
+	STTAPIKey                    string                      `json:"stt_api_key,omitempty"`    // API key (server-side only)
+	STTModel                     string                      `json:"stt_model,omitempty"`      // e.g. gpt-4o-mini-transcribe, whisper-1, whisper-large-v3-turbo
+	STTLanguage                  string                      `json:"stt_language,omitempty"`   // "" (auto) | "zh" | "en" | etc.
+	STTAutoSend                  bool                        `json:"stt_auto_send"`            // Auto-send transcribed text immediately
+	ModelsDevURL                 string                      `json:"models_dev_url,omitempty"` // Custom models.dev JSON URL (empty => https://models.dev/api.json)
 }
 
 func DefaultUserPreferences() UserPreferences {
@@ -228,6 +234,12 @@ func DefaultUserPreferences() UserPreferences {
 		BrowserAttachURL:             "",
 		BrowserExecutablePath:        "",
 		BrowserDownloadMirror:        "",
+		ComputerEnabled:              true,
+		ComputerMode:                 "companion",
+		ComputerMaxLongEdge:          1280,
+		ComputerAutoScreenshot:       true,
+		ComputerStreamFPS:            4,
+		ComputerStreamQuality:        65,
 		NotifyEnabled:                true,
 		NotifyOnComplete:             true,
 		NotifyOnInput:                true,

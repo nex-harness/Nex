@@ -42,27 +42,27 @@ const (
 	TypeRunnerStatus           = "runner.status"
 
 	// Client Subscription & Session Control
-	TypeClientSubscribe = "client.subscribe"
-	TypeClientNotify    = "client.notify"
-	TypeSessionPrompt   = "session.prompt"
-	TypeSessionSteer    = "session.steer"
-	TypeSessionFollowUp = "session.follow_up"
+	TypeClientSubscribe   = "client.subscribe"
+	TypeClientNotify      = "client.notify"
+	TypeSessionPrompt     = "session.prompt"
+	TypeSessionSteer      = "session.steer"
+	TypeSessionFollowUp   = "session.follow_up"
 	TypeSessionAbort      = "session.abort"
 	TypeSessionBgTaskStop = "session.bg_task_stop"
 	TypeSessionEvent      = "session.event"
-	TypeSessionForkSync = "session.fork_sync"
-	TypeSessionRewind   = "session.rewind"
-	TypeMemorySync      = "memory.sync"
+	TypeSessionForkSync   = "session.fork_sync"
+	TypeSessionRewind     = "session.rewind"
+	TypeMemorySync        = "memory.sync"
 
 	// Remote Approval & Remote Plugin UI (ctx.ui)
 	TypeApprovalResolve = "approval.resolve"
 	TypeUIResolve       = "ui.resolve"
 
 	// On-demand CAS Trace Blob Pull & Remote Server-Hosted MCP Call
-	TypeBlobFetch       = "blob.fetch"
-	TypeBlobData        = "blob.data"
-	TypeMCPRemoteCall   = "mcp.remote_call"
-	TypeMCPRemoteResult = "mcp.remote_result"
+	TypeBlobFetch          = "blob.fetch"
+	TypeBlobData           = "blob.data"
+	TypeMCPRemoteCall      = "mcp.remote_call"
+	TypeMCPRemoteResult    = "mcp.remote_result"
 	TypeSkillsDiscover     = "skills.discover"
 	TypeMCPDiscover        = "mcp.discover"
 	TypeMCPProbe           = "mcp.probe"
@@ -90,6 +90,13 @@ const (
 	TypeBrowserProbe     = "browser.probe"
 	TypeBrowserInstall   = "browser.install"
 	TypeBrowserClearData = "browser.clear_data"
+
+	// Remote Computer Use Control, Screen Streaming & Human Handoff
+	TypeComputerState   = "computer.state"
+	TypeComputerControl = "computer.control"
+	TypeComputerInput   = "computer.input"
+	TypeComputerHandoff = "computer.handoff"
+	TypeComputerProbe   = "computer.probe"
 
 	TypeError = "error"
 )
@@ -128,24 +135,24 @@ func NewEnvelope(frameType string, payload any) (Envelope, error) {
 
 // RunnerHelloPayload is sent by nex-runner immediately after opening /ws/runner.
 type RunnerHelloPayload struct {
-	RunnerID         string   `json:"runner_id"`
-	Name             string   `json:"name"`
-	AuthToken        string   `json:"auth_token"`
-	Hostname         string   `json:"hostname"`
-	OS               string   `json:"os"`
-	Arch             string   `json:"arch"`
-	Shell            string   `json:"shell"`
-	Version          string   `json:"version"`
-	BuildSHA         string   `json:"build_sha,omitempty"`
-	BinarySHA256     string   `json:"binary_sha256,omitempty"`
-	ProtocolVersion  int      `json:"protocol_version,omitempty"`
-	Capabilities     []string `json:"capabilities,omitempty"`
-	IsDev            bool     `json:"is_dev,omitempty"`
-	Elevated         bool     `json:"elevated,omitempty"`
-	FullDiskAccess   *bool    `json:"full_disk_access,omitempty"`
-	AppPath          string   `json:"app_path,omitempty"`
-	UpdateState      string   `json:"update_state,omitempty"`
-	UpdateError      string   `json:"update_error,omitempty"`
+	RunnerID             string   `json:"runner_id"`
+	Name                 string   `json:"name"`
+	AuthToken            string   `json:"auth_token"`
+	Hostname             string   `json:"hostname"`
+	OS                   string   `json:"os"`
+	Arch                 string   `json:"arch"`
+	Shell                string   `json:"shell"`
+	Version              string   `json:"version"`
+	BuildSHA             string   `json:"build_sha,omitempty"`
+	BinarySHA256         string   `json:"binary_sha256,omitempty"`
+	ProtocolVersion      int      `json:"protocol_version,omitempty"`
+	Capabilities         []string `json:"capabilities,omitempty"`
+	IsDev                bool     `json:"is_dev,omitempty"`
+	Elevated             bool     `json:"elevated,omitempty"`
+	FullDiskAccess       *bool    `json:"full_disk_access,omitempty"`
+	AppPath              string   `json:"app_path,omitempty"`
+	UpdateState          string   `json:"update_state,omitempty"`
+	UpdateError          string   `json:"update_error,omitempty"`
 	Tags                 []string `json:"tags,omitempty"`
 	WorkspaceDefault     string   `json:"workspace_default"`
 	SyncedConfigRev      int64    `json:"synced_config_rev"`
@@ -189,8 +196,8 @@ type RunnerPermissionResultPayload struct {
 
 // RunnerSpeedtestPayload asks a runner to measure link throughput (download = server->runner, upload = runner->server).
 type RunnerSpeedtestPayload struct {
-	Direction     string `json:"direction"`               // "download" | "upload"
-	Payload       string `json:"payload,omitempty"`       // base64/text payload for download (server->runner)
+	Direction     string `json:"direction"`                // "download" | "upload"
+	Payload       string `json:"payload,omitempty"`        // base64/text payload for download (server->runner)
 	ResponseBytes int    `json:"response_bytes,omitempty"` // requested payload size for upload (runner->server)
 }
 
@@ -217,6 +224,16 @@ type BrowserConfigSync struct {
 	AttachURL      string `json:"attach_url,omitempty"`
 	ExecutablePath string `json:"executable_path,omitempty"`
 	DownloadMirror string `json:"download_mirror,omitempty"`
+}
+
+// ComputerConfigSync distributes Computer Use preferences from Server to Runners.
+type ComputerConfigSync struct {
+	Enabled        bool   `json:"enabled"`
+	Mode           string `json:"mode,omitempty"` // "companion" | "fallback"
+	MaxLongEdge    int    `json:"max_long_edge,omitempty"`
+	AutoScreenshot bool   `json:"auto_screenshot"`
+	StreamFPS      int    `json:"stream_fps,omitempty"`
+	StreamQuality  int    `json:"stream_quality,omitempty"`
 }
 
 // MemorySyncPayload synchronizes a Runner-created/deleted memory back to Server (and live Web clients).
@@ -285,6 +302,7 @@ type ConfigSnapshot struct {
 	MemoriesSynced       bool                                 `json:"memories_synced,omitempty"`
 	MemorySettings       *MemoryConfigSync                    `json:"memory_settings,omitempty"`
 	BrowserSettings      *BrowserConfigSync                   `json:"browser_settings,omitempty"`
+	ComputerSettings     *ComputerConfigSync                  `json:"computer_settings,omitempty"`
 	MultimodalSettings   *MultimodalConfigSync                `json:"multimodal_settings,omitempty"`
 	GoalSettings         *GoalConfigSync                      `json:"goal_settings,omitempty"`
 	TurnLimits           *TurnLimitsConfigSync                `json:"turn_limits,omitempty"`
@@ -515,10 +533,11 @@ type SessionRewindPayload struct {
 // Wire format: [1 byte OpCode][16 bytes ASCII/UUID Prefix or padded PTY ID (36 bytes fixed)][Raw Terminal Bytes]
 
 const (
-	PTYBinaryStdin          byte = 0x01
-	PTYBinaryStdout         byte = 0x02
-	BrowserBinaryScreencast byte = 0x10
-	PTYIDHeaderLen               = 36
+	PTYBinaryStdin           byte = 0x01
+	PTYBinaryStdout          byte = 0x02
+	BrowserBinaryScreencast  byte = 0x10
+	ComputerBinaryScreencast byte = 0x11
+	PTYIDHeaderLen                = 36
 )
 
 // EncodePTYBinaryFrame packs a zero-base64 binary WebSocket frame for low-latency terminal I/O.
@@ -533,6 +552,11 @@ func EncodePTYBinaryFrame(op byte, ptyID string, data []byte) []byte {
 // EncodeBrowserBinaryFrame packs a zero-base64 binary Screencast JPEG frame using the shared fast-path framing.
 func EncodeBrowserBinaryFrame(tabID string, frameData []byte) []byte {
 	return EncodePTYBinaryFrame(BrowserBinaryScreencast, tabID, frameData)
+}
+
+// EncodeComputerBinaryFrame packs a zero-base64 binary desktop frame (screen or display stream) for Remote Computer Use.
+func EncodeComputerBinaryFrame(streamID string, frameData []byte) []byte {
+	return EncodePTYBinaryFrame(ComputerBinaryScreencast, streamID, frameData)
 }
 
 // DecodePTYBinaryFrame unpacks op, ptyID, and raw terminal bytes from a binary WebSocket frame.
