@@ -11,9 +11,38 @@ import {
 type FrameListener = (env: Envelope) => void;
 type BinaryDataListener = (data: Uint8Array) => void;
 
+function makeEnvelopeId(): string {
+  try {
+    if (typeof globalThis.crypto?.randomUUID === 'function') {
+      return `cli_${globalThis.crypto.randomUUID()}`;
+    }
+  } catch {
+    // Fallback below for JS engines without crypto.randomUUID (e.g. Hermes on iOS/Android)
+  }
+  const bytes = new Uint8Array(16);
+  try {
+    if (typeof globalThis.crypto?.getRandomValues === 'function') {
+      globalThis.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i++) {
+        bytes[i] = Math.floor(Math.random() * 256);
+      }
+    }
+  } catch {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `cli_${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 class NexWSClient {
   private ws: WebSocket | null = null;
   private rpcPending = new Map<string, { resolve: (env: Envelope) => void; reject: (err: Error) => void }>();
+  private pendingOutbox: string[] = [];
   private frameListeners = new Set<FrameListener>();
   private ptyListeners = new Map<string, Set<BinaryDataListener>>();
   private browserListeners = new Map<string, Set<BinaryDataListener>>();
@@ -35,6 +64,18 @@ class NexWSClient {
 
     ws.onopen = () => {
       this.connected = true;
+      if (this.pendingOutbox.length > 0) {
+        const queued = this.pendingOutbox.splice(0, this.pendingOutbox.length);
+        for (const msg of queued) {
+          try {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(msg);
+            }
+          } catch {
+            // ignore send failure on race close
+          }
+        }
+      }
       this.statusListeners.forEach((fn) => fn(true));
     };
 
@@ -145,7 +186,7 @@ class NexWSClient {
   }
 
   sendEnvelope<T>(type: string, payload: T, extra?: Omit<Partial<Envelope<T>>, 'payload'>): string {
-    const id = `cli_${crypto.randomUUID()}`;
+    const id = makeEnvelopeId();
     const env: Envelope<T> = {
       v: 1,
       id,
@@ -154,8 +195,14 @@ class NexWSClient {
       ...extra,
       payload,
     };
+    const encoded = JSON.stringify(env);
     if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(env));
+      this.ws.send(encoded);
+    } else if (this.shouldReconnect) {
+      // Queue control/prompt frames sent while reconnecting and flush on open
+      if (this.pendingOutbox.length < 32) {
+        this.pendingOutbox.push(encoded);
+      }
     }
     return id;
   }

@@ -98,6 +98,8 @@ export interface MobileState {
   permissionMode: MobilePermissionMode;
 
   streams: Record<string, SessionStreamState>;
+  unreadSessionIds: Record<string, boolean>;
+  errorSessionIds: Record<string, boolean>;
   loadingSessionId: string;
   errorBanner: string;
 
@@ -117,6 +119,7 @@ export interface MobileState {
 
   refreshAll: () => Promise<void>;
   selectSession: (sessionId: string) => Promise<void>;
+  loadOlderEvents: (sessionId: string) => Promise<void>;
   startNewChat: (runnerId?: string, workspacePath?: string) => void;
   selectRunner: (runnerId: string, workspacePath?: string) => void;
   selectWorkspace: (path: string, runnerId?: string) => void;
@@ -133,7 +136,24 @@ export interface MobileState {
 }
 
 const INITIAL_EVENTS_LIMIT = 400;
+const OLDER_EVENTS_LIMIT = 400;
+const UNREAD_STORAGE_KEY = 'nex.mobile.unreadSessions';
 let wsListenersBound = false;
+
+function loadUnreadMap(): Record<string, boolean> {
+  const raw = safeStorageGet(UNREAD_STORAGE_KEY);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function persistUnreadMap(map: Record<string, boolean>): void {
+  safeStorageSet(UNREAD_STORAGE_KEY, JSON.stringify(map));
+}
 
 function normalizeServerUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
@@ -269,29 +289,90 @@ function bindWSListeners(set: (fn: (s: MobileState) => Partial<MobileState>) => 
   wsClient.onStatus((isConn) => {
     set(() => ({ connected: isConn }));
     if (isConn) {
+      const activeId = get().activeSessionId;
+      if (activeId) {
+        const lastSeq = get().streams[activeId]?.lastSeq || 0;
+        wsClient.sendEnvelope('client.subscribe', { session_id: activeId, last_seen_seq: lastSeq });
+      }
       void get().refreshAll();
     }
   });
 
   wsClient.onFrame((env: Envelope) => {
+    if (env.type === 'error') {
+      const errMsg = String((env.payload as { error?: string } | undefined)?.error || 'Server error');
+      const sid = env.session_id || get().activeSessionId;
+      set((prev) => {
+        const nextErrors = sid ? { ...prev.errorSessionIds, [sid]: true } : prev.errorSessionIds;
+        const curStream = sid ? prev.streams[sid] : undefined;
+        return {
+          errorBanner: errMsg,
+          errorSessionIds: nextErrors,
+          ...(sid && curStream
+            ? {
+                streams: {
+                  ...prev.streams,
+                  [sid]: {
+                    ...curStream,
+                    running: false,
+                    lastError: errMsg,
+                    items: sealRunningItems(curStream.items),
+                  },
+                },
+                sessions: prev.sessions.map((s) => (s.id === sid ? { ...s, status: 'error' } : s)),
+              }
+            : {}),
+        };
+      });
+      return;
+    }
+
     if (env.type === 'session.event') {
       const ev = env.payload as RawSessionEventRow;
       if (!ev || !ev.session_id) return;
       const sid = ev.session_id;
       set((prev) => {
+        if (ev.event_type === 'session_title_updated') {
+          const newTitle = String((ev.payload || {}).title || '').trim();
+          if (!newTitle) return {};
+          return {
+            sessions: prev.sessions.map((s) => (s.id === sid ? { ...s, title: newTitle } : s)),
+          };
+        }
+
         const curStream = prev.streams[sid] || emptyStreamState();
         const nextStream = applySessionEvent(curStream, env.runner_id || prev.selectedRunnerId, ev);
+        let nextUnread = prev.unreadSessionIds;
+        let nextErrors = prev.errorSessionIds;
+
+        const isErrorEvent = ev.event_type === 'agent_error' || ev.event_type === 'error';
+        if (ev.event_type === 'agent_start' && prev.errorSessionIds[sid]) {
+          nextErrors = { ...prev.errorSessionIds };
+          delete nextErrors[sid];
+        } else if (isErrorEvent && !prev.errorSessionIds[sid]) {
+          nextErrors = { ...prev.errorSessionIds, [sid]: true };
+        }
+
+        if ((ev.event_type === 'agent_end' || isErrorEvent) && prev.activeSessionId !== sid && !prev.unreadSessionIds[sid]) {
+          nextUnread = { ...prev.unreadSessionIds, [sid]: true };
+          persistUnreadMap(nextUnread);
+        }
+
         const sessions = prev.sessions.map((s) => {
           if (s.id !== sid) return s;
           if (ev.event_type === 'agent_start') return { ...s, status: 'running', updated_at: Date.now() };
-          if (ev.event_type === 'agent_end' || ev.event_type === 'agent_error') {
+          if (isErrorEvent) return { ...s, status: 'error', updated_at: Date.now() };
+          if (ev.event_type === 'agent_end') {
             return { ...s, status: 'idle', updated_at: Date.now() };
           }
           return s;
         });
+
         return {
           streams: { ...prev.streams, [sid]: nextStream },
           sessions,
+          ...(nextUnread !== prev.unreadSessionIds ? { unreadSessionIds: nextUnread } : {}),
+          ...(nextErrors !== prev.errorSessionIds ? { errorSessionIds: nextErrors } : {}),
         };
       });
       return;
@@ -331,6 +412,8 @@ export const useMobileStore = create<MobileState>((set, get) => ({
   permissionMode: 'interactive',
 
   streams: {},
+  unreadSessionIds: {},
+  errorSessionIds: {},
   loadingSessionId: '',
   errorBanner: '',
 
@@ -342,6 +425,7 @@ export const useMobileStore = create<MobileState>((set, get) => ({
     const savedToken = safeStorageGet('nex.auth.token') || '';
     const savedServers = loadSavedServers();
     const recentWorkspaces = loadRecentWorkspaces();
+    const unreadSessionIds = loadUnreadMap();
     const rawLocale = safeStorageGet('nex.mobile.locale') || '';
     const locale: LocaleCode = isSupportedLocale(rawLocale) ? rawLocale : DEFAULT_LOCALE;
     const rawTheme = safeStorageGet('nex.mobile.theme');
@@ -354,6 +438,7 @@ export const useMobileStore = create<MobileState>((set, get) => ({
       serverUrl: savedUrl,
       savedServers,
       recentWorkspaces,
+      unreadSessionIds,
       locale,
       themePreference,
       expandThinking,
@@ -609,18 +694,27 @@ export const useMobileStore = create<MobileState>((set, get) => ({
     const sess = get().sessions.find((s) => s.id === sessionId);
     const nextRunnerId = sess?.runner_id || get().selectedRunnerId;
     const nextWorkspace = sess?.workspace_path || get().selectedWorkspacePath;
-    set((prev) => ({
-      activeSessionId: sessionId,
-      loadingSessionId: sessionId,
-      selectedRunnerId: nextRunnerId,
-      selectedWorkspacePath: nextWorkspace,
-      selectedProviderId: sess?.provider_id || prev.selectedProviderId,
-      selectedModelId: sess?.model_id || prev.selectedModelId,
-      recentWorkspaces:
-        nextRunnerId && nextWorkspace
-          ? recordRecentWorkspace(prev.recentWorkspaces, nextRunnerId, nextWorkspace)
-          : prev.recentWorkspaces,
-    }));
+    set((prev) => {
+      let nextUnread = prev.unreadSessionIds;
+      if (prev.unreadSessionIds[sessionId]) {
+        nextUnread = { ...prev.unreadSessionIds };
+        delete nextUnread[sessionId];
+        persistUnreadMap(nextUnread);
+      }
+      return {
+        activeSessionId: sessionId,
+        loadingSessionId: sessionId,
+        selectedRunnerId: nextRunnerId,
+        selectedWorkspacePath: nextWorkspace,
+        selectedProviderId: sess?.provider_id || prev.selectedProviderId,
+        selectedModelId: sess?.model_id || prev.selectedModelId,
+        recentWorkspaces:
+          nextRunnerId && nextWorkspace
+            ? recordRecentWorkspace(prev.recentWorkspaces, nextRunnerId, nextWorkspace)
+            : prev.recentWorkspaces,
+        ...(nextUnread !== prev.unreadSessionIds ? { unreadSessionIds: nextUnread } : {}),
+      };
+    });
 
     try {
       const existing = get().streams[sessionId];
@@ -636,18 +730,103 @@ export const useMobileStore = create<MobileState>((set, get) => ({
       for (const ev of events || []) {
         stream = applySessionEvent(stream, nextRunnerId, ev);
       }
-      if (sess?.status !== 'running') {
+      if (afterSeq === 0) {
+        const firstSeq = (events || []).length > 0 ? events[0].seq : 0;
+        stream = {
+          ...stream,
+          firstSeq,
+          hasMoreHistory: firstSeq > 1 && (events || []).length >= INITIAL_EVENTS_LIMIT,
+          loadingOlderHistory: false,
+        };
+      }
+      // Refresh latest session metadata to avoid stale status (e.g. session became running/idle on another device)
+      const latestMeta = get().sessions.find((s) => s.id === sessionId);
+      if (latestMeta && latestMeta.status !== 'running') {
         stream = { ...stream, running: false, items: sealRunningItems(stream.items) };
       }
       set((prev) => ({
         streams: { ...prev.streams, [sessionId]: stream },
         loadingSessionId: prev.loadingSessionId === sessionId ? '' : prev.loadingSessionId,
       }));
+      // Subscribe on WS so we receive live session.event frames from other devices / runners!
+      wsClient.sendEnvelope('client.subscribe', {
+        session_id: sessionId,
+        last_seen_seq: stream.lastSeq || 0,
+      });
     } catch (err) {
       set((prev) => ({
         loadingSessionId: prev.loadingSessionId === sessionId ? '' : prev.loadingSessionId,
         errorBanner: err instanceof Error ? err.message : String(err),
       }));
+    }
+  },
+
+  loadOlderEvents: async (sessionId) => {
+    const current = get().streams[sessionId];
+    if (
+      !current ||
+      !current.hasMoreHistory ||
+      current.loadingOlderHistory ||
+      !current.firstSeq ||
+      current.firstSeq <= 1
+    ) {
+      return;
+    }
+    const beforeSeq = current.firstSeq;
+    set((prev) => {
+      const cur = prev.streams[sessionId];
+      if (!cur) return {};
+      return {
+        streams: {
+          ...prev.streams,
+          [sessionId]: { ...cur, loadingOlderHistory: true },
+        },
+      };
+    });
+    try {
+      const olderEvs = await apiFetch<RawSessionEventRow[]>(
+        `/api/v1/sessions/${encodeURIComponent(sessionId)}/events?before_seq=${beforeSeq}&limit=${OLDER_EVENTS_LIMIT}`,
+      );
+      const meta = get().sessions.find((s) => s.id === sessionId);
+      const runnerId = meta?.runner_id || get().selectedRunnerId;
+      let olderState = emptyStreamState();
+      for (const ev of olderEvs || []) {
+        olderState = applySessionEvent(olderState, runnerId, ev);
+      }
+      const sealedOlderItems = sealRunningItems(olderState.items);
+      const newFirstSeq = (olderEvs || []).length > 0 ? olderEvs[0].seq : beforeSeq;
+      const hasMore = newFirstSeq > 1 && (olderEvs || []).length >= OLDER_EVENTS_LIMIT;
+      set((prev) => {
+        const latest = prev.streams[sessionId];
+        if (!latest) return {};
+        return {
+          streams: {
+            ...prev.streams,
+            [sessionId]: {
+              ...latest,
+              firstSeq: newFirstSeq,
+              hasMoreHistory: hasMore,
+              loadingOlderHistory: false,
+              items: [...sealedOlderItems, ...latest.items],
+            },
+          },
+        };
+      });
+    } catch (err) {
+      set((prev) => {
+        const latest = prev.streams[sessionId];
+        return {
+          errorBanner: err instanceof Error ? err.message : String(err),
+          ...(latest
+            ? {
+                streams: {
+                  ...prev.streams,
+                  [sessionId]: { ...latest, loadingOlderHistory: false },
+                },
+              }
+            : {}),
+        };
+      });
     }
   },
 
@@ -742,10 +921,19 @@ export const useMobileStore = create<MobileState>((set, get) => ({
     if (!promptText && attachments.length === 0) return;
 
     const s = get();
-    const runnerId = s.selectedRunnerId || s.runners.find((r) => r.status === 'online')?.id || '';
+    const existingSess = s.activeSessionId
+      ? s.sessions.find((it) => it.id === s.activeSessionId)
+      : undefined;
+    const runnerId =
+      existingSess?.runner_id || s.selectedRunnerId || s.runners.find((r) => r.status === 'online')?.id || '';
     if (!runnerId) {
       set({ errorBanner: 'No online runner available' });
       return;
+    }
+
+    // Ensure WebSocket is open before dispatching session.prompt / session.steer
+    if (!wsClient.connected) {
+      wsClient.reconnectNow();
     }
 
     const images =
@@ -792,7 +980,8 @@ export const useMobileStore = create<MobileState>((set, get) => ({
       }));
     } else {
       const cur = s.streams[sessionId];
-      if (cur?.running) {
+      const isActuallyRunning = Boolean(cur?.running || existingSess?.status === 'running');
+      if (isActuallyRunning) {
         const steerPayload = {
           text: promptText,
           images,
@@ -807,21 +996,34 @@ export const useMobileStore = create<MobileState>((set, get) => ({
             [sessionId]: appendOptimisticUserTurn(prev.streams[sessionId], promptText, images),
           },
         }));
+        wsClient.sendEnvelope('client.subscribe', {
+          session_id: sessionId,
+          last_seen_seq: cur?.lastSeq || 0,
+        });
         wsClient.sendEnvelope('session.steer', steerPayload, { session_id: sessionId, runner_id: runnerId });
         return;
       }
 
-      set((prev) => ({
-        sessions: prev.sessions.map((it) =>
-          it.id === sessionId ? { ...it, status: 'running', updated_at: nowMs, last_active_at: nowMs } : it,
-        ),
-        streams: {
-          ...prev.streams,
-          [sessionId]: appendOptimisticUserTurn(prev.streams[sessionId], promptText, images),
-        },
-      }));
+      set((prev) => {
+        const nextErrors = { ...prev.errorSessionIds };
+        delete nextErrors[sessionId];
+        return {
+          errorSessionIds: nextErrors,
+          sessions: prev.sessions.map((it) =>
+            it.id === sessionId ? { ...it, status: 'running', updated_at: nowMs, last_active_at: nowMs } : it,
+          ),
+          streams: {
+            ...prev.streams,
+            [sessionId]: appendOptimisticUserTurn(prev.streams[sessionId], promptText, images),
+          },
+        };
+      });
     }
 
+    wsClient.sendEnvelope('client.subscribe', {
+      session_id: sessionId,
+      last_seen_seq: s.streams[sessionId]?.lastSeq || 0,
+    });
     wsClient.sendEnvelope(
       'session.prompt',
       {

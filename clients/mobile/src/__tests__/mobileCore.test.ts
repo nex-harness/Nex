@@ -8,6 +8,7 @@ import {
   safeStorageRemove,
   safeStorageSet,
   setPlatformStorage,
+  wsClient,
 } from '@nex/shared';
 import { computeResponsiveLayout } from '@/theme/useResponsiveLayout';
 
@@ -216,5 +217,25 @@ describe('@nex/shared integration in React Native runtime', () => {
     expect(formatMsg('zh-CN', 'mobile.drawer.chats')).toBe('对话');
     expect(formatMsg('en-US', 'mobile.drawer.runners')).toBe('Runners & Workspaces');
     expect(formatMsg('zh-CN', 'chat.process.completedSteps', { count: 5 })).toBe('已完成 5 步');
+  });
+
+  it('sends WS envelopes safely even when crypto.randomUUID is unavailable (Hermes runtime)', () => {
+    const origCrypto = globalThis.crypto;
+    try {
+      Object.defineProperty(globalThis, 'crypto', {
+        value: {},
+        configurable: true,
+        writable: true,
+      });
+      const id = wsClient.sendEnvelope('client.subscribe', { session_id: 'sess_hermes', last_seen_seq: 0 });
+      expect(id.startsWith('cli_')).toBe(true);
+      expect(id.length).toBeGreaterThan(20);
+    } finally {
+      Object.defineProperty(globalThis, 'crypto', {
+        value: origCrypto,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 });

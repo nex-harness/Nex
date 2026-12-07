@@ -9,6 +9,7 @@ import {
   PanResponder,
   Platform,
   Pressable,
+  RefreshControl,
   StyleSheet,
   Text,
   UIManager,
@@ -64,6 +65,7 @@ export default function ChatScreen() {
   const errorBanner = useMobileStore((s) => s.errorBanner);
   const clearErrorBanner = useMobileStore((s) => s.clearErrorBanner);
   const selectSession = useMobileStore((s) => s.selectSession);
+  const loadOlderEvents = useMobileStore((s) => s.loadOlderEvents);
   const startNewChat = useMobileStore((s) => s.startNewChat);
   const selectRunner = useMobileStore((s) => s.selectRunner);
   const selectWorkspace = useMobileStore((s) => s.selectWorkspace);
@@ -216,6 +218,9 @@ export default function ChatScreen() {
   const bottomInset = keyboardHeight > 0 ? keyboardHeight : insets.bottom;
   const scrolledSessionRef = useRef<string>('');
   const nearBottomRef = useRef(true);
+  const loadingOlderRef = useRef(false);
+  const prevItemCountRef = useRef(0);
+  const prevFirstItemIdRef = useRef('');
 
   const scrollToBottom = useCallback((animated = true) => {
     if (stream.items.length === 0) return;
@@ -223,11 +228,43 @@ export default function ChatScreen() {
       listRef.current?.scrollToEnd({ animated });
     });
     setShowJumpBottom(false);
+    nearBottomRef.current = true;
   }, [stream.items.length]);
+
+  const handleLoadOlder = useCallback(async () => {
+    if (!activeSessionId || !stream.hasMoreHistory || stream.loadingOlderHistory) return;
+    loadingOlderRef.current = true;
+    nearBottomRef.current = false;
+    try {
+      await loadOlderEvents(activeSessionId);
+    } finally {
+      setTimeout(() => {
+        loadingOlderRef.current = false;
+      }, 250);
+    }
+  }, [activeSessionId, stream.hasMoreHistory, stream.loadingOlderHistory, loadOlderEvents]);
 
   // Auto-scroll to the latest message whenever a session finishes loading or receives new items while near bottom
   useEffect(() => {
-    if (!activeSessionId || stream.items.length === 0) return;
+    if (!activeSessionId || stream.items.length === 0) {
+      prevItemCountRef.current = 0;
+      prevFirstItemIdRef.current = '';
+      return;
+    }
+    const firstId = stream.items[0]?.id || '';
+    const prependedOlder =
+      scrolledSessionRef.current === activeSessionId &&
+      prevFirstItemIdRef.current !== '' &&
+      firstId !== prevFirstItemIdRef.current &&
+      stream.items.length > prevItemCountRef.current;
+
+    prevItemCountRef.current = stream.items.length;
+    prevFirstItemIdRef.current = firstId;
+
+    if (prependedOlder || loadingOlderRef.current) {
+      return;
+    }
+
     if (scrolledSessionRef.current !== activeSessionId) {
       scrolledSessionRef.current = activeSessionId;
       nearBottomRef.current = true;
@@ -242,7 +279,18 @@ export default function ChatScreen() {
       }, 40);
       return () => clearTimeout(t);
     }
-  }, [activeSessionId, stream.items.length]);
+  }, [activeSessionId, stream.items]);
+
+  const handleSendAndScroll = useCallback(
+    async (text: string, attachments: Parameters<typeof sendMessage>[1]) => {
+      nearBottomRef.current = true;
+      await sendMessage(text, attachments);
+      setTimeout(() => {
+        listRef.current?.scrollToEnd({ animated: true });
+      }, 60);
+    },
+    [sendMessage],
+  );
 
   const handleScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
@@ -452,9 +500,45 @@ export default function ChatScreen() {
                   keyExtractor={(it) => it.id}
                   contentContainerStyle={styles.listContent}
                   onScroll={handleScroll}
+                  onContentSizeChange={() => {
+                    if (nearBottomRef.current && !loadingOlderRef.current && stream.items.length > 0) {
+                      listRef.current?.scrollToEnd({ animated: false });
+                    }
+                  }}
                   scrollEventThrottle={100}
                   keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
                   keyboardShouldPersistTaps="handled"
+                  refreshControl={
+                    stream.hasMoreHistory ? (
+                      <RefreshControl
+                        refreshing={Boolean(stream.loadingOlderHistory)}
+                        onRefresh={() => void handleLoadOlder()}
+                        tintColor={colors.foregroundSubtle}
+                      />
+                    ) : undefined
+                  }
+                  ListHeaderComponent={
+                    stream.hasMoreHistory ? (
+                      <Pressable
+                        onPress={() => void handleLoadOlder()}
+                        disabled={Boolean(stream.loadingOlderHistory)}
+                        style={[
+                          styles.loadOlderPill,
+                          { backgroundColor: colors.surface, borderColor: colors.border },
+                        ]}
+                      >
+                        {stream.loadingOlderHistory && (
+                          <ActivityIndicator size="small" color={colors.foregroundSubtle} style={{ transform: [{ scale: 0.75 }] }} />
+                        )}
+                        <Text style={[styles.loadOlderText, { color: colors.foregroundSubtle }]}>
+                          {formatMsg(
+                            locale,
+                            stream.loadingOlderHistory ? 'mobile.chat.loadingOlder' : 'mobile.chat.loadOlder',
+                          )}
+                        </Text>
+                      </Pressable>
+                    ) : null
+                  }
                   renderItem={({ item }) => (
                     <Pressable
                       onPress={keyboardHeight > 0 ? Keyboard.dismiss : undefined}
@@ -538,7 +622,7 @@ export default function ChatScreen() {
                   Keyboard.dismiss();
                   setRunnerPickerOpen(true);
                 }}
-                onSend={sendMessage}
+                onSend={handleSendAndScroll}
                 onAbort={abortActiveSession}
               />
             </View>
@@ -723,6 +807,21 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.lg,
     paddingTop: SPACING.lg,
     paddingBottom: SPACING.lg,
+  },
+  loadOlderPill: {
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderRadius: RADIUS.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    marginBottom: SPACING.md,
+  },
+  loadOlderText: {
+    fontSize: 12.5,
+    fontWeight: '500',
   },
   jumpBtn: {
     position: 'absolute',

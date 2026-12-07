@@ -1720,6 +1720,11 @@ export const enUS = {
   "mobile.servers.title": "Servers",
   "mobile.servers.keychainNote": "Server tokens are stored securely in system Keychain / Keystore.",
   "mobile.settings.version": "Version",
+  "mobile.chat.loadOlder": "Pull or tap to load earlier messages",
+  "mobile.chat.loadingOlder": "Loading earlier messages…",
+  "mobile.sessions.statusRunning": "Running",
+  "mobile.sessions.statusUnread": "Unread",
+  "mobile.sessions.statusError": "Error",
 } as const;
 
 export type MessageKey = keyof typeof enUS;

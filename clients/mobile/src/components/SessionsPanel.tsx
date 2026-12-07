@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -8,7 +9,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { ChevronLeft, ChevronRight, Clock, Monitor, Plus, Search, X } from 'lucide-react-native';
+import { AlertCircle, ChevronLeft, ChevronRight, Clock, Monitor, Plus, Search, X } from 'lucide-react-native';
 import { formatMsg, formatRelativeTimeShort, type SessionRecord } from '@nex/shared';
 import { useMobileStore, workspaceLeaf } from '@/store/useMobileStore';
 import { RADIUS, SPACING } from '@/theme/tokens';
@@ -34,6 +35,9 @@ export function SessionsPanel({
   const runners = useMobileStore((s) => s.runners);
   const sessions = useMobileStore((s) => s.sessions);
   const activeSessionId = useMobileStore((s) => s.activeSessionId);
+  const streams = useMobileStore((s) => s.streams);
+  const unreadSessionIds = useMobileStore((s) => s.unreadSessionIds);
+  const errorSessionIds = useMobileStore((s) => s.errorSessionIds);
   const refreshAll = useMobileStore((s) => s.refreshAll);
   const selectSession = useMobileStore((s) => s.selectSession);
   const startNewChat = useMobileStore((s) => s.startNewChat);
@@ -91,6 +95,12 @@ export function SessionsPanel({
     const ws = workspaceLeaf(sess.workspace_path);
     const runner = runnerMap.get(sess.runner_id);
     const runnerName = runner?.name || sess.runner_id;
+    const sessStream = streams[sess.id];
+    const isRunning = sess.status === 'running' || Boolean(sessStream?.running);
+    const hasError =
+      !isRunning &&
+      (sess.status === 'error' || Boolean(errorSessionIds[sess.id]) || Boolean(sessStream?.lastError));
+    const isUnread = !active && Boolean(unreadSessionIds[sess.id]);
     return (
       <Pressable
         key={sess.id}
@@ -105,9 +115,20 @@ export function SessionsPanel({
         ]}
       >
         <View style={styles.sessBody}>
-          <Text numberOfLines={1} style={[styles.sessTitle, { color: colors.foreground }]}>
-            {sess.title || formatMsg(locale, 'mobile.sessions.untitled')}
-          </Text>
+          <View style={styles.sessTitleRow}>
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.sessTitle,
+                {
+                  color: hasError ? colors.destructive : colors.foreground,
+                  fontWeight: isUnread || active ? '600' : '500',
+                },
+              ]}
+            >
+              {sess.title || formatMsg(locale, 'mobile.sessions.untitled')}
+            </Text>
+          </View>
           <View style={styles.sessMetaRow}>
             {showRunnerTag && Boolean(runnerName) && (
               <View style={[styles.runnerTag, { backgroundColor: colors.surface, borderColor: colors.border }]}>
@@ -128,9 +149,25 @@ export function SessionsPanel({
             </Text>
           </View>
         </View>
-        {sess.status === 'running' && (
-          <View style={[styles.runningDot, { backgroundColor: colors.brandBlue }]} />
-        )}
+        <View style={styles.sessStatusWrap}>
+          {isRunning ? (
+            <View style={[styles.statusBadge, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+              <ActivityIndicator size="small" color={colors.brandBlue} style={styles.miniSpinner} />
+              <Text style={[styles.statusBadgeText, { color: colors.brandBlue }]}>
+                {formatMsg(locale, 'mobile.sessions.statusRunning')}
+              </Text>
+            </View>
+          ) : hasError ? (
+            <View style={[styles.statusBadge, { backgroundColor: colors.destructiveSurface, borderColor: colors.destructive }]}>
+              <AlertCircle size={12} color={colors.destructive} />
+              <Text style={[styles.statusBadgeText, { color: colors.destructive }]}>
+                {formatMsg(locale, 'mobile.sessions.statusError')}
+              </Text>
+            </View>
+          ) : isUnread ? (
+            <View style={[styles.runningDot, { backgroundColor: colors.brandBlue }]} />
+          ) : null}
+        </View>
       </Pressable>
     );
   };
@@ -473,9 +510,38 @@ const styles = StyleSheet.create({
     minWidth: 0,
     gap: 3,
   },
+  sessTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   sessTitle: {
     fontSize: 14,
     fontWeight: '500',
+    flex: 1,
+  },
+  sessStatusWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginLeft: 4,
+  },
+  statusBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: RADIUS.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  statusBadgeText: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  miniSpinner: {
+    width: 12,
+    height: 12,
+    transform: [{ scale: 0.65 }],
   },
   sessMetaRow: {
     flexDirection: 'row',

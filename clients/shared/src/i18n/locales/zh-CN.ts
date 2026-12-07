@@ -1722,4 +1722,9 @@ export const zhCN = {
   "mobile.servers.title": "服务器管理",
   "mobile.servers.keychainNote": "各服务器的登录凭据均加密保存在系统 Keychain / Keystore 中。",
   "mobile.settings.version": "版本",
+  "mobile.chat.loadOlder": "下拉或点击加载更早历史消息",
+  "mobile.chat.loadingOlder": "正在加载更早历史…",
+  "mobile.sessions.statusRunning": "进行中",
+  "mobile.sessions.statusUnread": "未读",
+  "mobile.sessions.statusError": "出错",
 } satisfies Record<MessageKey, string>;

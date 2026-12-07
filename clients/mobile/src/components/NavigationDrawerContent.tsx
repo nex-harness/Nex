@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import {
+  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -8,6 +9,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
+  AlertCircle,
   ChevronRight,
   MessageCircle,
   MessagesSquare,
@@ -40,6 +42,9 @@ export function NavigationDrawerContent({
   const locale = useMobileStore((s) => s.locale);
   const sessions = useMobileStore((s) => s.sessions);
   const activeSessionId = useMobileStore((s) => s.activeSessionId);
+  const streams = useMobileStore((s) => s.streams);
+  const unreadSessionIds = useMobileStore((s) => s.unreadSessionIds);
+  const errorSessionIds = useMobileStore((s) => s.errorSessionIds);
   const runners = useMobileStore((s) => s.runners);
   const serverUrl = useMobileStore((s) => s.serverUrl);
   const savedServers = useMobileStore((s) => s.savedServers);
@@ -157,6 +162,12 @@ export function NavigationDrawerContent({
         <View style={styles.recentList}>
           {recentSessions.map((sess) => {
             const active = sess.id === activeSessionId;
+            const sessStream = streams[sess.id];
+            const isRunning = sess.status === 'running' || Boolean(sessStream?.running);
+            const hasError =
+              !isRunning &&
+              (sess.status === 'error' || Boolean(errorSessionIds[sess.id]) || Boolean(sessStream?.lastError));
+            const isUnread = !active && Boolean(unreadSessionIds[sess.id]);
             return (
               <Pressable
                 key={sess.id}
@@ -167,23 +178,36 @@ export function NavigationDrawerContent({
                   !active && pressed && { backgroundColor: colors.surface },
                 ]}
               >
-                <MessageCircle
-                  size={17}
-                  color={active ? colors.foreground : colors.foregroundSubtle}
-                  strokeWidth={1.8}
-                />
+                {isRunning ? (
+                  <ActivityIndicator size="small" color={colors.brandBlue} style={styles.recentSpinner} />
+                ) : hasError ? (
+                  <AlertCircle size={17} color={colors.destructive} strokeWidth={1.9} />
+                ) : (
+                  <MessageCircle
+                    size={17}
+                    color={active || isUnread ? colors.foreground : colors.foregroundSubtle}
+                    strokeWidth={1.8}
+                  />
+                )}
                 <Text
                   numberOfLines={1}
                   style={[
                     styles.recentTitle,
                     {
-                      color: active ? colors.foreground : colors.foregroundSubtle,
-                      fontWeight: active ? '600' : '400',
+                      color: hasError
+                        ? colors.destructive
+                        : active || isUnread
+                          ? colors.foreground
+                          : colors.foregroundSubtle,
+                      fontWeight: active || isUnread ? '600' : '400',
                     },
                   ]}
                 >
                   {sess.title || formatMsg(locale, 'mobile.sessions.untitled')}
                 </Text>
+                {isUnread && !isRunning && !hasError && (
+                  <View style={[styles.unreadDot, { backgroundColor: colors.brandBlue }]} />
+                )}
               </Pressable>
             );
           })}
@@ -314,6 +338,17 @@ const styles = StyleSheet.create({
   recentTitle: {
     fontSize: 15.5,
     flex: 1,
+  },
+  recentSpinner: {
+    width: 17,
+    height: 17,
+    transform: [{ scale: 0.72 }],
+  },
+  unreadDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    marginLeft: 4,
   },
   allChatsRow: {
     flexDirection: 'row',
