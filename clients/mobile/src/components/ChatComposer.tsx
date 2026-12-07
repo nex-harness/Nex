@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Image,
+  Keyboard,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,6 +13,7 @@ import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
 import {
   ArrowUp,
+  ChevronDown,
   Cpu,
   Folder,
   ImagePlus,
@@ -28,6 +30,7 @@ import { useTheme } from '@/theme/ThemeProvider';
 export function ChatComposer({
   locale,
   running,
+  keyboardVisible = false,
   modelLabel,
   runnerLabel,
   workspaceLabel,
@@ -39,6 +42,7 @@ export function ChatComposer({
 }: {
   locale: LocaleCode;
   running: boolean;
+  keyboardVisible?: boolean;
   modelLabel: string;
   runnerLabel: string;
   workspaceLabel: string;
@@ -81,6 +85,7 @@ export function ChatComposer({
     const payloadAtts = attachments;
     setText('');
     setAttachments([]);
+    Keyboard.dismiss();
     await onSend(payloadText, payloadAtts);
   };
 
@@ -130,7 +135,14 @@ export function ChatComposer({
           multiline
           maxLength={20000}
           style={[styles.input, { color: colors.foreground }]}
-          returnKeyType="default"
+          returnKeyType="send"
+          enablesReturnKeyAutomatically
+          submitBehavior="submit"
+          onSubmitEditing={() => {
+            if (canSend) {
+              void handleSend();
+            }
+          }}
         />
 
         <View style={styles.toolbar}>
@@ -150,32 +162,45 @@ export function ChatComposer({
             </Pressable>
           </View>
 
-          {running && !canSend ? (
-            <Pressable
-              onPress={() => {
-                void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-                onAbort();
-              }}
-              style={[styles.sendBtn, { backgroundColor: colors.destructive }]}
-              accessibilityLabel="Stop"
-            >
-              <Square size={14} color="#FFFFFF" fill="#FFFFFF" />
-            </Pressable>
-          ) : (
-            <Pressable
-              onPress={() => void handleSend()}
-              disabled={!canSend}
-              style={[
-                styles.sendBtn,
-                {
-                  backgroundColor: canSend ? colors.primary : colors.tag,
-                },
-              ]}
-              accessibilityLabel="Send"
-            >
-              <ArrowUp size={17} color={canSend ? colors.primaryForeground : colors.foregroundSubtlest} />
-            </Pressable>
-          )}
+          <View style={styles.rightActions}>
+            {keyboardVisible && (
+              <Pressable
+                onPress={Keyboard.dismiss}
+                hitSlop={8}
+                style={[styles.dismissKbBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
+                accessibilityLabel="Hide keyboard"
+              >
+                <ChevronDown size={16} color={colors.foregroundSubtle} />
+              </Pressable>
+            )}
+
+            {running && !canSend ? (
+              <Pressable
+                onPress={() => {
+                  void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+                  onAbort();
+                }}
+                style={[styles.sendBtn, { backgroundColor: colors.destructive }]}
+                accessibilityLabel="Stop"
+              >
+                <Square size={14} color="#FFFFFF" fill="#FFFFFF" />
+              </Pressable>
+            ) : (
+              <Pressable
+                onPress={() => void handleSend()}
+                disabled={!canSend}
+                style={[
+                  styles.sendBtn,
+                  {
+                    backgroundColor: canSend ? colors.primary : colors.tag,
+                  },
+                ]}
+                accessibilityLabel="Send"
+              >
+                <ArrowUp size={17} color={canSend ? colors.primaryForeground : colors.foregroundSubtlest} />
+              </Pressable>
+            )}
+          </View>
         </View>
       </View>
     </View>
@@ -328,6 +353,19 @@ const styles = StyleSheet.create({
     gap: 8,
     flex: 1,
     minWidth: 0,
+  },
+  rightActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  dismissKbBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   iconBtn: {
     width: 30,

@@ -14,15 +14,16 @@
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "cn.tylinux.nex",
+      "bundleIdentifier": "com.tylinux.nex",
       "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
         "NSCameraUsageDescription": "Nex uses the camera to scan pairing QR codes and capture photos for chat.",
         "NSPhotoLibraryUsageDescription": "Nex accesses your photo library so you can attach images to chat messages.",
         "NSLocalNetworkUsageDescription": "Nex connects to your local or LAN Nex Server."
       }
     },
     "android": {
-      "package": "cn.tylinux.nex",
+      "package": "com.tylinux.nex",
       "adaptiveIcon": {
         "backgroundColor": "#161617",
         "foregroundImage": "./assets/android-icon-foreground.png"

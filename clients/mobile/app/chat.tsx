@@ -1,18 +1,20 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
-  KeyboardAvoidingView,
+  Keyboard,
+  LayoutAnimation,
   Modal,
   Platform,
   Pressable,
   StyleSheet,
   Text,
+  UIManager,
   View,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import {
@@ -41,6 +43,7 @@ export default function ChatScreen() {
   const colors = useTheme();
   const router = useRouter();
   const layout = useResponsiveLayout();
+  const insets = useSafeAreaInsets();
   const connected = useMobileStore((s) => s.connected);
   const locale = useMobileStore((s) => s.locale);
   const expandThinking = useMobileStore((s) => s.expandThinking);
@@ -76,7 +79,58 @@ export default function ChatScreen() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [previewImage, setPreviewImage] = useState('');
   const [showJumpBottom, setShowJumpBottom] = useState(false);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
   const listRef = useRef<FlashListRef<ChatTurnItem> | null>(null);
+
+  useEffect(() => {
+    if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+      UIManager.setLayoutAnimationEnabledExperimental(true);
+    }
+    const animate = (duration?: number) => {
+      LayoutAnimation.configureNext({
+        duration: duration && duration > 0 ? duration : 220,
+        update: { type: LayoutAnimation.Types.keyboard },
+      });
+    };
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillChangeFrame' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+
+    const subShow = Keyboard.addListener(showEvent, (e) => {
+      const endY = e.endCoordinates?.screenY ?? 0;
+      const kbHeight = e.endCoordinates?.height ?? 0;
+      // On iOS keyboardWillChangeFrame fires for show, resize (e.g. 3rd-party IME), and hide.
+      // When the keyboard hides, screenY >= window height so (windowHeight - screenY) <= 0.
+      const visibleHeight =
+        Platform.OS === 'ios' && layout.height > 0 && endY > 0
+          ? Math.max(0, Math.round(layout.height - endY))
+          : Math.max(0, Math.round(kbHeight));
+      animate(e.duration);
+      setKeyboardHeight(visibleHeight);
+    });
+    const subDidShow =
+      Platform.OS === 'ios'
+        ? Keyboard.addListener('keyboardDidShow', (e) => {
+            const endY = e.endCoordinates?.screenY ?? 0;
+            const kbHeight = e.endCoordinates?.height ?? 0;
+            const visibleHeight =
+              layout.height > 0 && endY > 0
+                ? Math.max(0, Math.round(layout.height - endY))
+                : Math.max(0, Math.round(kbHeight));
+            if (visibleHeight > 0) {
+              setKeyboardHeight(visibleHeight);
+            }
+          })
+        : null;
+    const subHide = Keyboard.addListener(hideEvent, (e) => {
+      animate(e.duration);
+      setKeyboardHeight(0);
+    });
+    return () => {
+      subShow.remove();
+      subDidShow?.remove();
+      subHide.remove();
+    };
+  }, [layout.height]);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId),
@@ -89,6 +143,7 @@ export default function ChatScreen() {
 
   const isLoading = Boolean(activeSessionId && loadingSessionId === activeSessionId && stream.items.length === 0);
   const showPermanentSidebar = layout.useSplitView && !sidebarCollapsed;
+  const bottomInset = keyboardHeight > 0 ? keyboardHeight : insets.bottom;
 
   const handleScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
@@ -104,7 +159,7 @@ export default function ChatScreen() {
   return (
     <SafeAreaView
       style={[styles.safe, { backgroundColor: colors.background }]}
-      edges={['top', 'bottom', 'left', 'right']}
+      edges={['top', 'left', 'right']}
     >
       <View style={styles.splitContainer}>
         {showPermanentSidebar && (
@@ -182,25 +237,21 @@ export default function ChatScreen() {
             </Pressable>
           )}
 
-          <KeyboardAvoidingView
-            style={styles.flex}
-            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-            keyboardVerticalOffset={0}
-          >
+          <View style={[styles.flex, { paddingBottom: bottomInset }]}>
             <View style={styles.flex}>
               {isLoading ? (
-                <View style={styles.center}>
+                <Pressable style={styles.center} onPress={Keyboard.dismiss}>
                   <ActivityIndicator size="small" color={colors.foregroundSubtle} />
-                </View>
+                </Pressable>
               ) : stream.items.length === 0 ? (
-                <View style={styles.emptyWrap}>
+                <Pressable style={styles.emptyWrap} onPress={Keyboard.dismiss}>
                   <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
                     {formatMsg(locale, 'mobile.chat.emptyTitle')}
                   </Text>
                   <Text style={[styles.emptySub, { color: colors.foregroundSubtle }]}>
                     {formatMsg(locale, 'mobile.chat.emptySubtitle')}
                   </Text>
-                </View>
+                </Pressable>
               ) : (
                 <FlashList<ChatTurnItem>
                   ref={listRef}
@@ -209,8 +260,11 @@ export default function ChatScreen() {
                   contentContainerStyle={styles.listContent}
                   onScroll={handleScroll}
                   scrollEventThrottle={100}
+                  keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
+                  keyboardShouldPersistTaps="handled"
                   renderItem={({ item }) => (
-                    <View
+                    <Pressable
+                      onPress={keyboardHeight > 0 ? Keyboard.dismiss : undefined}
                       style={[
                         styles.centeredColumn,
                         layout.isTablet && { maxWidth: layout.contentMaxWidth },
@@ -222,7 +276,7 @@ export default function ChatScreen() {
                         expandThinking={expandThinking}
                         onOpenImage={setPreviewImage}
                       />
-                    </View>
+                    </Pressable>
                   )}
                 />
               )}
@@ -278,17 +332,24 @@ export default function ChatScreen() {
               <ChatComposer
                 locale={locale}
                 running={stream.running}
+                keyboardVisible={keyboardHeight > 0}
                 modelLabel={selectedModel?.display_name || selectedModelId}
                 runnerLabel={selectedRunner?.name || selectedRunnerId}
                 workspaceLabel={wsLeaf}
                 runnerOnline={selectedRunner?.status === 'online'}
-                onOpenModelPicker={() => setModelPickerOpen(true)}
-                onOpenRunnerWorkspacePicker={() => setRunnerPickerOpen(true)}
+                onOpenModelPicker={() => {
+                  Keyboard.dismiss();
+                  setModelPickerOpen(true);
+                }}
+                onOpenRunnerWorkspacePicker={() => {
+                  Keyboard.dismiss();
+                  setRunnerPickerOpen(true);
+                }}
                 onSend={sendMessage}
                 onAbort={abortActiveSession}
               />
             </View>
-          </KeyboardAvoidingView>
+          </View>
         </View>
       </View>
 

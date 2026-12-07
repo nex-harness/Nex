@@ -795,6 +795,7 @@ export const useMobileStore = create<MobileState>((set, get) => ({
       if (cur?.running) {
         const steerPayload = {
           text: promptText,
+          images,
           provider_id: s.selectedProviderId,
           model_id: s.selectedModelId,
           permission_mode: s.permissionMode,
