@@ -19,6 +19,7 @@ import {
 import type { MobilePermissionMode } from '@/store/useMobileStore';
 import { RADIUS, SPACING } from '@/theme/tokens';
 import { useTheme } from '@/theme/ThemeProvider';
+import { useResponsiveLayout } from '@/theme/useResponsiveLayout';
 
 const PERMISSION_MODES: Array<{ value: MobilePermissionMode; key: 'mobile.picker.modeInteractive' | 'mobile.picker.modePlan' | 'mobile.picker.modeFullAccess' }> = [
   { value: 'interactive', key: 'mobile.picker.modeInteractive' },
@@ -56,6 +57,7 @@ export function ModelPickerSheet({
   onSelectPermissionMode: (mode: MobilePermissionMode) => void;
 }) {
   const colors = useTheme();
+  const layout = useResponsiveLayout();
   const selectedModel = useMemo(
     () => models.find((m) => m.provider_id === selectedProviderId && m.id === selectedModelId),
     [models, selectedProviderId, selectedModelId],
@@ -63,11 +65,15 @@ export function ModelPickerSheet({
   const effortOptions = useMemo(() => resolveEffortLevels(selectedModel), [selectedModel]);
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose}>
+    <Modal visible={visible} animationType={layout.isTablet ? 'fade' : 'slide'} transparent onRequestClose={onClose}>
+      <Pressable style={[styles.backdrop, layout.isTablet && styles.tabletBackdrop]} onPress={onClose}>
         <Pressable
           onPress={() => {}}
-          style={[styles.sheet, { backgroundColor: colors.panel, borderTopColor: colors.border }]}
+          style={[
+            styles.sheet,
+            layout.isTablet && styles.tabletSheet,
+            { backgroundColor: colors.panel, borderColor: colors.border },
+          ]}
         >
           <View style={[styles.header, { borderBottomColor: colors.border }]}>
             <Text style={[styles.title, { color: colors.foreground }]}>
@@ -193,11 +199,23 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.45)',
     justifyContent: 'flex-end',
   },
+  tabletBackdrop: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
   sheet: {
     maxHeight: '80%',
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  tabletSheet: {
+    width: '100%',
+    maxWidth: 520,
+    maxHeight: '82%',
+    borderRadius: 20,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   header: {
     flexDirection: 'row',

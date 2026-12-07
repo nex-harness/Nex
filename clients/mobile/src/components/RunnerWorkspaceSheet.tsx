@@ -32,6 +32,7 @@ import {
 } from '@/store/useMobileStore';
 import { MONO_FONT, RADIUS, SPACING } from '@/theme/tokens';
 import { useTheme } from '@/theme/ThemeProvider';
+import { useResponsiveLayout } from '@/theme/useResponsiveLayout';
 
 /**
  * Dedicated Runner + Workspace picker sheet.
@@ -64,6 +65,7 @@ export function RunnerWorkspaceSheet({
   onBrowseDirs: (runnerId: string, path?: string) => Promise<BrowseDirsResult | null>;
 }) {
   const colors = useTheme();
+  const layout = useResponsiveLayout();
   const [draftRunnerId, setDraftRunnerId] = useState(selectedRunnerId);
   const [browsing, setBrowsing] = useState(false);
   const [loadingDirs, setLoadingDirs] = useState(false);
@@ -122,11 +124,15 @@ export function RunnerWorkspaceSheet({
   };
 
   return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose}>
+    <Modal visible={visible} animationType={layout.isTablet ? 'fade' : 'slide'} transparent onRequestClose={onClose}>
+      <Pressable style={[styles.backdrop, layout.isTablet && styles.tabletBackdrop]} onPress={onClose}>
         <Pressable
           onPress={() => {}}
-          style={[styles.sheet, { backgroundColor: colors.panel, borderTopColor: colors.border }]}
+          style={[
+            styles.sheet,
+            layout.isTablet && styles.tabletSheet,
+            { backgroundColor: colors.panel, borderColor: colors.border },
+          ]}
         >
           <View style={[styles.header, { borderBottomColor: colors.border }]}>
             <View style={styles.headerLeft}>
@@ -340,11 +346,23 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.45)',
     justifyContent: 'flex-end',
   },
+  tabletBackdrop: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
   sheet: {
     maxHeight: '82%',
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  tabletSheet: {
+    width: '100%',
+    maxWidth: 560,
+    maxHeight: '84%',
+    borderRadius: 20,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   header: {
     flexDirection: 'row',

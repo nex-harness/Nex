@@ -18,6 +18,7 @@ import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import {
   ArrowDown,
   Menu,
+  PanelLeft,
   Plus,
   Settings,
   Wifi,
@@ -31,12 +32,15 @@ import { ApprovalBanner, ChatComposer } from '@/components/ChatComposer';
 import { ModelPickerSheet } from '@/components/ModelPickerSheet';
 import { RunnerWorkspaceSheet } from '@/components/RunnerWorkspaceSheet';
 import { UIPromptCard } from '@/components/UIPromptCard';
+import { SessionsPanel } from '@/components/SessionsPanel';
 import { RADIUS, SPACING } from '@/theme/tokens';
 import { useTheme } from '@/theme/ThemeProvider';
+import { useResponsiveLayout } from '@/theme/useResponsiveLayout';
 
 export default function ChatScreen() {
   const colors = useTheme();
   const router = useRouter();
+  const layout = useResponsiveLayout();
   const connected = useMobileStore((s) => s.connected);
   const locale = useMobileStore((s) => s.locale);
   const expandThinking = useMobileStore((s) => s.expandThinking);
@@ -69,6 +73,7 @@ export default function ChatScreen() {
 
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [runnerPickerOpen, setRunnerPickerOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [previewImage, setPreviewImage] = useState('');
   const [showJumpBottom, setShowJumpBottom] = useState(false);
   const listRef = useRef<FlashListRef<ChatTurnItem> | null>(null);
@@ -83,6 +88,7 @@ export default function ChatScreen() {
   const wsLeaf = workspaceLeaf(selectedWorkspacePath);
 
   const isLoading = Boolean(activeSessionId && loadingSessionId === activeSessionId && stream.items.length === 0);
+  const showPermanentSidebar = layout.useSplitView && !sidebarCollapsed;
 
   const handleScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
@@ -96,145 +102,195 @@ export default function ChatScreen() {
   };
 
   return (
-    <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]} edges={['top', 'bottom']}>
-      {/* Top Bar: tapping center opens Runner & Workspace sheet directly */}
-      <View style={[styles.header, { backgroundColor: colors.header, borderBottomColor: colors.border }]}>
-        <Pressable onPress={() => router.push('/sessions')} hitSlop={10} style={styles.headerBtn}>
-          <Menu size={20} color={colors.foreground} />
-        </Pressable>
-
-        <Pressable onPress={() => setRunnerPickerOpen(true)} style={styles.headerCenter}>
-          <Text numberOfLines={1} style={[styles.headerTitle, { color: colors.foreground }]}>
-            {activeSession?.title || formatMsg(locale, 'mobile.chat.newTask')}
-          </Text>
-          <View style={styles.headerSubRow}>
-            {connected ? (
-              <Wifi size={11} color={colors.success} />
-            ) : (
-              <WifiOff size={11} color={colors.warning} />
-            )}
-            <Text numberOfLines={1} style={[styles.headerSub, { color: colors.foregroundSubtlest }]}>
-              {selectedRunner?.name || selectedRunnerId || formatMsg(locale, 'mobile.chat.noRunner')}
-              {wsLeaf ? ` · ${wsLeaf}` : ''}
-            </Text>
+    <SafeAreaView
+      style={[styles.safe, { backgroundColor: colors.background }]}
+      edges={['top', 'bottom', 'left', 'right']}
+    >
+      <View style={styles.splitContainer}>
+        {showPermanentSidebar && (
+          <View
+            testID="ipad-split-sidebar"
+            style={[
+              styles.sidebarPane,
+              {
+                width: layout.sidebarWidth,
+                borderRightColor: colors.border,
+                backgroundColor: colors.sidebar,
+              },
+            ]}
+          >
+            <SessionsPanel mode="sidebar" />
           </View>
-        </Pressable>
+        )}
 
-        <View style={styles.headerRight}>
-          <Pressable onPress={() => startNewChat()} hitSlop={8} style={styles.headerBtn}>
-            <Plus size={20} color={colors.foreground} />
-          </Pressable>
-          <Pressable onPress={() => router.push('/settings')} hitSlop={8} style={styles.headerBtn}>
-            <Settings size={18} color={colors.foregroundSubtle} />
-          </Pressable>
-        </View>
-      </View>
+        <View style={styles.mainPane}>
+          {/* Top Bar */}
+          <View style={[styles.header, { backgroundColor: colors.header, borderBottomColor: colors.border }]}>
+            {layout.useSplitView ? (
+              <Pressable
+                onPress={() => setSidebarCollapsed((v) => !v)}
+                hitSlop={10}
+                style={styles.headerBtn}
+                accessibilityLabel="Toggle sidebar"
+              >
+                <PanelLeft size={19} color={colors.foreground} />
+              </Pressable>
+            ) : (
+              <Pressable onPress={() => router.push('/sessions')} hitSlop={10} style={styles.headerBtn}>
+                <Menu size={20} color={colors.foreground} />
+              </Pressable>
+            )}
 
-      {Boolean(errorBanner) && (
-        <Pressable
-          onPress={clearErrorBanner}
-          style={[styles.errorBar, { backgroundColor: colors.destructiveSurface }]}
-        >
-          <Text numberOfLines={2} style={[styles.errorBarText, { color: colors.destructive }]}>
-            {errorBanner}
-          </Text>
-          <X size={14} color={colors.destructive} />
-        </Pressable>
-      )}
-
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={0}
-      >
-        <View style={styles.flex}>
-          {isLoading ? (
-            <View style={styles.center}>
-              <ActivityIndicator size="small" color={colors.foregroundSubtle} />
-            </View>
-          ) : stream.items.length === 0 ? (
-            <View style={styles.emptyWrap}>
-              <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
-                {formatMsg(locale, 'mobile.chat.emptyTitle')}
+            <Pressable onPress={() => setRunnerPickerOpen(true)} style={styles.headerCenter}>
+              <Text numberOfLines={1} style={[styles.headerTitle, { color: colors.foreground }]}>
+                {activeSession?.title || formatMsg(locale, 'mobile.chat.newTask')}
               </Text>
-              <Text style={[styles.emptySub, { color: colors.foregroundSubtle }]}>
-                {formatMsg(locale, 'mobile.chat.emptySubtitle')}
-              </Text>
-            </View>
-          ) : (
-            <FlashList<ChatTurnItem>
-              ref={listRef}
-              data={stream.items}
-              keyExtractor={(it) => it.id}
-              contentContainerStyle={styles.listContent}
-              onScroll={handleScroll}
-              scrollEventThrottle={100}
-              renderItem={({ item }) => (
-                <TurnItemRow
-                  item={item}
-                  locale={locale}
-                  expandThinking={expandThinking}
-                  onOpenImage={setPreviewImage}
-                />
+              <View style={styles.headerSubRow}>
+                {connected ? (
+                  <Wifi size={11} color={colors.success} />
+                ) : (
+                  <WifiOff size={11} color={colors.warning} />
+                )}
+                <Text numberOfLines={1} style={[styles.headerSub, { color: colors.foregroundSubtlest }]}>
+                  {selectedRunner?.name || selectedRunnerId || formatMsg(locale, 'mobile.chat.noRunner')}
+                  {wsLeaf ? ` · ${wsLeaf}` : ''}
+                </Text>
+              </View>
+            </Pressable>
+
+            <View style={styles.headerRight}>
+              {!showPermanentSidebar && (
+                <Pressable onPress={() => startNewChat()} hitSlop={8} style={styles.headerBtn}>
+                  <Plus size={20} color={colors.foreground} />
+                </Pressable>
               )}
-            />
-          )}
+              <Pressable onPress={() => router.push('/settings')} hitSlop={8} style={styles.headerBtn}>
+                <Settings size={18} color={colors.foregroundSubtle} />
+              </Pressable>
+            </View>
+          </View>
 
-          {showJumpBottom && (
+          {Boolean(errorBanner) && (
             <Pressable
-              onPress={scrollToBottom}
-              style={[
-                styles.jumpBtn,
-                { backgroundColor: colors.surfaceElevated, borderColor: colors.borderStrong },
-              ]}
-              accessibilityLabel={formatMsg(locale, 'mobile.chat.scrollToBottom')}
+              onPress={clearErrorBanner}
+              style={[styles.errorBar, { backgroundColor: colors.destructiveSurface }]}
             >
-              <ArrowDown size={15} color={colors.foreground} />
-              <Text style={[styles.jumpBtnText, { color: colors.foreground }]}>
-                {formatMsg(locale, 'mobile.chat.scrollToBottom')}
+              <Text numberOfLines={2} style={[styles.errorBarText, { color: colors.destructive }]}>
+                {errorBanner}
               </Text>
+              <X size={14} color={colors.destructive} />
             </Pressable>
           )}
+
+          <KeyboardAvoidingView
+            style={styles.flex}
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            keyboardVerticalOffset={0}
+          >
+            <View style={styles.flex}>
+              {isLoading ? (
+                <View style={styles.center}>
+                  <ActivityIndicator size="small" color={colors.foregroundSubtle} />
+                </View>
+              ) : stream.items.length === 0 ? (
+                <View style={styles.emptyWrap}>
+                  <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
+                    {formatMsg(locale, 'mobile.chat.emptyTitle')}
+                  </Text>
+                  <Text style={[styles.emptySub, { color: colors.foregroundSubtle }]}>
+                    {formatMsg(locale, 'mobile.chat.emptySubtitle')}
+                  </Text>
+                </View>
+              ) : (
+                <FlashList<ChatTurnItem>
+                  ref={listRef}
+                  data={stream.items}
+                  keyExtractor={(it) => it.id}
+                  contentContainerStyle={styles.listContent}
+                  onScroll={handleScroll}
+                  scrollEventThrottle={100}
+                  renderItem={({ item }) => (
+                    <View
+                      style={[
+                        styles.centeredColumn,
+                        layout.isTablet && { maxWidth: layout.contentMaxWidth },
+                      ]}
+                    >
+                      <TurnItemRow
+                        item={item}
+                        locale={locale}
+                        expandThinking={expandThinking}
+                        onOpenImage={setPreviewImage}
+                      />
+                    </View>
+                  )}
+                />
+              )}
+
+              {showJumpBottom && (
+                <Pressable
+                  onPress={scrollToBottom}
+                  style={[
+                    styles.jumpBtn,
+                    { backgroundColor: colors.surfaceElevated, borderColor: colors.borderStrong },
+                  ]}
+                  accessibilityLabel={formatMsg(locale, 'mobile.chat.scrollToBottom')}
+                >
+                  <ArrowDown size={15} color={colors.foreground} />
+                  <Text style={[styles.jumpBtnText, { color: colors.foreground }]}>
+                    {formatMsg(locale, 'mobile.chat.scrollToBottom')}
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+
+            <View
+              style={[
+                styles.bottomDock,
+                layout.isTablet && { alignSelf: 'center', width: '100%', maxWidth: layout.contentMaxWidth },
+              ]}
+            >
+              {stream.pendingApproval && (
+                <ApprovalBanner
+                  locale={locale}
+                  toolName={stream.pendingApproval.toolName}
+                  command={(() => {
+                    try {
+                      const a = JSON.parse(stream.pendingApproval.argsJson || '{}') as Record<string, unknown>;
+                      return typeof a.command === 'string' ? a.command : stream.pendingApproval.argsJson;
+                    } catch {
+                      return stream.pendingApproval.argsJson;
+                    }
+                  })()}
+                  onApprove={() => resolveApproval(stream.pendingApproval!.approvalId, true)}
+                  onDeny={() => resolveApproval(stream.pendingApproval!.approvalId, false)}
+                />
+              )}
+
+              {stream.pendingUIPrompt && (
+                <UIPromptCard
+                  prompt={stream.pendingUIPrompt}
+                  locale={locale}
+                  onResolve={resolveUIPrompt}
+                />
+              )}
+
+              <ChatComposer
+                locale={locale}
+                running={stream.running}
+                modelLabel={selectedModel?.display_name || selectedModelId}
+                runnerLabel={selectedRunner?.name || selectedRunnerId}
+                workspaceLabel={wsLeaf}
+                runnerOnline={selectedRunner?.status === 'online'}
+                onOpenModelPicker={() => setModelPickerOpen(true)}
+                onOpenRunnerWorkspacePicker={() => setRunnerPickerOpen(true)}
+                onSend={sendMessage}
+                onAbort={abortActiveSession}
+              />
+            </View>
+          </KeyboardAvoidingView>
         </View>
-
-        {stream.pendingApproval && (
-          <ApprovalBanner
-            locale={locale}
-            toolName={stream.pendingApproval.toolName}
-            command={(() => {
-              try {
-                const a = JSON.parse(stream.pendingApproval.argsJson || '{}') as Record<string, unknown>;
-                return typeof a.command === 'string' ? a.command : stream.pendingApproval.argsJson;
-              } catch {
-                return stream.pendingApproval.argsJson;
-              }
-            })()}
-            onApprove={() => resolveApproval(stream.pendingApproval!.approvalId, true)}
-            onDeny={() => resolveApproval(stream.pendingApproval!.approvalId, false)}
-          />
-        )}
-
-        {stream.pendingUIPrompt && (
-          <UIPromptCard
-            prompt={stream.pendingUIPrompt}
-            locale={locale}
-            onResolve={resolveUIPrompt}
-          />
-        )}
-
-        <ChatComposer
-          locale={locale}
-          running={stream.running}
-          modelLabel={selectedModel?.display_name || selectedModelId}
-          runnerLabel={selectedRunner?.name || selectedRunnerId}
-          workspaceLabel={wsLeaf}
-          runnerOnline={selectedRunner?.status === 'online'}
-          onOpenModelPicker={() => setModelPickerOpen(true)}
-          onOpenRunnerWorkspacePicker={() => setRunnerPickerOpen(true)}
-          onSend={sendMessage}
-          onAbort={abortActiveSession}
-        />
-      </KeyboardAvoidingView>
+      </View>
 
       {/* Decoupled Model + Effort + Permission sheet */}
       <ModelPickerSheet
@@ -278,6 +334,24 @@ export default function ChatScreen() {
 const styles = StyleSheet.create({
   safe: { flex: 1 },
   flex: { flex: 1 },
+  splitContainer: {
+    flex: 1,
+    flexDirection: 'row',
+  },
+  sidebarPane: {
+    borderRightWidth: StyleSheet.hairlineWidth,
+  },
+  mainPane: {
+    flex: 1,
+    minWidth: 0,
+  },
+  centeredColumn: {
+    width: '100%',
+    alignSelf: 'center',
+  },
+  bottomDock: {
+    width: '100%',
+  },
   header: {
     height: 52,
     borderBottomWidth: StyleSheet.hairlineWidth,
@@ -348,6 +422,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     textAlign: 'center',
     lineHeight: 20,
+    maxWidth: 420,
   },
   listContent: {
     paddingHorizontal: SPACING.lg,

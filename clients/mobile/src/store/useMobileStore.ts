@@ -177,19 +177,52 @@ export function parsePairingQR(raw: string): { url: string; token?: string; name
   return null;
 }
 
+function loadSavedServerTokens(): Record<string, string> {
+  const raw = safeStorageGet('nex.mobile.serverTokens');
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function persistSavedServerTokens(tokens: Record<string, string>): void {
+  safeStorageSet('nex.mobile.serverTokens', JSON.stringify(tokens));
+}
+
 function loadSavedServers(): SavedServerProfile[] {
   const raw = safeStorageGet('nex.mobile.servers');
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    const tokens = loadSavedServerTokens();
+    return parsed.map((srv: SavedServerProfile) => ({
+      ...srv,
+      // Prefer encrypted SecureStore token map; keep legacy inline token for one-time migration
+      token: tokens[srv.url] || srv.token,
+    }));
   } catch {
     return [];
   }
 }
 
 function persistSavedServers(list: SavedServerProfile[]): void {
-  safeStorageSet('nex.mobile.servers', JSON.stringify(list.slice(0, 12)));
+  const trimmed = list.slice(0, 12);
+  // Store tokens ONLY in SecureStore (`nex.mobile.serverTokens`), never plaintext in AsyncStorage
+  const tokenMap = loadSavedServerTokens();
+  const activeUrls = new Set(trimmed.map((s) => s.url));
+  for (const k of Object.keys(tokenMap)) {
+    if (!activeUrls.has(k)) delete tokenMap[k];
+  }
+  const stripped = trimmed.map(({ token, ...rest }) => {
+    if (token) tokenMap[rest.url] = token;
+    return rest;
+  });
+  persistSavedServerTokens(tokenMap);
+  safeStorageSet('nex.mobile.servers', JSON.stringify(stripped));
 }
 
 function loadRecentWorkspaces(): RecentWorkspaceEntry[] {

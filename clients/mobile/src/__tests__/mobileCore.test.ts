@@ -8,6 +8,7 @@ import {
   safeStorageSet,
   setPlatformStorage,
 } from '@nex/shared';
+import { computeResponsiveLayout } from '@/theme/useResponsiveLayout';
 
 function parsePairingQRForTest(raw: string): { url: string; token?: string; name?: string } | null {
   const s = raw.trim();
@@ -119,5 +120,25 @@ describe('@nex/shared integration in React Native runtime', () => {
       token: 'xyz',
     });
     expect(parsePairingQRForTest('not a url')).toBeNull();
+  });
+
+  it('adapts layout cleanly for iPhone portrait, iPad portrait, and iPad landscape split view', () => {
+    const iphone = computeResponsiveLayout(393, 852);
+    expect(iphone.isTablet).toBe(false);
+    expect(iphone.useSplitView).toBe(false);
+
+    const ipadPortrait = computeResponsiveLayout(768, 1024);
+    expect(ipadPortrait.isTablet).toBe(true);
+    expect(ipadPortrait.useSplitView).toBe(false);
+
+    const ipadLandscape = computeResponsiveLayout(1366, 1024);
+    expect(ipadLandscape.isTablet).toBe(true);
+    expect(ipadLandscape.isLandscape).toBe(true);
+    expect(ipadLandscape.useSplitView).toBe(true);
+    expect(ipadLandscape.sidebarWidth).toBe(320);
+
+    const ipadMiniLandscape = computeResponsiveLayout(1024, 768);
+    expect(ipadMiniLandscape.useSplitView).toBe(true);
+    expect(ipadMiniLandscape.sidebarWidth).toBe(288);
   });
 });

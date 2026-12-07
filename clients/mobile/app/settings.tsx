@@ -16,6 +16,7 @@ import type { ThemePreference } from '@/theme/ThemeProvider';
 import { useMobileStore, type SavedServerProfile } from '@/store/useMobileStore';
 import { MONO_FONT, RADIUS, SPACING } from '@/theme/tokens';
 import { useTheme } from '@/theme/ThemeProvider';
+import { useResponsiveLayout } from '@/theme/useResponsiveLayout';
 
 const THEMES: Array<{ value: ThemePreference; key: 'mobile.settings.themeSystem' | 'mobile.settings.themeDark' | 'mobile.settings.themeLight' }> = [
   { value: 'system', key: 'mobile.settings.themeSystem' },
@@ -29,6 +30,7 @@ const LOCALES: Array<{ code: LocaleCode; label: string }> = [
 
 export default function SettingsScreen() {
   const colors = useTheme();
+  const layout = useResponsiveLayout();
   const router = useRouter();
   const serverUrl = useMobileStore((s) => s.serverUrl);
   const savedServers = useMobileStore((s) => s.savedServers);
@@ -74,7 +76,9 @@ export default function SettingsScreen() {
         </Pressable>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView
+        contentContainerStyle={[styles.content, layout.isTablet && styles.tabletContent]}
+      >
         {/* Multi-Server Switcher */}
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[styles.label, { color: colors.foregroundSubtlest }]}>
@@ -266,6 +270,7 @@ const styles = StyleSheet.create({
   },
   title: { fontSize: 18, fontWeight: '700' },
   content: { padding: SPACING.lg, gap: 16, paddingBottom: 32 },
+  tabletContent: { width: '100%', maxWidth: 620, alignSelf: 'center' },
   card: {
     borderRadius: RADIUS.md,
     borderWidth: StyleSheet.hairlineWidth,

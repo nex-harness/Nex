@@ -19,9 +19,11 @@ import { formatMsg } from '@nex/shared';
 import { parsePairingQR, useMobileStore } from '@/store/useMobileStore';
 import { MONO_FONT, RADIUS, SPACING } from '@/theme/tokens';
 import { useTheme } from '@/theme/ThemeProvider';
+import { useResponsiveLayout } from '@/theme/useResponsiveLayout';
 
 export default function ConnectScreen() {
   const colors = useTheme();
+  const layout = useResponsiveLayout();
   const router = useRouter();
   const params = useLocalSearchParams<{ mode?: string }>();
   const isAddMode = params.mode === 'add';
@@ -95,7 +97,13 @@ export default function ConnectScreen() {
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+        <ScrollView
+          contentContainerStyle={[
+            styles.scroll,
+            layout.isTablet && styles.tabletScroll,
+          ]}
+          keyboardShouldPersistTaps="handled"
+        >
           <View style={styles.hero}>
             <View style={[styles.logoBadge, { backgroundColor: colors.primary }]}>
               <Text style={[styles.logoLetter, { color: colors.primaryForeground }]}>N</Text>
@@ -282,6 +290,12 @@ const styles = StyleSheet.create({
     padding: SPACING.xl,
     paddingTop: 32,
     gap: 24,
+  },
+  tabletScroll: {
+    width: '100%',
+    maxWidth: 480,
+    alignSelf: 'center',
+    paddingTop: 56,
   },
   hero: {
     alignItems: 'center',

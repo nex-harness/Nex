@@ -6,11 +6,12 @@ import {
   type PlatformStorage,
 } from '@nex/shared';
 
-const SECURE_KEYS = new Set(['nex.auth.token']);
+const SECURE_KEYS = new Set(['nex.auth.token', 'nex.mobile.serverTokens']);
 const PRELOAD_KEYS = [
   'nex.server.url',
   'nex.auth.token',
   'nex.mobile.servers',
+  'nex.mobile.serverTokens',
   'nex.mobile.recentWorkspaces',
   'nex.mobile.locale',
   'nex.mobile.theme',
