@@ -1185,14 +1185,20 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 
 	case protocol.TypeSessionFollowUp:
 		var body struct {
-			Text string `json:"text"`
+			Text   string            `json:"text"`
+			Images []ai.ContentBlock `json:"images,omitempty"`
 		}
-		if json.Unmarshal(env.Payload, &body) == nil && body.Text != "" {
+		if json.Unmarshal(env.Payload, &body) == nil && (strings.TrimSpace(body.Text) != "" || len(body.Images) > 0) {
 			n.mu.Lock()
 			as := n.activeSessions[env.SessionID]
 			n.mu.Unlock()
-			if as != nil {
-				as.loop.FollowUp(ai.NewUserTextMessage(body.Text))
+			if as != nil && as.loop != nil {
+				var blocks []ai.ContentBlock
+				if strings.TrimSpace(body.Text) != "" {
+					blocks = append(blocks, ai.TextBlock(body.Text))
+				}
+				blocks = append(blocks, body.Images...)
+				as.loop.FollowUp(ai.Message{Role: ai.RoleUser, Content: blocks})
 			}
 		}
 

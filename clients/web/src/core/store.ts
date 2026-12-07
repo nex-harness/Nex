@@ -207,6 +207,29 @@ function persistUnreadSessions(next: Record<string, boolean>): void {
   safeStorageSet(UNREAD_SESSIONS_STORAGE_KEY, JSON.stringify(next));
 }
 
+function sanitizeFollowUpAttachments(raw: unknown): ComposerAttachment[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const valid = raw.filter(
+    (a): a is ComposerAttachment =>
+      Boolean(a) &&
+      typeof a === 'object' &&
+      typeof (a as ComposerAttachment).id === 'string' &&
+      typeof (a as ComposerAttachment).mimeType === 'string' &&
+      typeof (a as ComposerAttachment).dataB64 === 'string' &&
+      (a as ComposerAttachment).dataB64.length > 0,
+  );
+  return valid.length > 0 ? valid : undefined;
+}
+
+function attachmentsToWireImages(attachments?: ComposerAttachment[]) {
+  if (!attachments || attachments.length === 0) return undefined;
+  return attachments.map((a) => ({
+    type: 'image' as const,
+    mime_type: a.mimeType,
+    data_b64: a.dataB64,
+  }));
+}
+
 function readPersistedFollowUpQueues(): Record<string, QueuedFollowUp[]> {
   try {
     const raw = safeStorageGet(FOLLOW_UP_QUEUES_STORAGE_KEY);
@@ -216,7 +239,18 @@ function readPersistedFollowUpQueues(): Record<string, QueuedFollowUp[]> {
     const out: Record<string, QueuedFollowUp[]> = {};
     for (const [sid, list] of Object.entries(parsed)) {
       if (sid && Array.isArray(list) && list.length > 0) {
-        out[sid] = list.filter((it) => it && typeof it.id === 'string' && typeof it.text === 'string');
+        const cleaned: QueuedFollowUp[] = list
+          .filter((it) => it && typeof it.id === 'string' && typeof it.text === 'string')
+          .map((it): QueuedFollowUp => {
+            const attachments = sanitizeFollowUpAttachments(it.attachments);
+            return attachments
+              ? { id: it.id, text: it.text, attachments, createdAt: it.createdAt }
+              : { id: it.id, text: it.text, createdAt: it.createdAt };
+          })
+          .filter((it) => it.text.trim().length > 0 || (it.attachments && it.attachments.length > 0));
+        if (cleaned.length > 0) {
+          out[sid] = cleaned;
+        }
       }
     }
     return out;
@@ -234,9 +268,23 @@ function persistFollowUpQueues(next: Record<string, QueuedFollowUp[]>): void {
   }
   if (Object.keys(compact).length === 0) {
     safeStorageRemove(FOLLOW_UP_QUEUES_STORAGE_KEY);
-  } else {
-    safeStorageSet(FOLLOW_UP_QUEUES_STORAGE_KEY, JSON.stringify(compact));
+    return;
   }
+  try {
+    safeStorageSet(FOLLOW_UP_QUEUES_STORAGE_KEY, JSON.stringify(compact));
+    if (safeStorageGet(FOLLOW_UP_QUEUES_STORAGE_KEY) !== null) {
+      return;
+    }
+  } catch {
+    // fall through to text-only fallback
+  }
+  // Fallback when large base64 attachments exceed localStorage quota: keep metadata/text persisted
+  // while full attachments remain intact in the in-memory Zustand store for the active session.
+  const textOnly: Record<string, QueuedFollowUp[]> = {};
+  for (const [sid, list] of Object.entries(compact)) {
+    textOnly[sid] = list.map((it) => ({ id: it.id, text: it.text, createdAt: it.createdAt }));
+  }
+  safeStorageSet(FOLLOW_UP_QUEUES_STORAGE_KEY, JSON.stringify(textOnly));
 }
 
 interface PendingUserPromptEntry {
@@ -716,7 +764,11 @@ export interface AppState {
     providerId?: string;
     modelId?: string;
   }) => Promise<{ before_count: number; after_count: number; summary: string; memories: MemoryRecord[] } | null>;
-  sendPromptOrSteer: (overrideText?: string, mode?: 'follow_up' | 'steer') => void;
+  sendPromptOrSteer: (
+    overrideText?: string,
+    mode?: 'follow_up' | 'steer',
+    overrideAttachments?: ComposerAttachment[],
+  ) => void;
   editAndResendMessage: (sessionId: string, fromSeq: number, newText: string) => Promise<void>;
   deleteMessageFromSeq: (sessionId: string, fromSeq: number) => Promise<void>;
   queueFollowUp: (text: string) => void;
@@ -1937,6 +1989,7 @@ export const useNexStore = create<AppState>((set, get) => ({
           const q = get().followUpQueues[sid];
           if (q && q.length > 0) {
             const [nextItem, ...rest] = q;
+            const nextImages = attachmentsToWireImages(nextItem.attachments);
             set((st) => {
               const nextQueues = {
                 ...st.followUpQueues,
@@ -1947,7 +2000,7 @@ export const useNexStore = create<AppState>((set, get) => ({
                 followUpQueues: nextQueues,
                 streams: {
                   ...st.streams,
-                  [sid]: appendOptimisticUserPrompt(st.streams[sid], nextItem.text),
+                  [sid]: appendOptimisticUserPrompt(st.streams[sid], nextItem.text, nextImages),
                 },
               };
             });
@@ -1974,6 +2027,7 @@ export const useNexStore = create<AppState>((set, get) => ({
                 thinking_effort: effectiveThinkingEffort,
                 permission_mode: stNow.permissionMode,
                 text: nextItem.text,
+                images: nextImages,
               },
               { session_id: sid, runner_id: targetRunnerId },
             );
@@ -2659,7 +2713,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     await get().selectSession(sessionId);
   },
 
-  sendPromptOrSteer: (overrideText, mode = 'follow_up') => {
+  sendPromptOrSteer: (overrideText, mode = 'follow_up', overrideAttachments) => {
     const s = get();
     const text = (overrideText ?? s.composerText).trim();
     if (
@@ -2675,7 +2729,12 @@ export const useNexStore = create<AppState>((set, get) => ({
       }
       return;
     }
-    const attachments = overrideText === undefined ? s.composerAttachments : [];
+    const attachments =
+      overrideAttachments !== undefined
+        ? overrideAttachments
+        : overrideText === undefined
+          ? s.composerAttachments
+          : [];
     const activeModel = s.models.find(
       (m) => m.provider_id === s.selectedProviderId && m.id === s.selectedModelId,
     );
@@ -2689,14 +2748,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       if (mode === 'steer') {
         const sessObj = s.sessions.find((it) => it.id === sessionId);
         const targetRunnerId = sessObj?.runner_id || s.selectedRunnerId;
-        const steerImages =
-          attachments.length > 0
-            ? attachments.map((a) => ({
-                type: 'image',
-                mime_type: a.mimeType,
-                data_b64: a.dataB64,
-              }))
-            : undefined;
+        const steerImages = attachmentsToWireImages(attachments);
         const steerPayload = {
           text,
           images: steerImages,
@@ -2727,6 +2779,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         const entry: QueuedFollowUp = {
           id: `fu_${crypto.randomUUID().slice(0, 8)}`,
           text,
+          attachments: attachments.length > 0 ? attachments.slice() : undefined,
           createdAt: Date.now(),
         };
         set((prev) => {
@@ -2907,6 +2960,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       persistFollowUpQueues(nextQueues);
       return { followUpQueues: nextQueues };
     });
+    const targetImages = attachmentsToWireImages(target.attachments);
     const cur = s.streams[sessionId];
     if (cur?.running) {
       const sessObj = s.sessions.find((it) => it.id === sessionId);
@@ -2916,15 +2970,17 @@ export const useNexStore = create<AppState>((set, get) => ({
       );
       const steerPayload = {
         text: target.text,
+        images: targetImages,
         provider_id: activeModel?.provider_id || sessObj?.provider_id || '',
         model_id: activeModel?.id || sessObj?.model_id || '',
+        thinking_effort: resolveEffectiveEffort(activeModel, s.thinkingEffort),
         permission_mode: s.permissionMode,
         workspace_path: sessObj?.workspace_path || s.selectedWorkspacePath || '',
       };
       set((prev) => ({
         streams: {
           ...prev.streams,
-          [sessionId]: appendOptimisticUserPrompt(prev.streams[sessionId], target.text),
+          [sessionId]: appendOptimisticUserPrompt(prev.streams[sessionId], target.text, targetImages),
         },
       }));
       if (wsClient.connected) {
@@ -2939,7 +2995,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         }).catch(() => {});
       }
     } else {
-      get().sendPromptOrSteer(target.text, 'steer');
+      get().sendPromptOrSteer(target.text, 'steer', target.attachments);
     }
   },
 

@@ -414,6 +414,7 @@ export const zhCN = {
   "chat.recallQueuedToEdit": "撤回到输入框继续编辑",
   "chat.steer3": "立即引导",
   "chat.removeQueuedFollowUp": "移除排队消息",
+  "chat.queuedImagesCount": "{count} 张图片",
   "chat.noMatchingProjects": "未找到匹配的项目",
   "chat.runner": "Runner",
   "chat.runnerIncompatibleTitle": "节点 {name} 版本不兼容，需升级后才能继续运行任务",

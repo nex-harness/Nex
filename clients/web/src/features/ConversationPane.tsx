@@ -2968,14 +2968,39 @@ function Composer({
           className="flex items-center gap-2 rounded-lg border border-border/60 bg-card px-2.5 py-1.5 text-ui-xs"
         >
           <span className="shrink-0 font-mono text-[10px] text-foreground-subtlest">#{idx + 1}</span>
-          <span className="min-w-0 flex-1 truncate text-foreground">{qItem.text}</span>
+          {qItem.attachments && qItem.attachments.length > 0 && (
+            <div className="flex shrink-0 items-center gap-1" data-testid={`followup-attachments-${idx}`}>
+              {qItem.attachments.map((att) => (
+                <img
+                  key={att.id}
+                  src={att.previewUrl || `data:${att.mimeType};base64,${att.dataB64}`}
+                  alt={att.name}
+                  title={att.name}
+                  className="size-5 rounded border border-border/70 object-cover"
+                />
+              ))}
+            </div>
+          )}
+          <span className="min-w-0 flex-1 truncate text-foreground">
+            {qItem.text ||
+              (qItem.attachments && qItem.attachments.length > 0
+                ? formatMsg(locale, 'chat.queuedImagesCount', { count: qItem.attachments.length })
+                : '')}
+          </span>
           <button
             type="button"
             data-testid={`followup-edit-${idx}`}
             onClick={() => {
               removeFollowUp(activeSessionId, qItem.id);
               const existing = composerText.trim();
-              setComposerText(existing ? `${qItem.text}\n${existing}` : qItem.text);
+              setComposerText(
+                qItem.text ? (existing ? `${qItem.text}\n${existing}` : qItem.text) : existing,
+              );
+              if (qItem.attachments && qItem.attachments.length > 0) {
+                for (const att of qItem.attachments) {
+                  addComposerAttachment(att);
+                }
+              }
               window.requestAnimationFrame(() => textareaRef.current?.focus());
             }}
             title={formatMsg(locale, 'chat.recallQueuedToEdit')}

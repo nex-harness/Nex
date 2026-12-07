@@ -696,6 +696,7 @@ export interface SubagentInspectorData {
 export interface QueuedFollowUp {
   id: string;
   text: string;
+  attachments?: ComposerAttachment[];
   createdAt: number;
 }
 

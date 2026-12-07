@@ -412,6 +412,7 @@ export const enUS = {
   "chat.recallQueuedToEdit": "Recall to composer to edit",
   "chat.steer3": "Steer",
   "chat.removeQueuedFollowUp": "Remove queued follow-up",
+  "chat.queuedImagesCount": "{count} image(s)",
   "chat.noMatchingProjects": "No matching projects",
   "chat.runner": "Runner",
   "chat.runnerIncompatibleTitle": "Runner {name} requires an upgrade before running tasks",

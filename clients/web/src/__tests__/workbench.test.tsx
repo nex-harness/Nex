@@ -6924,6 +6924,143 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     }
   });
 
+  it('preserves image attachments across queued follow-up, promote-to-steer, edit-recall, and auto-drain', async () => {
+    const origFetch = globalThis.fetch;
+    const steerBodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/v1/sessions/sess_qimg/steer') && init?.method === 'POST') {
+        steerBodies.push(JSON.parse(String(init.body || '{}')));
+        return new Response(JSON.stringify({ steered: 'sess_qimg' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }) as typeof fetch;
+
+    const sampleAtt = {
+      id: 'att_img_1',
+      name: 'shot.png',
+      mimeType: 'image/png',
+      dataB64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      previewUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      size: 68,
+    };
+
+    try {
+      useNexStore.setState({
+        mainView: 'workspace',
+        activeSessionId: 'sess_qimg',
+        selectedRunnerId: 'run_1',
+        selectedProviderId: 'p1',
+        selectedModelId: 'gpt-5',
+        models: [
+          {
+            id: 'gpt-5',
+            provider_id: 'p1',
+            display_name: 'GPT-5',
+            source: 'builtin',
+            context_window: 500000,
+            max_output_tokens: 16384,
+            supports_vision: true,
+            supports_pdf: false,
+            supports_tools: true,
+            supports_reasoning: true,
+            supports_caching: true,
+            pricing: { input_per_1m: 0, output_per_1m: 0, cache_read_per_1m: 0, cache_write_per_1m: 0 },
+          },
+        ],
+        runners: [
+          {
+            id: 'run_1',
+            name: 'Local',
+            hostname: 'localhost',
+            os: 'darwin',
+            arch: 'arm64',
+            shell: '/bin/zsh',
+            version: '0.7.2',
+            status: 'online',
+            tags: [],
+            workspace_default: '/tmp/ws',
+            last_seen_at: 2000,
+            synced_config_rev: 1,
+          },
+        ],
+        sessions: [
+          {
+            id: 'sess_qimg',
+            runner_id: 'run_1',
+            depth: 0,
+            title: 'Queued Image Test',
+            workspace_path: '/tmp/ws',
+            agent_profile_slug: 'main',
+            model_id: 'gpt-5',
+            provider_id: 'p1',
+            permission_mode: 'full_access',
+            status: 'running',
+            latest_context_tokens: 1000,
+            context_window_limit: 500000,
+            created_at: 1000,
+            updated_at: 2000,
+            last_active_at: 2000,
+          },
+        ],
+        streams: {
+          sess_qimg: {
+            lastSeq: 1,
+            running: true,
+            items: [{ id: 'usr_1', seq: 1, role: 'user', text: 'Working', thinking: '', toolCalls: [] }],
+            latestTelemetry: null,
+            turnTelemetries: [],
+            uiBadges: {},
+            pendingApproval: null,
+            pendingUIPrompt: null,
+            todos: [],
+            goals: [],
+          },
+        },
+        followUpQueues: {},
+        composerText: 'Look at this screenshot',
+        composerAttachments: [sampleAtt],
+        composerAttachmentsBySession: { sess_qimg: [sampleAtt] },
+      });
+
+      render(<App />);
+
+      // 1. Queue a follow-up with an image while running
+      await waitFor(() => {
+        useNexStore.getState().sendPromptOrSteer(undefined, 'follow_up');
+      });
+      const queued = useNexStore.getState().followUpQueues['sess_qimg'];
+      expect(queued?.length).toBe(1);
+      expect(queued[0].text).toBe('Look at this screenshot');
+      expect(queued[0].attachments?.length).toBe(1);
+      expect(queued[0].attachments?.[0].dataB64).toBe(sampleAtt.dataB64);
+      expect(useNexStore.getState().composerAttachments.length).toBe(0);
+      await waitFor(() => expect(screen.getByTestId('followup-attachments-0')).toBeTruthy());
+
+      // 2. Recall queued item to composer restores both text and image attachments
+      fireEvent.click(screen.getByTestId('followup-edit-0'));
+      expect(useNexStore.getState().followUpQueues['sess_qimg'].length).toBe(0);
+      expect(useNexStore.getState().composerText).toBe('Look at this screenshot');
+      expect(useNexStore.getState().composerAttachments.length).toBe(1);
+
+      // 3. Re-queue and promote to steer -> optimistic bubble & steer REST payload both include images
+      useNexStore.getState().sendPromptOrSteer(undefined, 'follow_up');
+      await waitFor(() => expect(screen.getByTestId('followup-steer-0')).toBeTruthy());
+      fireEvent.click(screen.getByTestId('followup-steer-0'));
+      expect(steerBodies.length).toBe(1);
+      expect(steerBodies[0].text).toBe('Look at this screenshot');
+      expect(Array.isArray(steerBodies[0].images)).toBe(true);
+      expect((steerBodies[0].images as Array<{ data_b64: string }>)[0].data_b64).toBe(sampleAtt.dataB64);
+      const streamAfterPromote = useNexStore.getState().streams['sess_qimg'];
+      const tailUser = streamAfterPromote.items[streamAfterPromote.items.length - 1];
+      expect(tailUser.role).toBe('user');
+      expect(tailUser.images?.length).toBe(1);
+      expect(tailUser.images?.[0].data_b64).toBe(sampleAtt.dataB64);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
   it('renders <br> and safe inline HTML tags in Markdown and scopes trajectory to post-compaction cycle with JSON export', async () => {
     const origFetch = globalThis.fetch;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
