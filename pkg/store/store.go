@@ -55,6 +55,27 @@ func Open(dataDir string) (*Store, error) {
 	_ = os.Chmod(mainPath, 0o600)
 	_ = os.Chmod(archivePath, 0o600)
 
+	applyMigrations(mainDB, archiveDB)
+
+	vaultKey, err := loadOrCreateVaultKey(dataDir)
+	if err != nil {
+		_ = mainDB.Close()
+		_ = archiveDB.Close()
+		return nil, err
+	}
+
+	return &Store{
+		dataDir:     dataDir,
+		mainPath:    mainPath,
+		archivePath: archivePath,
+		blobsDir:    blobsDir,
+		mainDB:      mainDB,
+		archiveDB:   archiveDB,
+		vaultKey:    vaultKey,
+	}, nil
+}
+
+func applyMigrations(mainDB, archiveDB *sql.DB) {
 	// Compact any legacy per-token transient delta rows so historical sessions open instantaneously.
 	_, _ = mainDB.Exec(`DELETE FROM session_events WHERE event_type IN ('message_update', 'tool_execution_update')`)
 	// Idempotent migrations for custom per-model reasoning levels and wire effort maps
@@ -84,23 +105,6 @@ func Open(dataDir string) (*Store, error) {
 	_, _ = mainDB.Exec(`ALTER TABLE runners ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 1`)
 	_, _ = mainDB.Exec(`ALTER TABLE runners ADD COLUMN update_mode TEXT NOT NULL DEFAULT 'self_update'`)
 	_, _ = mainDB.Exec(`ALTER TABLE runners ADD COLUMN color TEXT NOT NULL DEFAULT ''`)
-
-	vaultKey, err := loadOrCreateVaultKey(dataDir)
-	if err != nil {
-		_ = mainDB.Close()
-		_ = archiveDB.Close()
-		return nil, err
-	}
-
-	return &Store{
-		dataDir:     dataDir,
-		mainPath:    mainPath,
-		archivePath: archivePath,
-		blobsDir:    blobsDir,
-		mainDB:      mainDB,
-		archiveDB:   archiveDB,
-		vaultKey:    vaultKey,
-	}, nil
 }
 
 func openSQLite(path, ddl string) (*sql.DB, error) {

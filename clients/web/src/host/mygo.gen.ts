@@ -100,6 +100,11 @@ export const NexHost = {
   pickDirectory: bind<[], string>("NexHost.PickDirectory", () => []),
   /** SaveTextFile opens a native OS save dialog and writes text content to the chosen path. */
   saveTextFile: bind<[defaultFilename: string, content: string], string>("NexHost.SaveTextFile", (defaultFilename, content) => [defaultFilename, content]),
+  /** ExportBackupToFile opens a native OS save dialog and streams POST /api/v1/backup/export to disk. */
+  exportBackupToFile: bind<[defaultFilename: string, password: string, includeBlobs: boolean], string>(
+    "NexHost.ExportBackupToFile",
+    (defaultFilename, password, includeBlobs) => [defaultFilename, password, includeBlobs],
+  ),
   /** ReconnectRemote re-probes network paths (LAN -> Direct -> Relay) on the active paired tunnel. */
   reconnectRemote: bind<[], TransportStatus>("NexHost.ReconnectRemote", () => []),
   /** RemoteStatus returns the live transport status of the active paired-host LocalProxy. */

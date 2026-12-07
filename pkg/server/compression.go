@@ -124,7 +124,8 @@ func shouldBypassGzip(r *http.Request) bool {
 		strings.HasPrefix(p, "/relay/") ||
 		strings.HasPrefix(p, "/api/v1/blobs/") ||
 		strings.HasPrefix(p, "/api/v1/runners/binary/") ||
-		p == "/api/v1/ssh/binary" {
+		p == "/api/v1/ssh/binary" ||
+		p == "/api/v1/backup/export" {
 		return true
 	}
 	if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {

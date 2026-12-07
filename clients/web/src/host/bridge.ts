@@ -58,6 +58,11 @@ export interface HostBridge {
   haptic(style: 'selection' | 'light' | 'medium' | 'heavy' | 'success' | 'warning' | 'error'): void;
   pickDirectory(): Promise<string | null>;
   saveTextFile(defaultFilename: string, content: string): Promise<boolean>;
+  exportBackupToFile(
+    defaultFilename: string,
+    password: string,
+    includeBlobs: boolean,
+  ): Promise<{ handled: boolean; path?: string; cancelled?: boolean }>;
   openExternal(rawUrl: string): Promise<void>;
   downloadUpdate(downloadUrl: string, assetName: string, version: string): Promise<UpdateDownloadProgress>;
   installUpdate(localPath: string): Promise<void>;
@@ -398,6 +403,21 @@ export function createHostBridge(): HostBridge {
       } catch {
         return false;
       }
+    },
+
+    async exportBackupToFile(
+      defaultFilename: string,
+      password: string,
+      includeBlobs: boolean,
+    ): Promise<{ handled: boolean; path?: string; cancelled?: boolean }> {
+      if (!hasNativeMyGo || kind !== 'mygo-desktop') {
+        return { handled: false };
+      }
+      const savedPath = await NexHost.exportBackupToFile(defaultFilename, password, includeBlobs);
+      if (!savedPath) {
+        return { handled: true, cancelled: true };
+      }
+      return { handled: true, path: savedPath };
     },
 
     async openExternal(rawUrl: string): Promise<void> {

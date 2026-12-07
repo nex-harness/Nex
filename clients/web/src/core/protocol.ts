@@ -204,3 +204,43 @@ export async function apiFetchText(path: string): Promise<string> {
   }
   return await res.text();
 }
+
+export async function apiFetchBlob(
+  path: string,
+  init?: RequestInit,
+): Promise<{ blob: Blob; filename: string }> {
+  const isJsonBody = typeof init?.body === 'string';
+  const res = await fetch(`${resolveApiBase()}${path}`, {
+    credentials: 'same-origin',
+    ...init,
+    headers: buildAuthHeaders(init?.headers, isJsonBody),
+  });
+  if (res.status === 401 && !path.startsWith('/api/v1/auth/')) {
+    authRequiredHandler?.();
+  }
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`API ${res.status}: ${errText}`);
+  }
+  const cd = res.headers.get('Content-Disposition') || '';
+  const match = /filename="?([^";\r\n]+)"?/i.exec(cd);
+  const filename = match?.[1] || '';
+  return { blob: await res.blob(), filename };
+}
+
+export async function apiUploadForm<T>(path: string, formData: FormData): Promise<T> {
+  const res = await fetch(`${resolveApiBase()}${path}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: buildAuthHeaders(undefined, false),
+    body: formData,
+  });
+  if (res.status === 401 && !path.startsWith('/api/v1/auth/')) {
+    authRequiredHandler?.();
+  }
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`API ${res.status}: ${errText}`);
+  }
+  return (await res.json()) as T;
+}

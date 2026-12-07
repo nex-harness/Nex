@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Storage & Backup Settings (`Settings → Storage & backup`)**:
+  - **Overall & per-workspace disk usage**: inspects `main.db`, `archive.db`, content-addressable Zstd `blobs/`, and other files on disk, plus a per-workspace breakdown across active sessions, archived sessions, memories, and referenced blobs (`GET /api/v1/storage/usage`).
+  - **Full backup export/import (`.tar.gz`)**: snapshots SQLite databases via `VACUUM INTO`, bundles `main.db`, `archive.db`, `vault.key`, and optional `blobs/` into a `.tar.gz` archive with optional PBKDF2-SHA256 + chunked AES-256-GCM password encryption (`POST /api/v1/backup/export`), and supports validated atomic restore with rollback (`POST /api/v1/backup/import`) plus native desktop save-dialog streaming (`HostService.ExportBackupToFile`).
+
 ### Changed
 - **Web Access Password & LAN Access moved to Settings → Remote Access**, alongside pairing.
 - **All local IPv4 addresses are listed** (private LAN, Tailscale/CGNAT, public) with their interface names instead of at most 4 private addresses.

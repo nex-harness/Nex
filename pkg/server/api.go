@@ -104,6 +104,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/remote/tsnet/probe", s.handleRemoteTSNetProbe)
 	s.mux.HandleFunc("/api/v1/remote/tsnet/install", s.handleRemoteTSNetInstall)
 	s.mux.HandleFunc("/api/v1/remote/tsnet", s.handleRemoteTSNetUninstall)
+	s.mux.HandleFunc("/api/v1/storage/usage", s.handleStorageUsage)
+	s.mux.HandleFunc("/api/v1/backup/export", s.handleBackupExport)
+	s.mux.HandleFunc("/api/v1/backup/import", s.handleBackupImport)
 
 	if s.relay != nil {
 		s.relay.Mount(s.mux)

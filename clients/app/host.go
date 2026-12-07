@@ -1,18 +1,22 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/nex-harness/nex/pkg/remote"
@@ -515,6 +519,83 @@ func (h *HostService) SaveTextFile(ctx context.Context, defaultFilename, content
 		return "", nil
 	}
 	if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+// ExportBackupToFile opens a native Save dialog (Desktop), requests POST /api/v1/backup/export
+// from the currently connected server, and streams the resulting .tar.gz directly to disk.
+// Returns the saved file path, or "" if the user cancelled.
+func (h *HostService) ExportBackupToFile(ctx context.Context, defaultFilename, password string, includeBlobs bool) (string, error) {
+	h.mu.Lock()
+	ready := h.appReady
+	info := h.infoLocked()
+	h.mu.Unlock()
+	if !ready || FormFactorName() == "mobile" {
+		return "", errors.ErrUnsupported
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(info.ServerURL), "/")
+	if baseURL == "" {
+		return "", errors.New("no active server connection")
+	}
+	name := strings.TrimSpace(defaultFilename)
+	if name == "" {
+		name = fmt.Sprintf("nex-backup-%s.tar.gz", time.Now().UTC().Format("20060102-150405"))
+	}
+	target, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+		Parent:      mygo.CallerWindow(ctx),
+		DefaultPath: name,
+	})
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(target) == "" {
+		return "", nil
+	}
+
+	payload, err := json.Marshal(map[string]any{
+		"password":      password,
+		"include_blobs": includeBlobs,
+	})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/v1/backup/export", bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if tok, tErr := h.GetAuthToken(baseURL); tErr == nil && strings.TrimSpace(tok) != "" {
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(tok))
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return "", fmt.Errorf("API %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+	}
+
+	tmp := target + ".part"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", err
+	}
+	if _, err := io.Copy(out, resp.Body); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		_ = os.Remove(tmp)
 		return "", err
 	}
 	return target, nil

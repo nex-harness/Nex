@@ -10,6 +10,7 @@ import {
   Cable,
   Check,
   Copy,
+  Database,
   Eye,
   EyeOff,
   Globe,
@@ -52,6 +53,7 @@ import { SettingsCredentialsSection } from './SettingsCredentials';
 import { SettingsWorkflows } from './SettingsWorkflows';
 import { ClassifierSettingsCard, ImageGenerationSettingsCard, VoiceInputSettingsCard } from './SettingsMultimodal';
 import { SettingsRemoteAccessSection } from './SettingsRemoteAccess';
+import { SettingsStorageBackupSection } from './SettingsStorageBackup';
 import { RunnersSettingsSection } from './SettingsRunners';
 
 /* -------------------------------------------------------------------------- */
@@ -175,6 +177,7 @@ const NAV_ITEMS: NavItem[] = [
 
   { id: 'usage', icon: BarChart3, titleKey: 'settings.usage.title', descKey: 'settings.usage.desc', groupKey: 'settings.group.dataAndStats' },
   { id: 'archives', icon: Archive, titleKey: 'settings.archives.title', descKey: 'settings.archives.desc', groupKey: 'settings.group.dataAndStats' },
+  { id: 'storage', icon: Database, titleKey: 'settings.storage.title', descKey: 'settings.storage.desc', groupKey: 'settings.group.dataAndStats' },
 ];
 
 const GROUP_KEYS: MessageKey[] = [
@@ -366,6 +369,7 @@ export function SettingsPage() {
           {activeMeta.id === 'automations' && <AutomationsSection onFlash={showFlash} />}
           {activeMeta.id === 'usage' && <UsageAnalyticsSection />}
           {activeMeta.id === 'archives' && <ArchivesSettingsSection onFlash={showFlash} />}
+          {activeMeta.id === 'storage' && <SettingsStorageBackupSection onFlash={showFlash} />}
         </div>
       </div>
     </div>

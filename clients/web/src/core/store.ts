@@ -310,6 +310,7 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionId>([
   'automations',
   'usage',
   'archives',
+  'storage',
 ]);
 
 function normalizeSettingsSection(raw?: string | null): SettingsSectionId {

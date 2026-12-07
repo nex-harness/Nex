@@ -834,7 +834,34 @@ export type SettingsSectionId =
   | 'workflows'
   | 'automations'
   | 'usage'
-  | 'archives';
+  | 'archives'
+  | 'storage';
+
+export interface WorkspaceStorageUsage {
+  workspace_path: string;
+  active_session_count: number;
+  archive_session_count: number;
+  event_count: number;
+  active_data_bytes: number;
+  archive_data_bytes: number;
+  blob_bytes: number;
+  blob_count: number;
+  total_bytes: number;
+  last_active_at: number;
+}
+
+export interface StorageUsageSummary {
+  data_dir: string;
+  total_bytes: number;
+  main_db_bytes: number;
+  archive_db_bytes: number;
+  blobs_bytes: number;
+  blobs_count: number;
+  other_bytes: number;
+  active_session_count: number;
+  archive_session_count: number;
+  workspaces: WorkspaceStorageUsage[];
+}
 
 export interface RelayEndpointConfig {
   name?: string;

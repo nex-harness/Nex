@@ -140,6 +140,8 @@ type Server struct {
 	lanPort int
 	lanErr  string
 
+	backupMu sync.Mutex
+
 	reconcileDelay       time.Duration
 	abortFallbackTimeout time.Duration
 }
@@ -255,7 +257,8 @@ func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Nex-Device-Token")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Nex-Device-Token, X-Backup-Password")
+		w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-Backup-Encrypted")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
