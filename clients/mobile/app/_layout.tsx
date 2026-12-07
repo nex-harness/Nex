@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { AppState } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -15,13 +16,16 @@ function RootNavigator() {
         screenOptions={{
           headerShown: false,
           contentStyle: { backgroundColor: colors.background },
+          animation: 'slide_from_right',
         }}
       >
         <Stack.Screen name="index" />
         <Stack.Screen name="connect" />
-        <Stack.Screen name="chat" />
-        <Stack.Screen name="sessions" options={{ presentation: 'modal' }} />
-        <Stack.Screen name="settings" options={{ presentation: 'modal' }} />
+        <Stack.Screen name="chat" options={{ gestureEnabled: false }} />
+        <Stack.Screen name="sessions" />
+        <Stack.Screen name="runners" />
+        <Stack.Screen name="servers" />
+        <Stack.Screen name="settings" />
       </Stack>
     </>
   );
@@ -48,10 +52,12 @@ export default function RootLayout() {
   }, [onAppForeground]);
 
   return (
-    <SafeAreaProvider>
-      <ThemeProvider preference={themePreference}>
-        <RootNavigator />
-      </ThemeProvider>
-    </SafeAreaProvider>
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <SafeAreaProvider>
+        <ThemeProvider preference={themePreference}>
+          <RootNavigator />
+        </ThemeProvider>
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
   );
 }

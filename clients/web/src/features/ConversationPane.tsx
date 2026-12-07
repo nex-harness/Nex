@@ -69,7 +69,7 @@ import {
 } from './ConversationStatusPanel';
 import { DirectoryBrowserModal } from './DirectoryBrowserModal';
 import { MarkdownRenderer } from './MarkdownRenderer';
-import { buildTurnTimeline, type TurnTimelineNode } from './turnTimeline';
+import { buildTurnTimeline, partitionTurnTimeline, type TurnTimelineNode } from './turnTimeline';
 import { VoiceInputButton } from './VoiceInputButton';
 
 function getGreetingKey(hour: number): MessageKey {
@@ -1048,14 +1048,6 @@ function ExploreToolsGroup({
 }) {
   const [open, setOpen] = useState(false);
 
-  // A single read-only tool doesn't need an extra wrapper — render it directly.
-  if (tools.length === 1) {
-    return <ToolSummaryRow tc={tools[0]} dense />;
-  }
-
-  const activeTool = [...tools].reverse().find((tc) => tc.status === 'running');
-  const running = Boolean(activeTool);
-
   const summary = useMemo(() => {
     let reads = 0;
     let searches = 0;
@@ -1074,6 +1066,14 @@ function ExploreToolsGroup({
     if (other > 0) parts.push(formatMsg(locale, 'chat.explore.other', { count: other }));
     return parts.join(', ');
   }, [tools, locale]);
+
+  // A single read-only tool doesn't need an extra wrapper — render it directly.
+  if (tools.length === 1) {
+    return <ToolSummaryRow tc={tools[0]} dense />;
+  }
+
+  const activeTool = [...tools].reverse().find((tc) => tc.status === 'running');
+  const running = Boolean(activeTool);
 
   return (
     <div className="min-w-0" data-testid="explore-group">
@@ -1122,11 +1122,6 @@ function BrowserSessionGroup({
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const open = manualOpen ?? hasError;
 
-  if (tools.length === 1) {
-    return <ToolSummaryRow tc={tools[0]} />;
-  }
-
-  const running = tools.some((tc) => tc.status === 'running');
   const latestUrl = useMemo(() => {
     for (let i = tools.length - 1; i >= 0; i--) {
       const a = parseToolArgs(tools[i]);
@@ -1147,6 +1142,12 @@ function BrowserSessionGroup({
     }
     return imgs;
   }, [tools]);
+
+  if (tools.length === 1) {
+    return <ToolSummaryRow tc={tools[0]} />;
+  }
+
+  const running = tools.some((tc) => tc.status === 'running');
 
   return (
     <div
@@ -1220,46 +1221,150 @@ function BrowserSessionGroup({
   );
 }
 
+function renderWebTimelineNode(
+  node: TurnTimelineNode,
+  locale: LocaleCode,
+  expandThinking: boolean,
+) {
+  if (node.kind === 'thinking') {
+    return (
+      <ThinkingDisclosure
+        key={node.id}
+        node={node}
+        locale={locale}
+        defaultExpanded={expandThinking}
+      />
+    );
+  }
+  if (node.kind === 'text') {
+    return (
+      <div key={node.id} data-testid="assistant-prose" className="min-w-0 w-full">
+        <MarkdownRenderer content={node.text} streaming={Boolean(node.streaming)} />
+      </div>
+    );
+  }
+  if (node.kind === 'explore_group') {
+    return <ExploreToolsGroup key={node.id} tools={node.tools} locale={locale} />;
+  }
+  if (node.kind === 'browser_group') {
+    return <BrowserSessionGroup key={node.id} tools={node.tools} locale={locale} />;
+  }
+  return <ToolSummaryRow key={node.id} tc={node.tool} />;
+}
+
 function AssistantTurnTimeline({
   item,
+  isLast,
   locale,
   expandThinking,
 }: {
   item: ChatTurnItem;
+  isLast: boolean;
   locale: LocaleCode;
   expandThinking: boolean;
 }) {
   const nodes = useMemo(() => buildTurnTimeline(item), [item]);
+  const partitioned = useMemo(
+    () => partitionTurnTimeline(nodes, { streaming: Boolean(item.streaming) }),
+    [nodes, item.streaming],
+  );
+  const [expanded, setExpanded] = useState(false);
+
   if (nodes.length === 0) return null;
+
+  const { processNodes, finalNodes, summary, canCollapseProcess } = partitioned;
+  // On desktop/web: collapse completed historical turns into a clean one-line summary pill
+  // (while keeping the latest turn and streaming turns flat unless the user expands/collapses).
+  const shouldCollapseProcess =
+    !isLast &&
+    !item.streaming &&
+    !expandThinking &&
+    canCollapseProcess &&
+    (summary.toolCount > 0 || summary.stepCount > 1);
+
+  if (!shouldCollapseProcess) {
+    return (
+      <div className="min-w-0 w-full space-y-2.5" data-testid="assistant-timeline">
+        {nodes.map((node) => renderWebTimelineNode(node, locale, expandThinking))}
+      </div>
+    );
+  }
+
+  const primaryLabel =
+    summary.toolCount === 0
+      ? summary.thinkingSec > 0
+        ? formatMsg(locale, 'chat.process.thoughtOnly', { sec: summary.thinkingSec })
+        : formatMsg(locale, 'chat.process.thoughtBrief')
+      : summary.stepCount === 1
+        ? formatMsg(locale, 'chat.process.completedStep')
+        : formatMsg(locale, 'chat.process.completedSteps', { count: summary.stepCount });
 
   return (
     <div className="min-w-0 w-full space-y-2.5" data-testid="assistant-timeline">
-      {nodes.map((node) => {
-        if (node.kind === 'thinking') {
-          return (
-            <ThinkingDisclosure
-              key={node.id}
-              node={node}
-              locale={locale}
-              defaultExpanded={expandThinking}
-            />
-          );
-        }
-        if (node.kind === 'text') {
-          return (
-            <div key={node.id} data-testid="assistant-prose" className="min-w-0 w-full">
-              <MarkdownRenderer content={node.text} streaming={Boolean(node.streaming)} />
-            </div>
-          );
-        }
-        if (node.kind === 'explore_group') {
-          return <ExploreToolsGroup key={node.id} tools={node.tools} locale={locale} />;
-        }
-        if (node.kind === 'browser_group') {
-          return <BrowserSessionGroup key={node.id} tools={node.tools} locale={locale} />;
-        }
-        return <ToolSummaryRow key={node.id} tc={node.tool} />;
-      })}
+      <div className="min-w-0" data-testid="turn-process-summary">
+        <button
+          type="button"
+          data-testid="turn-process-toggle"
+          onClick={() => setExpanded((v) => !v)}
+          className={`group/proc inline-flex max-w-full items-center gap-2 rounded-lg border px-2.5 py-1 text-left text-ui-xs transition-colors ${
+            summary.hasError
+              ? 'border-destructive/30 bg-destructive-surface/40 text-destructive hover:bg-destructive-surface/70'
+              : 'border-border/80 bg-surface/60 text-foreground-subtle hover:border-border-hover hover:bg-hover/70 hover:text-foreground'
+          }`}
+        >
+          <Sparkles className="size-3.5 shrink-0 opacity-75" />
+          <span className="truncate font-medium">{primaryLabel}</span>
+          {summary.editedFiles > 0 && (
+            <span className="shrink-0 text-foreground-subtlest">
+              ·{' '}
+              {summary.editedFiles === 1
+                ? formatMsg(locale, 'chat.process.editedFile')
+                : formatMsg(locale, 'chat.process.editedFiles', { count: summary.editedFiles })}
+            </span>
+          )}
+          {(summary.additions > 0 || summary.deletions > 0) && (
+            <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px]">
+              {summary.additions > 0 && <span className="text-diff-added-fg">+{summary.additions}</span>}
+              {summary.deletions > 0 && <span className="text-diff-removed-fg">-{summary.deletions}</span>}
+            </span>
+          )}
+          {summary.thinkingSec > 0 && summary.toolCount > 0 && (
+            <span className="shrink-0 text-foreground-subtlest tabular-nums">· {summary.thinkingSec}s</span>
+          )}
+          {summary.hasError && (
+            <span className="shrink-0 text-destructive">· {formatMsg(locale, 'chat.process.withErrors')}</span>
+          )}
+          <ChevronRight
+            className={`size-3.5 shrink-0 text-foreground-subtlest transition-transform duration-200 ${
+              expanded ? 'rotate-90' : ''
+            }`}
+          />
+        </button>
+
+        {!expanded && summary.pinnedImages.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-2">
+            {summary.pinnedImages.slice(0, 6).map((img, i) => (
+              <img
+                key={`${img.toolName}_${i}`}
+                src={img.src}
+                alt={img.toolName}
+                className="h-16 w-24 rounded-md border border-border object-cover"
+              />
+            ))}
+          </div>
+        )}
+
+        {expanded && (
+          <div
+            data-testid="turn-process-expanded"
+            className="mt-2 space-y-2.5 border-l border-border/80 pl-3"
+          >
+            {processNodes.map((node) => renderWebTimelineNode(node, locale, expandThinking))}
+          </div>
+        )}
+      </div>
+
+      {finalNodes.map((node) => renderWebTimelineNode(node, locale, expandThinking))}
     </div>
   );
 }
@@ -3550,7 +3655,12 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
         <GoalDivider item={item} locale={locale} />
       ) : (
         <div className={`group/assistant min-w-0 w-full space-y-3 ${item.streaming ? 'nex-stream-in' : ''}`}>
-          <AssistantTurnTimeline item={item} locale={locale} expandThinking={Boolean(expandThinking)} />
+          <AssistantTurnTimeline
+            item={item}
+            isLast={isLast}
+            locale={locale}
+            expandThinking={Boolean(expandThinking)}
+          />
 
           <ChangeSummaryCard item={item} />
 

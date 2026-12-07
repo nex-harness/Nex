@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Image,
   Keyboard,
   LayoutAnimation,
   Modal,
+  PanResponder,
   Platform,
   Pressable,
   StyleSheet,
@@ -19,10 +21,9 @@ import { useRouter } from 'expo-router';
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
 import {
   ArrowDown,
-  Menu,
+  Equal,
   PanelLeft,
   Plus,
-  Settings,
   Wifi,
   WifiOff,
   X,
@@ -34,7 +35,7 @@ import { ApprovalBanner, ChatComposer } from '@/components/ChatComposer';
 import { ModelPickerSheet } from '@/components/ModelPickerSheet';
 import { RunnerWorkspaceSheet } from '@/components/RunnerWorkspaceSheet';
 import { UIPromptCard } from '@/components/UIPromptCard';
-import { SessionsPanel } from '@/components/SessionsPanel';
+import { NavigationDrawerContent } from '@/components/NavigationDrawerContent';
 import { RADIUS, SPACING } from '@/theme/tokens';
 import { useTheme } from '@/theme/ThemeProvider';
 import { useResponsiveLayout } from '@/theme/useResponsiveLayout';
@@ -62,6 +63,7 @@ export default function ChatScreen() {
   const loadingSessionId = useMobileStore((s) => s.loadingSessionId);
   const errorBanner = useMobileStore((s) => s.errorBanner);
   const clearErrorBanner = useMobileStore((s) => s.clearErrorBanner);
+  const selectSession = useMobileStore((s) => s.selectSession);
   const startNewChat = useMobileStore((s) => s.startNewChat);
   const selectRunner = useMobileStore((s) => s.selectRunner);
   const selectWorkspace = useMobileStore((s) => s.selectWorkspace);
@@ -77,10 +79,78 @@ export default function ChatScreen() {
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [runnerPickerOpen, setRunnerPickerOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [previewImage, setPreviewImage] = useState('');
   const [showJumpBottom, setShowJumpBottom] = useState(false);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const listRef = useRef<FlashListRef<ChatTurnItem> | null>(null);
+
+  const drawerWidth = useMemo(
+    () => Math.min(330, Math.round(layout.width * 0.82)),
+    [layout.width],
+  );
+  const drawerProgress = useRef(new Animated.Value(0)).current;
+  const drawerOpenRef = useRef(false);
+  drawerOpenRef.current = drawerOpen;
+
+  const animateDrawer = useCallback(
+    (open: boolean) => {
+      if (open) {
+        Keyboard.dismiss();
+      }
+      setDrawerOpen(open);
+      Animated.spring(drawerProgress, {
+        toValue: open ? 1 : 0,
+        useNativeDriver: true,
+        damping: 26,
+        stiffness: 260,
+        mass: 0.9,
+      }).start();
+    },
+    [drawerProgress],
+  );
+
+  // Close drawer automatically if rotating into tablet split-view
+  useEffect(() => {
+    if (layout.useSplitView && drawerOpen) {
+      setDrawerOpen(false);
+      drawerProgress.setValue(0);
+    }
+  }, [layout.useSplitView, drawerOpen, drawerProgress]);
+
+  const edgePanResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_evt, gs) => {
+          if (layout.useSplitView) return false;
+          const isHorizontal = Math.abs(gs.dx) > 10 && Math.abs(gs.dx) > Math.abs(gs.dy) * 1.4;
+          if (!isHorizontal) return false;
+          if (drawerOpenRef.current) {
+            return gs.dx < -10;
+          }
+          // Open from left edge (first 36pt of screen)
+          return gs.x0 <= 36 && gs.dx > 10;
+        },
+        onPanResponderGrant: () => {
+          Keyboard.dismiss();
+        },
+        onPanResponderMove: (_evt, gs) => {
+          const base = drawerOpenRef.current ? drawerWidth : 0;
+          const next = Math.max(0, Math.min(drawerWidth, base + gs.dx));
+          drawerProgress.setValue(next / Math.max(1, drawerWidth));
+        },
+        onPanResponderRelease: (_evt, gs) => {
+          const base = drawerOpenRef.current ? drawerWidth : 0;
+          const projected = base + gs.dx + gs.vx * 120;
+          const shouldOpen = projected > drawerWidth * 0.42;
+          animateDrawer(shouldOpen);
+        },
+        onPanResponderTerminate: () => {
+          animateDrawer(drawerOpenRef.current);
+        },
+      }),
+    [layout.useSplitView, drawerWidth, drawerProgress, animateDrawer],
+  );
 
   useEffect(() => {
     if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -144,86 +214,209 @@ export default function ChatScreen() {
   const isLoading = Boolean(activeSessionId && loadingSessionId === activeSessionId && stream.items.length === 0);
   const showPermanentSidebar = layout.useSplitView && !sidebarCollapsed;
   const bottomInset = keyboardHeight > 0 ? keyboardHeight : insets.bottom;
+  const scrolledSessionRef = useRef<string>('');
+  const nearBottomRef = useRef(true);
+
+  const scrollToBottom = useCallback((animated = true) => {
+    if (stream.items.length === 0) return;
+    requestAnimationFrame(() => {
+      listRef.current?.scrollToEnd({ animated });
+    });
+    setShowJumpBottom(false);
+  }, [stream.items.length]);
+
+  // Auto-scroll to the latest message whenever a session finishes loading or receives new items while near bottom
+  useEffect(() => {
+    if (!activeSessionId || stream.items.length === 0) return;
+    if (scrolledSessionRef.current !== activeSessionId) {
+      scrolledSessionRef.current = activeSessionId;
+      nearBottomRef.current = true;
+      const t = setTimeout(() => {
+        listRef.current?.scrollToEnd({ animated: false });
+      }, 60);
+      return () => clearTimeout(t);
+    }
+    if (nearBottomRef.current) {
+      const t = setTimeout(() => {
+        listRef.current?.scrollToEnd({ animated: true });
+      }, 40);
+      return () => clearTimeout(t);
+    }
+  }, [activeSessionId, stream.items.length]);
 
   const handleScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     const distanceFromBottom = contentSize.height - (contentOffset.y + layoutMeasurement.height);
+    nearBottomRef.current = distanceFromBottom < 180;
     setShowJumpBottom(distanceFromBottom > 180);
   };
 
-  const scrollToBottom = () => {
-    listRef.current?.scrollToEnd({ animated: true });
-    setShowJumpBottom(false);
-  };
+  const navigateFromDrawer = useCallback(
+    (path: '/sessions' | '/runners' | '/servers' | '/settings') => {
+      if (drawerOpenRef.current) {
+        animateDrawer(false);
+      }
+      router.push(path);
+    },
+    [animateDrawer, router],
+  );
+
+  const handleDrawerSelectSession = useCallback(
+    (sessionId: string) => {
+      void selectSession(sessionId);
+      if (drawerOpenRef.current) {
+        animateDrawer(false);
+      }
+    },
+    [selectSession, animateDrawer],
+  );
+
+  const handleDrawerNewChat = useCallback(() => {
+    startNewChat();
+    if (drawerOpenRef.current) {
+      animateDrawer(false);
+    }
+  }, [startNewChat, animateDrawer]);
+
+  const drawerContent = (
+    <NavigationDrawerContent
+      onSelectSession={handleDrawerSelectSession}
+      onOpenAllChats={() => navigateFromDrawer('/sessions')}
+      onOpenRunners={() => navigateFromDrawer('/runners')}
+      onOpenServers={() => navigateFromDrawer('/servers')}
+      onOpenSettings={() => navigateFromDrawer('/settings')}
+      onNewChat={handleDrawerNewChat}
+    />
+  );
+
+  const mainTranslateX = drawerProgress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, drawerWidth],
+  });
+  const drawerTranslateX = drawerProgress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-drawerWidth * 0.28, 0],
+  });
+  const dimOpacity = drawerProgress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, 0.36],
+  });
 
   return (
-    <SafeAreaView
-      style={[styles.safe, { backgroundColor: colors.background }]}
-      edges={['top', 'left', 'right']}
+    <View
+      style={[styles.rootContainer, { backgroundColor: colors.background }]}
+      {...(!layout.useSplitView ? edgePanResponder.panHandlers : {})}
     >
-      <View style={styles.splitContainer}>
-        {showPermanentSidebar && (
-          <View
-            testID="ipad-split-sidebar"
-            style={[
-              styles.sidebarPane,
-              {
-                width: layout.sidebarWidth,
-                borderRightColor: colors.border,
-                backgroundColor: colors.sidebar,
-              },
-            ]}
-          >
-            <SessionsPanel mode="sidebar" />
-          </View>
-        )}
+      {/* Underlying slide-out drawer on compact / portrait screens (Claude iOS style) */}
+      {!layout.useSplitView && (
+        <Animated.View
+          testID="mobile-nav-drawer"
+          pointerEvents={drawerOpen ? 'auto' : 'none'}
+          style={[
+            styles.drawerUnderlay,
+            {
+              width: drawerWidth,
+              backgroundColor: colors.background,
+              transform: [{ translateX: drawerTranslateX }],
+            },
+          ]}
+        >
+          {drawerContent}
+        </Animated.View>
+      )}
 
-        <View style={styles.mainPane}>
-          {/* Top Bar */}
-          <View style={[styles.header, { backgroundColor: colors.header, borderBottomColor: colors.border }]}>
-            {layout.useSplitView ? (
-              <Pressable
-                onPress={() => setSidebarCollapsed((v) => !v)}
-                hitSlop={10}
-                style={styles.headerBtn}
-                accessibilityLabel="Toggle sidebar"
+      {/* Main chat stage (slides right when drawer opens on phone; sits next to permanent sidebar on iPad) */}
+      <Animated.View
+        style={[
+          styles.mainStage,
+          { backgroundColor: colors.background },
+          !layout.useSplitView && {
+            transform: [{ translateX: mainTranslateX }],
+            borderLeftWidth: drawerOpen ? StyleSheet.hairlineWidth : 0,
+            borderLeftColor: colors.borderStrong,
+            borderTopLeftRadius: drawerOpen ? 24 : 0,
+            borderBottomLeftRadius: drawerOpen ? 24 : 0,
+            overflow: 'hidden',
+          },
+        ]}
+      >
+        <SafeAreaView
+          style={[styles.safe, { backgroundColor: colors.background }]}
+          edges={['top', 'left', 'right']}
+        >
+          <View style={styles.splitContainer}>
+            {showPermanentSidebar && (
+              <View
+                testID="ipad-split-sidebar"
+                style={[
+                  styles.sidebarPane,
+                  {
+                    width: layout.sidebarWidth,
+                    borderRightColor: colors.border,
+                    backgroundColor: colors.background,
+                  },
+                ]}
               >
-                <PanelLeft size={19} color={colors.foreground} />
-              </Pressable>
-            ) : (
-              <Pressable onPress={() => router.push('/sessions')} hitSlop={10} style={styles.headerBtn}>
-                <Menu size={20} color={colors.foreground} />
-              </Pressable>
+                {drawerContent}
+              </View>
             )}
 
-            <Pressable onPress={() => setRunnerPickerOpen(true)} style={styles.headerCenter}>
-              <Text numberOfLines={1} style={[styles.headerTitle, { color: colors.foreground }]}>
-                {activeSession?.title || formatMsg(locale, 'mobile.chat.newTask')}
-              </Text>
-              <View style={styles.headerSubRow}>
-                {connected ? (
-                  <Wifi size={11} color={colors.success} />
+            <View style={styles.mainPane}>
+              {/* Top Bar */}
+              <View style={[styles.header, { backgroundColor: colors.header, borderBottomColor: colors.border }]}>
+                {layout.useSplitView ? (
+                  <Pressable
+                    onPress={() => setSidebarCollapsed((v) => !v)}
+                    hitSlop={10}
+                    style={styles.headerBtn}
+                    accessibilityLabel="Toggle sidebar"
+                  >
+                    <PanelLeft size={19} color={colors.foreground} />
+                  </Pressable>
                 ) : (
-                  <WifiOff size={11} color={colors.warning} />
+                  <Pressable
+                    onPress={() => animateDrawer(!drawerOpen)}
+                    hitSlop={10}
+                    style={[
+                      styles.drawerTriggerBtn,
+                      { backgroundColor: colors.surface, borderColor: colors.border },
+                    ]}
+                    accessibilityLabel="Open navigation drawer"
+                  >
+                    <Equal size={18} color={colors.foreground} />
+                  </Pressable>
                 )}
-                <Text numberOfLines={1} style={[styles.headerSub, { color: colors.foregroundSubtlest }]}>
-                  {selectedRunner?.name || selectedRunnerId || formatMsg(locale, 'mobile.chat.noRunner')}
-                  {wsLeaf ? ` · ${wsLeaf}` : ''}
-                </Text>
-              </View>
-            </Pressable>
 
-            <View style={styles.headerRight}>
-              {!showPermanentSidebar && (
-                <Pressable onPress={() => startNewChat()} hitSlop={8} style={styles.headerBtn}>
-                  <Plus size={20} color={colors.foreground} />
+                <Pressable onPress={() => setRunnerPickerOpen(true)} style={styles.headerCenter}>
+                  <Text numberOfLines={1} style={[styles.headerTitle, { color: colors.foreground }]}>
+                    {activeSession?.title || formatMsg(locale, 'mobile.chat.newTask')}
+                  </Text>
+                  <View style={styles.headerSubRow}>
+                    {connected ? (
+                      <Wifi size={11} color={colors.success} />
+                    ) : (
+                      <WifiOff size={11} color={colors.warning} />
+                    )}
+                    <Text numberOfLines={1} style={[styles.headerSub, { color: colors.foregroundSubtlest }]}>
+                      {selectedRunner?.name || selectedRunnerId || formatMsg(locale, 'mobile.chat.noRunner')}
+                      {wsLeaf ? ` · ${wsLeaf}` : ''}
+                    </Text>
+                  </View>
                 </Pressable>
-              )}
-              <Pressable onPress={() => router.push('/settings')} hitSlop={8} style={styles.headerBtn}>
-                <Settings size={18} color={colors.foregroundSubtle} />
-              </Pressable>
-            </View>
-          </View>
+
+                <View style={styles.headerRight}>
+                  {!showPermanentSidebar && (
+                    <Pressable
+                      onPress={() => startNewChat()}
+                      hitSlop={8}
+                      style={styles.headerBtn}
+                      accessibilityLabel={formatMsg(locale, 'mobile.drawer.newChat')}
+                    >
+                      <Plus size={20} color={colors.foreground} />
+                    </Pressable>
+                  )}
+                </View>
+              </View>
 
           {Boolean(errorBanner) && (
             <Pressable
@@ -283,7 +476,7 @@ export default function ChatScreen() {
 
               {showJumpBottom && (
                 <Pressable
-                  onPress={scrollToBottom}
+                  onPress={() => scrollToBottom(true)}
                   style={[
                     styles.jumpBtn,
                     { backgroundColor: colors.surfaceElevated, borderColor: colors.borderStrong },
@@ -388,11 +581,44 @@ export default function ChatScreen() {
           <Image source={{ uri: previewImage }} style={styles.imgFull} resizeMode="contain" />
         </Pressable>
       </Modal>
-    </SafeAreaView>
+        </SafeAreaView>
+
+        {/* Tap anywhere on dimmed chat pane to dismiss slide-out drawer */}
+        {!layout.useSplitView && (
+          <Animated.View
+            pointerEvents={drawerOpen ? 'auto' : 'none'}
+            style={[styles.drawerDimOverlay, { opacity: dimOpacity }]}
+          >
+            <Pressable style={StyleSheet.absoluteFill} onPress={() => animateDrawer(false)} />
+          </Animated.View>
+        )}
+      </Animated.View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  rootContainer: { flex: 1 },
+  drawerUnderlay: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 1,
+  },
+  mainStage: {
+    flex: 1,
+    zIndex: 2,
+  },
+  drawerDimOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: '#000000',
+    zIndex: 20,
+  },
   safe: { flex: 1 },
   flex: { flex: 1 },
   splitContainer: {
@@ -425,6 +651,14 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  drawerTriggerBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
   },

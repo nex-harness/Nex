@@ -5469,6 +5469,158 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     expect(within(browserGroup).getByTestId('tool-image-0')).toBeTruthy();
   });
 
+  it('auto-collapses historical multi-turn process steps into a summary pill while keeping final prose visible', () => {
+    const sid = 'sess_hist_collapse';
+    let stream = emptyStreamState();
+    stream = applySessionEvent(stream, 'run_mac', {
+      session_id: sid,
+      seq: 1,
+      turn_idx: 1,
+      event_type: 'message_end',
+      payload: { message: { role: 'user', content: [{ type: 'text', text: 'First question' }] } },
+    });
+    stream = applySessionEvent(stream, 'run_mac', {
+      session_id: sid,
+      seq: 2,
+      turn_idx: 1,
+      event_type: 'message_end',
+      created_at: 1000,
+      payload: {
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: 'Inspecting files for turn 1.' },
+            { type: 'tool_call', tool_call_id: 'tc_h1', tool_name: 'edit', arguments: { file_path: 'a.ts' } },
+          ],
+        },
+      },
+    });
+    stream = applySessionEvent(stream, 'run_mac', {
+      session_id: sid,
+      seq: 3,
+      turn_idx: 1,
+      event_type: 'tool_execution_end',
+      created_at: 1007,
+      payload: {
+        tool_call_id: 'tc_h1',
+        tool_name: 'edit',
+        tool_result: { output: 'ok', is_error: false, additions: 12, deletions: 3 },
+      },
+    });
+    stream = applySessionEvent(stream, 'run_mac', {
+      session_id: sid,
+      seq: 4,
+      turn_idx: 1,
+      event_type: 'message_end',
+      created_at: 1009,
+      payload: {
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Turn 1 final conclusion.' }],
+        },
+      },
+    });
+    stream = applySessionEvent(stream, 'run_mac', {
+      session_id: sid,
+      seq: 5,
+      turn_idx: 1,
+      event_type: 'agent_end',
+      payload: {},
+    });
+    // Turn 2 makes Turn 1 a historical turn
+    stream = applySessionEvent(stream, 'run_mac', {
+      session_id: sid,
+      seq: 6,
+      turn_idx: 2,
+      event_type: 'message_end',
+      payload: { message: { role: 'user', content: [{ type: 'text', text: 'Second question' }] } },
+    });
+    stream = applySessionEvent(stream, 'run_mac', {
+      session_id: sid,
+      seq: 7,
+      turn_idx: 2,
+      event_type: 'message_end',
+      payload: {
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'tool_call', tool_call_id: 'tc_h2', tool_name: 'bash', arguments: { command: 'echo latest' } },
+          ],
+        },
+      },
+    });
+    stream = applySessionEvent(stream, 'run_mac', {
+      session_id: sid,
+      seq: 8,
+      turn_idx: 2,
+      event_type: 'tool_execution_end',
+      payload: {
+        tool_call_id: 'tc_h2',
+        tool_name: 'bash',
+        tool_result: { output: 'latest', is_error: false },
+      },
+    });
+    stream = applySessionEvent(stream, 'run_mac', {
+      session_id: sid,
+      seq: 9,
+      turn_idx: 2,
+      event_type: 'message_end',
+      payload: {
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Turn 2 latest conclusion.' }],
+        },
+      },
+    });
+    stream = applySessionEvent(stream, 'run_mac', {
+      session_id: sid,
+      seq: 10,
+      turn_idx: 2,
+      event_type: 'agent_end',
+      payload: {},
+    });
+
+    useNexStore.setState({
+      serverConnectRequired: false,
+      authEnabled: false,
+      authenticated: true,
+      locale: 'zh-CN',
+      mainView: 'workspace',
+      activeSessionId: sid,
+      selectedRunnerId: 'run_mac',
+      sessions: [
+        {
+          id: sid,
+          runner_id: 'run_mac',
+          title: 'Multi-turn Collapse',
+          workspace_path: '/tmp/ws',
+          status: 'idle',
+          created_at: 1000,
+          updated_at: 2000,
+        } as never,
+      ],
+      streams: { [sid]: stream },
+    });
+
+    render(<App />);
+    // Historical turn 1 collapses process steps into a single summary pill while keeping final prose visible
+    const toggle = screen.getByTestId('turn-process-toggle');
+    expect(toggle.textContent).toContain('已完成 2 步');
+    expect(toggle.textContent).toContain('+12');
+    expect(toggle.textContent).toContain('-3');
+    expect(screen.getByText('Turn 1 final conclusion.')).toBeTruthy();
+    expect(screen.queryByTestId('turn-process-expanded')).toBeNull();
+
+    // Latest turn 2 stays flat on desktop
+    expect(screen.getByText('echo latest')).toBeTruthy();
+    expect(screen.getByText('Turn 2 latest conclusion.')).toBeTruthy();
+
+    // Clicking the historical summary pill expands its full inline process trace
+    fireEvent.click(toggle);
+    expect(screen.getByTestId('turn-process-expanded')).toBeTruthy();
+    expect(screen.getByTestId('turn-process-expanded').textContent).toContain('a.ts');
+  });
+
   it('strips active workspace prefix when opening an absolute file path and renders preview tab', async () => {
     const sid = 'sess_preview_abs';
     useNexStore.setState({

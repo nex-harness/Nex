@@ -8,7 +8,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { ChevronRight, Clock, Monitor, Plus, Search, X } from 'lucide-react-native';
+import { ChevronLeft, ChevronRight, Clock, Monitor, Plus, Search, X } from 'lucide-react-native';
 import { formatMsg, formatRelativeTimeShort, type SessionRecord } from '@nex/shared';
 import { useMobileStore, workspaceLeaf } from '@/store/useMobileStore';
 import { RADIUS, SPACING } from '@/theme/tokens';
@@ -21,11 +21,11 @@ type SessionsViewMode = 'recent' | 'by_runner';
  * or as a permanent left sidebar in iPad / tablet landscape split view.
  */
 export function SessionsPanel({
-  mode = 'modal',
+  mode = 'page',
   onClose,
   onSelected,
 }: {
-  mode?: 'modal' | 'sidebar';
+  mode?: 'page' | 'modal' | 'sidebar';
   onClose?: () => void;
   onSelected?: () => void;
 }) {
@@ -136,6 +136,7 @@ export function SessionsPanel({
   };
 
   const isSidebar = mode === 'sidebar';
+  const isPage = mode === 'page';
 
   return (
     <View style={[styles.root, { backgroundColor: isSidebar ? colors.sidebar : colors.background }]}>
@@ -146,9 +147,16 @@ export function SessionsPanel({
           { borderBottomColor: colors.border },
         ]}
       >
-        <Text style={[styles.title, isSidebar && styles.sidebarTitle, { color: colors.foreground }]}>
-          {formatMsg(locale, 'mobile.sessions.title')}
-        </Text>
+        <View style={styles.headerLeft}>
+          {isPage && onClose && (
+            <Pressable onPress={onClose} hitSlop={10} style={styles.backBtn}>
+              <ChevronLeft size={22} color={colors.foreground} />
+            </Pressable>
+          )}
+          <Text style={[styles.title, isSidebar && styles.sidebarTitle, { color: colors.foreground }]}>
+            {formatMsg(locale, 'mobile.sessions.title')}
+          </Text>
+        </View>
         <View style={styles.headerRight}>
           <Pressable
             onPress={() => {
@@ -162,7 +170,7 @@ export function SessionsPanel({
               {formatMsg(locale, 'mobile.sessions.new')}
             </Text>
           </Pressable>
-          {!isSidebar && onClose && (
+          {mode === 'modal' && onClose && (
             <Pressable onPress={onClose} hitSlop={10} style={styles.closeBtn}>
               <X size={20} color={colors.foregroundSubtle} />
             </Pressable>
@@ -346,6 +354,18 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   closeBtn: { padding: 4 },
+  headerLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  backBtn: {
+    width: 32,
+    height: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: -8,
+  },
   controlsWrap: {
     paddingHorizontal: SPACING.lg,
     paddingTop: SPACING.md,

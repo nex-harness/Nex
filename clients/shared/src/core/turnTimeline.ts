@@ -194,3 +194,168 @@ export function buildTurnTimeline(item: ChatTurnItem): TurnTimelineNode[] {
 
   return nodes;
 }
+
+export interface TurnProcessImage {
+  src: string;
+  toolName: string;
+}
+
+export interface TurnProcessSummary {
+  stepCount: number;
+  toolCount: number;
+  thinkingCount: number;
+  thinkingSec: number;
+  editedFiles: number;
+  additions: number;
+  deletions: number;
+  hasError: boolean;
+  running: boolean;
+  pinnedImages: TurnProcessImage[];
+}
+
+export interface PartitionedTurnTimeline {
+  /** All nodes before (and including) the final tool execution — thinking, tool calls, and interim prose. */
+  processNodes: TurnTimelineNode[];
+  /** Final user-facing answer prose (plus trailing error tool if the turn ended with an error and no prose). */
+  finalNodes: TurnTimelineNode[];
+  /** Compact summary metrics for rendering a collapsed process pill/card. */
+  summary: TurnProcessSummary;
+  /** True when processNodes can safely be collapsed into a single summary disclosure. */
+  canCollapseProcess: boolean;
+}
+
+function collectNodeTools(node: TurnTimelineNode): ToolCallCard[] {
+  if (node.kind === 'tool') return [node.tool];
+  if (node.kind === 'explore_group' || node.kind === 'browser_group') return node.tools;
+  return [];
+}
+
+function imageSrcFromAttachment(img: { mime_type?: string; data_b64?: string; image_url?: string }): string {
+  if (img.image_url) return img.image_url;
+  if (img.data_b64) return `data:${img.mime_type || 'image/png'};base64,${img.data_b64}`;
+  return '';
+}
+
+function filePathFromTool(tc: ToolCallCard): string {
+  try {
+    const a = JSON.parse(tc.argsText || '{}') as Record<string, unknown>;
+    const p = a.file_path ?? a.path;
+    return typeof p === 'string' ? p.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Splits a turn's chronological timeline into:
+ * - `processNodes`: thinking, tool executions, and interim prose leading up to the final response
+ * - `finalNodes`: final user-facing prose (always surfaced outside any process collapse)
+ * - `summary`: step count, thinking duration, file diff stats, error flag, and pinned images
+ *
+ * Designed so both Web (auto-collapsing historical turns) and Mobile (live 2-step tail +
+ * collapsed completed process pill -> detail bottom sheet) share identical semantics.
+ */
+export function partitionTurnTimeline(
+  nodes: TurnTimelineNode[],
+  options?: { streaming?: boolean },
+): PartitionedTurnTimeline {
+  let lastNonTextIdx = -1;
+  let lastTextIdx = -1;
+  for (let i = 0; i < nodes.length; i++) {
+    if (nodes[i].kind === 'text') {
+      lastTextIdx = i;
+    } else {
+      lastNonTextIdx = i;
+    }
+  }
+
+  let processNodes: TurnTimelineNode[] = [];
+  let finalNodes: TurnTimelineNode[] = [];
+
+  if (lastNonTextIdx === -1) {
+    // Pure prose turn — nothing to collapse
+    finalNodes = nodes;
+  } else if (lastTextIdx > lastNonTextIdx) {
+    // Normal tool/thinking turn followed by final answer prose
+    processNodes = nodes.slice(0, lastNonTextIdx + 1);
+    finalNodes = nodes.slice(lastNonTextIdx + 1);
+  } else if (lastTextIdx >= 0) {
+    // Turn ended with tools/thinking after an earlier text block: keep the latest prose surfaced
+    // unless the turn is still streaming (when more output is coming after the active tool).
+    if (options?.streaming) {
+      processNodes = nodes;
+      finalNodes = [];
+    } else {
+      processNodes = nodes.filter((_, idx) => idx !== lastTextIdx);
+      finalNodes = [nodes[lastTextIdx]];
+    }
+  } else {
+    // Turn has only thinking/tools and no prose at all
+    processNodes = nodes;
+    finalNodes = [];
+  }
+
+  let toolCount = 0;
+  let thinkingCount = 0;
+  let thinkingMs = 0;
+  let additions = 0;
+  let deletions = 0;
+  let errorCount = 0;
+  let lastToolErrored = false;
+  const running = Boolean(options?.streaming);
+  const editedFileSet = new Set<string>();
+  const pinnedImages: TurnProcessImage[] = [];
+
+  for (const node of processNodes) {
+    if (node.kind === 'thinking') {
+      thinkingCount += 1;
+      if (node.startedAt && node.endedAt && node.endedAt >= node.startedAt) {
+        thinkingMs += node.endedAt - node.startedAt;
+      }
+      continue;
+    }
+    const tools = collectNodeTools(node);
+    for (const tc of tools) {
+      toolCount += 1;
+      lastToolErrored = tc.status === 'error';
+      if (tc.status === 'error') errorCount += 1;
+      if (tc.additions) additions += tc.additions;
+      if (tc.deletions) deletions += tc.deletions;
+      if (tc.name === 'edit' || tc.name === 'write' || tc.additions || tc.deletions) {
+        const fp = filePathFromTool(tc);
+        if (fp) editedFileSet.add(fp);
+      }
+      if (tc.images && tc.images.length > 0) {
+        for (const img of tc.images) {
+          const src = imageSrcFromAttachment(img);
+          if (src) pinnedImages.push({ src, toolName: tc.name });
+        }
+      }
+    }
+  }
+
+  // Only flag the summary pill as an error if the turn actually ended in error without
+  // recovering into a final answer (mid-turn retries that recovered are normal work).
+  const hasError = !running && finalNodes.length === 0 && lastToolErrored && errorCount > 0;
+
+  const stepCount = toolCount + thinkingCount;
+  const thinkingSec = thinkingMs > 0 ? Math.max(1, Math.round(thinkingMs / 1000)) : 0;
+
+  return {
+    processNodes,
+    finalNodes,
+    summary: {
+      stepCount,
+      toolCount,
+      thinkingCount,
+      thinkingSec,
+      editedFiles: editedFileSet.size,
+      additions,
+      deletions,
+      hasError,
+      running,
+      pinnedImages,
+    },
+    canCollapseProcess: processNodes.length > 0 && stepCount > 0,
+  };
+}

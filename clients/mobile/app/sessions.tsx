@@ -11,7 +11,7 @@ export default function SessionsScreen() {
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
       <SessionsPanel
-        mode="modal"
+        mode="page"
         onClose={() => router.back()}
         onSelected={() => router.back()}
       />

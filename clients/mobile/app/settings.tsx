@@ -1,6 +1,5 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
-  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,15 +9,19 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { Check, LogOut, Plus, Server, Trash2, X } from 'lucide-react-native';
+import { ChevronLeft, ChevronRight, Server } from 'lucide-react-native';
+import Constants from 'expo-constants';
 import { formatMsg, type LocaleCode } from '@nex/shared';
 import type { ThemePreference } from '@/theme/ThemeProvider';
-import { useMobileStore, type SavedServerProfile } from '@/store/useMobileStore';
-import { MONO_FONT, RADIUS, SPACING } from '@/theme/tokens';
+import { useMobileStore } from '@/store/useMobileStore';
+import { RADIUS, SPACING } from '@/theme/tokens';
 import { useTheme } from '@/theme/ThemeProvider';
 import { useResponsiveLayout } from '@/theme/useResponsiveLayout';
 
-const THEMES: Array<{ value: ThemePreference; key: 'mobile.settings.themeSystem' | 'mobile.settings.themeDark' | 'mobile.settings.themeLight' }> = [
+const THEMES: Array<{
+  value: ThemePreference;
+  key: 'mobile.settings.themeSystem' | 'mobile.settings.themeDark' | 'mobile.settings.themeLight';
+}> = [
   { value: 'system', key: 'mobile.settings.themeSystem' },
   { value: 'dark', key: 'mobile.settings.themeDark' },
   { value: 'light', key: 'mobile.settings.themeLight' },
@@ -33,7 +36,6 @@ export default function SettingsScreen() {
   const layout = useResponsiveLayout();
   const router = useRouter();
   const serverUrl = useMobileStore((s) => s.serverUrl);
-  const savedServers = useMobileStore((s) => s.savedServers);
   const connected = useMobileStore((s) => s.connected);
   const locale = useMobileStore((s) => s.locale);
   const themePreference = useMobileStore((s) => s.themePreference);
@@ -41,133 +43,24 @@ export default function SettingsScreen() {
   const setLocale = useMobileStore((s) => s.setLocale);
   const setThemePreference = useMobileStore((s) => s.setThemePreference);
   const setExpandThinking = useMobileStore((s) => s.setExpandThinking);
-  const switchServer = useMobileStore((s) => s.switchServer);
-  const removeSavedServer = useMobileStore((s) => s.removeSavedServer);
-  const disconnectServer = useMobileStore((s) => s.disconnectServer);
 
-  const [switchingUrl, setSwitchingUrl] = useState('');
-  const [switchError, setSwitchError] = useState('');
-
-  const handleSwitch = async (profile: SavedServerProfile) => {
-    if (profile.url === serverUrl) return;
-    setSwitchingUrl(profile.url);
-    setSwitchError('');
-    const res = await switchServer(profile);
-    setSwitchingUrl('');
-    if (!res.ok) {
-      setSwitchError(res.error || 'Failed to switch server');
-      return;
-    }
-    if (res.needsLogin) {
-      router.replace('/connect');
-      return;
-    }
-    router.back();
-  };
+  const appVersion = Constants.expoConfig?.version || '0.7.2';
 
   return (
     <SafeAreaView style={[styles.safe, { backgroundColor: colors.background }]}>
       <View style={[styles.header, { borderBottomColor: colors.border }]}>
+        <Pressable onPress={() => router.back()} hitSlop={10} style={styles.backBtn}>
+          <ChevronLeft size={22} color={colors.foreground} />
+        </Pressable>
         <Text style={[styles.title, { color: colors.foreground }]}>
           {formatMsg(locale, 'mobile.settings.title')}
         </Text>
-        <Pressable onPress={() => router.back()} hitSlop={10}>
-          <X size={20} color={colors.foregroundSubtle} />
-        </Pressable>
+        <View style={styles.backBtn} />
       </View>
 
       <ScrollView
         contentContainerStyle={[styles.content, layout.isTablet && styles.tabletContent]}
       >
-        {/* Multi-Server Switcher */}
-        <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-          <Text style={[styles.label, { color: colors.foregroundSubtlest }]}>
-            {formatMsg(locale, 'mobile.settings.servers')}
-          </Text>
-
-          <View style={styles.serverList}>
-            {savedServers.map((srv) => {
-              const isCurrent = srv.url === serverUrl;
-              const isSwitching = switchingUrl === srv.url;
-              return (
-                <Pressable
-                  key={srv.id}
-                  onPress={() => void handleSwitch(srv)}
-                  style={[
-                    styles.serverRow,
-                    {
-                      backgroundColor: isCurrent ? colors.cardSelected : colors.surface,
-                      borderColor: isCurrent ? colors.brandBlue : colors.border,
-                    },
-                  ]}
-                >
-                  <Server
-                    size={15}
-                    color={
-                      isCurrent
-                        ? connected
-                          ? colors.success
-                          : colors.warning
-                        : colors.foregroundSubtlest
-                    }
-                  />
-                  <View style={styles.rowBody}>
-                    <View style={styles.serverTitleRow}>
-                      <Text numberOfLines={1} style={[styles.rowTitle, { color: colors.foreground }]}>
-                        {srv.name}
-                      </Text>
-                      {isCurrent && (
-                        <View style={[styles.badge, { backgroundColor: connected ? colors.successSurface : colors.warningSurface }]}>
-                          <Text style={{ color: connected ? colors.success : colors.warning, fontSize: 10.5, fontWeight: '600' }}>
-                            {formatMsg(locale, connected ? 'mobile.settings.connected' : 'mobile.settings.offline')}
-                          </Text>
-                        </View>
-                      )}
-                    </View>
-                    <Text numberOfLines={1} style={[styles.mono, { color: colors.foregroundSubtlest }]}>
-                      {srv.url}
-                    </Text>
-                  </View>
-                  {isSwitching ? (
-                    <ActivityIndicator size="small" color={colors.brandBlue} />
-                  ) : isCurrent ? (
-                    <Check size={16} color={colors.brandBlue} />
-                  ) : (
-                    <View style={styles.serverActions}>
-                      <Text style={{ color: colors.brandBlue, fontSize: 12.5, fontWeight: '600' }}>
-                        {formatMsg(locale, 'mobile.settings.switchServer')}
-                      </Text>
-                      <Pressable
-                        onPress={(e) => {
-                          e.stopPropagation();
-                          removeSavedServer(srv.id);
-                        }}
-                        hitSlop={8}
-                      >
-                        <Trash2 size={14} color={colors.foregroundSubtlest} />
-                      </Pressable>
-                    </View>
-                  )}
-                </Pressable>
-              );
-            })}
-          </View>
-
-          {Boolean(switchError) && (
-            <Text style={{ color: colors.destructive, fontSize: 12 }}>{switchError}</Text>
-          )}
-
-          <Pressable
-            onPress={() => router.push({ pathname: '/connect', params: { mode: 'add' } })}
-            style={[styles.addServerBtn, { borderColor: colors.borderStrong, backgroundColor: colors.surface }]}
-          >
-            <Plus size={15} color={colors.foreground} />
-            <Text style={[styles.addServerText, { color: colors.foreground }]}>
-              {formatMsg(locale, 'mobile.settings.addServer')}
-            </Text>
-          </Pressable>
-        </View>
-
         <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Text style={[styles.label, { color: colors.foregroundSubtlest }]}>
             {formatMsg(locale, 'mobile.settings.appearance')}
@@ -234,25 +127,35 @@ export default function SettingsScreen() {
           </View>
 
           <View style={[styles.switchRow, { borderTopColor: colors.border }]}>
-            <Text style={[styles.rowTitle, { color: colors.foreground, flex: 1 }]}>
+            <Text style={[styles.switchLabel, { color: colors.foreground }]}>
               {formatMsg(locale, 'mobile.settings.expandThinking')}
             </Text>
             <Switch value={expandThinking} onValueChange={setExpandThinking} />
           </View>
         </View>
 
+        {/* Quick link to Servers VC */}
         <Pressable
-          onPress={() => {
-            disconnectServer();
-            router.replace('/connect');
-          }}
-          style={[styles.dangerBtn, { backgroundColor: colors.destructiveSurface, borderColor: colors.destructive }]}
+          onPress={() => router.push('/servers')}
+          style={[styles.linkCard, { backgroundColor: colors.card, borderColor: colors.border }]}
         >
-          <LogOut size={16} color={colors.destructive} />
-          <Text style={[styles.dangerText, { color: colors.destructive }]}>
-            {formatMsg(locale, 'mobile.settings.disconnect')}
-          </Text>
+          <Server size={17} color={connected ? colors.success : colors.warning} />
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={[styles.linkTitle, { color: colors.foreground }]}>
+              {formatMsg(locale, 'mobile.servers.title')}
+            </Text>
+            <Text numberOfLines={1} style={[styles.linkSub, { color: colors.foregroundSubtlest }]}>
+              {serverUrl}
+            </Text>
+          </View>
+          <ChevronRight size={17} color={colors.foregroundSubtlest} />
         </Pressable>
+
+        <View style={styles.versionRow}>
+          <Text style={{ color: colors.foregroundSubtlest, fontSize: 12.5 }}>
+            Nex · {formatMsg(locale, 'mobile.settings.version')} {appVersion}
+          </Text>
+        </View>
       </ScrollView>
     </SafeAreaView>
   );
@@ -264,87 +167,60 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: SPACING.lg,
-    paddingVertical: 14,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  title: { fontSize: 18, fontWeight: '700' },
-  content: { padding: SPACING.lg, gap: 16, paddingBottom: 32 },
-  tabletContent: { width: '100%', maxWidth: 620, alignSelf: 'center' },
+  backBtn: {
+    width: 34,
+    height: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  title: { fontSize: 17, fontWeight: '600' },
+  content: { padding: SPACING.lg, gap: SPACING.lg },
+  tabletContent: { width: '100%', maxWidth: 680, alignSelf: 'center' },
   card: {
-    borderRadius: RADIUS.md,
+    borderRadius: RADIUS.lg,
     borderWidth: StyleSheet.hairlineWidth,
     padding: SPACING.lg,
     gap: 10,
   },
-  serverList: { gap: 8 },
-  serverRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderRadius: RADIUS.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
-  serverTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  badge: {
-    paddingHorizontal: 6,
-    paddingVertical: 1.5,
-    borderRadius: RADIUS.pill,
-  },
-  serverActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  addServerBtn: {
-    height: 38,
-    borderRadius: RADIUS.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-  },
-  addServerText: {
-    fontSize: 13.5,
+  label: {
+    fontSize: 12,
     fontWeight: '600',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
   },
-  rowBody: { flex: 1, minWidth: 0 },
-  rowTitle: { fontSize: 14.5, fontWeight: '500' },
-  mono: { fontFamily: MONO_FONT, fontSize: 12, marginTop: 2 },
-  label: { fontSize: 11, fontWeight: '600', letterSpacing: 0.6, textTransform: 'uppercase' },
   segmented: { flexDirection: 'row', gap: 8 },
   segBtn: {
     flex: 1,
-    height: 36,
-    borderRadius: RADIUS.sm,
+    height: 38,
+    borderRadius: RADIUS.md,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
     justifyContent: 'center',
   },
   switchRow: {
-    marginTop: 12,
-    paddingTop: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    marginTop: 12,
+    paddingTop: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
     gap: 12,
   },
-  dangerBtn: {
-    height: 44,
-    borderRadius: RADIUS.md,
-    borderWidth: StyleSheet.hairlineWidth,
+  switchLabel: { fontSize: 14.5, flex: 1 },
+  linkCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
+    gap: 12,
+    borderRadius: RADIUS.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: 14,
   },
-  dangerText: { fontSize: 14.5, fontWeight: '600' },
+  linkTitle: { fontSize: 15, fontWeight: '600' },
+  linkSub: { fontSize: 12, marginTop: 2 },
+  versionRow: { alignItems: 'center', paddingTop: 8 },
 });

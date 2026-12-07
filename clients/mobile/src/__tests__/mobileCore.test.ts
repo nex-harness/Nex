@@ -3,6 +3,7 @@ import {
   buildTurnTimeline,
   emptyStreamState,
   formatMsg,
+  partitionTurnTimeline,
   safeStorageGet,
   safeStorageRemove,
   safeStorageSet,
@@ -140,5 +141,80 @@ describe('@nex/shared integration in React Native runtime', () => {
     const ipadMiniLandscape = computeResponsiveLayout(1024, 768);
     expect(ipadMiniLandscape.useSplitView).toBe(true);
     expect(ipadMiniLandscape.sidebarWidth).toBe(288);
+  });
+
+  it('partitions turn timeline into process summary and final prose cleanly', () => {
+    const sid = 'sess_mobile_partition';
+    let s = applySessionEvent(emptyStreamState(), 'run_mac', {
+      session_id: sid,
+      seq: 1,
+      turn_idx: 0,
+      event_type: 'message_end',
+      created_at: 1000,
+      payload: {
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: 'Planning edits' },
+            { type: 'text', text: 'Interim narration before editing.' },
+            { type: 'tool_call', tool_call_id: 'tc1', tool_name: 'edit', arguments: { file_path: 'app/chat.tsx' } },
+          ],
+        },
+      },
+    });
+    s = applySessionEvent(s, 'run_mac', {
+      session_id: sid,
+      seq: 2,
+      turn_idx: 0,
+      event_type: 'tool_execution_end',
+      created_at: 1006,
+      payload: {
+        tool_call_id: 'tc1',
+        tool_name: 'edit',
+        tool_result: {
+          output: 'ok',
+          is_error: false,
+          additions: 24,
+          deletions: 6,
+        },
+      },
+    });
+    s = applySessionEvent(s, 'run_mac', {
+      session_id: sid,
+      seq: 3,
+      turn_idx: 0,
+      event_type: 'message_end',
+      created_at: 1008,
+      payload: {
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Final polished summary for user.' }],
+        },
+      },
+    });
+    s = applySessionEvent(s, 'run_mac', {
+      session_id: sid,
+      seq: 4,
+      turn_idx: 0,
+      event_type: 'agent_end',
+      payload: {},
+    });
+
+    const nodes = buildTurnTimeline(s.items[0]!);
+    const part = partitionTurnTimeline(nodes, { streaming: false });
+    expect(part.canCollapseProcess).toBe(true);
+    expect(part.finalNodes).toHaveLength(1);
+    expect(part.finalNodes[0]?.kind).toBe('text');
+    expect(part.summary.toolCount).toBe(1);
+    expect(part.summary.thinkingCount).toBe(1);
+    expect(part.summary.stepCount).toBe(2);
+    expect(part.summary.editedFiles).toBe(1);
+    expect(part.summary.additions).toBe(24);
+    expect(part.summary.deletions).toBe(6);
+
+    // Drawer & process i18n keys present in both locales
+    expect(formatMsg('zh-CN', 'mobile.drawer.chats')).toBe('对话');
+    expect(formatMsg('en-US', 'mobile.drawer.runners')).toBe('Runners & Workspaces');
+    expect(formatMsg('zh-CN', 'chat.process.completedSteps', { count: 5 })).toBe('已完成 5 步');
   });
 });

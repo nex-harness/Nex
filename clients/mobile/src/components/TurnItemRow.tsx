@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Image,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -17,17 +18,21 @@ import {
   Sparkles,
   Terminal,
   Wrench,
+  X,
 } from 'lucide-react-native';
 import {
   buildTurnTimeline,
+  partitionTurnTimeline,
   formatMsg,
   type ChatTurnItem,
   type LocaleCode,
   type ToolCallCard,
+  type TurnProcessSummary,
   type TurnTimelineNode,
 } from '@nex/shared';
 import { MONO_FONT, RADIUS, SPACING } from '@/theme/tokens';
 import { useTheme } from '@/theme/ThemeProvider';
+import { useResponsiveLayout } from '@/theme/useResponsiveLayout';
 import { NativeMarkdown } from './NativeMarkdown';
 
 function parseToolArgs(tc: ToolCallCard): Record<string, unknown> {
@@ -262,11 +267,6 @@ function ExploreGroupRow({
   const colors = useTheme();
   const [open, setOpen] = useState(false);
 
-  if (tools.length === 1) {
-    return <ToolRow tc={tools[0]} onOpenImage={onOpenImage} />;
-  }
-
-  const running = tools.some((tc) => tc.status === 'running');
   const summary = useMemo(() => {
     let reads = 0;
     let searches = 0;
@@ -282,6 +282,12 @@ function ExploreGroupRow({
     if (other > 0) parts.push(formatMsg(locale, 'chat.explore.other', { count: other }));
     return parts.join(', ');
   }, [tools, locale]);
+
+  if (tools.length === 1) {
+    return <ToolRow tc={tools[0]} onOpenImage={onOpenImage} />;
+  }
+
+  const running = tools.some((tc) => tc.status === 'running');
 
   return (
     <View style={styles.disclosureWrapper} testID="mobile-explore-group">
@@ -330,11 +336,6 @@ function BrowserGroupCard({
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const open = manualOpen ?? hasError;
 
-  if (tools.length === 1) {
-    return <ToolRow tc={tools[0]} onOpenImage={onOpenImage} />;
-  }
-
-  const running = tools.some((tc) => tc.status === 'running');
   const latestUrl = useMemo(() => {
     for (let i = tools.length - 1; i >= 0; i--) {
       const a = parseToolArgs(tools[i]);
@@ -353,6 +354,12 @@ function BrowserGroupCard({
     }
     return out;
   }, [tools]);
+
+  if (tools.length === 1) {
+    return <ToolRow tc={tools[0]} onOpenImage={onOpenImage} />;
+  }
+
+  const running = tools.some((tc) => tc.status === 'running');
 
   return (
     <View
@@ -413,6 +420,200 @@ function BrowserGroupCard({
   );
 }
 
+function renderMobileTimelineNode(
+  node: TurnTimelineNode,
+  locale: LocaleCode,
+  expandThinking: boolean,
+  onOpenImage?: (src: string) => void,
+) {
+  if (node.kind === 'thinking') {
+    return (
+      <ThinkingRow
+        key={node.id}
+        node={node}
+        locale={locale}
+        defaultExpanded={expandThinking}
+      />
+    );
+  }
+  if (node.kind === 'text') {
+    return (
+      <View key={node.id} testID="mobile-assistant-prose">
+        <NativeMarkdown content={node.text} />
+      </View>
+    );
+  }
+  if (node.kind === 'explore_group') {
+    return (
+      <ExploreGroupRow
+        key={node.id}
+        tools={node.tools}
+        locale={locale}
+        onOpenImage={onOpenImage}
+      />
+    );
+  }
+  if (node.kind === 'browser_group') {
+    return (
+      <BrowserGroupCard
+        key={node.id}
+        tools={node.tools}
+        locale={locale}
+        onOpenImage={onOpenImage}
+      />
+    );
+  }
+  return <ToolRow key={node.id} tc={node.tool} onOpenImage={onOpenImage} />;
+}
+
+function ProcessSummaryPill({
+  summary,
+  locale,
+  labelOverride,
+  onPress,
+}: {
+  summary: TurnProcessSummary;
+  locale: LocaleCode;
+  labelOverride?: string;
+  onPress: () => void;
+}) {
+  const colors = useTheme();
+  const primaryLabel =
+    labelOverride ||
+    (summary.running
+      ? formatMsg(locale, 'chat.process.workingSteps', { count: summary.stepCount })
+      : summary.toolCount === 0
+        ? summary.thinkingSec > 0
+          ? formatMsg(locale, 'chat.process.thoughtOnly', { sec: summary.thinkingSec })
+          : formatMsg(locale, 'chat.process.thoughtBrief')
+        : summary.stepCount === 1
+          ? formatMsg(locale, 'chat.process.completedStep')
+          : formatMsg(locale, 'chat.process.completedSteps', { count: summary.stepCount }));
+
+  return (
+    <Pressable
+      onPress={onPress}
+      testID="mobile-process-pill"
+      style={[
+        styles.processPill,
+        {
+          backgroundColor: summary.hasError ? colors.destructiveSurface : colors.surface,
+          borderColor: summary.hasError ? colors.destructive : colors.border,
+        },
+      ]}
+    >
+      {summary.running ? (
+        <ActivityIndicator size="small" color={colors.foregroundSubtle} style={styles.tinySpinner} />
+      ) : summary.hasError ? (
+        <AlertCircle size={14} color={colors.destructive} />
+      ) : (
+        <Sparkles size={14} color={colors.foregroundSubtle} />
+      )}
+      <Text
+        numberOfLines={1}
+        style={[
+          styles.processPillTitle,
+          { color: summary.hasError ? colors.destructive : colors.foregroundSubtle },
+        ]}
+      >
+        {primaryLabel}
+      </Text>
+      {summary.editedFiles > 0 && (
+        <Text numberOfLines={1} style={[styles.processPillMeta, { color: colors.foregroundSubtlest }]}>
+          ·{' '}
+          {summary.editedFiles === 1
+            ? formatMsg(locale, 'chat.process.editedFile')
+            : formatMsg(locale, 'chat.process.editedFiles', { count: summary.editedFiles })}
+        </Text>
+      )}
+      {(summary.additions > 0 || summary.deletions > 0) && (
+        <View style={styles.diffBadges}>
+          {summary.additions > 0 && (
+            <Text style={[styles.diffAdd, { color: colors.diffAddedFg }]}>+{summary.additions}</Text>
+          )}
+          {summary.deletions > 0 && (
+            <Text style={[styles.diffDel, { color: colors.diffRemovedFg }]}>-{summary.deletions}</Text>
+          )}
+        </View>
+      )}
+      {summary.thinkingSec > 0 && summary.toolCount > 0 && !labelOverride && (
+        <Text style={[styles.processPillMeta, { color: colors.foregroundSubtlest }]}>
+          · {summary.thinkingSec}s
+        </Text>
+      )}
+      <ChevronRight size={14} color={colors.foregroundSubtlest} />
+    </Pressable>
+  );
+}
+
+function ProcessDetailSheet({
+  visible,
+  onClose,
+  nodes,
+  summary,
+  locale,
+  onOpenImage,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  nodes: TurnTimelineNode[];
+  summary: TurnProcessSummary;
+  locale: LocaleCode;
+  onOpenImage?: (src: string) => void;
+}) {
+  const colors = useTheme();
+  const layout = useResponsiveLayout();
+  if (!visible) return null;
+
+  return (
+    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+      <View style={[styles.sheetOverlay, layout.isTablet && styles.sheetOverlayTablet]}>
+        <Pressable style={styles.sheetBackdrop} onPress={onClose} />
+        <View
+          style={[
+            styles.sheetCard,
+            layout.isTablet && styles.sheetCardTablet,
+            { backgroundColor: colors.surfaceElevated, borderColor: colors.borderStrong },
+          ]}
+        >
+          <View style={[styles.sheetHeader, { borderBottomColor: colors.border }]}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.sheetTitle, { color: colors.foreground }]}>
+                {formatMsg(locale, 'chat.process.detailsTitle')}
+              </Text>
+              <Text style={[styles.sheetSubtitle, { color: colors.foregroundSubtle }]}>
+                {formatMsg(locale, 'chat.process.detailsSubtitle', { steps: summary.stepCount })}
+                {summary.thinkingSec > 0 ? ` · ${summary.thinkingSec}s` : ''}
+                {summary.editedFiles > 0
+                  ? ` · ${
+                      summary.editedFiles === 1
+                        ? formatMsg(locale, 'chat.process.editedFile')
+                        : formatMsg(locale, 'chat.process.editedFiles', { count: summary.editedFiles })
+                    }`
+                  : ''}
+              </Text>
+            </View>
+            <Pressable
+              onPress={onClose}
+              hitSlop={10}
+              style={[styles.sheetCloseBtn, { backgroundColor: colors.surface, borderColor: colors.border }]}
+            >
+              <X size={18} color={colors.foregroundSubtle} />
+            </Pressable>
+          </View>
+          <ScrollView
+            style={styles.sheetScroll}
+            contentContainerStyle={styles.sheetScrollContent}
+            showsVerticalScrollIndicator={false}
+          >
+            {nodes.map((node) => renderMobileTimelineNode(node, locale, true, onOpenImage))}
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
 export const TurnItemRow = React.memo(function TurnItemRow({
   item,
   locale,
@@ -425,7 +626,15 @@ export const TurnItemRow = React.memo(function TurnItemRow({
   onOpenImage?: (src: string) => void;
 }) {
   const colors = useTheme();
+  const [traceSheetOpen, setTraceSheetOpen] = useState(false);
   const nodes = useMemo(() => (item.role === 'assistant' ? buildTurnTimeline(item) : []), [item]);
+  const partitioned = useMemo(
+    () =>
+      item.role === 'assistant'
+        ? partitionTurnTimeline(nodes, { streaming: Boolean(item.streaming) })
+        : null,
+    [item.role, nodes, item.streaming],
+  );
 
   if (item.role === 'user') {
     return (
@@ -469,56 +678,98 @@ export const TurnItemRow = React.memo(function TurnItemRow({
 
   if (nodes.length === 0 && !item.streaming) return null;
 
+  // User explicitly opted into always expanding thinking & process steps
+  if (expandThinking || !partitioned || !partitioned.canCollapseProcess) {
+    return (
+      <View style={styles.assistantTurn} testID="mobile-assistant-turn">
+        {nodes.map((node) => renderMobileTimelineNode(node, locale, expandThinking, onOpenImage))}
+        {nodes.length === 0 && item.streaming && (
+          <View style={styles.disclosureHeader}>
+            <ActivityIndicator size="small" color={colors.foregroundSubtle} style={styles.tinySpinner} />
+            <Text style={[styles.disclosureLabel, { color: colors.foregroundSubtle }]}>
+              {formatMsg(locale, 'chat.working')}
+            </Text>
+          </View>
+        )}
+      </View>
+    );
+  }
+
+  const { processNodes, finalNodes, summary } = partitioned;
+
+  // Live streaming turn on mobile: keep the latest 2 process nodes visible live while folding
+  // earlier completed steps into a compact pill so the screen stays focused.
+  if (item.streaming) {
+    const LIVE_TAIL = 2;
+    const earlierNodes = processNodes.length > LIVE_TAIL ? processNodes.slice(0, processNodes.length - LIVE_TAIL) : [];
+    const liveTailNodes = processNodes.length > LIVE_TAIL ? processNodes.slice(processNodes.length - LIVE_TAIL) : processNodes;
+
+    return (
+      <View style={styles.assistantTurn} testID="mobile-assistant-turn">
+        {earlierNodes.length > 0 && (
+          <ProcessSummaryPill
+            summary={summary}
+            locale={locale}
+            labelOverride={formatMsg(locale, 'chat.process.previousSteps', { count: earlierNodes.length })}
+            onPress={() => setTraceSheetOpen(true)}
+          />
+        )}
+        {liveTailNodes.map((node) => renderMobileTimelineNode(node, locale, false, onOpenImage))}
+        {finalNodes.map((node) => renderMobileTimelineNode(node, locale, false, onOpenImage))}
+        {nodes.length === 0 && (
+          <View style={styles.disclosureHeader}>
+            <ActivityIndicator size="small" color={colors.foregroundSubtle} style={styles.tinySpinner} />
+            <Text style={[styles.disclosureLabel, { color: colors.foregroundSubtle }]}>
+              {formatMsg(locale, 'chat.working')}
+            </Text>
+          </View>
+        )}
+        <ProcessDetailSheet
+          visible={traceSheetOpen}
+          onClose={() => setTraceSheetOpen(false)}
+          nodes={processNodes}
+          summary={summary}
+          locale={locale}
+          onOpenImage={onOpenImage}
+        />
+      </View>
+    );
+  }
+
+  // Completed turn on mobile: collapse process steps into a single summary pill -> Bottom Sheet,
+  // surfacing pinned images and final prose cleanly underneath.
   return (
     <View style={styles.assistantTurn} testID="mobile-assistant-turn">
-      {nodes.map((node) => {
-        if (node.kind === 'thinking') {
-          return (
-            <ThinkingRow
-              key={node.id}
-              node={node}
-              locale={locale}
-              defaultExpanded={expandThinking}
-            />
-          );
-        }
-        if (node.kind === 'text') {
-          return (
-            <View key={node.id} testID="mobile-assistant-prose">
-              <NativeMarkdown content={node.text} />
-            </View>
-          );
-        }
-        if (node.kind === 'explore_group') {
-          return (
-            <ExploreGroupRow
-              key={node.id}
-              tools={node.tools}
-              locale={locale}
-              onOpenImage={onOpenImage}
-            />
-          );
-        }
-        if (node.kind === 'browser_group') {
-          return (
-            <BrowserGroupCard
-              key={node.id}
-              tools={node.tools}
-              locale={locale}
-              onOpenImage={onOpenImage}
-            />
-          );
-        }
-        return <ToolRow key={node.id} tc={node.tool} onOpenImage={onOpenImage} />;
-      })}
-      {nodes.length === 0 && item.streaming && (
-        <View style={styles.disclosureHeader}>
-          <ActivityIndicator size="small" color={colors.foregroundSubtle} style={styles.tinySpinner} />
-          <Text style={[styles.disclosureLabel, { color: colors.foregroundSubtle }]}>
-            {formatMsg(locale, 'chat.working')}
-          </Text>
-        </View>
+      <ProcessSummaryPill
+        summary={summary}
+        locale={locale}
+        onPress={() => setTraceSheetOpen(true)}
+      />
+
+      {summary.pinnedImages.length > 0 && (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.thumbRow}>
+          {summary.pinnedImages.slice(0, 6).map((img, i) => (
+            <Pressable
+              key={`${img.toolName}_${i}`}
+              onPress={() => onOpenImage?.(img.src)}
+              style={[styles.thumbCard, { borderColor: colors.border }]}
+            >
+              <Image source={{ uri: img.src }} style={styles.thumbImg} resizeMode="cover" />
+            </Pressable>
+          ))}
+        </ScrollView>
       )}
+
+      {finalNodes.map((node) => renderMobileTimelineNode(node, locale, false, onOpenImage))}
+
+      <ProcessDetailSheet
+        visible={traceSheetOpen}
+        onClose={() => setTraceSheetOpen(false)}
+        nodes={processNodes}
+        summary={summary}
+        locale={locale}
+        onOpenImage={onOpenImage}
+      />
     </View>
   );
 });
@@ -665,5 +916,92 @@ const styles = StyleSheet.create({
   },
   dividerText: {
     fontSize: 12,
+  },
+  processPill: {
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    columnGap: 6,
+    rowGap: 2,
+    borderRadius: RADIUS.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+  },
+  processPillTitle: {
+    fontSize: 13,
+    fontWeight: '500',
+    flexShrink: 0,
+  },
+  processPillMeta: {
+    fontSize: 12,
+    flexShrink: 1,
+  },
+  sheetOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  sheetOverlayTablet: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: SPACING.xl,
+  },
+  sheetBackdrop: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: 'rgba(0,0,0,0.52)',
+  },
+  sheetCard: {
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    borderWidth: StyleSheet.hairlineWidth,
+    maxHeight: '82%',
+    minHeight: '42%',
+    overflow: 'hidden',
+  },
+  sheetCardTablet: {
+    width: '100%',
+    maxWidth: 640,
+    maxHeight: '78%',
+    borderRadius: 20,
+  },
+  sheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING.md,
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  sheetTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+  },
+  sheetSubtitle: {
+    fontSize: 12.5,
+    marginTop: 2,
+  },
+  sheetCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sheetScroll: {
+    flex: 1,
+  },
+  sheetScrollContent: {
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: SPACING.md,
+    gap: 12,
+    paddingBottom: 32,
   },
 });
