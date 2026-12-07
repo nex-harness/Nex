@@ -45,6 +45,11 @@ export default defineConfig(({ mode }) => {
       __NEX_BUILD_SHA__: JSON.stringify(meta.buildSHA),
       __NEX_IS_DEV__: JSON.stringify(meta.isDev),
     },
+    resolve: {
+      alias: {
+        '@nex/shared': path.resolve(__dirname, '../shared/src'),
+      },
+    },
     plugins: [
       tailwindcss(),
       {

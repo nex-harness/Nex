@@ -1,0 +1,52 @@
+{
+  "expo": {
+    "name": "Nex",
+    "slug": "nex",
+    "version": "0.7.2",
+    "scheme": "nex",
+    "orientation": "default",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#161617"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "cn.tylinux.nex",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Nex uses the camera to scan pairing QR codes and capture photos for chat.",
+        "NSPhotoLibraryUsageDescription": "Nex accesses your photo library so you can attach images to chat messages.",
+        "NSLocalNetworkUsageDescription": "Nex connects to your local or LAN Nex Server."
+      }
+    },
+    "android": {
+      "package": "cn.tylinux.nex",
+      "adaptiveIcon": {
+        "backgroundColor": "#161617",
+        "foregroundImage": "./assets/android-icon-foreground.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Nex to scan server pairing QR codes."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Nex to attach photos to your messages."
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}
