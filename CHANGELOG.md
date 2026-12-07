@@ -7,7 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-08
+
 ### Added
+- **React Native + Expo Mobile App (`clients/mobile`) & Shared Core (`clients/shared`)**:
+  - Extracted platform-agnostic core types, reducer, timeline builder, WebSocket client, and bilingual i18n into `@nex/shared`.
+  - Built a native iOS/Android mobile client with multi-server switching (tokens stored securely in Keychain/Keystore), iPad split-view layout, Claude-style drawer navigation, runner/workspace picker, collapsible session list, interactive `ask_user` prompts, pull-to-load history, session status badges, and auto-scroll.
+- **Chronological Assistant Timeline & Collapsed Process Traces (Web & Mobile)**:
+  - Assistant turns now render thinking disclosures, grouped read-only explore steps (`ExploreToolsGroup`), and grouped browser sessions (`BrowserSessionGroup`) in chronological order, and historical multi-turn process traces auto-collapse into a clean summary pill while keeping final prose visible.
 - **Storage & Backup Settings (`Settings → Storage & backup`)**:
   - **Overall & per-workspace disk usage**: inspects `main.db`, `archive.db`, content-addressable Zstd `blobs/`, and other files on disk, plus a per-workspace breakdown across active sessions, archived sessions, memories, and referenced blobs (`GET /api/v1/storage/usage`).
   - **Full backup export/import (`.tar.gz`)**: snapshots SQLite databases via `VACUUM INTO`, bundles `main.db`, `archive.db`, `vault.key`, and optional `blobs/` into a `.tar.gz` archive with optional PBKDF2-SHA256 + chunked AES-256-GCM password encryption (`POST /api/v1/backup/export`), and supports validated atomic restore with rollback (`POST /api/v1/backup/import`) plus native desktop save-dialog streaming (`HostService.ExportBackupToFile`).
@@ -18,7 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Selectable pairing endpoints**: the pairing card lets you choose which LAN/direct addresses go into the invite, and paired devices only receive the selected addresses.
 
 ### Fixed
+- **React Error #310 during live Browser Use / Explore tool streaming**: moved `useMemo` hooks above the `tools.length === 1` early return in `BrowserSessionGroup` / `ExploreToolsGroup` (Web) and `BrowserGroupCard` / `ExploreGroupRow` (Mobile), with live group-growth regression tests.
+- **Queued follow-up & steer image attachments**: preserved image attachments in `QueuedFollowUp` across queuing, thumbnail display, recall-to-edit, auto-drain (`session.prompt`), promote-to-steer (`session.steer`), and runner `TypeSessionFollowUp`.
 - **Desktop Remote Access advertised unreachable LAN URLs**: the desktop embedded server only listens on `127.0.0.1`, yet pairing invites advertised `<LAN IP>:<loopback port>`. LAN and system-Tailscale URLs are now only advertised through the LAN access port when "Allow LAN access" is on.
+- **Mobile iOS & Hermes stability**: fixed `crypto.randomUUID` WebSocket send failure on Hermes, improved iOS keyboard avoidance, dismiss gestures, and send key handling.
 
 ## [0.7.2] - 2026-12-06
 
