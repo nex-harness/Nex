@@ -11,7 +11,7 @@ import {
   setRuntimeAuthToken,
   setRuntimeServerUrl,
 } from './protocol';
-import { applySessionEvent, emptyStreamState, mergeCompactedTelemetry, RawSessionEventRow, sealRunningItems, SessionStreamState } from './reducer';
+import { applySessionEvents, emptyStreamState, mergeCompactedTelemetry, RawSessionEventRow, sealRunningItems, SessionStreamState } from './reducer';
 import {
   AgentProfile,
   AppUpdateCheckResult,
@@ -1936,6 +1936,7 @@ export const useNexStore = create<AppState>((set, get) => ({
           let nextUnread = state.unreadSessionIds;
           for (const [sid, group] of batch) {
             let cur = nextStreams[sid] || emptyStreamState();
+            const reducerRows: RawSessionEventRow[] = [];
             for (const raw of group.rows) {
               if (raw.event_type === 'session_title_updated') {
                 const newTitle = String((raw.payload || {}).title || '').trim();
@@ -1944,7 +1945,7 @@ export const useNexStore = create<AppState>((set, get) => ({
                 }
                 continue;
               }
-              cur = applySessionEvent(cur, group.runnerId, raw);
+              reducerRows.push(raw);
               if (raw.event_type === 'message_end') {
                 const msgRole = (raw.payload as { message?: { role?: string } } | undefined)?.message?.role;
                 if (msgRole === 'user') {
@@ -1972,7 +1973,7 @@ export const useNexStore = create<AppState>((set, get) => ({
                 }
               }
             }
-            nextStreams[sid] = cur;
+            nextStreams[sid] = applySessionEvents(cur, group.runnerId, reducerRows);
           }
           if (nextUnread !== state.unreadSessionIds) {
             persistUnreadSessions(nextUnread);
@@ -2403,10 +2404,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     const meta = get().sessions.find((s) => s.id === sessionId);
     const runnerId = meta?.runner_id || get().selectedRunnerId;
     const prevStream = get().streams[sessionId];
-    let st = emptyStreamState();
-    for (const ev of evs || []) {
-      st = applySessionEvent(st, runnerId, ev);
-    }
+    let st = applySessionEvents(emptyStreamState(), runnerId, evs || []);
     const firstSeq = (evs || []).length > 0 ? evs[0].seq : 0;
     st = {
       ...st,
@@ -2535,10 +2533,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     ).catch(() => []);
     const meta = get().sessions.find((s) => s.id === sessionId);
     const runnerId = meta?.runner_id || get().selectedRunnerId;
-    let olderState = emptyStreamState();
-    for (const ev of olderEvs || []) {
-      olderState = applySessionEvent(olderState, runnerId, ev);
-    }
+    const olderState = applySessionEvents(emptyStreamState(), runnerId, olderEvs || []);
     const sealedOlderItems = sealRunningItems(olderState.items);
     const newFirstSeq = (olderEvs || []).length > 0 ? olderEvs[0].seq : beforeSeq;
     const hasMore = newFirstSeq > 1 && (olderEvs || []).length >= OLDER_SESSION_EVENTS_LIMIT;

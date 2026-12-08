@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"strings"
 	"time"
 )
 
@@ -42,21 +41,29 @@ type SSEFrame struct {
 
 // SSEScanner reads arbitrarily large SSE frames without the 64KB bufio.Scanner limit.
 type SSEScanner struct {
-	r *bufio.Reader
+	r       *bufio.Reader
+	lineBuf []byte
+	dataBuf bytes.Buffer
 }
 
 // NewSSEScanner creates an SSEScanner over r with a 64KB initial read buffer.
 func NewSSEScanner(r io.Reader) *SSEScanner {
 	return &SSEScanner{
-		r: bufio.NewReaderSize(r, 64*1024),
+		r:       bufio.NewReaderSize(r, 64*1024),
+		lineBuf: make([]byte, 0, 512),
 	}
 }
+
+var (
+	sseEventField = []byte("event")
+	sseDataField  = []byte("data")
+)
 
 // Next reads the next complete SSE frame until a blank line or EOF.
 // Returns io.EOF when the stream ends cleanly with no pending frame.
 func (s *SSEScanner) Next(ctx context.Context) (SSEFrame, error) {
 	var eventName string
-	var dataBuf bytes.Buffer
+	s.dataBuf.Reset()
 	hasData := false
 
 	for {
@@ -64,18 +71,18 @@ func (s *SSEScanner) Next(ctx context.Context) (SSEFrame, error) {
 			return SSEFrame{}, err
 		}
 
-		line, err := s.readFullLine()
+		line, err := s.readFullLineBytes()
 		if err != nil && err != io.EOF {
 			return SSEFrame{}, err
 		}
 
-		trimmed := strings.TrimRight(line, "\r\n")
+		trimmed := bytes.TrimRight(line, "\r\n")
 
-		if trimmed == "" {
+		if len(trimmed) == 0 {
 			if hasData || eventName != "" {
 				return SSEFrame{
 					Event: eventName,
-					Data:  dataBuf.String(),
+					Data:  s.dataBuf.String(),
 				}, nil
 			}
 			if err == io.EOF {
@@ -84,23 +91,22 @@ func (s *SSEScanner) Next(ctx context.Context) (SSEFrame, error) {
 			continue
 		}
 
-		if strings.HasPrefix(trimmed, ":") {
+		if trimmed[0] == ':' {
 			if !hasData && eventName == "" {
 				return SSEFrame{Comment: true}, nil
 			}
 		} else {
-			field, val, hasColon := strings.Cut(trimmed, ":")
-			if hasColon && strings.HasPrefix(val, " ") {
+			field, val, hasColon := bytes.Cut(trimmed, []byte(":"))
+			if hasColon && len(val) > 0 && val[0] == ' ' {
 				val = val[1:]
 			}
-			switch field {
-			case "event":
-				eventName = val
-			case "data":
+			if bytes.Equal(field, sseEventField) {
+				eventName = string(val)
+			} else if bytes.Equal(field, sseDataField) {
 				if hasData {
-					dataBuf.WriteByte('\n')
+					s.dataBuf.WriteByte('\n')
 				}
-				dataBuf.WriteString(val)
+				s.dataBuf.Write(val)
 				hasData = true
 			}
 		}
@@ -109,7 +115,7 @@ func (s *SSEScanner) Next(ctx context.Context) (SSEFrame, error) {
 			if hasData || eventName != "" {
 				return SSEFrame{
 					Event: eventName,
-					Data:  dataBuf.String(),
+					Data:  s.dataBuf.String(),
 				}, nil
 			}
 			return SSEFrame{}, io.EOF
@@ -117,18 +123,19 @@ func (s *SSEScanner) Next(ctx context.Context) (SSEFrame, error) {
 	}
 }
 
-func (s *SSEScanner) readFullLine() (string, error) {
-	var buf bytes.Buffer
+func (s *SSEScanner) readFullLineBytes() ([]byte, error) {
+	chunk, isPrefix, err := s.r.ReadLine()
+	if !isPrefix || err != nil {
+		return chunk, err
+	}
+	s.lineBuf = append(s.lineBuf[:0], chunk...)
 	for {
-		chunk, isPrefix, err := s.r.ReadLine()
+		chunk, isPrefix, err = s.r.ReadLine()
 		if len(chunk) > 0 {
-			buf.Write(chunk)
+			s.lineBuf = append(s.lineBuf, chunk...)
 		}
-		if err != nil {
-			return buf.String(), err
-		}
-		if !isPrefix {
-			return buf.String(), nil
+		if err != nil || !isPrefix {
+			return s.lineBuf, err
 		}
 	}
 }

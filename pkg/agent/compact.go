@@ -170,13 +170,22 @@ func MicrocompactMessagesDetailed(msgs []ai.Message, keepRecent int) ([]ai.Messa
 		return msgs, nil
 	}
 	cutoff := len(msgs) - keepRecent
-	out := make([]ai.Message, len(msgs))
-	copy(out, msgs)
+	var out []ai.Message
 	var pruned map[string]string
 
 	for i := 0; i < cutoff; i++ {
-		m := out[i]
+		m := msgs[i]
 		if m.Role != ai.RoleToolResult || m.IsError {
+			continue
+		}
+		// Fast check without allocating joined PlainText() when total text length < microcompactMinBytes.
+		textBytes := 0
+		for _, b := range m.Content {
+			if b.Type == ai.BlockText {
+				textBytes += len(b.Text)
+			}
+		}
+		if textBytes < microcompactMinBytes {
 			continue
 		}
 		txt := m.PlainText()
@@ -185,6 +194,10 @@ func MicrocompactMessagesDetailed(msgs []ai.Message, keepRecent int) ([]ai.Messa
 		}
 		if strings.HasPrefix(txt, "[Compacted tool output") {
 			continue
+		}
+		if out == nil {
+			out = make([]ai.Message, len(msgs))
+			copy(out, msgs)
 		}
 		name := m.ToolName
 		if name == "" {
@@ -205,6 +218,9 @@ func MicrocompactMessagesDetailed(msgs []ai.Message, keepRecent int) ([]ai.Messa
 		if m.ToolCallID != "" {
 			pruned[m.ToolCallID] = placeholder
 		}
+	}
+	if out == nil {
+		return msgs, nil
 	}
 	return out, pruned
 }

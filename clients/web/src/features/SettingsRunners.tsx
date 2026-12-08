@@ -9,7 +9,6 @@ import {
   ChevronRight,
   CloudDownload,
   Copy,
-  Ellipsis,
   ExternalLink,
   Eye,
   EyeOff,
@@ -38,7 +37,7 @@ import { type ClipboardEvent, type FormEvent, useEffect, useRef, useState } from
 import { apiFetch } from '../core/protocol';
 import { RUNNER_TINT_PALETTE } from '../core/runnerColors';
 import { useNexStore } from '../core/store';
-import { type RunnerRecord, type SSHConfigHost, type SSHTargetRecord, type StagedBinaryInfo } from '../core/types';
+import { type RunnerRecord, type SSHConfigHost, type SSHTargetRecord } from '../core/types';
 import {
   SectionHeading,
   SettingsGroupCard,
@@ -180,12 +179,6 @@ export function parsePastedSSHTarget(raw: string): { host?: string; username?: s
   return { host: hostPart, username, port };
 }
 
-function formatBytesShort(n: number): string {
-  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
-  return `${n} B`;
-}
-
 function formatRunnerUpdatePhase(locale: LocaleCode, phase?: string, progress?: number): string {
   if (!phase || phase === 'idle') return '';
   switch (phase) {
@@ -246,8 +239,6 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
   const [configHosts, setConfigHosts] = useState<SSHConfigHost[]>([]);
   const [configMenuOpen, setConfigMenuOpen] = useState(false);
   const [configLoading, setConfigLoading] = useState(false);
-
-  const [stagedBinaries, setStagedBinaries] = useState<StagedBinaryInfo[]>([]);
 
   const [busyById, setBusyById] = useState<Record<string, 'test' | 'deploy' | 'stop'>>({});
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
@@ -390,10 +381,6 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
   const wsHost = parsedOrigin.host || '127.0.0.1:8080';
   const tokenSnippet =
     runnerAuth?.require_auth && runnerAuth?.pairing_secret ? ` -token "${runnerAuth.pairing_secret}"` : '';
-  const tokenQuery =
-    runnerAuth?.require_auth && runnerAuth?.pairing_secret
-      ? `?token=${encodeURIComponent(runnerAuth.pairing_secret)}`
-      : '';
   const [winInstallAdmin, setWinInstallAdmin] = useState(false);
   const [oneLinerUseRelay, setOneLinerUseRelay] = useState(false);
   const [oneLinerPairURI, setOneLinerPairURI] = useState('');
@@ -512,19 +499,9 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
     }
   };
 
-  const loadStagedBinaries = async () => {
-    try {
-      const list = await apiFetch<StagedBinaryInfo[]>('/api/v1/ssh/binaries');
-      if (Array.isArray(list)) setStagedBinaries(list);
-    } catch {
-      // ignore
-    }
-  };
-
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
-    void loadStagedBinaries();
     void loadRunnerAuth();
     return () => {
       mountedRef.current = false;
@@ -594,7 +571,6 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
     setConfigMenuOpen(false);
     setModalOpen(true);
     void loadSSHConfigHosts();
-    void loadStagedBinaries();
     void loadConfiguredRelays();
   };
 
@@ -639,7 +615,6 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
     setConfigMenuOpen(false);
     setModalOpen(true);
     void loadSSHConfigHosts();
-    void loadStagedBinaries();
     void loadConfiguredRelays();
   };
 

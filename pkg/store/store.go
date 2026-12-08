@@ -19,14 +19,15 @@ import (
 
 // Store manages main.db (hot), archive.db (cold), and content-addressable Zstd blobs.
 type Store struct {
-	dataDir     string
-	mainPath    string
-	archivePath string
-	blobsDir    string
-	mainDB      *sql.DB
-	archiveDB   *sql.DB
-	vaultKey    []byte
-	mu          sync.Mutex
+	dataDir       string
+	mainPath      string
+	archivePath   string
+	blobsDir      string
+	mainDB        *sql.DB
+	archiveDB     *sql.DB
+	vaultKey      []byte
+	mu            sync.Mutex
+	sessionMaxSeq map[string]uint64
 }
 
 // Open initializes the dual-SQLite + CAS blob store inside dataDir with 0700/0600 permissions.
@@ -65,13 +66,14 @@ func Open(dataDir string) (*Store, error) {
 	}
 
 	return &Store{
-		dataDir:     dataDir,
-		mainPath:    mainPath,
-		archivePath: archivePath,
-		blobsDir:    blobsDir,
-		mainDB:      mainDB,
-		archiveDB:   archiveDB,
-		vaultKey:    vaultKey,
+		dataDir:       dataDir,
+		mainPath:      mainPath,
+		archivePath:   archivePath,
+		blobsDir:      blobsDir,
+		mainDB:        mainDB,
+		archiveDB:     archiveDB,
+		vaultKey:      vaultKey,
+		sessionMaxSeq: make(map[string]uint64),
 	}, nil
 }
 
@@ -108,7 +110,7 @@ func applyMigrations(mainDB, archiveDB *sql.DB) {
 }
 
 func openSQLite(path, ddl string) (*sql.DB, error) {
-	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=auto_vacuum(INCREMENTAL)", filepath.ToSlash(path))
+	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=auto_vacuum(INCREMENTAL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)", filepath.ToSlash(path))
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err

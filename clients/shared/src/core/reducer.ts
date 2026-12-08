@@ -478,7 +478,11 @@ export function applySessionEvent(
       const updated = idx >= 0
         ? prevSteps.map((s, i) => (i === idx ? entry : s))
         : [...prevSteps, entry];
-      return { ...prev, lastSeq: Math.max(prev.lastSeq, ev.seq || 0), workflowSteps: updated };
+      return {
+        ...prev,
+        lastSeq: ev.seq > 0 ? Math.max(prev.lastSeq, ev.seq) : prev.lastSeq,
+        workflowSteps: updated,
+      };
     }
 
     case 'goal_lifecycle': {
@@ -619,14 +623,23 @@ export function applySessionEvent(
       // every thinking block, user-facing prose block, and tool call chronologically in `parts`.
       const target = cloneOrAppendTailAssistant();
       const ts = eventTimestamp();
-      if (target.parts && target.parts.some((pt) => (pt.kind === 'thinking' || pt.kind === 'text') && pt.streaming)) {
-        target.parts = target.parts.map((pt) =>
-          pt.kind === 'thinking' && pt.streaming
-            ? { ...pt, streaming: false, endedAt: pt.endedAt ?? ts }
-            : pt.kind === 'text' && pt.streaming
-              ? { ...pt, streaming: false }
-              : pt,
-        );
+      const parts = target.parts;
+      if (parts && parts.length > 0) {
+        const lastPt = parts[parts.length - 1];
+        if ((lastPt.kind === 'thinking' || lastPt.kind === 'text') && lastPt.streaming) {
+          const nextParts = parts.slice();
+          for (let i = nextParts.length - 1; i >= 0; i--) {
+            const pt = nextParts[i];
+            if (pt.kind === 'thinking' && pt.streaming) {
+              nextParts[i] = { ...pt, streaming: false, endedAt: pt.endedAt ?? ts };
+            } else if (pt.kind === 'text' && pt.streaming) {
+              nextParts[i] = { ...pt, streaming: false };
+            } else {
+              break;
+            }
+          }
+          target.parts = nextParts;
+        }
       }
       break;
     }
@@ -1224,6 +1237,9 @@ export function applySessionEvent(
   }
 
   return {
+    firstSeq: prev.firstSeq,
+    hasMoreHistory: prev.hasMoreHistory,
+    loadingOlderHistory: prev.loadingOlderHistory,
     lastSeq: ev.seq > 0 ? Math.max(prev.lastSeq, ev.seq) : prev.lastSeq,
     running,
     runStartedAt,
@@ -1236,6 +1252,982 @@ export function applySessionEvent(
     pendingUIPrompt,
     todos,
     goals,
+    workflowSteps: prev.workflowSteps,
+    backgroundTasks,
+    lastError,
+  };
+}
+
+/**
+ * High-throughput O(N) batch replay of session events, preserving exact equivalence with
+ * `events.reduce((s, ev) => applySessionEvent(s, runnerId, ev), prev)` while eliminating
+ * O(N^2) per-delta array copies, linear tool-call scans, and repeated prose/thinking joins.
+ */
+export function applySessionEvents(
+  prev: SessionStreamState,
+  runnerId: string,
+  events: RawSessionEventRow[],
+): SessionStreamState {
+  if (!events || events.length === 0) return prev;
+  if (events.length === 1) return applySessionEvent(prev, runnerId, events[0]);
+
+  let lastSeq = prev.lastSeq;
+  let running = prev.running;
+  let runStartedAt = prev.runStartedAt;
+  let latestTelemetry = prev.latestTelemetry;
+  let turnTelemetries = prev.turnTelemetries ? prev.turnTelemetries.slice() : [];
+  let lastCompactedAt = prev.lastCompactedAt;
+  let uiBadges = prev.uiBadges;
+  let badgesCloned = false;
+  let pendingApproval = prev.pendingApproval;
+  let pendingUIPrompt = prev.pendingUIPrompt;
+  let todos = prev.todos;
+  let goals = prev.goals;
+  let goalsCloned = false;
+  let workflowSteps = prev.workflowSteps;
+  let workflowCloned = false;
+  let backgroundTasks = prev.backgroundTasks || [];
+  let lastError = prev.lastError;
+
+  const items = prev.items.slice();
+  const dirtyItems = new Set<number>();
+  const dirtyParts = new Set<number>();
+  const dirtyTools = new Set<number>();
+
+  // O(1) lookup from callId -> { itemIdx, tcIdx } (lazily seeded from existing items when needed).
+  let toolIndexSeeded = false;
+  const toolLoc = new Map<string, { itemIdx: number; tcIdx: number }>();
+  const seedToolIndex = () => {
+    if (toolIndexSeeded) return;
+    toolIndexSeeded = true;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (it.role !== 'assistant') continue;
+      for (let j = 0; j < it.toolCalls.length; j++) {
+        const cid = it.toolCalls[j].id;
+        if (cid) toolLoc.set(cid, { itemIdx: i, tcIdx: j });
+      }
+    }
+  };
+
+  interface AssistantItemCache {
+    toolIds: Set<string>;
+    partToolIds: Set<string>;
+    proseJoined: string;
+    thinkingJoined: string;
+    thinkingStack: string[]; // tracks non-empty completed thinking entries for rare prefix-reconcile pop
+  }
+  const itemCaches = new Map<number, AssistantItemCache>();
+  const getItemCache = (idx: number): AssistantItemCache => {
+    let c = itemCaches.get(idx);
+    if (c) return c;
+    const it = items[idx];
+    const toolIds = new Set<string>();
+    for (const tc of it.toolCalls) {
+      if (tc.id) toolIds.add(tc.id);
+    }
+    const partToolIds = new Set<string>();
+    const prose: string[] = [];
+    const thinking: string[] = [];
+    if (it.parts) {
+      for (const pt of it.parts) {
+        if (pt.kind === 'tool') {
+          partToolIds.add(pt.toolCallId);
+        } else if (pt.kind === 'text' && !pt.streaming && pt.text.trim().length > 0) {
+          prose.push(pt.text);
+        } else if (pt.kind === 'thinking' && !pt.streaming && pt.text.trim().length > 0) {
+          thinking.push(pt.text);
+        }
+      }
+    }
+    c = {
+      toolIds,
+      partToolIds,
+      proseJoined: prose.join('\n\n'),
+      thinkingJoined: thinking.join('\n\n'),
+      thinkingStack: thinking,
+    };
+    itemCaches.set(idx, c);
+    return c;
+  };
+
+  const ensureMutableItem = (idx: number): ChatTurnItem => {
+    if (!dirtyItems.has(idx)) {
+      dirtyItems.add(idx);
+      const orig = items[idx];
+      items[idx] = { ...orig };
+    }
+    return items[idx];
+  };
+
+  const ensureMutableParts = (idx: number): AssistantTimelinePart[] => {
+    const it = ensureMutableItem(idx);
+    if (!dirtyParts.has(idx)) {
+      dirtyParts.add(idx);
+      it.parts = it.parts ? it.parts.slice() : [];
+    } else if (!it.parts) {
+      it.parts = [];
+    }
+    return it.parts;
+  };
+
+  const ensureMutableTools = (idx: number): ChatTurnItem['toolCalls'] => {
+    const it = ensureMutableItem(idx);
+    if (!dirtyTools.has(idx)) {
+      dirtyTools.add(idx);
+      it.toolCalls = it.toolCalls.slice();
+    }
+    return it.toolCalls;
+  };
+
+  const sameTodos = (a: TodoItem[], b: TodoItem[]): boolean =>
+    a === b ||
+    (a.length === b.length &&
+      a.every(
+        (it, i) =>
+          it.content === b[i].content && it.status === b[i].status && (it.priority || '') === (b[i].priority || ''),
+      ));
+
+  const applyTodos = (next: TodoItem[] | null) => {
+    if (!next || sameTodos(todos, next)) return;
+    todos = next;
+    if (goals.length === 0) return;
+    const counts = countTodos(next);
+    let targetIdx = -1;
+    for (let i = goals.length - 1; i >= 0; i--) {
+      if (goals[i].status === 'running') {
+        targetIdx = i;
+        break;
+      }
+    }
+    if (targetIdx < 0) targetIdx = goals.length - 1;
+    const target = goals[targetIdx];
+    if (target.completedTodos === counts.completed && target.totalTodos === counts.total) return;
+    if (!goalsCloned) {
+      goals = goals.slice();
+      goalsCloned = true;
+    }
+    goals[targetIdx] = { ...target, completedTodos: counts.completed, totalTodos: counts.total };
+  };
+
+  const getTailAssistantIdx = (evSeq: number): number => {
+    const lastIdx = items.length - 1;
+    if (lastIdx >= 0 && items[lastIdx].role === 'assistant') {
+      const it = ensureMutableItem(lastIdx);
+      it.streaming = true;
+      return lastIdx;
+    }
+    if (lastIdx >= 1 && items[lastIdx].role === 'user' && items[lastIdx].optimistic) {
+      const beforeOpt = items[lastIdx - 1];
+      if (beforeOpt.role === 'assistant' && beforeOpt.streaming) {
+        const it = ensureMutableItem(lastIdx - 1);
+        it.streaming = true;
+        return lastIdx - 1;
+      }
+    }
+    const newIdx = items.length;
+    dirtyItems.add(newIdx);
+    dirtyTools.add(newIdx);
+    items.push({
+      id: `ast_${evSeq || Date.now()}`,
+      startSeq: evSeq > 0 ? evSeq : undefined,
+      role: 'assistant',
+      text: '',
+      thinking: '',
+      toolCalls: [],
+      streaming: true,
+    });
+    return newIdx;
+  };
+
+  const telemetryIdxMap = new Map<string, number>();
+  for (let i = 0; i < turnTelemetries.length; i++) {
+    const t = turnTelemetries[i];
+    if (t.raw_trace_blob_hash) telemetryIdxMap.set(`h:${t.turn_idx}:${t.raw_trace_blob_hash}`, i);
+    if (t.recorded_at > 0) telemetryIdxMap.set(`r:${t.turn_idx}:${t.recorded_at}`, i);
+  }
+
+  const appendProse = (c: AssistantItemCache, t: string) => {
+    c.proseJoined = c.proseJoined ? `${c.proseJoined}\n\n${t}` : t;
+  };
+  const appendThinking = (c: AssistantItemCache, t: string) => {
+    c.thinkingStack.push(t);
+    c.thinkingJoined = c.thinkingJoined ? `${c.thinkingJoined}\n\n${t}` : t;
+  };
+  const popThinking = (c: AssistantItemCache) => {
+    const popped = c.thinkingStack.pop();
+    if (popped !== undefined) {
+      if (c.thinkingStack.length === 0) {
+        c.thinkingJoined = '';
+      } else {
+        const suffixLen = popped.length + 2;
+        c.thinkingJoined = c.thinkingJoined.slice(0, c.thinkingJoined.length - suffixLen);
+      }
+    }
+  };
+
+  const evTimestamp = (ev: RawSessionEventRow, p: Record<string, unknown>, fallbackNow = Date.now()): number => {
+    if (typeof ev.created_at === 'number' && Number.isFinite(ev.created_at) && ev.created_at > 0) {
+      return ev.created_at < 1e12 ? ev.created_at * 1000 : ev.created_at;
+    }
+    const msgObj = p.message as { timestamp?: unknown } | undefined;
+    if (msgObj && typeof msgObj.timestamp === 'number' && Number.isFinite(msgObj.timestamp) && msgObj.timestamp > 0) {
+      return msgObj.timestamp < 1e12 ? msgObj.timestamp * 1000 : msgObj.timestamp;
+    }
+    return fallbackNow;
+  };
+
+  let changed = false;
+
+  for (let ei = 0; ei < events.length; ei++) {
+    const ev = events[ei];
+    if (ev.seq > 0 && ev.seq <= lastSeq) continue;
+    changed = true;
+    if (ev.seq > 0) lastSeq = ev.seq;
+
+    const p = ev.payload || {};
+    const eventTimestamp = (fallbackNow = Date.now()): number => evTimestamp(ev, p, fallbackNow);
+
+    switch (ev.event_type) {
+      case 'agent_start':
+        running = true;
+        lastError = undefined;
+        if (!runStartedAt) runStartedAt = eventTimestamp();
+        break;
+
+      case 'agent_end': {
+        running = false;
+        runStartedAt = undefined;
+        pendingUIPrompt = null;
+        pendingApproval = null;
+        const sealed = sealRunningItems(items);
+        if (sealed !== items) {
+          for (let i = 0; i < sealed.length; i++) {
+            if (items[i] !== sealed[i]) {
+              items[i] = sealed[i];
+              dirtyItems.delete(i);
+              dirtyParts.delete(i);
+              dirtyTools.delete(i);
+              itemCaches.delete(i);
+            }
+          }
+        }
+        if (typeof p.error === 'string' && p.error.trim()) {
+          lastError = p.error.trim();
+        }
+        if (goals.some((g) => g.status === 'running')) {
+          const completedAt = eventTimestamp();
+          const reason = String(p.reason || '').trim().toLowerCase();
+          const errText = typeof p.error === 'string' && p.error.trim() ? p.error.trim() : undefined;
+          const terminalStatus: GoalEntry['status'] =
+            reason === 'aborted' ? 'aborted' : errText || reason === 'error' ? 'failed' : 'completed';
+          goals = goals.map((g) =>
+            g.status === 'running'
+              ? {
+                  ...g,
+                  status: terminalStatus,
+                  phase: terminalStatus,
+                  ...(errText ? { error: errText } : {}),
+                  completedAt,
+                }
+              : g,
+          );
+          goalsCloned = true;
+        }
+        break;
+      }
+
+      case 'workflow_step': {
+        const ws = (p.workflow_step || {}) as Partial<WorkflowStepEntry>;
+        if (!ws.step_id || !ws.workflow_name) break;
+        const entry: WorkflowStepEntry = {
+          workflow_name: ws.workflow_name,
+          step_id: ws.step_id,
+          step_name: ws.step_name || ws.step_id,
+          status: ws.status === 'completed' || ws.status === 'failed' ? ws.status : 'running',
+          duration_ms: ws.duration_ms,
+          output: ws.output,
+          error: ws.error,
+        };
+        if (!workflowSteps) workflowSteps = [];
+        if (!workflowCloned) {
+          workflowSteps = workflowSteps.slice();
+          workflowCloned = true;
+        }
+        const idx = workflowSteps.findIndex((s) => s.workflow_name === entry.workflow_name && s.step_id === entry.step_id);
+        if (idx >= 0) workflowSteps[idx] = entry;
+        else workflowSteps.push(entry);
+        break;
+      }
+
+      case 'goal_lifecycle': {
+        const g = p.goal && typeof p.goal === 'object' ? (p.goal as Record<string, unknown>) : null;
+        if (!g) break;
+        const goalId = String(g.goal_id || `goal_${ev.seq || goals.length + 1}`);
+        const phase = String(g.phase || 'started') as GoalPhase;
+        const objective = String(g.objective || '').trim() || undefined;
+        const round = typeof g.round === 'number' && g.round > 0 ? g.round : undefined;
+        const maxRounds = typeof g.max_rounds === 'number' && g.max_rounds > 0 ? g.max_rounds : undefined;
+        const achieved = typeof g.achieved === 'boolean' ? g.achieved : undefined;
+        const verdict = String(g.verdict || '').trim() || undefined;
+        const missingItems = Array.isArray(g.missing_items)
+          ? g.missing_items.map((x) => String(x || '').trim()).filter(Boolean)
+          : undefined;
+        const nextStep = String(g.next_step || '').trim() || undefined;
+        const errMsg = String(g.error || p.error || '').trim() || undefined;
+        const mappedStatus: GoalEntry['status'] =
+          phase === 'completed'
+            ? 'completed'
+            : phase === 'failed' || phase === 'max_rounds'
+              ? 'failed'
+              : phase === 'aborted'
+                ? 'aborted'
+                : phase === 'blocked'
+                  ? 'blocked'
+                  : 'running';
+
+        const counts = countTodos(todos);
+        const existingIdx = goals.findIndex((it) => it.id === goalId);
+        const ts = eventTimestamp();
+        if (!goalsCloned) {
+          goals = goals.slice();
+          goalsCloned = true;
+        }
+        if (existingIdx >= 0) {
+          const prevGoal = goals[existingIdx];
+          goals[existingIdx] = {
+            ...prevGoal,
+            title: objective || prevGoal.title,
+            status: mappedStatus,
+            phase,
+            round: round ?? prevGoal.round,
+            maxRounds: maxRounds ?? prevGoal.maxRounds,
+            lastVerdict: verdict ?? prevGoal.lastVerdict,
+            missingItems: missingItems ?? (achieved ? undefined : prevGoal.missingItems),
+            error: errMsg ?? prevGoal.error,
+            completedTodos: counts.completed,
+            totalTodos: counts.total,
+            completedAt: mappedStatus !== 'running' ? ts : prevGoal.completedAt,
+          };
+        } else {
+          const lastGoal = goals[goals.length - 1];
+          if (lastGoal && lastGoal.status === 'running') {
+            goals[goals.length - 1] = { ...lastGoal, status: 'completed', completedAt: ts };
+          }
+          goals.push({
+            id: goalId,
+            index: goals.length + 1,
+            title: objective || 'Goal',
+            status: mappedStatus,
+            phase,
+            round,
+            maxRounds,
+            lastVerdict: verdict,
+            missingItems,
+            error: errMsg,
+            startedAt: ts,
+            completedAt: mappedStatus !== 'running' ? ts : undefined,
+            completedTodos: counts.completed,
+            totalTodos: counts.total,
+          });
+        }
+
+        if (phase !== 'started') {
+          const card: GoalDividerCard = {
+            goalId,
+            phase,
+            round,
+            maxRounds,
+            achieved,
+            verdict,
+            missingItems,
+            nextStep,
+            error: errMsg,
+            objective,
+          };
+          const tail = items[items.length - 1];
+          const canUpdateTail =
+            tail &&
+            tail.role === 'goal' &&
+            tail.goalDivider?.goalId === goalId &&
+            ((phase === 'round_verified' &&
+              tail.goalDivider.phase === 'verifying' &&
+              tail.goalDivider.round === round) ||
+              ((phase === 'completed' ||
+                phase === 'max_rounds' ||
+                phase === 'failed' ||
+                phase === 'aborted' ||
+                phase === 'blocked') &&
+                (tail.goalDivider.phase === 'round_verified' || tail.goalDivider.phase === 'verifying') &&
+                (!round || tail.goalDivider.round === round)));
+
+          if (canUpdateTail) {
+            const mTail = ensureMutableItem(items.length - 1);
+            mTail.seq = ev.seq > 0 ? ev.seq : mTail.seq;
+            mTail.goalDivider = { ...tail.goalDivider, ...card };
+            mTail.streaming = false;
+          } else {
+            const newIdx = items.length;
+            dirtyItems.add(newIdx);
+            items.push({
+              id: `goal_div_${ev.seq || Date.now()}_${items.length}`,
+              seq: ev.seq > 0 ? ev.seq : undefined,
+              role: 'goal',
+              text: '',
+              thinking: '',
+              toolCalls: [],
+              goalDivider: card,
+              streaming: phase === 'verifying',
+            });
+          }
+        }
+        break;
+      }
+
+      case 'message_start': {
+        const idx = getTailAssistantIdx(ev.seq);
+        const it = items[idx];
+        const len = it.parts ? it.parts.length : 0;
+        if (len > 0) {
+          const tailPt = it.parts![len - 1];
+          if ((tailPt.kind === 'thinking' || tailPt.kind === 'text') && tailPt.streaming) {
+            const parts = ensureMutableParts(idx);
+            const ts = eventTimestamp();
+            const c = itemCaches.get(idx);
+            for (let i = parts.length - 1; i >= 0; i--) {
+              const pt = parts[i];
+              if (pt.kind === 'thinking' && pt.streaming) {
+                parts[i] = { ...pt, streaming: false, endedAt: pt.endedAt ?? ts };
+                if (c && pt.text.trim().length > 0) appendThinking(c, pt.text);
+              } else if (pt.kind === 'text' && pt.streaming) {
+                parts[i] = { ...pt, streaming: false };
+                if (c && pt.text.trim().length > 0) appendProse(c, pt.text);
+              } else {
+                break;
+              }
+            }
+          }
+        }
+        break;
+      }
+
+      case 'message_update': {
+        const kind = String(p.delta_kind || '');
+        const delta = String(p.delta || '');
+        const idx = getTailAssistantIdx(ev.seq);
+        const target = items[idx];
+        const ts = eventTimestamp();
+        if (kind === 'text' && delta) {
+          target.text += delta;
+          const parts = ensureMutableParts(idx);
+          for (let i = parts.length - 1; i >= 0; i--) {
+            const prevPart = parts[i];
+            if (prevPart.kind === 'thinking' && prevPart.streaming) {
+              parts[i] = { ...prevPart, streaming: false, endedAt: prevPart.endedAt ?? ts };
+              // Update cache if already initialized
+              const c = itemCaches.get(idx);
+              if (c && prevPart.text.trim().length > 0) appendThinking(c, prevPart.text);
+            } else if (prevPart.kind === 'tool' || !prevPart.streaming) {
+              break;
+            }
+          }
+          const tailPart = parts[parts.length - 1];
+          if (tailPart && tailPart.kind === 'text' && tailPart.streaming) {
+            tailPart.text += delta;
+          } else {
+            parts.push({
+              id: `txt_${ev.seq || Date.now()}_${parts.length}`,
+              kind: 'text',
+              text: delta,
+              streaming: true,
+            });
+          }
+        } else if (kind === 'thinking' && delta) {
+          target.thinking += delta;
+          const parts = ensureMutableParts(idx);
+          const tailPart = parts[parts.length - 1];
+          if (tailPart && tailPart.kind === 'thinking' && tailPart.streaming) {
+            tailPart.text += delta;
+          } else {
+            for (let i = parts.length - 1; i >= 0; i--) {
+              const prevPart = parts[i];
+              if (prevPart.kind === 'text' && prevPart.streaming) {
+                parts[i] = { ...prevPart, streaming: false };
+                const c = itemCaches.get(idx);
+                if (c && prevPart.text.trim().length > 0) appendProse(c, prevPart.text);
+              } else if (prevPart.kind === 'tool' || !prevPart.streaming) {
+                break;
+              }
+            }
+            parts.push({
+              id: `thk_${ev.seq || Date.now()}_${parts.length}`,
+              kind: 'thinking',
+              text: delta,
+              streaming: true,
+              startedAt: ts,
+            });
+          }
+        }
+        break;
+      }
+
+      case 'message_end': {
+        const msg = p.message as { role?: string; content?: Array<Record<string, unknown>> } | undefined;
+        if (!msg) break;
+        if (msg.role === 'user') {
+          for (let i = items.length - 1; i >= 0; i--) {
+            if (items[i].role === 'assistant' && items[i].streaming) {
+              ensureMutableItem(i).streaming = false;
+              break;
+            }
+            if (items[i].role === 'user' && !items[i].optimistic) break;
+          }
+          const text = (msg.content || [])
+            .filter((b) => b.type === 'text')
+            .map((b) => String(b.text || ''))
+            .join('');
+          if (/^<goal-verification-feedback\b/i.test(text.trim())) break;
+          const images = (msg.content || [])
+            .filter((b) => b.type === 'image')
+            .map((b) => ({
+              mime_type: String(b.mime_type || 'image/png'),
+              data_b64: b.data_b64 ? String(b.data_b64) : undefined,
+              image_url: b.image_url ? String(b.image_url) : undefined,
+            }));
+          if (text || images.length > 0) {
+            const authUserItem: ChatTurnItem = {
+              id: `usr_${ev.seq || items.length}`,
+              seq: ev.seq || undefined,
+              role: 'user',
+              text,
+              thinking: '',
+              images: images.length > 0 ? images : undefined,
+              toolCalls: [],
+            };
+            let replacedIdx = -1;
+            for (let i = items.length - 1; i >= 0; i--) {
+              const candidate = items[i];
+              if (candidate.role === 'user' && candidate.optimistic) {
+                if (!candidate.text || candidate.text.trim() === text.trim()) {
+                  replacedIdx = i;
+                  break;
+                }
+              }
+            }
+            if (replacedIdx >= 0) {
+              if (replacedIdx === items.length - 1) {
+                items[replacedIdx] = authUserItem;
+                dirtyItems.delete(replacedIdx);
+              } else {
+                items.splice(replacedIdx, 1);
+                items.push(authUserItem);
+                // Re-index invalidation if splice shifted items
+                dirtyItems.clear();
+                dirtyParts.clear();
+                dirtyTools.clear();
+                itemCaches.clear();
+                toolIndexSeeded = false;
+                toolLoc.clear();
+              }
+            } else {
+              items.push(authUserItem);
+            }
+            const goalTitle = parseGoalTitle(text);
+            if (goalTitle) {
+              const lastGoal = goals[goals.length - 1];
+              const alreadyActive =
+                lastGoal &&
+                (lastGoal.title === goalTitle ||
+                  (lastGoal.status === 'running' && lastGoal.id.startsWith('goal_')));
+              if (!alreadyActive) {
+                if (!goalsCloned) {
+                  goals = goals.slice();
+                  goalsCloned = true;
+                }
+                if (lastGoal && lastGoal.status === 'running') {
+                  goals[goals.length - 1] = { ...lastGoal, status: 'completed', completedAt: eventTimestamp() };
+                }
+                const counts = countTodos(todos);
+                goals.push({
+                  id: `goal_${ev.seq || goals.length + 1}`,
+                  index: goals.length + 1,
+                  title: goalTitle,
+                  status: 'running',
+                  startedAt: eventTimestamp(),
+                  completedTodos: counts.completed,
+                  totalTodos: counts.total,
+                });
+              }
+            }
+          }
+        } else if (msg.role === 'assistant') {
+          const blocks = msg.content || [];
+          const ts = eventTimestamp();
+          let stepText = '';
+          let stepThink = '';
+          const idx = getTailAssistantIdx(ev.seq);
+          const target = items[idx];
+          if (ev.seq) target.seq = ev.seq;
+
+          const parts = ensureMutableParts(idx);
+          const tools = ensureMutableTools(idx);
+          const cache = getItemCache(idx);
+
+          let streamingThinkingStart: number | undefined;
+          while (parts.length > 0) {
+            const tail = parts[parts.length - 1];
+            if ((tail.kind === 'thinking' || tail.kind === 'text') && tail.streaming) {
+              if (tail.kind === 'thinking' && tail.startedAt && streamingThinkingStart === undefined) {
+                streamingThinkingStart = tail.startedAt;
+              }
+              parts.pop();
+            } else {
+              break;
+            }
+          }
+
+          const stepBlocks: Array<
+            | { kind: 'thinking'; text: string }
+            | { kind: 'text'; text: string }
+            | { kind: 'tool'; callId: string }
+          > = [];
+
+          for (let bi = 0; bi < blocks.length; bi++) {
+            const b = blocks[bi];
+            if (b.type === 'thinking') {
+              const t = String(b.thinking || '');
+              stepThink += t;
+              if (t.trim()) stepBlocks.push({ kind: 'thinking', text: t });
+            } else if (b.type === 'text') {
+              const t = String(b.text || '');
+              stepText += t;
+              if (t.trim()) stepBlocks.push({ kind: 'text', text: t });
+            } else if (b.type === 'tool_call') {
+              const callId = String(b.tool_call_id || '');
+              const toolName = String(b.tool_name || '');
+              if (isTodoWriteTool(toolName)) {
+                applyTodos(parseArgumentTodos(b.arguments));
+              }
+              if (callId && !cache.toolIds.has(callId)) {
+                cache.toolIds.add(callId);
+                const tcIdx = tools.length;
+                tools.push({
+                  id: callId,
+                  name: toolName,
+                  argsText: typeof b.arguments === 'string' ? b.arguments : JSON.stringify(b.arguments || {}),
+                  status: 'running',
+                  streamOutput: '',
+                });
+                if (toolIndexSeeded) {
+                  toolLoc.set(callId, { itemIdx: idx, tcIdx });
+                }
+              }
+              if (callId) {
+                stepBlocks.push({ kind: 'tool', callId });
+              }
+            }
+          }
+
+          if (stepBlocks.length > 0 && stepBlocks[0].kind === 'thinking' && parts.length > 0) {
+            const tail = parts[parts.length - 1];
+            if (
+              tail.kind === 'thinking' &&
+              (tail.text === stepBlocks[0].text ||
+                stepBlocks[0].text.startsWith(tail.text) ||
+                tail.text.startsWith(stepBlocks[0].text))
+            ) {
+              if (tail.startedAt && streamingThinkingStart === undefined) {
+                streamingThinkingStart = tail.startedAt;
+              }
+              parts.pop();
+              if (tail.text.trim().length > 0) {
+                popThinking(cache);
+              }
+            }
+          }
+
+          for (let sbi = 0; sbi < stepBlocks.length; sbi++) {
+            const sb = stepBlocks[sbi];
+            if (sb.kind === 'thinking') {
+              parts.push({
+                id: `thk_${ev.seq || Date.now()}_${parts.length}`,
+                kind: 'thinking',
+                text: sb.text,
+                streaming: false,
+                startedAt: streamingThinkingStart,
+                endedAt: streamingThinkingStart ? ts : undefined,
+              });
+              appendThinking(cache, sb.text);
+              streamingThinkingStart = undefined;
+            } else if (sb.kind === 'text') {
+              parts.push({
+                id: `txt_${ev.seq || Date.now()}_${parts.length}`,
+                kind: 'text',
+                text: sb.text,
+                streaming: false,
+              });
+              appendProse(cache, sb.text);
+            } else if (!cache.partToolIds.has(sb.callId)) {
+              cache.partToolIds.add(sb.callId);
+              parts.push({
+                id: `tool_${sb.callId}`,
+                kind: 'tool',
+                toolCallId: sb.callId,
+              });
+            }
+          }
+
+          if (cache.proseJoined) {
+            target.text = cache.proseJoined;
+          } else if (stepText.trim()) {
+            target.text = stepText;
+          } else {
+            target.text = '';
+          }
+
+          if (cache.thinkingJoined) {
+            target.thinking = cache.thinkingJoined;
+          } else if (stepThink.trim()) {
+            target.thinking = stepThink;
+          }
+
+          target.streaming = running;
+        }
+        break;
+      }
+
+      case 'tool_execution_start': {
+        seedToolIndex();
+        const callId = String(p.tool_call_id || '');
+        const loc = toolLoc.get(callId);
+        const toolName = String(p.tool_name || '') || (loc ? items[loc.itemIdx].toolCalls[loc.tcIdx].name : '');
+        if (loc) {
+          const tools = ensureMutableTools(loc.itemIdx);
+          tools[loc.tcIdx] = { ...tools[loc.tcIdx], status: 'running' };
+        }
+        if (isTodoWriteTool(toolName)) {
+          applyTodos(parseArgumentTodos(p.tool_args ?? p.arguments));
+        }
+        break;
+      }
+
+      case 'tool_execution_update': {
+        seedToolIndex();
+        const callId = String(p.tool_call_id || '');
+        const delta = String(p.delta || '');
+        const loc = toolLoc.get(callId);
+        if (loc) {
+          const tools = ensureMutableTools(loc.itemIdx);
+          const tc = tools[loc.tcIdx];
+          const combined = tc.streamOutput + delta;
+          const capped = combined.length > 32768 ? combined.slice(-32768) : combined;
+          tools[loc.tcIdx] = { ...tc, streamOutput: capped };
+        }
+        break;
+      }
+
+      case 'tool_execution_end': {
+        seedToolIndex();
+        const callId = String(p.tool_call_id || '');
+        const loc = toolLoc.get(callId);
+        const tr = (p.tool_result || {}) as {
+          output?: string;
+          is_error?: boolean;
+          extra_blocks?: Array<{
+            type?: string;
+            mime_type?: string;
+            data_b64?: string;
+            image_url?: string;
+          }>;
+          diff?: string;
+          additions?: number;
+          deletions?: number;
+          metadata?: Record<string, unknown>;
+        };
+        const resultImages = (tr.extra_blocks || [])
+          .filter((b) => b.type === 'image' && (b.data_b64 || b.image_url))
+          .map((b) => ({
+            mime_type: b.mime_type || 'image/jpeg',
+            data_b64: b.data_b64,
+            image_url: b.image_url,
+          }));
+        const endedToolName = String(p.tool_name || '') || (loc ? items[loc.itemIdx].toolCalls[loc.tcIdx].name : '');
+        if (loc) {
+          const tools = ensureMutableTools(loc.itemIdx);
+          const tc = tools[loc.tcIdx];
+          tools[loc.tcIdx] = {
+            ...tc,
+            status: tr.is_error ? 'error' : 'completed',
+            finalOutput: tr.output || tc.streamOutput,
+            images: resultImages.length > 0 ? resultImages : tc.images,
+            diff: tr.diff,
+            additions: tr.additions,
+            deletions: tr.deletions,
+          };
+        }
+        if (isTodoWriteTool(endedToolName)) {
+          applyTodos(normalizeTodos(tr.metadata?.todos) ?? parseArgumentTodos(p.tool_args ?? p.arguments));
+        }
+        break;
+      }
+
+      case 'approval_requested':
+        pendingApproval = {
+          approvalId: String(p.approval_id || ''),
+          sessionId: ev.session_id,
+          runnerId,
+          toolCallId: String(p.tool_call_id || ''),
+          toolName: String(p.tool_name || ''),
+          argsJson: typeof p.tool_args === 'string' ? p.tool_args : JSON.stringify(p.tool_args || {}, null, 2),
+        };
+        break;
+
+      case 'approval_resolved':
+        pendingApproval = null;
+        break;
+
+      case 'ui_prompt_requested': {
+        const single = applySessionEvent(
+          {
+            ...emptyStreamState(),
+            lastSeq: 0,
+          },
+          runnerId,
+          { ...ev, seq: 0 },
+        );
+        pendingUIPrompt = single.pendingUIPrompt;
+        break;
+      }
+
+      case 'ui_prompt_resolved':
+        pendingUIPrompt = null;
+        break;
+
+      case 'ui_status_updated': {
+        const key = String(p.key || '');
+        const badge = String(p.badge || '');
+        if (key) {
+          if (!badgesCloned) {
+            uiBadges = { ...uiBadges };
+            badgesCloned = true;
+          }
+          if (badge) uiBadges[key] = badge;
+          else delete uiBadges[key];
+        }
+        break;
+      }
+
+      case 'turn_end': {
+        if (typeof p.error === 'string' && p.error.trim()) {
+          lastError = p.error.trim();
+        } else if (p.telemetry) {
+          lastError = undefined;
+        }
+        if (p.telemetry) {
+          const tel = p.telemetry as TurnTelemetry;
+          latestTelemetry = tel;
+          const hKey = tel.raw_trace_blob_hash ? `h:${tel.turn_idx}:${tel.raw_trace_blob_hash}` : '';
+          const rKey = tel.recorded_at > 0 ? `r:${tel.turn_idx}:${tel.recorded_at}` : '';
+          let existingIdx = hKey ? telemetryIdxMap.get(hKey) : undefined;
+          if (existingIdx === undefined && rKey) existingIdx = telemetryIdxMap.get(rKey);
+          if (existingIdx !== undefined) {
+            turnTelemetries[existingIdx] = tel;
+          } else {
+            const newIdx = turnTelemetries.length;
+            turnTelemetries.push(tel);
+            if (hKey) telemetryIdxMap.set(hKey, newIdx);
+            if (rKey) telemetryIdxMap.set(rKey, newIdx);
+          }
+        }
+        break;
+      }
+
+      case 'compaction': {
+        const single = applySessionEvent(
+          {
+            firstSeq: prev.firstSeq,
+            hasMoreHistory: prev.hasMoreHistory,
+            loadingOlderHistory: prev.loadingOlderHistory,
+            lastSeq: 0,
+            running,
+            runStartedAt,
+            items,
+            latestTelemetry,
+            turnTelemetries,
+            lastCompactedAt,
+            uiBadges,
+            pendingApproval,
+            pendingUIPrompt,
+            todos,
+            goals,
+            workflowSteps,
+            backgroundTasks,
+            lastError,
+          },
+          runnerId,
+          { ...ev, seq: ev.seq },
+        );
+        // Sync updated compaction fields
+        items.length = 0;
+        items.push(...single.items);
+        dirtyItems.clear();
+        dirtyParts.clear();
+        dirtyTools.clear();
+        itemCaches.clear();
+        toolIndexSeeded = false;
+        toolLoc.clear();
+        uiBadges = single.uiBadges;
+        badgesCloned = true;
+        lastCompactedAt = single.lastCompactedAt;
+        latestTelemetry = single.latestTelemetry;
+        break;
+      }
+
+      case 'background_tasks_updated': {
+        const rawTasks = Array.isArray(p.tasks) ? p.tasks : [];
+        const nextTasks: BackgroundTaskItem[] = [];
+        for (const raw of rawTasks) {
+          if (!raw || typeof raw !== 'object') continue;
+          const rec = raw as Record<string, unknown>;
+          const taskId = String(rec.task_id || '').trim();
+          const status = String(rec.status || 'running').trim();
+          if (!taskId || status !== 'running') continue;
+          nextTasks.push({
+            task_id: taskId,
+            kind: String(rec.kind || 'local_bash'),
+            title: String(rec.title || taskId),
+            status,
+            started_at:
+              typeof rec.started_at === 'number' && Number.isFinite(rec.started_at) ? rec.started_at : Date.now(),
+            exit_code: typeof rec.exit_code === 'number' ? rec.exit_code : undefined,
+            stopped_by: rec.stopped_by ? String(rec.stopped_by) : undefined,
+          });
+        }
+        backgroundTasks = nextTasks;
+        break;
+      }
+    }
+  }
+
+  if (!changed) return prev;
+
+  return {
+    firstSeq: prev.firstSeq,
+    hasMoreHistory: prev.hasMoreHistory,
+    loadingOlderHistory: prev.loadingOlderHistory,
+    lastSeq,
+    running,
+    runStartedAt,
+    items,
+    latestTelemetry,
+    turnTelemetries,
+    lastCompactedAt,
+    uiBadges,
+    pendingApproval,
+    pendingUIPrompt,
+    todos,
+    goals,
+    workflowSteps,
     backgroundTasks,
     lastError,
   };

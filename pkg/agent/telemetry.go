@@ -51,25 +51,23 @@ func BuildTurnTelemetry(
 	usage ai.Usage,
 	ttftMS, durationMS int64,
 ) store.TurnTelemetry {
-	bytesByCat := map[string]int{
-		CatMessages:     0,
-		CatSystemTools:  0,
-		CatSystemPrompt: 0,
-		CatMCPTools:     0,
-		CatSkills:       0,
-		CatMetaContext:  0,
-	}
-	contentByCat := map[string]*strings.Builder{
-		CatSystemTools:  {},
-		CatSystemPrompt: {},
-		CatMCPTools:     {},
-		CatSkills:       {},
-		CatMetaContext:  {},
+	bytesByCat := make(map[string]int, 6)
+	var contentByCat map[string]*strings.Builder
+	if st != nil {
+		contentByCat = map[string]*strings.Builder{
+			CatSystemTools:  {},
+			CatSystemPrompt: {},
+			CatMCPTools:     {},
+			CatSkills:       {},
+			CatMetaContext:  {},
+		}
 	}
 
 	if req.SystemPrompt != "" {
 		bytesByCat[CatSystemPrompt] += len(req.SystemPrompt)
-		contentByCat[CatSystemPrompt].WriteString(req.SystemPrompt)
+		if contentByCat != nil {
+			contentByCat[CatSystemPrompt].WriteString(req.SystemPrompt)
+		}
 	}
 	for _, sec := range req.SystemSections {
 		cat := sec.Category
@@ -79,27 +77,36 @@ func BuildTurnTelemetry(
 			cat = CatMetaContext
 		}
 		bytesByCat[cat] += len(sec.Content)
-		if b := contentByCat[cat]; b != nil {
-			if b.Len() > 0 {
-				b.WriteString("\n\n")
+		if contentByCat != nil {
+			if b := contentByCat[cat]; b != nil {
+				if b.Len() > 0 {
+					b.WriteString("\n\n")
+				}
+				b.WriteString(sec.Content)
 			}
-			b.WriteString(sec.Content)
 		}
 	}
 
 	for _, td := range req.Tools {
-		raw, _ := json.Marshal(td)
 		cat := CatSystemTools
 		if td.Category == "mcp" || td.Name == "codemode" {
 			cat = CatMCPTools
 		}
-		bytesByCat[cat] += len(raw)
-		if b := contentByCat[cat]; b != nil {
-			if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+		if contentByCat != nil {
+			raw, _ := json.Marshal(td)
+			bytesByCat[cat] += len(raw)
+			if b := contentByCat[cat]; b != nil {
+				b.Write(raw)
 				b.WriteByte('\n')
 			}
-			b.Write(raw)
-			b.WriteByte('\n')
+		} else {
+			// Compute serialized JSON byte weight directly without allocating per-tool JSON buffers.
+			// {"name":"...","description":"...","category":"...","input_schema":...}
+			size := len(td.Name) + len(td.Description) + len(td.InputSchema) + 46
+			if td.Category != "" {
+				size += len(td.Category) + 14
+			}
+			bytesByCat[cat] += size
 		}
 	}
 

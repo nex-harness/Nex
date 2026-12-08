@@ -811,14 +811,6 @@ export interface SSHTargetRecord {
   updated_at?: number;
 }
 
-export interface StagedBinaryInfo {
-  os: string;
-  arch: string;
-  size_bytes: number;
-  updated_at: number;
-  source?: 'staged' | 'bundled' | 'local' | string;
-}
-
 export type SettingsSectionId =
   | 'general'
   | 'appearance'

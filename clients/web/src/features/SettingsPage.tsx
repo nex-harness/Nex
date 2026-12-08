@@ -1503,7 +1503,6 @@ function ProvidersAndModelsSection({
   const [addingRemote, setAddingRemote] = useState(false);
   const [testingModelId, setTestingModelId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; msg: string }>>({});
-  const [syncing, setSyncing] = useState(false);
   const [hiddenModelIds, setHiddenModelIds] = useState<Record<string, boolean>>({});
   const [draggingModelId, setDraggingModelId] = useState<string | null>(null);
 
@@ -1574,37 +1573,6 @@ function ProvidersAndModelsSection({
     await refreshInitialData();
     setDraft(null);
     onFlash(formatMsg(locale, 'settings.providerDeleted'));
-  };
-
-  const syncModelsDev = async () => {
-    setSyncing(true);
-    try {
-      const customUrl = modelsDevUrlDraft.trim();
-      if (customUrl !== (preferences.models_dev_url || '').trim()) {
-        await savePreferences({ models_dev_url: customUrl });
-      }
-      const res = await apiFetch<{
-        synced?: number;
-        synced_count?: number;
-        fallback?: boolean;
-      }>('/api/v1/models/sync', {
-        method: 'POST',
-        body: JSON.stringify({}),
-      });
-      await refreshInitialData();
-      const syncedCount = res.synced_count ?? res.synced ?? 0;
-      onFlash(
-        res.fallback
-          ? formatMsg(locale, 'settings.syncedModelsFromFallback', { synced_count: syncedCount })
-          : formatMsg(locale, 'settings.syncedModelsFromModelsDev', { synced_count: syncedCount }),
-      );
-    } catch (e) {
-      onFlash(
-        formatMsg(locale, 'settings.modelsDevSyncFailed', { message: (e as Error).message }),
-      );
-    } finally {
-      setSyncing(false);
-    }
   };
 
   const lookupModelInfo = async () => {

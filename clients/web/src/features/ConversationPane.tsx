@@ -56,7 +56,7 @@ import { type CSSProperties, type ReactNode, memo, useCallback, useEffect, useLa
 import { clampEffortIndex, formatEffortLabel, resolveEffortLevels } from '../core/effort';
 import { emptyStreamState } from '../core/reducer';
 import { useNexStore } from '../core/store';
-import { ChatTurnItem, ModelMeta, ThinkingEffort, ToolCallCard, WorkflowRecord } from '../core/types';
+import { ChatTurnItem, ThinkingEffort, ToolCallCard, WorkflowRecord } from '../core/types';
 import { formatMsg, type LocaleCode, type MessageKey } from '../i18n/messages';
 import { AboutModal } from './AboutModal';
 import { ChatLoading } from './ChatLoading';

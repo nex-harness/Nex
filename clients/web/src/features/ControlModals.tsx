@@ -588,13 +588,3 @@ export function InlineQuestionCard({ prompt }: { prompt: PendingUIPrompt }) {
     </div>
   );
 }
-
-export function UIPromptModal({ prompt }: { prompt: PendingUIPrompt }) {
-  return (
-    <div className="nex-dialog-overlay fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-4 backdrop-blur-[1px] sm:items-center">
-      <div className="w-full max-w-3xl">
-        <InlineQuestionCard prompt={prompt} />
-      </div>
-    </div>
-  );
-}
