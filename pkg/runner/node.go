@@ -24,6 +24,7 @@ import (
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/harness/browser"
 	"github.com/nex-harness/nex/pkg/harness/computer"
+	"github.com/nex-harness/nex/pkg/harness/display"
 	"github.com/nex-harness/nex/pkg/harness/codemode"
 	"github.com/nex-harness/nex/pkg/harness/scheduler"
 	"github.com/nex-harness/nex/pkg/harness/tools"
@@ -58,7 +59,7 @@ type BrowserHandler interface {
 	Close()
 }
 
-// ComputerHandler handles desktop Computer Use automation, live streaming, and human handoff.
+// ComputerHandler handles legacy computer.* frames.
 type ComputerHandler interface {
 	Enabled() bool
 	UpdateConfig(cfg computer.Config)
@@ -67,6 +68,23 @@ type ComputerHandler interface {
 	HandleInput(ctx context.Context, rawPayload json.RawMessage) error
 	HandleHandoffResolution(sessionID string, resumed bool) bool
 	Probe(ctx context.Context) computer.ProbeResult
+	Close()
+}
+
+// DisplayHandler implements Spec 19 unified Display Streaming (WebRTC + MJPEG fallback) & Computer Use.
+type DisplayHandler interface {
+	Enabled() bool
+	UpdateConfig(cfg display.Config)
+	Config() display.Config
+	Probe(ctx context.Context) display.ProbeResult
+	StartSession(ctx context.Context, req display.SessionStartRequest) display.SessionStatePayload
+	StopSession(ctx context.Context, req display.SessionStopRequest)
+	EmergencyStop(ctx context.Context, sessionID, streamID string)
+	HandleWebRTCOffer(ctx context.Context, offer display.WebRTCOfferPayload) (display.WebRTCAnswerPayload, error)
+	HandleWebRTCICE(payload display.WebRTCICEPayload) error
+	HandleInput(ctx context.Context, ev display.InputEvent) error
+	HandleLegacyControl(ctx context.Context, raw json.RawMessage) (display.SessionStatePayload, error)
+	ResolveHandoff(sessionID string, resumed bool) bool
 	Close()
 }
 
@@ -99,6 +117,8 @@ type Config struct {
 	PTY              PTYHandler
 	Browser          BrowserHandler
 	Computer         ComputerHandler
+	Display          DisplayHandler
+	DisplayManager   *display.Manager
 	Extensions       SessionExtensionBuilder
 	OnBeforeRestart  func()
 }
@@ -937,6 +957,37 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 		}
 		n.cfg.Computer.UpdateConfig(cfg)
 	}
+	if snap.DisplaySettings != nil && n.cfg.Display != nil {
+		cfg := display.DefaultConfig()
+		cfg.ComputerEnabled = snap.DisplaySettings.ComputerEnabled
+		cfg.BrowserWebRTCEnabled = snap.DisplaySettings.BrowserWebRTCEnabled
+		if snap.DisplaySettings.CodecPreference != "" {
+			cfg.CodecPreference = snap.DisplaySettings.CodecPreference
+		}
+		if snap.DisplaySettings.MaxFPS > 0 {
+			cfg.MaxFPS = snap.DisplaySettings.MaxFPS
+		}
+		if snap.DisplaySettings.MaxBitrateKbps > 0 {
+			cfg.MaxBitrateKbps = snap.DisplaySettings.MaxBitrateKbps
+		}
+		cfg.AutoScreenshot = snap.DisplaySettings.AutoScreenshot
+		if len(snap.DisplaySettings.ICEServers) > 0 {
+			cfg.ICEServers = snap.DisplaySettings.ICEServers
+		}
+		cfg.DownloadMirror = snap.DisplaySettings.DownloadMirror
+		if snap.ComputerSettings != nil {
+			if snap.ComputerSettings.MaxLongEdge > 0 {
+				cfg.FallbackMaxLongEdge = snap.ComputerSettings.MaxLongEdge
+			}
+			if snap.ComputerSettings.StreamFPS > 0 {
+				cfg.FallbackStreamFPS = snap.ComputerSettings.StreamFPS
+			}
+			if snap.ComputerSettings.StreamQuality > 0 {
+				cfg.FallbackQuality = snap.ComputerSettings.StreamQuality
+			}
+		}
+		n.cfg.Display.UpdateConfig(cfg)
+	}
 	if snap.MultimodalSettings != nil && n.store != nil {
 		prefs, err := n.store.GetUserPreferences(ctx)
 		if err != nil {
@@ -1621,10 +1672,147 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 			_ = n.sendEnvelope(ctx, reply)
 		}()
 
+	case protocol.TypeDisplayProbe:
+		go func() {
+			var reply protocol.Envelope
+			if n.cfg.Display == nil {
+				reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "display subsystem not initialized"})
+			} else {
+				res := n.cfg.Display.Probe(ctx)
+				reply, _ = protocol.NewEnvelope(protocol.TypeDisplayProbe, res)
+			}
+			reply.ReplyTo = env.ID
+			_ = n.sendEnvelope(ctx, reply)
+		}()
+
+	case protocol.TypeDisplaySessionStart:
+		go func() {
+			var reply protocol.Envelope
+			if n.cfg.Display == nil {
+				reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "display subsystem not initialized"})
+			} else {
+				var req display.SessionStartRequest
+				_ = json.Unmarshal(env.Payload, &req)
+				if req.SessionID == "" {
+					req.SessionID = env.SessionID
+				}
+				st := n.cfg.Display.StartSession(ctx, req)
+				reply, _ = protocol.NewEnvelope(protocol.TypeDisplayState, st)
+				reply.SessionID = st.SessionID
+			}
+			reply.ReplyTo = env.ID
+			_ = n.sendEnvelope(ctx, reply)
+		}()
+
+	case protocol.TypeDisplaySessionStop:
+		go func() {
+			var req display.SessionStopRequest
+			_ = json.Unmarshal(env.Payload, &req)
+			if req.SessionID == "" {
+				req.SessionID = env.SessionID
+			}
+			if n.cfg.Display != nil {
+				n.cfg.Display.StopSession(ctx, req)
+			}
+			reply, _ := protocol.NewEnvelope(protocol.TypeDisplayState, display.SessionStatePayload{
+				SessionID: req.SessionID,
+				StreamID:  req.StreamID,
+				Active:    false,
+				Streaming: false,
+			})
+			reply.ReplyTo = env.ID
+			_ = n.sendEnvelope(ctx, reply)
+		}()
+
+	case protocol.TypeDisplayWebRTCOffer:
+		go func() {
+			var reply protocol.Envelope
+			if n.cfg.Display == nil {
+				reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "display subsystem not initialized"})
+			} else {
+				var offer display.WebRTCOfferPayload
+				if err := json.Unmarshal(env.Payload, &offer); err != nil {
+					reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "invalid webrtc offer: " + err.Error()})
+				} else {
+					if offer.SessionID == "" {
+						offer.SessionID = env.SessionID
+					}
+					ans, err := n.cfg.Display.HandleWebRTCOffer(ctx, offer)
+					if err != nil {
+						reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": err.Error()})
+					} else {
+						reply, _ = protocol.NewEnvelope(protocol.TypeDisplayWebRTCAnswer, ans)
+						reply.SessionID = ans.SessionID
+					}
+				}
+			}
+			reply.ReplyTo = env.ID
+			_ = n.sendEnvelope(ctx, reply)
+		}()
+
+	case protocol.TypeDisplayWebRTCICE:
+		if n.cfg.Display != nil {
+			var cand display.WebRTCICEPayload
+			if json.Unmarshal(env.Payload, &cand) == nil {
+				go func() { _ = n.cfg.Display.HandleWebRTCICE(cand) }()
+			}
+		}
+
+	case protocol.TypeDisplayInput:
+		if n.cfg.Display != nil {
+			var ev display.InputEvent
+			if json.Unmarshal(env.Payload, &ev) == nil {
+				if ev.SessionID == "" {
+					ev.SessionID = env.SessionID
+				}
+				go func() { _ = n.cfg.Display.HandleInput(ctx, ev) }()
+			}
+		}
+
+	case protocol.TypeDisplayHandoff:
+		if n.cfg.Display != nil {
+			var req struct {
+				SessionID string `json:"session_id"`
+				Action    string `json:"action"`
+			}
+			if json.Unmarshal(env.Payload, &req) == nil {
+				sid := req.SessionID
+				if sid == "" {
+					sid = env.SessionID
+				}
+				resumed := strings.ToLower(strings.TrimSpace(req.Action)) != "cancel"
+				n.cfg.Display.ResolveHandoff(sid, resumed)
+			}
+		}
+
+	case protocol.TypeDisplayInstall:
+		go func() {
+			var reply protocol.Envelope
+			if n.cfg.Display == nil {
+				reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "display subsystem not initialized"})
+			} else {
+				res := n.cfg.Display.Probe(ctx)
+				if !res.Installed {
+					res.Message = "Build and launch NexDisplay.app on macOS (./scripts/build-macos-companion.sh) or install nex-display on Linux."
+				}
+				reply, _ = protocol.NewEnvelope(protocol.TypeDisplayInstall, res)
+			}
+			reply.ReplyTo = env.ID
+			_ = n.sendEnvelope(ctx, reply)
+		}()
+
 	case protocol.TypeComputerControl:
 		go func() {
 			var reply protocol.Envelope
-			if n.cfg.Computer == nil {
+			if n.cfg.Display != nil {
+				st, err := n.cfg.Display.HandleLegacyControl(ctx, env.Payload)
+				if err != nil {
+					reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": err.Error()})
+				} else {
+					reply, _ = protocol.NewEnvelope(protocol.TypeDisplayState, st)
+					reply.SessionID = st.SessionID
+				}
+			} else if n.cfg.Computer == nil {
 				reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "computer subsystem not initialized"})
 			} else {
 				st, err := n.cfg.Computer.HandleControl(ctx, env.Payload)
@@ -1640,24 +1828,34 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 		}()
 
 	case protocol.TypeComputerInput:
-		if n.cfg.Computer != nil {
+		if n.cfg.Display != nil {
+			var ev display.InputEvent
+			if json.Unmarshal(env.Payload, &ev) == nil {
+				if ev.SessionID == "" {
+					ev.SessionID = env.SessionID
+				}
+				go func() { _ = n.cfg.Display.HandleInput(ctx, ev) }()
+			}
+		} else if n.cfg.Computer != nil {
 			go func() {
 				_ = n.cfg.Computer.HandleInput(ctx, env.Payload)
 			}()
 		}
 
 	case protocol.TypeComputerHandoff:
-		if n.cfg.Computer != nil {
-			var req struct {
-				SessionID string `json:"session_id"`
-				Action    string `json:"action"`
+		var req struct {
+			SessionID string `json:"session_id"`
+			Action    string `json:"action"`
+		}
+		if json.Unmarshal(env.Payload, &req) == nil {
+			sid := req.SessionID
+			if sid == "" {
+				sid = env.SessionID
 			}
-			if json.Unmarshal(env.Payload, &req) == nil {
-				sid := req.SessionID
-				if sid == "" {
-					sid = env.SessionID
-				}
-				resumed := strings.ToLower(strings.TrimSpace(req.Action)) != "cancel"
+			resumed := strings.ToLower(strings.TrimSpace(req.Action)) != "cancel"
+			if n.cfg.Display != nil {
+				n.cfg.Display.ResolveHandoff(sid, resumed)
+			} else if n.cfg.Computer != nil {
 				n.cfg.Computer.HandleHandoffResolution(sid, resumed)
 			}
 		}
@@ -1665,7 +1863,10 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 	case protocol.TypeComputerProbe:
 		go func() {
 			var reply protocol.Envelope
-			if n.cfg.Computer == nil {
+			if n.cfg.Display != nil {
+				res := n.cfg.Display.Probe(ctx)
+				reply, _ = protocol.NewEnvelope(protocol.TypeComputerProbe, res)
+			} else if n.cfg.Computer == nil {
 				reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "computer subsystem not initialized"})
 			} else {
 				res := n.cfg.Computer.Probe(ctx)

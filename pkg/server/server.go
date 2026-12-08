@@ -386,6 +386,17 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		gi := prefs.GlobalInstructions
 		globalInstructions = &gi
 	}
+	iceServers := make([]protocol.ICEServerConfig, 0, len(prefs.DisplayICEServers))
+	for _, srv := range prefs.DisplayICEServers {
+		if len(srv.URLs) > 0 {
+			iceServers = append(iceServers, protocol.ICEServerConfig{
+				URLs:       srv.URLs,
+				Username:   srv.Username,
+				Credential: srv.Credential,
+			})
+		}
+	}
+
 	return &protocol.ConfigSnapshot{
 		ConfigRev:            rev,
 		ServerBaseURL:        s.cfg.PublicBaseURL,
@@ -415,6 +426,16 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 			AttachURL:      prefs.BrowserAttachURL,
 			ExecutablePath: prefs.BrowserExecutablePath,
 			DownloadMirror: prefs.BrowserDownloadMirror,
+		},
+		DisplaySettings: &protocol.DisplayConfigSync{
+			ComputerEnabled:      prefs.ComputerEnabled,
+			BrowserWebRTCEnabled: prefs.DisplayBrowserWebRTC,
+			CodecPreference:      prefs.DisplayCodec,
+			MaxFPS:               prefs.DisplayMaxFPS,
+			MaxBitrateKbps:       prefs.DisplayMaxBitrateKbps,
+			AutoScreenshot:       prefs.ComputerAutoScreenshot,
+			ICEServers:           iceServers,
+			DownloadMirror:       prefs.DisplayDownloadMirror,
 		},
 		ComputerSettings: &protocol.ComputerConfigSync{
 			Enabled:        prefs.ComputerEnabled,

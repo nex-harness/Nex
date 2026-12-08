@@ -17,12 +17,11 @@ const (
 
 // ComputerSystemGuidance provides concise workflow and safety guardrails injected
 // whenever Computer Use is enabled on the session.
-const ComputerSystemGuidance = `# Computer Use Guidelines
-
-- Use the built-in ` + "`computer`" + ` tool to inspect and control the local desktop via screenshots, mouse, and keyboard (powered by Nex.app companion).
-- Always start with ` + "`computer(action=\"screenshot\")`" + ` (or ` + "`active_window`" + `) before clicking so coordinates are calibrated to the latest scaled screenshot space.
-- Prefer keyboard shortcuts (` + "`key`" + ` such as ` + "`cmd+space`" + `, ` + "`cmd+l`" + `, ` + "`cmd+c`" + `) when faster and more reliable than pixel clicking.
-- **Human handoff**: If you encounter login screens, 2FA, CAPTCHAs, system password prompts, or payment/destructive confirmations, ALWAYS call ` + "`computer(action=\"request_handoff\", reason=...)`" + ` so the user can complete it directly.`
+const ComputerSystemGuidance = "# Computer Use Guidelines\n\n" +
+	"- Use the built-in `computer` tool to inspect and control the local desktop via lossless PNG screenshots, mouse, and keyboard (powered by NexDisplay.app / nex-display).\n" +
+	"- Always start with `computer(action=\"screenshot\")` (or `active_window` / `get_cursor`) before clicking. All `(x, y)` coordinates use unified logical screen points (`logical_width × logical_height`), automatically HiDPI-normalized by `nex-display`.\n" +
+	"- Prefer keyboard shortcuts (`key` / `hotkey` such as `cmd+space`, `cmd+l`, `cmd+c`) when faster and more reliable than pixel clicking.\n" +
+	"- **Human handoff**: If you encounter login screens, 2FA, CAPTCHAs, system password prompts, or payment/destructive confirmations, ALWAYS call `computer(action=\"request_handoff\", reason=...)` so the user can complete it directly."
 
 // BrowserSystemGuidance provides concise workflow and safety guardrails injected
 // whenever Browser Use is enabled on the session.

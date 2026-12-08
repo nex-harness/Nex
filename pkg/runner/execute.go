@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
+	"github.com/nex-harness/nex/pkg/harness/computer"
 	"github.com/nex-harness/nex/pkg/harness/prompts"
 	"github.com/nex-harness/nex/pkg/harness/tools"
 	"github.com/nex-harness/nex/pkg/protocol"
@@ -553,7 +554,14 @@ func (n *Node) ExecutePrompt(
 			Content:  prompts.BrowserSystemGuidance,
 		})
 	}
-	if n.cfg.Computer != nil && n.cfg.Computer.Enabled() {
+	if n.cfg.DisplayManager != nil && n.cfg.DisplayManager.Enabled() {
+		sessionTools = append(sessionTools, computer.NewDisplayTool(n.cfg.DisplayManager, sessRec.ID, workDir))
+		sections = append(sections, ai.SystemSection{
+			Category: agent.CatSkills,
+			Name:     "control_computer",
+			Content:  prompts.ComputerSystemGuidance,
+		})
+	} else if n.cfg.Computer != nil && n.cfg.Computer.Enabled() {
 		sessionTools = append(sessionTools, n.cfg.Computer.SessionTool(sessRec.ID, workDir))
 		sections = append(sections, ai.SystemSection{
 			Category: agent.CatSkills,

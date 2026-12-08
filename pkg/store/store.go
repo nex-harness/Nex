@@ -143,6 +143,13 @@ type MultimodalProviderProfile struct {
 	Models  []string `json:"models,omitempty"`  // Configured model IDs under this provider
 }
 
+// ICEServerRecord persists user-configured STUN/TURN servers for WebRTC Display Streaming.
+type ICEServerRecord struct {
+	URLs       []string `json:"urls"`
+	Username   string   `json:"username,omitempty"`
+	Credential string   `json:"credential,omitempty"`
+}
+
 type UserPreferences struct {
 	Theme                        string                      `json:"theme"`                                   // "dark" | "light" | "system"
 	CodeTheme                    string                      `json:"code_theme"`                              // e.g. "github-dark"
@@ -164,11 +171,17 @@ type UserPreferences struct {
 	BrowserExecutablePath        string                      `json:"browser_executable_path"`                 // Optional override Chrome/Chromium path
 	BrowserDownloadMirror        string                      `json:"browser_download_mirror"`                 // Optional Chrome for Testing mirror URL
 	ComputerEnabled              bool                        `json:"computer_enabled"`                        // Enable Remote Computer Use capability
-	ComputerMode                 string                      `json:"computer_mode"`                           // "companion" | "fallback"
-	ComputerMaxLongEdge          int                         `json:"computer_max_long_edge"`                  // Downscale long edge of captured screenshots (px)
+	ComputerMode                 string                      `json:"computer_mode"`                           // "companion" | "host" | "sandbox"
+	ComputerMaxLongEdge          int                         `json:"computer_max_long_edge"`                  // Downscale long edge of fallback screenshots (px)
 	ComputerAutoScreenshot       bool                        `json:"computer_auto_screenshot"`                // Auto-observe screen after mutating actions
-	ComputerStreamFPS            int                         `json:"computer_stream_fps"`                     // Live desktop stream frame rate
-	ComputerStreamQuality        int                         `json:"computer_stream_quality"`                 // Live desktop stream JPEG quality (1-100)
+	ComputerStreamFPS            int                         `json:"computer_stream_fps"`                     // Fallback MJPEG stream frame rate
+	ComputerStreamQuality        int                         `json:"computer_stream_quality"`                 // Fallback MJPEG stream JPEG quality (1-100)
+	DisplayBrowserWebRTC         bool                        `json:"display_browser_webrtc"`                  // Enable WebRTC streaming for Browser Use when nex-display is available
+	DisplayCodec                 string                      `json:"display_codec"`                           // "auto" | "h264" | "h265" | "av1"
+	DisplayMaxFPS                int                         `json:"display_max_fps"`                         // 30 | 60
+	DisplayMaxBitrateKbps        int                         `json:"display_max_bitrate_kbps"`                // Target max video bitrate in kbps
+	DisplayICEServers            []ICEServerRecord           `json:"display_ice_servers,omitempty"`           // Custom STUN/TURN servers
+	DisplayDownloadMirror        string                      `json:"display_download_mirror,omitempty"`       // Optional nex-display download mirror URL
 	NotifyEnabled                bool                        `json:"notify_enabled"`                          // Master toggle for Web / Desktop / Mobile notifications
 	NotifyOnComplete             bool                        `json:"notify_on_complete"`                      // Notify when a session run finishes
 	NotifyOnInput                bool                        `json:"notify_on_input"`                         // Notify when question, approval, plan review, or handoff waits on user
@@ -240,6 +253,12 @@ func DefaultUserPreferences() UserPreferences {
 		ComputerAutoScreenshot:       true,
 		ComputerStreamFPS:            4,
 		ComputerStreamQuality:        65,
+		DisplayBrowserWebRTC:         true,
+		DisplayCodec:                 "auto",
+		DisplayMaxFPS:                30,
+		DisplayMaxBitrateKbps:        6000,
+		DisplayICEServers:            []ICEServerRecord{{URLs: []string{"stun:stun.l.google.com:19302"}}},
+		DisplayDownloadMirror:        "",
 		NotifyEnabled:                true,
 		NotifyOnComplete:             true,
 		NotifyOnInput:                true,

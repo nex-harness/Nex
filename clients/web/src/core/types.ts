@@ -110,6 +110,12 @@ export interface UserPreferences {
   computer_auto_screenshot?: boolean;
   computer_stream_fps?: number;
   computer_stream_quality?: number;
+  display_browser_webrtc?: boolean;
+  display_codec?: 'auto' | 'h264' | 'h265' | 'av1' | string;
+  display_max_fps?: number;
+  display_max_bitrate_kbps?: number;
+  display_ice_servers?: Array<{ urls: string[]; username?: string; credential?: string }>;
+  display_download_mirror?: string;
   notify_enabled?: boolean;
   notify_on_complete?: boolean;
   notify_on_input?: boolean;
@@ -643,6 +649,13 @@ export interface BrowserProbeResult {
   error?: string;
 }
 
+export interface DisplayCodecCapability {
+  codec: string;
+  accel: 'hardware' | 'software' | string;
+  encoder?: string;
+  priority?: number;
+}
+
 export interface ComputerDisplayInfo {
   id: string;
   name: string;
@@ -650,7 +663,8 @@ export interface ComputerDisplayInfo {
   y: number;
   width: number;
   height: number;
-  scale: number;
+  scale?: number;
+  scale_factor?: number;
   primary: boolean;
 }
 
@@ -664,6 +678,7 @@ export interface ComputerWindowInfo {
 export interface ComputerHandoffState {
   session_id: string;
   stream_id?: string;
+  target_kind?: 'desktop' | 'browser' | string;
   state: 'idle' | 'awaiting_human' | 'resumed' | 'cancelled' | string;
   reason?: string;
   message?: string;
@@ -673,6 +688,9 @@ export interface ComputerSessionState {
   session_id: string;
   runner_id?: string;
   stream_id: string;
+  target_kind?: 'desktop' | 'browser' | string;
+  transport?: 'webrtc' | 'mjpeg_fallback' | string;
+  codec?: string;
   active: boolean;
   streaming: boolean;
   mode?: string;
@@ -681,13 +699,20 @@ export interface ComputerSessionState {
   height?: number;
   logical_width?: number;
   logical_height?: number;
+  scale_factor?: number;
+  ice_servers?: Array<{ urls: string[]; username?: string; credential?: string }>;
   active_window?: ComputerWindowInfo | null;
   handoff?: ComputerHandoffState | null;
 }
 
 export interface ComputerProbeResult {
+  installed?: boolean;
   available: boolean;
   mode?: string;
+  version?: string;
+  backend?: string;
+  has_gpu?: boolean;
+  codecs?: DisplayCodecCapability[];
   companion_ready: boolean;
   socket_path?: string;
   permissions: {

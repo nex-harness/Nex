@@ -1,8 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { Monitor, Hand, OctagonX, Play, Square } from 'lucide-react';
 import { useNexStore } from '../core/store';
-import { wsClient } from '../core/wsClient';
 import { formatMsg, type MessageKey } from '../i18n/messages';
+import { WebRTCDisplaySurface } from './WebRTCDisplaySurface';
 
 export function ComputerTabPanel() {
   const locale = useNexStore((s) => s.locale);
@@ -10,133 +10,20 @@ export function ComputerTabPanel() {
   const activeSessionId = useNexStore((s) => s.activeSessionId) || 'default';
   const computerState = useNexStore((s) => s.computerStates[activeSessionId]);
   const sendComputerControl = useNexStore((s) => s.sendComputerControl);
-  const sendComputerInput = useNexStore((s) => s.sendComputerInput);
   const resolveComputerHandoff = useNexStore((s) => s.resolveComputerHandoff);
 
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [humanControl, setHumanControl] = useState(false);
-  const [hasFrame, setHasFrame] = useState(false);
+  const [surfaceStats, setSurfaceStats] = useState<{
+    transport: 'webrtc' | 'mjpeg_fallback';
+    codec?: string;
+    rttMs?: number;
+  }>({ transport: 'mjpeg_fallback' });
 
-  const streamId = computerState?.stream_id || `cu_${activeSessionId}`;
+  const streamId = computerState?.stream_id || `disp_${activeSessionId}`;
   const isStreaming = Boolean(computerState?.streaming);
   const handoff = computerState?.handoff;
   const awaitingHuman = handoff?.state === 'awaiting_human';
   const interactive = humanControl || awaitingHuman;
-
-  const logicalW = computerState?.width || 1280;
-  const logicalH = computerState?.height || 800;
-
-  useEffect(() => {
-    let active = true;
-    void sendComputerControl({
-      session_id: activeSessionId,
-      stream_id: streamId,
-      action: 'stream_start',
-    });
-
-    const off = wsClient.onComputerFrame(streamId, (jpeg) => {
-      if (!active) return;
-      const blob = new Blob([jpeg as unknown as BlobPart], { type: 'image/jpeg' });
-      void createImageBitmap(blob)
-        .then((bmp) => {
-          if (!active) {
-            bmp.close();
-            return;
-          }
-          const canvas = canvasRef.current;
-          if (canvas) {
-            if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
-              canvas.width = bmp.width;
-              canvas.height = bmp.height;
-            }
-            const ctx = canvas.getContext('2d');
-            ctx?.drawImage(bmp, 0, 0);
-            setHasFrame(true);
-          }
-          bmp.close();
-        })
-        .catch(() => {
-          // ignore malformed frame
-        });
-    });
-
-    return () => {
-      active = false;
-      off();
-      void sendComputerControl({
-        session_id: activeSessionId,
-        stream_id: streamId,
-        action: 'stream_stop',
-      });
-    };
-  }, [activeSessionId, streamId, sendComputerControl]);
-
-  const mapPointer = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const scaleX = (e.currentTarget.width || logicalW) / Math.max(1, rect.width);
-    const scaleY = (e.currentTarget.height || logicalH) / Math.max(1, rect.height);
-    return {
-      x: Math.round((e.clientX - rect.left) * scaleX),
-      y: Math.round((e.clientY - rect.top) * scaleY),
-    };
-  };
-
-  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!interactive) return;
-    e.currentTarget.focus();
-    const { x, y } = mapPointer(e);
-    const btn = e.button === 2 ? 'right' : e.button === 1 ? 'middle' : 'left';
-    sendComputerInput({
-      session_id: activeSessionId,
-      stream_id: streamId,
-      kind: 'mouse',
-      type: 'click',
-      x,
-      y,
-      button: btn,
-      click_count: e.detail || 1,
-    });
-  };
-
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    if (!interactive) return;
-    const { x, y } = mapPointer(e);
-    sendComputerInput({
-      session_id: activeSessionId,
-      stream_id: streamId,
-      kind: 'wheel',
-      x,
-      y,
-      delta_x: Math.round(e.deltaX / 30),
-      delta_y: Math.round(-e.deltaY / 30),
-    });
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
-    if (!interactive) return;
-    e.preventDefault();
-    if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      sendComputerInput({
-        session_id: activeSessionId,
-        stream_id: streamId,
-        kind: 'key',
-        text: e.key,
-      });
-      return;
-    }
-    const parts: string[] = [];
-    if (e.metaKey) parts.push('cmd');
-    if (e.ctrlKey) parts.push('ctrl');
-    if (e.altKey) parts.push('alt');
-    if (e.shiftKey) parts.push('shift');
-    parts.push(e.key.toLowerCase());
-    sendComputerInput({
-      session_id: activeSessionId,
-      stream_id: streamId,
-      kind: 'key',
-      key: parts.join('+'),
-    });
-  };
 
   return (
     <div data-testid="computer-tab-panel" className="flex flex-col h-full bg-surface text-ink">
@@ -148,6 +35,14 @@ export function ComputerTabPanel() {
             {computerState?.active_window?.app_name
               ? `${computerState.active_window.app_name}${computerState.active_window.title ? ` — ${computerState.active_window.title}` : ''}`
               : t('computer.title')}
+          </span>
+          <span
+            data-testid="display-transport-badge"
+            className="px-1.5 py-0.5 rounded text-[10px] font-mono border border-border bg-surface-elevated text-ink-muted shrink-0"
+          >
+            {surfaceStats.transport === 'webrtc'
+              ? `WebRTC${surfaceStats.codec ? ` · ${surfaceStats.codec.toUpperCase()}` : ''}${surfaceStats.rttMs != null ? ` · ${surfaceStats.rttMs}ms` : ''}`
+              : 'MJPEG'}
           </span>
           {computerState?.logical_width && computerState?.logical_height ? (
             <span className="text-[11px] text-ink-muted shrink-0">
@@ -232,29 +127,14 @@ export function ComputerTabPanel() {
         </div>
       )}
 
-      {/* Live Desktop Canvas */}
-      <div className="flex-1 relative overflow-auto flex items-center justify-center bg-black/90 p-2">
-        <canvas
-          ref={canvasRef}
-          data-testid="computer-canvas"
-          tabIndex={0}
-          onMouseDown={handleMouseDown}
-          onWheel={handleWheel}
-          onKeyDown={handleKeyDown}
-          onContextMenu={(e) => {
-            if (interactive) e.preventDefault();
-          }}
-          className={`max-w-full max-h-full object-contain outline-none ${
-            interactive ? 'cursor-crosshair ring-1 ring-accent' : 'cursor-default'
-          }`}
-        />
-        {!hasFrame && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center text-xs text-ink-muted gap-2 pointer-events-none">
-            <Monitor size={24} className="opacity-50" />
-            <span>{t('computer.waitingFrame')}</span>
-          </div>
-        )}
-      </div>
+      {/* Shared WebRTC + MJPEG fallback surface */}
+      <WebRTCDisplaySurface
+        sessionId={activeSessionId}
+        streamId={streamId}
+        targetKind="desktop"
+        interactive={interactive}
+        onStatsChange={setSurfaceStats}
+      />
     </div>
   );
 }

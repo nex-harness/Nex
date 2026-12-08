@@ -91,7 +91,19 @@ const (
 	TypeBrowserInstall   = "browser.install"
 	TypeBrowserClearData = "browser.clear_data"
 
-	// Remote Computer Use Control, Screen Streaming & Human Handoff
+	// Unified Display Streaming (WebRTC + MJPEG fallback) & Computer Use (Spec 19)
+	TypeDisplayProbe        = "display.probe"
+	TypeDisplayInstall      = "display.install"
+	TypeDisplaySessionStart = "display.session.start"
+	TypeDisplaySessionStop  = "display.session.stop"
+	TypeDisplayState        = "display.state"
+	TypeDisplayWebRTCOffer  = "display.webrtc.offer"
+	TypeDisplayWebRTCAnswer = "display.webrtc.answer"
+	TypeDisplayWebRTCICE    = "display.webrtc.ice"
+	TypeDisplayInput        = "display.input"
+	TypeDisplayHandoff      = "display.handoff"
+
+	// Legacy Computer Use aliases (kept for backward compatibility)
 	TypeComputerState   = "computer.state"
 	TypeComputerControl = "computer.control"
 	TypeComputerInput   = "computer.input"
@@ -226,10 +238,29 @@ type BrowserConfigSync struct {
 	DownloadMirror string `json:"download_mirror,omitempty"`
 }
 
-// ComputerConfigSync distributes Computer Use preferences from Server to Runners.
+// ICEServerConfig describes a STUN/TURN endpoint distributed to WebRTC peers.
+type ICEServerConfig struct {
+	URLs       []string `json:"urls"`
+	Username   string   `json:"username,omitempty"`
+	Credential string   `json:"credential,omitempty"`
+}
+
+// DisplayConfigSync distributes Display Streaming (WebRTC) & Computer Use preferences from Server to Runners.
+type DisplayConfigSync struct {
+	ComputerEnabled      bool              `json:"computer_enabled"`
+	BrowserWebRTCEnabled bool              `json:"browser_webrtc_enabled"`
+	CodecPreference      string            `json:"codec_preference,omitempty"` // "auto" | "h264" | "h265" | "av1"
+	MaxFPS               int               `json:"max_fps,omitempty"`          // 30 | 60
+	MaxBitrateKbps       int               `json:"max_bitrate_kbps,omitempty"` // e.g. 6000
+	AutoScreenshot       bool              `json:"auto_screenshot"`
+	ICEServers           []ICEServerConfig `json:"ice_servers,omitempty"`
+	DownloadMirror       string            `json:"download_mirror,omitempty"`
+}
+
+// ComputerConfigSync distributes Computer Use preferences from Server to Runners (legacy mirror).
 type ComputerConfigSync struct {
 	Enabled        bool   `json:"enabled"`
-	Mode           string `json:"mode,omitempty"` // "companion" | "fallback"
+	Mode           string `json:"mode,omitempty"` // "companion" | "host" | "sandbox"
 	MaxLongEdge    int    `json:"max_long_edge,omitempty"`
 	AutoScreenshot bool   `json:"auto_screenshot"`
 	StreamFPS      int    `json:"stream_fps,omitempty"`
@@ -302,6 +333,7 @@ type ConfigSnapshot struct {
 	MemoriesSynced       bool                                 `json:"memories_synced,omitempty"`
 	MemorySettings       *MemoryConfigSync                    `json:"memory_settings,omitempty"`
 	BrowserSettings      *BrowserConfigSync                   `json:"browser_settings,omitempty"`
+	DisplaySettings      *DisplayConfigSync                   `json:"display_settings,omitempty"`
 	ComputerSettings     *ComputerConfigSync                  `json:"computer_settings,omitempty"`
 	MultimodalSettings   *MultimodalConfigSync                `json:"multimodal_settings,omitempty"`
 	GoalSettings         *GoalConfigSync                      `json:"goal_settings,omitempty"`

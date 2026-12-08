@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Monitor, RefreshCw, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { Monitor, RefreshCw, CheckCircle2, AlertTriangle, Cpu } from 'lucide-react';
 import { useNexStore } from '../core/store';
 import { apiFetch } from '../core/protocol';
 import { formatMsg, type MessageKey } from '../i18n/messages';
@@ -14,22 +14,26 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
   const probeRunnerComputer = useNexStore((s) => s.probeRunnerComputer);
 
   const [enabled, setEnabled] = useState(Boolean(prefs?.computer_enabled));
-  const [mode, setMode] = useState(prefs?.computer_mode || 'companion');
-  const [maxLongEdge, setMaxLongEdge] = useState(prefs?.computer_max_long_edge || 1280);
+  const [browserWebRTC, setBrowserWebRTC] = useState(prefs?.display_browser_webrtc ?? true);
+  const [codec, setCodec] = useState(prefs?.display_codec || 'auto');
+  const [maxFPS, setMaxFPS] = useState(prefs?.display_max_fps || 30);
+  const [maxBitrateKbps, setMaxBitrateKbps] = useState(prefs?.display_max_bitrate_kbps || 6000);
   const [autoScreenshot, setAutoScreenshot] = useState(prefs?.computer_auto_screenshot ?? true);
-  const [streamFPS, setStreamFPS] = useState(prefs?.computer_stream_fps || 4);
-  const [streamQuality, setStreamQuality] = useState(prefs?.computer_stream_quality || 65);
+  const [iceURL, setIceURL] = useState(prefs?.display_ice_servers?.[0]?.urls?.[0] || 'stun:stun.l.google.com:19302');
   const [saving, setSaving] = useState(false);
   const [probingId, setProbingId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!prefs) return;
     setEnabled(Boolean(prefs.computer_enabled));
-    setMode(prefs.computer_mode || 'companion');
-    setMaxLongEdge(prefs.computer_max_long_edge || 1280);
+    setBrowserWebRTC(prefs.display_browser_webrtc ?? true);
+    setCodec(prefs.display_codec || 'auto');
+    setMaxFPS(prefs.display_max_fps || 30);
+    setMaxBitrateKbps(prefs.display_max_bitrate_kbps || 6000);
     setAutoScreenshot(prefs.computer_auto_screenshot ?? true);
-    setStreamFPS(prefs.computer_stream_fps || 4);
-    setStreamQuality(prefs.computer_stream_quality || 65);
+    if (prefs.display_ice_servers?.[0]?.urls?.[0]) {
+      setIceURL(prefs.display_ice_servers[0].urls[0]);
+    }
   }, [prefs]);
 
   const onlineRunners = runners.filter((r) => r.status === 'online');
@@ -45,16 +49,18 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
   const handleSave = async () => {
     setSaving(true);
     try {
+      const trimmedIce = iceURL.trim();
       await apiFetch('/api/v1/preferences', {
         method: 'PUT',
         body: JSON.stringify({
           ...prefs,
           computer_enabled: enabled,
-          computer_mode: mode,
-          computer_max_long_edge: Number(maxLongEdge) || 1280,
           computer_auto_screenshot: autoScreenshot,
-          computer_stream_fps: Number(streamFPS) || 4,
-          computer_stream_quality: Number(streamQuality) || 65,
+          display_browser_webrtc: browserWebRTC,
+          display_codec: codec,
+          display_max_fps: Number(maxFPS) || 30,
+          display_max_bitrate_kbps: Number(maxBitrateKbps) || 6000,
+          display_ice_servers: trimmedIce ? [{ urls: [trimmedIce] }] : [],
         }),
       });
       await refreshInitialData();
@@ -99,53 +105,67 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
           />
         </label>
 
+        <label className="flex items-center justify-between gap-4 pt-2 border-t border-border cursor-pointer">
+          <div>
+            <div className="font-medium text-ink">{t('settings.computer.browserWebRTC')}</div>
+            <div className="text-ink-muted">{t('settings.computer.browserWebRTCDesc')}</div>
+          </div>
+          <input
+            type="checkbox"
+            checked={browserWebRTC}
+            onChange={(e) => setBrowserWebRTC(e.target.checked)}
+            className="h-4 w-4 accent-accent"
+          />
+        </label>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-border">
           <label className="space-y-1">
-            <span className="font-medium text-ink">{t('settings.computer.mode')}</span>
+            <span className="font-medium text-ink">{t('settings.computer.codec')}</span>
             <select
-              value={mode}
-              onChange={(e) => setMode(e.target.value)}
+              value={codec}
+              onChange={(e) => setCodec(e.target.value)}
               className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs"
             >
-              <option value="companion">{t('settings.computer.modeCompanion')}</option>
-              <option value="host">{t('settings.computer.modeHost')}</option>
-              <option value="sandbox">{t('settings.computer.modeSandbox')}</option>
+              <option value="auto">{t('settings.computer.codecAuto')}</option>
+              <option value="h264">H.264 (AVC)</option>
+              <option value="h265">H.265 (HEVC)</option>
+              <option value="av1">AV1</option>
             </select>
           </label>
 
           <label className="space-y-1">
-            <span className="font-medium text-ink">{t('settings.computer.maxLongEdge')}</span>
+            <span className="font-medium text-ink">{t('settings.computer.maxFps')}</span>
+            <select
+              value={maxFPS}
+              onChange={(e) => setMaxFPS(Number(e.target.value))}
+              className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs"
+            >
+              <option value={30}>30 FPS</option>
+              <option value={60}>60 FPS</option>
+            </select>
+          </label>
+
+          <label className="space-y-1">
+            <span className="font-medium text-ink">{t('settings.computer.maxBitrate')}</span>
             <input
               type="number"
-              min={320}
-              max={3840}
-              value={maxLongEdge}
-              onChange={(e) => setMaxLongEdge(Number(e.target.value))}
+              min={500}
+              max={25000}
+              step={500}
+              value={maxBitrateKbps}
+              onChange={(e) => setMaxBitrateKbps(Number(e.target.value))}
               className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs"
             />
           </label>
 
           <label className="space-y-1">
-            <span className="font-medium text-ink">{t('settings.computer.streamFps')}</span>
+            <span className="font-medium text-ink">{t('settings.computer.iceServer')}</span>
             <input
-              type="number"
-              min={1}
-              max={15}
-              value={streamFPS}
-              onChange={(e) => setStreamFPS(Number(e.target.value))}
-              className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs"
-            />
-          </label>
-
-          <label className="space-y-1">
-            <span className="font-medium text-ink">{t('settings.computer.streamQuality')}</span>
-            <input
-              type="number"
-              min={20}
-              max={100}
-              value={streamQuality}
-              onChange={(e) => setStreamQuality(Number(e.target.value))}
-              className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs"
+              type="text"
+              value={iceURL}
+              onChange={(e) => setIceURL(e.target.value)}
+              placeholder="stun:stun.l.google.com:19302"
+              className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs font-mono"
             />
           </label>
         </div>
@@ -164,7 +184,7 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
         </label>
       </div>
 
-      {/* Runner Probe Status */}
+      {/* Runner Display / NexDisplay.app Probe Status */}
       <div className="rounded-xl border border-border bg-surface-elevated p-4 space-y-3 text-xs">
         <div className="font-medium text-ink">{t('settings.computer.runnerStatus')}</div>
         {onlineRunners.length === 0 ? (
@@ -178,16 +198,26 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
                   key={r.id}
                   className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface px-3 py-2"
                 >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="font-medium flex items-center gap-2">
+                  <div className="min-w-0 space-y-1">
+                    <div className="font-medium flex items-center gap-2 flex-wrap">
                       <span>{r.name || r.id}</span>
-                      {probe?.companion_ready && probe.permissions.screen_recording && probe.permissions.accessibility ? (
+                      {probe?.available && probe.permissions.screen_recording && probe.permissions.accessibility ? (
                         <span className="inline-flex items-center gap-1 text-emerald-500 text-[11px]">
                           <CheckCircle2 size={12} /> {t('settings.computer.statusReady')}
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 text-amber-500 text-[11px]">
                           <AlertTriangle size={12} /> {probe?.message || t('settings.computer.statusNotReady')}
+                        </span>
+                      )}
+                      {probe?.backend && (
+                        <span className="px-1.5 py-0.5 rounded bg-surface-elevated border border-border font-mono text-[10px] text-ink-muted">
+                          {probe.backend}
+                        </span>
+                      )}
+                      {probe?.has_gpu && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-500 text-[10px]">
+                          <Cpu size={10} /> GPU
                         </span>
                       )}
                     </div>
@@ -199,6 +229,11 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
                         <span>
                           {t('settings.computer.permAccessibility')}: {probe.permissions.accessibility ? 'OK' : 'Missing'}
                         </span>
+                        {probe.codecs && probe.codecs.length > 0 && (
+                          <span>
+                            Codecs: {probe.codecs.map((c) => `${c.codec.toUpperCase()}(${c.accel === 'hardware' ? 'HW' : 'SW'})`).join(', ')}
+                          </span>
+                        )}
                         {probe.displays && probe.displays.length > 0 && (
                           <span>
                             {t('settings.computer.displays')}: {probe.displays.length}
@@ -218,7 +253,7 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
                         setProbingId(null);
                       }
                     }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-border text-[11px] hover:bg-surface-elevated"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-border text-[11px] hover:bg-surface-elevated shrink-0"
                   >
                     <RefreshCw size={12} className={probingId === r.id ? 'animate-spin' : ''} />
                     {t('settings.computer.probe')}

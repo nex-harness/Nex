@@ -322,7 +322,7 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 
-		case protocol.TypeComputerState:
+		case protocol.TypeComputerState, protocol.TypeDisplayState:
 			var st struct {
 				StreamID string `json:"stream_id"`
 			}
@@ -333,14 +333,18 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 			}
 			s.broadcastToAllClients(ctx, env)
 
-		case protocol.TypeComputerHandoff:
+		case protocol.TypeDisplayWebRTCOffer, protocol.TypeDisplayWebRTCAnswer, protocol.TypeDisplayWebRTCICE:
+			s.broadcastToAllClients(ctx, env)
+
+		case protocol.TypeComputerHandoff, protocol.TypeDisplayHandoff:
 			s.broadcastToAllClients(ctx, env)
 			var hst struct {
-				SessionID string `json:"session_id"`
-				StreamID  string `json:"stream_id"`
-				State     string `json:"state"`
-				Reason    string `json:"reason,omitempty"`
-				Message   string `json:"message,omitempty"`
+				SessionID  string `json:"session_id"`
+				StreamID   string `json:"stream_id"`
+				TargetKind string `json:"target_kind,omitempty"`
+				State      string `json:"state"`
+				Reason     string `json:"reason,omitempty"`
+				Message    string `json:"message,omitempty"`
 			}
 			if json.Unmarshal(env.Payload, &hst) == nil && hst.State == "awaiting_human" && hst.SessionID != "" {
 				sessionTitle := ""
@@ -352,10 +356,14 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 					sessionTitle = strings.TrimSpace(sess.Title)
 				}
 				if !isChild {
+					kind := "computer_handoff"
+					if hst.TargetKind == "browser" {
+						kind = "browser_handoff"
+					}
 					s.emitClientNotification(ctx, protocol.ClientNotificationPayload{
 						SessionID:    hst.SessionID,
 						RunnerID:     hello.RunnerID,
-						Kind:         "computer_handoff",
+						Kind:         kind,
 						SessionTitle: sessionTitle,
 						Title:        strings.TrimSpace(hst.Reason),
 						Body:         strings.TrimSpace(hst.Message),
@@ -612,11 +620,15 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 				rc := s.runners[rid]
 				s.mu.RUnlock()
 				if rc != nil {
-					stopEnv, _ := protocol.NewEnvelope(protocol.TypeComputerControl, map[string]any{
-						"action":    "stream_stop",
+					stopEnv, _ := protocol.NewEnvelope(protocol.TypeDisplaySessionStop, map[string]any{
 						"stream_id": sid,
 					})
 					_ = rc.sendJSON(context.Background(), stopEnv)
+					legacyStop, _ := protocol.NewEnvelope(protocol.TypeComputerControl, map[string]any{
+						"action":    "stream_stop",
+						"stream_id": sid,
+					})
+					_ = rc.sendJSON(context.Background(), legacyStop)
 				}
 			}
 		}
@@ -664,13 +676,19 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 
 		case protocol.TypeSessionSteer, protocol.TypeSessionFollowUp, protocol.TypeSessionBgTaskStop,
 			protocol.TypeApprovalResolve, protocol.TypeUIResolve, protocol.TypeBrowserInput, protocol.TypeBrowserHandoff,
-			protocol.TypeComputerInput, protocol.TypeComputerHandoff:
+			protocol.TypeComputerInput, protocol.TypeComputerHandoff,
+			protocol.TypeDisplayInput, protocol.TypeDisplayHandoff, protocol.TypeDisplayWebRTCICE:
 			s.forwardControlToRunner(ctx, cc, env)
 
 		case protocol.TypeWorkspaceReq, protocol.TypePTYOpen, protocol.TypePTYResize, protocol.TypePTYClose, protocol.TypePTYList,
 			protocol.TypeBrowserControl, protocol.TypeBrowserProbe, protocol.TypeBrowserClearData,
-			protocol.TypeComputerControl, protocol.TypeComputerProbe:
+			protocol.TypeComputerControl, protocol.TypeComputerProbe,
+			protocol.TypeDisplayProbe, protocol.TypeDisplaySessionStart, protocol.TypeDisplaySessionStop,
+			protocol.TypeDisplayWebRTCOffer, protocol.TypeDisplayWebRTCAnswer:
 			go s.proxyClientRPC(ctx, cc, env)
+
+		case protocol.TypeDisplayInstall:
+			go s.proxyClientRPCWithTimeout(ctx, cc, env, 10*time.Minute)
 
 		case protocol.TypeBrowserInstall:
 			go s.proxyClientRPCWithTimeout(ctx, cc, env, 5*time.Minute)
@@ -947,6 +965,16 @@ func (s *Server) proxyClientRPCWithTimeout(ctx context.Context, cc *clientConn, 
 			}
 		}
 	}
+	if env.Type == protocol.TypeDisplaySessionStop {
+		var stopReq struct {
+			StreamID string `json:"stream_id"`
+		}
+		if json.Unmarshal(env.Payload, &stopReq) == nil && stopReq.StreamID != "" {
+			cc.subMu.Lock()
+			delete(cc.computerAttached, stopReq.StreamID)
+			cc.subMu.Unlock()
+		}
+	}
 	if env.Type == protocol.TypeComputerControl {
 		var ccReq struct {
 			Action   string `json:"action"`
@@ -1014,7 +1042,7 @@ func (s *Server) proxyClientRPCWithTimeout(ctx context.Context, cc *clientConn, 
 			}
 		}
 	}
-	if resp.Type == protocol.TypeComputerState {
+	if resp.Type == protocol.TypeComputerState || resp.Type == protocol.TypeDisplayState {
 		var st struct {
 			StreamID string `json:"stream_id"`
 		}
@@ -1027,7 +1055,9 @@ func (s *Server) proxyClientRPCWithTimeout(ctx context.Context, cc *clientConn, 
 			var ccReq struct {
 				Action string `json:"action"`
 			}
-			if env.Type == protocol.TypeComputerControl && json.Unmarshal(env.Payload, &ccReq) == nil && ccReq.Action == "stream_start" {
+			isStart := env.Type == protocol.TypeDisplaySessionStart ||
+				(env.Type == protocol.TypeComputerControl && json.Unmarshal(env.Payload, &ccReq) == nil && ccReq.Action == "stream_start")
+			if isStart {
 				cc.subMu.Lock()
 				cc.computerAttached[st.StreamID] = true
 				cc.subMu.Unlock()

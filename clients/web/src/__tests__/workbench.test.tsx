@@ -7006,11 +7006,11 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
 
       await waitFor(() => {
         expect(rpcSpy).toHaveBeenCalledWith(
-          'computer.control',
+          'display.session.start',
           expect.objectContaining({
             session_id: 's_cu_tab',
             stream_id: 'cu_s_cu_tab',
-            action: 'stream_start',
+            target_kind: 'desktop',
           }),
           expect.objectContaining({ runner_id: 'run_1', session_id: 's_cu_tab' }),
         );
