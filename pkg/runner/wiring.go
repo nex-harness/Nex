@@ -14,6 +14,8 @@ import (
 	"github.com/nex-harness/nex/pkg/extension"
 	"github.com/nex-harness/nex/pkg/harness/browser"
 	"github.com/nex-harness/nex/pkg/harness/codemode"
+	"github.com/nex-harness/nex/pkg/harness/computer"
+	"github.com/nex-harness/nex/pkg/harness/display"
 	"github.com/nex-harness/nex/pkg/harness/pty"
 	"github.com/nex-harness/nex/pkg/harness/scheduler"
 	"github.com/nex-harness/nex/pkg/harness/subagent"
@@ -28,8 +30,10 @@ type DefaultRuntimeWiring struct {
 	node       *Node
 	mcpPool    *codemode.Pool
 	subMgr     *subagent.Manager
-	cronEng    *scheduler.Engine
-	browserMgr *browser.Manager
+	cronEng     *scheduler.Engine
+	browserMgr  *browser.Manager
+	computerMgr *computer.Manager
+	displayMgr  *display.Manager
 }
 
 // AttachDefaultSubsystems wires all M3, M4, M5, and Browser Use subsystems onto n.
@@ -66,8 +70,67 @@ func AttachDefaultSubsystems(n *Node) *DefaultRuntimeWiring {
 		}
 		n.cfg.Browser = browserMgr
 	}
+	var computerMgr *computer.Manager
+	if n.cfg.Computer == nil {
+		computerMgr = computer.NewManager(
+			n.cfg.RunnerID,
+			func(st computer.SessionStatePayload) {
+				env, _ := protocol.NewEnvelope(protocol.TypeComputerState, st)
+				env.SessionID = st.SessionID
+				env.RunnerID = n.cfg.RunnerID
+				_ = n.sendEnvelope(context.Background(), env)
+			},
+			func(hst computer.HandoffState) {
+				env, _ := protocol.NewEnvelope(protocol.TypeComputerHandoff, hst)
+				env.SessionID = hst.SessionID
+				env.RunnerID = n.cfg.RunnerID
+				_ = n.sendEnvelope(context.Background(), env)
+			},
+			func(frame []byte) error {
+				n.sendBinaryFrame(frame)
+				return nil
+			},
+		)
+		if prefs, err := n.store.GetUserPreferences(ctx); err == nil {
+			computerMgr.UpdateConfig(computerConfigFromPrefs(prefs))
+		}
+		n.cfg.Computer = computerMgr
+	}
+	var displayMgr *display.Manager
+	if n.cfg.Display == nil {
+		displayMgr = display.NewManager(
+			n.cfg.RunnerID,
+			func(st display.SessionStatePayload) {
+				env, _ := protocol.NewEnvelope(protocol.TypeDisplayState, st)
+				env.SessionID = st.SessionID
+				env.RunnerID = n.cfg.RunnerID
+				_ = n.sendEnvelope(context.Background(), env)
+			},
+			func(hst display.HandoffState) {
+				env, _ := protocol.NewEnvelope(protocol.TypeDisplayHandoff, hst)
+				env.SessionID = hst.SessionID
+				env.RunnerID = n.cfg.RunnerID
+				_ = n.sendEnvelope(context.Background(), env)
+			},
+			func(cand display.WebRTCICEPayload) {
+				env, _ := protocol.NewEnvelope(protocol.TypeDisplayWebRTCICE, cand)
+				env.SessionID = cand.SessionID
+				env.RunnerID = n.cfg.RunnerID
+				_ = n.sendEnvelope(context.Background(), env)
+			},
+			func(frame []byte) error {
+				n.sendBinaryFrame(frame)
+				return nil
+			},
+		)
+		if prefs, err := n.store.GetUserPreferences(ctx); err == nil {
+			displayMgr.UpdateConfig(displayConfigFromPrefs(prefs))
+		}
+		n.cfg.Display = displayMgr
+		n.cfg.DisplayManager = displayMgr
+	}
 
-	w := &DefaultRuntimeWiring{node: n, browserMgr: browserMgr}
+	w := &DefaultRuntimeWiring{node: n, browserMgr: browserMgr, computerMgr: computerMgr, displayMgr: displayMgr}
 	w.mcpPool = codemode.NewPool(w)
 	w.subMgr = subagent.NewManager(w, subagent.DefaultMaxDepth, subagent.DefaultMaxConcurrent)
 	w.subMgr.SetOnStateChange(func(parentSessionID string) {
@@ -101,6 +164,65 @@ func browserConfigFromPrefs(p store.UserPreferences) browser.Config {
 	return cfg
 }
 
+func computerConfigFromPrefs(p store.UserPreferences) computer.Config {
+	cfg := computer.DefaultConfig()
+	cfg.Enabled = p.ComputerEnabled
+	if p.ComputerMode != "" {
+		cfg.Mode = computer.Mode(p.ComputerMode)
+	}
+	if p.ComputerMaxLongEdge > 0 {
+		cfg.MaxLongEdge = p.ComputerMaxLongEdge
+	}
+	cfg.AutoScreenshot = p.ComputerAutoScreenshot
+	if p.ComputerStreamFPS > 0 {
+		cfg.StreamFPS = p.ComputerStreamFPS
+	}
+	if p.ComputerStreamQuality > 0 {
+		cfg.StreamQuality = p.ComputerStreamQuality
+	}
+	return cfg.Normalized()
+}
+
+func displayConfigFromPrefs(p store.UserPreferences) display.Config {
+	cfg := display.DefaultConfig()
+	cfg.ComputerEnabled = p.ComputerEnabled
+	cfg.BrowserWebRTCEnabled = p.DisplayBrowserWebRTC
+	if p.DisplayCodec != "" {
+		cfg.CodecPreference = p.DisplayCodec
+	}
+	if p.DisplayMaxFPS > 0 {
+		cfg.MaxFPS = p.DisplayMaxFPS
+	}
+	if p.DisplayMaxBitrateKbps > 0 {
+		cfg.MaxBitrateKbps = p.DisplayMaxBitrateKbps
+	}
+	cfg.AutoScreenshot = p.ComputerAutoScreenshot
+	if p.ComputerMaxLongEdge > 0 {
+		cfg.FallbackMaxLongEdge = p.ComputerMaxLongEdge
+	}
+	if p.ComputerStreamFPS > 0 {
+		cfg.FallbackStreamFPS = p.ComputerStreamFPS
+	}
+	if p.ComputerStreamQuality > 0 {
+		cfg.FallbackQuality = p.ComputerStreamQuality
+	}
+	if len(p.DisplayICEServers) > 0 {
+		ice := make([]protocol.ICEServerConfig, 0, len(p.DisplayICEServers))
+		for _, srv := range p.DisplayICEServers {
+			if len(srv.URLs) > 0 {
+				ice = append(ice, protocol.ICEServerConfig{
+					URLs:       srv.URLs,
+					Username:   srv.Username,
+					Credential: srv.Credential,
+				})
+			}
+		}
+		cfg.ICEServers = ice
+	}
+	cfg.DownloadMirror = p.DisplayDownloadMirror
+	return cfg.Normalized()
+}
+
 // Close releases background MCP subprocesses, managed browser runtime, and Cron timers.
 func (w *DefaultRuntimeWiring) Close() {
 	if w.cronEng != nil {
@@ -111,6 +233,12 @@ func (w *DefaultRuntimeWiring) Close() {
 	}
 	if w.browserMgr != nil {
 		w.browserMgr.Close()
+	}
+	if w.computerMgr != nil {
+		w.computerMgr.Close()
+	}
+	if w.displayMgr != nil {
+		w.displayMgr.Close()
 	}
 }
 

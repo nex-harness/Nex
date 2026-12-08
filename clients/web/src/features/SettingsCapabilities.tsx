@@ -83,7 +83,7 @@ function MetaBadge({ children, mono = false }: { children: ReactNode; mono?: boo
 /* -------------------------------------------------------------------------- */
 
 interface BuiltInSubagentMeta {
-  slug: 'explore' | 'worker' | 'browser';
+  slug: 'explore' | 'worker' | 'browser' | 'computer';
   nameKey: MessageKey;
   descKey: MessageKey;
   defaultTools: string[];
@@ -110,6 +110,13 @@ const BUILT_IN_SUBAGENTS: BuiltInSubagentMeta[] = [
     nameKey: 'capabilities.builtIn.browser.name',
     descKey: 'capabilities.builtIn.browser.desc',
     defaultTools: ['browser'],
+    isolation: 'shared',
+  },
+  {
+    slug: 'computer',
+    nameKey: 'capabilities.builtIn.computer.name',
+    descKey: 'capabilities.builtIn.computer.desc',
+    defaultTools: ['computer'],
     isolation: 'shared',
   },
 ];

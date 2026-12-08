@@ -104,6 +104,18 @@ export interface UserPreferences {
   browser_attach_url?: string;
   browser_executable_path?: string;
   browser_download_mirror?: string;
+  computer_enabled?: boolean;
+  computer_mode?: 'companion' | 'host' | 'sandbox' | string;
+  computer_max_long_edge?: number;
+  computer_auto_screenshot?: boolean;
+  computer_stream_fps?: number;
+  computer_stream_quality?: number;
+  display_browser_webrtc?: boolean;
+  display_codec?: 'auto' | 'h264' | 'h265' | 'av1' | string;
+  display_max_fps?: number;
+  display_max_bitrate_kbps?: number;
+  display_ice_servers?: Array<{ urls: string[]; username?: string; credential?: string }>;
+  display_download_mirror?: string;
   notify_enabled?: boolean;
   notify_on_complete?: boolean;
   notify_on_input?: boolean;
@@ -154,7 +166,8 @@ export type ClientNotificationKind =
   | 'question'
   | 'approval'
   | 'plan_approval'
-  | 'browser_handoff';
+  | 'browser_handoff'
+  | 'computer_handoff';
 
 export interface ClientNotificationPayload {
   session_id: string;
@@ -641,7 +654,7 @@ export interface GitSummary {
   files?: GitFileChange[];
 }
 
-export type WorkbenchTabKind = 'new_tab' | 'files' | 'file_preview' | 'review' | 'terminal' | 'side_chat' | 'subagent' | 'browser';
+export type WorkbenchTabKind = 'new_tab' | 'files' | 'file_preview' | 'review' | 'terminal' | 'side_chat' | 'subagent' | 'browser' | 'computer';
 
 export interface BrowserTabInfo {
   tab_id: string;
@@ -682,6 +695,80 @@ export interface BrowserProbeResult {
   missing_deps?: string[];
   suggested_command?: string;
   error?: string;
+}
+
+export interface DisplayCodecCapability {
+  codec: string;
+  accel: 'hardware' | 'software' | string;
+  encoder?: string;
+  priority?: number;
+}
+
+export interface ComputerDisplayInfo {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  scale?: number;
+  scale_factor?: number;
+  primary: boolean;
+}
+
+export interface ComputerWindowInfo {
+  app_name: string;
+  bundle_id?: string;
+  title?: string;
+  pid?: number;
+}
+
+export interface ComputerHandoffState {
+  session_id: string;
+  stream_id?: string;
+  target_kind?: 'desktop' | 'browser' | string;
+  state: 'idle' | 'awaiting_human' | 'resumed' | 'cancelled' | string;
+  reason?: string;
+  message?: string;
+}
+
+export interface ComputerSessionState {
+  session_id: string;
+  runner_id?: string;
+  stream_id: string;
+  target_kind?: 'desktop' | 'browser' | string;
+  transport?: 'webrtc' | 'mjpeg_fallback' | string;
+  codec?: string;
+  active: boolean;
+  streaming: boolean;
+  mode?: string;
+  display_id?: string;
+  width?: number;
+  height?: number;
+  logical_width?: number;
+  logical_height?: number;
+  scale_factor?: number;
+  ice_servers?: Array<{ urls: string[]; username?: string; credential?: string }>;
+  active_window?: ComputerWindowInfo | null;
+  handoff?: ComputerHandoffState | null;
+}
+
+export interface ComputerProbeResult {
+  installed?: boolean;
+  available: boolean;
+  mode?: string;
+  version?: string;
+  backend?: string;
+  has_gpu?: boolean;
+  codecs?: DisplayCodecCapability[];
+  companion_ready: boolean;
+  socket_path?: string;
+  permissions: {
+    screen_recording: boolean;
+    accessibility: boolean;
+  };
+  displays?: ComputerDisplayInfo[];
+  message?: string;
 }
 
 export interface SubagentInspectorData {
@@ -827,6 +914,7 @@ export type SettingsSectionId =
   | 'credentials'
   | 'remote'
   | 'browser'
+  | 'computer'
   | 'agents'
   | 'memories'
   | 'plugins'

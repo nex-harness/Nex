@@ -49,6 +49,7 @@ import {
   SkillsAndPluginsSection,
 } from './SettingsCapabilities';
 import { SettingsBrowserSection } from './SettingsBrowser';
+import { SettingsComputerSection } from './SettingsComputer';
 import { SettingsCredentialsSection } from './SettingsCredentials';
 import { SettingsWorkflows } from './SettingsWorkflows';
 import { ClassifierSettingsCard, ImageGenerationSettingsCard, VoiceInputSettingsCard } from './SettingsMultimodal';
@@ -167,6 +168,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'remote', icon: Radio, titleKey: 'settings.remote.title', descKey: 'settings.remote.desc', groupKey: 'settings.group.basics' },
 
   { id: 'browser', icon: Globe, titleKey: 'settings.browser.title', descKey: 'settings.browser.desc', groupKey: 'settings.group.agentCapabilities' },
+  { id: 'computer', icon: Monitor, titleKey: 'settings.computer.title', descKey: 'settings.computer.desc', groupKey: 'settings.group.agentCapabilities' },
   { id: 'agents', icon: Bot, titleKey: 'settings.subagents.title', descKey: 'settings.subagents.desc', groupKey: 'settings.group.agentCapabilities' },
   { id: 'memories', icon: Brain, titleKey: 'settings.memories.title', descKey: 'settings.memories.desc', groupKey: 'settings.group.agentCapabilities' },
   { id: 'plugins', icon: Blocks, titleKey: 'settings.plugins.title', descKey: 'settings.plugins.desc', groupKey: 'settings.group.agentCapabilities' },
@@ -356,6 +358,7 @@ export function SettingsPage() {
           {activeMeta.id === 'credentials' && <SettingsCredentialsSection onFlash={showFlash} />}
           {activeMeta.id === 'remote' && <SettingsRemoteAccessSection onFlash={showFlash} />}
           {activeMeta.id === 'browser' && <SettingsBrowserSection onFlash={showFlash} />}
+          {activeMeta.id === 'computer' && <SettingsComputerSection onFlash={showFlash} />}
           {activeMeta.id === 'agents' && <AgentsSettingsSection onFlash={showFlash} />}
           {activeMeta.id === 'memories' && <MemoriesSettingsSection onFlash={showFlash} />}
           {activeMeta.id === 'plugins' && (

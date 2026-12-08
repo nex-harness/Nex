@@ -1,5 +1,6 @@
 import {
   BROWSER_BINARY_SCREENCAST,
+  COMPUTER_BINARY_SCREENCAST,
   decodePTYBinaryFrame,
   encodePTYBinaryFrame,
   Envelope,
@@ -46,6 +47,7 @@ class NexWSClient {
   private frameListeners = new Set<FrameListener>();
   private ptyListeners = new Map<string, Set<BinaryDataListener>>();
   private browserListeners = new Map<string, Set<BinaryDataListener>>();
+  private computerListeners = new Map<string, Set<BinaryDataListener>>();
   private statusListeners = new Set<(connected: boolean) => void>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private shouldReconnect = false;
@@ -100,6 +102,9 @@ class NexWSClient {
           subs?.forEach((cb) => cb(parsed.data));
         } else if (parsed.op === BROWSER_BINARY_SCREENCAST) {
           const subs = this.browserListeners.get(parsed.ptyId);
+          subs?.forEach((cb) => cb(parsed.data));
+        } else if (parsed.op === COMPUTER_BINARY_SCREENCAST) {
+          const subs = this.computerListeners.get(parsed.ptyId);
           subs?.forEach((cb) => cb(parsed.data));
         }
         return;
@@ -178,6 +183,18 @@ class NexWSClient {
     if (!set) {
       set = new Set();
       this.browserListeners.set(tabId, set);
+    }
+    set.add(fn);
+    return () => {
+      set?.delete(fn);
+    };
+  }
+
+  onComputerFrame(streamId: string, fn: BinaryDataListener): () => void {
+    let set = this.computerListeners.get(streamId);
+    if (!set) {
+      set = new Set();
+      this.computerListeners.set(streamId, set);
     }
     set.add(fn);
     return () => {

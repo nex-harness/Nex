@@ -425,7 +425,7 @@ func (t *subagentTool) Definition() ai.ToolDefinition {
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				"agent_type": {"type": "string", "description": "'explore' (read-only), 'worker' (read-write), or 'browser' (web UI & visual inspection)"},
+				"agent_type": {"type": "string", "description": "'explore' (read-only), 'worker' (read-write), 'browser' (web UI & visual inspection), or 'computer' (desktop automation)"},
 				"prompt": {"type": "string", "description": "Self-contained task instructions for the subagent"},
 				"isolation": {"type": "string", "enum": ["shared", "worktree"], "description": "Use 'worktree' for parallel code edits without file conflicts"},
 				"run_in_background": {"type": "boolean", "description": "Run asynchronously in background and return agent_id immediately"},

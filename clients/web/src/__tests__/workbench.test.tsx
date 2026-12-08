@@ -7649,4 +7649,90 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       sendEnvelopeSpy.mockRestore();
     }
   });
+
+  it('opens Computer Use workbench tab, renders live canvas and handoff banner, and dispatches control/handoff frames', async () => {
+    const rpcSpy = vi.spyOn(wsClient, 'requestRPC').mockResolvedValue({
+      v: 1,
+      id: 'resp_cu',
+      type: 'computer.state',
+      ts: Date.now(),
+      payload: {
+        session_id: 's_cu_tab',
+        stream_id: 'cu_s_cu_tab',
+        active: true,
+        streaming: true,
+        width: 1280,
+        height: 800,
+        logical_width: 2560,
+        logical_height: 1600,
+      },
+    } as never);
+    const sendSpy = vi.spyOn(wsClient, 'sendEnvelope').mockImplementation(() => 'cli_cu_1');
+    const prevConnected = wsClient.connected;
+    wsClient.connected = true;
+
+    try {
+      useNexStore.setState({
+        selectedRunnerId: 'run_1',
+        activeSessionId: 's_cu_tab',
+        computerStates: {
+          s_cu_tab: {
+            session_id: 's_cu_tab',
+            stream_id: 'cu_s_cu_tab',
+            active: true,
+            streaming: true,
+            width: 1280,
+            height: 800,
+            logical_width: 2560,
+            logical_height: 1600,
+            active_window: { app_name: 'Finder', title: 'Desktop' },
+            handoff: {
+              session_id: 's_cu_tab',
+              stream_id: 'cu_s_cu_tab',
+              state: 'awaiting_human',
+              reason: '2FA confirmation required',
+            },
+          },
+        },
+      });
+
+      await act(async () => {
+        await useNexStore.getState().openRightTab('computer');
+      });
+
+      expect(useNexStore.getState().sidePaneVisible).toBe(true);
+      expect(useNexStore.getState().rightTabs.filter((t) => t.kind === 'computer')).toHaveLength(1);
+
+      render(<App />);
+      expect(screen.getByTestId('computer-tab-panel')).toBeTruthy();
+      expect(screen.getByTestId('computer-canvas')).toBeTruthy();
+      expect(screen.getByTestId('computer-handoff-banner')).toBeTruthy();
+
+      await waitFor(() => {
+        expect(rpcSpy).toHaveBeenCalledWith(
+          'display.session.start',
+          expect.objectContaining({
+            session_id: 's_cu_tab',
+            stream_id: 'cu_s_cu_tab',
+            target_kind: 'desktop',
+          }),
+          expect.objectContaining({ runner_id: 'run_1', session_id: 's_cu_tab' }),
+        );
+      });
+
+      fireEvent.click(screen.getByTestId('computer-handoff-resume'));
+      expect(sendSpy).toHaveBeenCalledWith(
+        'computer.handoff',
+        expect.objectContaining({
+          session_id: 's_cu_tab',
+          action: 'resume',
+        }),
+        expect.objectContaining({ runner_id: 'run_1', session_id: 's_cu_tab' }),
+      );
+    } finally {
+      wsClient.connected = prevConnected;
+      rpcSpy.mockRestore();
+      sendSpy.mockRestore();
+    }
+  });
 });
