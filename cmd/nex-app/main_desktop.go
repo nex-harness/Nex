@@ -15,6 +15,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/nex-harness/nex/clients/app"
+	"github.com/nex-harness/nex/pkg/runner"
 	"github.com/nex-harness/nex/pkg/webui"
 )
 
@@ -29,10 +30,7 @@ func main() {
 	}
 
 	home, _ := os.UserHomeDir()
-	defaultWorkspace := home
-	if defaultWorkspace == "" {
-		defaultWorkspace, _ = os.Getwd()
-	}
+	defaultWorkspace := runner.EnsureDefaultWorkspaceDir()
 
 	defaultDataDir := filepath.Join(home, ".nex-desktop")
 	dataDir := flag.String("data-dir", "", "Desktop app local data directory")

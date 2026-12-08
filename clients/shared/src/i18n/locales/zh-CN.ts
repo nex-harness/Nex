@@ -896,7 +896,7 @@ export const zhCN = {
   "runners.optionalHttpsReleasesExampleCom": "可选：https://example.com/releases/nex-runner-{os}-{arch}",
   "runners.advancedOptions": "高级选项",
   "runners.defaultRemoteWorkspace": "远端默认工作目录",
-  "runners.defaultWorkspaceHint": "留空或填 $HOME 将按远端系统自动解析（Linux/macOS 为 $HOME，Windows 为 %USERPROFILE%）。",
+  "runners.defaultWorkspaceHint": "留空将默认使用 $HOME/NexWorkspace（Linux/macOS 为 $HOME/NexWorkspace，Windows 为 %USERPROFILE%\\NexWorkspace，不存在会自动创建）。",
   "runners.remoteInstallDirectory": "远端安装目录",
   "runners.serverWebsocketUrlOverride": "Server WebSocket 回连地址覆盖（可选）",
   "common.save2": "仅保存",

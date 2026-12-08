@@ -173,6 +173,23 @@ type Node struct {
 	turnLimitsCfg   *protocol.TurnLimitsConfigSync
 }
 
+// DefaultWorkspaceDirName is the default workspace folder name created under the user's home directory.
+const DefaultWorkspaceDirName = "NexWorkspace"
+
+// EnsureDefaultWorkspaceDir returns $HOME/NexWorkspace (falling back to cwd if home is unavailable)
+// and ensures the directory exists on disk.
+func EnsureDefaultWorkspaceDir() string {
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		ws := filepath.Join(strings.TrimSpace(home), DefaultWorkspaceDirName)
+		_ = os.MkdirAll(ws, 0o755)
+		return ws
+	}
+	if cwd, err := os.Getwd(); err == nil && strings.TrimSpace(cwd) != "" {
+		return cwd
+	}
+	return "."
+}
+
 // NewNode initializes an autonomous Runner and its local SQLite + CAS store.
 func NewNode(cfg Config) (*Node, error) {
 	if cfg.DataDir == "" {
@@ -207,8 +224,10 @@ func NewNode(cfg Config) (*Node, error) {
 	if len(cfg.Capabilities) == 0 {
 		cfg.Capabilities = append([]string(nil), protocol.DefaultRunnerCapabilities...)
 	}
-	if cfg.WorkspaceDefault == "" {
-		cfg.WorkspaceDefault, _ = os.Getwd()
+	if strings.TrimSpace(cfg.WorkspaceDefault) == "" {
+		cfg.WorkspaceDefault = EnsureDefaultWorkspaceDir()
+	} else {
+		_ = os.MkdirAll(cfg.WorkspaceDefault, 0o755)
 	}
 	binHash := computeExecutableSHA256()
 	isDev := protocol.IsDevVersion(cfg.Version)

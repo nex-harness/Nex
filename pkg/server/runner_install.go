@@ -80,6 +80,7 @@ func (s *Server) handleRunnerInstallPS1(w http.ResponseWriter, r *http.Request) 
 $InstallDir = Join-Path $env:LOCALAPPDATA 'Nex'
 $BinPath = Join-Path $InstallDir 'nex-runner.exe'
 $DataDir = Join-Path $env:USERPROFILE '.nex-runner'
+$WorkspaceDir = Join-Path $env:USERPROFILE 'NexWorkspace'
 $ServerWS = '%s'
 $DownloadURL = '%s'
 $RunnerToken = '%s'
@@ -89,6 +90,7 @@ $WantAdmin = %s
 Write-Host "==> Installing Nex Runner into $InstallDir ..." -ForegroundColor Cyan
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+New-Item -ItemType Directory -Force -Path $WorkspaceDir | Out-Null
 
 # Stop any existing nex-runner process before replacing binary
 Get-Process -Name 'nex-runner' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -98,9 +100,9 @@ Write-Host "==> Downloading nex-runner.exe ..." -ForegroundColor Cyan
 Invoke-WebRequest -Uri $DownloadURL -OutFile $BinPath -UseBasicParsing
 
 if ($PairURI) {
-    $RunnerArgs = '-pair "' + $PairURI + '" -data-dir "' + $DataDir + '" -workspace "' + $env:USERPROFILE + '" -no-uac'
+    $RunnerArgs = '-pair "' + $PairURI + '" -data-dir "' + $DataDir + '" -workspace "' + $WorkspaceDir + '" -no-uac'
 } else {
-    $RunnerArgs = '-server "' + $ServerWS + '" -data-dir "' + $DataDir + '" -workspace "' + $env:USERPROFILE + '" -no-uac'
+    $RunnerArgs = '-server "' + $ServerWS + '" -data-dir "' + $DataDir + '" -workspace "' + $WorkspaceDir + '" -no-uac'
     if ($RunnerToken) {
         $RunnerArgs += ' -token "' + $RunnerToken + '"'
     }
@@ -207,10 +209,11 @@ esac
 
 INSTALL_DIR="${HOME}/.local/bin"
 DATA_DIR="${HOME}/.nex-runner"
+WORKSPACE_DIR="${HOME}/NexWorkspace"
 BIN_PATH="${INSTALL_DIR}/nex-runner"
 DOWNLOAD_URL='%s/api/v1/runners/binary/'"${OS}"'/'"${ARCH}"'%s'
 
-mkdir -p "$INSTALL_DIR" "$DATA_DIR"
+mkdir -p "$INSTALL_DIR" "$DATA_DIR" "$WORKSPACE_DIR"
 echo "==> Downloading nex-runner (${OS}/${ARCH}) ..."
 curl -fsSL "$DOWNLOAD_URL" -o "${BIN_PATH}.tmp"
 chmod +x "${BIN_PATH}.tmp"
@@ -222,7 +225,7 @@ if [ "$OS" = "linux" ]; then
   RUNNER_ID=''
   NAME=''
   BIN="$BIN_PATH"
-  WORKSPACE=''
+  WORKSPACE="$WORKSPACE_DIR"
   INSTALL_DIR="$DATA_DIR"
   LOG_FILE="${DATA_DIR}/runner.log"
   PID_FILE="${DATA_DIR}/runner.pid"
@@ -233,7 +236,7 @@ if [ "$OS" = "linux" ]; then
   ( %s )
   echo "==> Nex Runner installed as a background service (log: ${DATA_DIR}/runner.log)"
 else
-  nohup "$BIN_PATH" %s -data-dir "$DATA_DIR" > "${DATA_DIR}/runner.log" 2>&1 &
+  nohup "$BIN_PATH" %s -workspace "$WORKSPACE_DIR" -data-dir "$DATA_DIR" > "${DATA_DIR}/runner.log" 2>&1 &
   echo "==> Nex Runner started in background (log: ${DATA_DIR}/runner.log)"
 fi
 `, strings.ReplaceAll(httpBase, "'", "'\"'\"'"), tokQuery,

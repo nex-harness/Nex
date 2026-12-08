@@ -894,7 +894,7 @@ export const enUS = {
   "runners.optionalHttpsReleasesExampleCom": "Optional: https://releases.example.com/nex-runner-{os}-{arch}",
   "runners.advancedOptions": "Advanced options",
   "runners.defaultRemoteWorkspace": "Default remote workspace",
-  "runners.defaultWorkspaceHint": "Leave blank or use $HOME to auto-resolve per OS ($HOME on Linux/macOS, %USERPROFILE% on Windows).",
+  "runners.defaultWorkspaceHint": "Leave blank to default to $HOME/NexWorkspace (Linux/macOS: $HOME/NexWorkspace, Windows: %USERPROFILE%\\NexWorkspace; auto-created if missing).",
   "runners.remoteInstallDirectory": "Remote install directory",
   "runners.serverWebsocketUrlOverride": "Server WebSocket URL override",
   "common.save2": "Save",

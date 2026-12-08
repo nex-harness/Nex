@@ -53,6 +53,8 @@ remove_cron_entry() {
 }
 
 mkdir -p "$INSTALL_DIR" "$DATA_DIR"
+WORK_DIR="${WORKSPACE:-$HOME/NexWorkspace}"
+mkdir -p "$WORK_DIR"
 
 # 1. Stop previous instances of this runner (our unit, legacy units for the same ID, pid file, strays)
 if has_systemd_user; then
@@ -119,7 +121,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=simple
 EnvironmentFile=$(sdp "$ENV_FILE")
-WorkingDirectory=$(sdp "${WORKSPACE:-$HOME}")
+WorkingDirectory=$(sdp "$WORK_DIR")
 ExecStart=$EXEC
 Restart=always
 RestartSec=5

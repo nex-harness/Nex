@@ -9,7 +9,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"syscall"
 
 	"github.com/kardianos/service"
@@ -76,23 +75,7 @@ func runDaemon(ctx context.Context, rawArgs []string) {
 }
 
 func defaultWorkspaceDir() string {
-	cwd, _ := os.Getwd()
-	if runtime.GOOS == "windows" {
-		lower := strings.ToLower(filepath.Clean(cwd))
-		winDir := strings.ToLower(filepath.Clean(os.Getenv("SystemRoot")))
-		if winDir == "" {
-			winDir = `c:\windows`
-		}
-		if cwd == "" || lower == winDir || strings.HasPrefix(lower, winDir+`\`) {
-			if home, err := os.UserHomeDir(); err == nil && home != "" {
-				return home
-			}
-		}
-	}
-	if cwd == "" {
-		return userHomeOrDot()
-	}
-	return cwd
+	return runner.EnsureDefaultWorkspaceDir()
 }
 
 func runDaemonWithCancel(ctx context.Context, cancel context.CancelFunc, rawArgs []string) {

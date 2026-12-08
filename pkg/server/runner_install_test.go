@@ -46,6 +46,7 @@ func TestRunnerInstallScripts(t *testing.T) {
 	bodyPS := recPS.Body.String()
 	if !strings.Contains(bodyPS, "wss://nex.example.com/ws/runner") ||
 		!strings.Contains(bodyPS, "/api/v1/runners/binary/windows/amd64?token=secret-win-123") ||
+		!strings.Contains(bodyPS, "Join-Path $env:USERPROFILE 'NexWorkspace'") ||
 		!strings.Contains(bodyPS, "Register-ScheduledTask") {
 		t.Fatalf("unexpected ps1 script:\n%s", bodyPS)
 	}
@@ -58,7 +59,8 @@ func TestRunnerInstallScripts(t *testing.T) {
 	if recSH.Code != http.StatusOK {
 		t.Fatalf("expected 200 for install.sh, got %d", recSH.Code)
 	}
-	if !strings.Contains(recSH.Body.String(), "wss://nex.example.com/ws/runner") {
+	if !strings.Contains(recSH.Body.String(), "wss://nex.example.com/ws/runner") ||
+		!strings.Contains(recSH.Body.String(), `WORKSPACE_DIR="${HOME}/NexWorkspace"`) {
 		t.Fatalf("unexpected sh script:\n%s", recSH.Body.String())
 	}
 }

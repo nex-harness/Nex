@@ -2193,7 +2193,7 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
                         data-testid="ssh-workspace-input"
                         value={form.workspace_path}
                         onChange={(e) => setForm((p) => ({ ...p, workspace_path: e.target.value }))}
-                        placeholder="$HOME"
+                        placeholder="$HOME/NexWorkspace"
                         className={settingsMonoInputClass}
                       />
                       <span className="block text-[11px] text-foreground-subtlest">

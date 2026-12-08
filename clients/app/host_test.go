@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -173,5 +174,33 @@ func TestParseNotificationSessionID(t *testing.T) {
 		if got := parseNotificationSessionID(tc.in); got != tc.want {
 			t.Fatalf("parseNotificationSessionID(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestResolveDefaultWorkspace(t *testing.T) {
+	if !supportsLocalMode {
+		t.Skip("desktop-only")
+	}
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+
+	want := filepath.Join(fakeHome, "NexWorkspace")
+	for _, in := range []string{"", "   ", "/"} {
+		got := resolveDefaultWorkspace(in)
+		if got != want {
+			t.Fatalf("resolveDefaultWorkspace(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if info, err := os.Stat(want); err != nil || !info.IsDir() {
+		t.Fatalf("expected %q to be created, err=%v", want, err)
+	}
+
+	custom := filepath.Join(t.TempDir(), "custom-ws")
+	if got := resolveDefaultWorkspace(custom); got != custom {
+		t.Fatalf("resolveDefaultWorkspace(%q) = %q, want %q", custom, got, custom)
+	}
+	if info, err := os.Stat(custom); err != nil || !info.IsDir() {
+		t.Fatalf("expected custom dir %q to be created, err=%v", custom, err)
 	}
 }

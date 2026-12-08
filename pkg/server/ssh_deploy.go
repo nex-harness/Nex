@@ -865,8 +865,10 @@ func expandRemoteEnvPath(raw, remoteHome, targetOS string) string {
 	}
 }
 
+const defaultRemoteWorkspaceDirName = "NexWorkspace"
+
 // resolveRemotePaths computes OS-aware installDir, workspace, and binary name for a probed remote host.
-// Empty or "$HOME" workspace paths resolve to the remote host's detected $HOME (or OS-specific default).
+// Empty workspace paths resolve to $HOME/NexWorkspace (or OS-specific home + NexWorkspace).
 func resolveRemotePaths(t store.SSHTargetRecord, info remoteProbeInfo) (installDir, workspace, binName string) {
 	targetOS := info.OS
 	if targetOS == "" {
@@ -882,7 +884,12 @@ func resolveRemotePaths(t store.SSHTargetRecord, info remoteProbeInfo) (installD
 		rawInstall = "~/.nex-runner"
 	}
 	installDir = expandRemoteEnvPath(rawInstall, remoteHome, targetOS)
-	workspace = expandRemoteEnvPath(t.WorkspacePath, remoteHome, targetOS)
+	rawWorkspace := strings.TrimSpace(t.WorkspacePath)
+	if rawWorkspace == "" {
+		workspace = joinRemotePath(remoteHome, defaultRemoteWorkspaceDirName, targetOS)
+	} else {
+		workspace = expandRemoteEnvPath(rawWorkspace, remoteHome, targetOS)
+	}
 
 	binName = "nex-runner"
 	if targetOS == "windows" {
@@ -1400,9 +1407,10 @@ func (s *Server) handleSSHTargetDeploy(w http.ResponseWriter, r *http.Request, i
 			}
 		}
 		startCmd = fmt.Sprintf(
-			`powershell -NoProfile -NonInteractive -Command "$pidFile='%s'; $logFile='%s'; if (Test-Path $pidFile) { $old=Get-Content $pidFile -ErrorAction SilentlyContinue; if ($old) { Stop-Process -Id ([int]$old) -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 500 }; $p = Start-Process -FilePath '%s' -ArgumentList @(%s) -RedirectStandardOutput $logFile -RedirectStandardError ($logFile + '.err') -WindowStyle Hidden -PassThru; Set-Content -Path $pidFile -Value $p.Id; Start-Sleep -Seconds 1; if (Get-Process -Id $p.Id -ErrorAction SilentlyContinue) { Write-Output ('STARTED_PID=' + $p.Id) } else { Write-Error 'Runner exited immediately'; exit 1 }"`,
+			`powershell -NoProfile -NonInteractive -Command "$pidFile='%s'; $logFile='%s'; $wsDir='%s'; if ($wsDir) { New-Item -ItemType Directory -Force -Path $wsDir | Out-Null }; if (Test-Path $pidFile) { $old=Get-Content $pidFile -ErrorAction SilentlyContinue; if ($old) { Stop-Process -Id ([int]$old) -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 500 }; $p = Start-Process -FilePath '%s' -ArgumentList @(%s) -RedirectStandardOutput $logFile -RedirectStandardError ($logFile + '.err') -WindowStyle Hidden -PassThru; Set-Content -Path $pidFile -Value $p.Id; Start-Sleep -Seconds 1; if (Get-Process -Id $p.Id -ErrorAction SilentlyContinue) { Write-Output ('STARTED_PID=' + $p.Id) } else { Write-Error 'Runner exited immediately'; exit 1 }"`,
 			strings.ReplaceAll(pidFile, "'", "''"),
 			strings.ReplaceAll(logFile, "'", "''"),
+			strings.ReplaceAll(workspace, "'", "''"),
 			strings.ReplaceAll(remoteBin, "'", "''"),
 			psArgs,
 		)
@@ -1438,7 +1446,7 @@ func (s *Server) handleSSHTargetDeploy(w http.ResponseWriter, r *http.Request, i
 		startCmd = fmt.Sprintf(
 			"if [ -f %s ]; then oldpid=$(cat %s 2>/dev/null || true); [ -n \"$oldpid\" ] && kill \"$oldpid\" 2>/dev/null || true; rm -f %s; fi; "+
 				"pkill -f -- %s 2>/dev/null || true; "+
-				"mkdir -p %s %s && printf '%%s' %s | base64 -d > %s && cp -f %s %s && chmod +x %s && "+
+				"mkdir -p %s %s %s && printf '%%s' %s | base64 -d > %s && cp -f %s %s && chmod +x %s && "+
 				"xattr -dr com.apple.quarantine %s 2>/dev/null || true; "+
 				"if command -v codesign >/dev/null 2>&1; then "+
 				"if codesign -dvv %s 2>&1 | grep -qE '^TeamIdentifier=[A-Z0-9]{10}$'; then rm -rf %s 2>/dev/null || true; "+
@@ -1467,7 +1475,7 @@ func (s *Server) handleSSHTargetDeploy(w http.ResponseWriter, r *http.Request, i
 				"else echo 'Runner failed to start:' >&2; tail -n 20 %s 2>/dev/null >&2 || true; exit 1; fi",
 			shellQuote(pidFile), shellQuote(pidFile), shellQuote(pidFile),
 			shellQuote("-id "+runnerID),
-			shellQuote(appMacOSDir), shellQuote(launchAgentsDir), shellQuote(infoPlistB64), shellQuote(appInfoPlist), shellQuote(remoteBin), shellQuote(appBin), shellQuote(appBin),
+			shellQuote(appMacOSDir), shellQuote(launchAgentsDir), shellQuote(workspace), shellQuote(infoPlistB64), shellQuote(appInfoPlist), shellQuote(remoteBin), shellQuote(appBin), shellQuote(appBin),
 			shellQuote(appBundleDir),
 			shellQuote(appBin), shellQuote(appCodeSigDir), shellQuote(appBundleDir),
 			shellQuote(appBundleDir),

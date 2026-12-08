@@ -33,15 +33,10 @@ func embeddedAppVersion() string {
 func resolveDefaultWorkspace(workspaceDir string) string {
 	ws := strings.TrimSpace(workspaceDir)
 	if ws != "" && ws != "/" {
+		_ = os.MkdirAll(ws, 0o755)
 		return ws
 	}
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		return home
-	}
-	if ws != "" {
-		return ws
-	}
-	return "."
+	return runner.EnsureDefaultWorkspaceDir()
 }
 
 // AllInOneInstance manages an optional embedded Control Plane Server + local embedded Runner

@@ -1482,7 +1482,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       expect((screen.getByTestId('ssh-username-input') as HTMLInputElement).placeholder).toBe('root');
       expect(modal.querySelector('select')).toBeNull();
       fireEvent.click(screen.getByTestId('ssh-advanced-toggle'));
-      expect((screen.getByTestId('ssh-workspace-input') as HTMLInputElement).placeholder).toBe('$HOME');
+      expect((screen.getByTestId('ssh-workspace-input') as HTMLInputElement).placeholder).toBe('$HOME/NexWorkspace');
       expect(screen.getByTestId('ssh-import-config-btn')).toBeTruthy();
       fireEvent.click(screen.getByTestId('ssh-mode-remote_install'));
       expect(screen.queryByTestId('ssh-download-url-input')).toBeNull();

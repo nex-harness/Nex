@@ -207,7 +207,7 @@ func TestRemoteOSArchResolutionAndBundledRunners(t *testing.T) {
 
 	// 2. OS-aware $HOME / default workspace resolution
 	ins, ws, bin := resolveRemotePaths(store.SSHTargetRecord{Username: "root"}, remoteProbeInfo{OS: "linux", HomeDir: "/root"})
-	if ins != "/root/.nex-runner" || ws != "/root" || bin != "nex-runner" {
+	if ins != "/root/.nex-runner" || ws != "/root/NexWorkspace" || bin != "nex-runner" {
 		t.Fatalf("linux root paths = (%q, %q, %q)", ins, ws, bin)
 	}
 	ins, ws, bin = resolveRemotePaths(store.SSHTargetRecord{Username: "tylinux", WorkspacePath: "$HOME/code"}, remoteProbeInfo{OS: "darwin", HomeDir: "/Users/tylinux"})
@@ -218,10 +218,10 @@ func TestRemoteOSArchResolutionAndBundledRunners(t *testing.T) {
 	if ins != `C:\Users\alice\.nex-runner` || ws != `C:\Users\alice` || bin != "nex-runner.exe" {
 		t.Fatalf("windows paths = (%q, %q, %q)", ins, ws, bin)
 	}
-	// Empty HomeDir falls back cleanly based on OS & username
+	// Empty HomeDir falls back cleanly based on OS & username + NexWorkspace
 	_, wsFallbackWin, _ := resolveRemotePaths(store.SSHTargetRecord{Username: "bob"}, remoteProbeInfo{OS: "windows"})
-	if wsFallbackWin != `C:\Users\bob` {
-		t.Fatalf("expected C:\\Users\\bob fallback, got %q", wsFallbackWin)
+	if wsFallbackWin != `C:\Users\bob\NexWorkspace` {
+		t.Fatalf("expected C:\\Users\\bob\\NexWorkspace fallback, got %q", wsFallbackWin)
 	}
 
 	// 3. ELF header auto-detection + Config.RunnersDir bundled runner discovery
