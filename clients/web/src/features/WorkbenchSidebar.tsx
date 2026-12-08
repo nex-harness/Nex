@@ -115,9 +115,16 @@ export function WorkbenchSidebar() {
     { kind: 'computer', label: formatMsg(locale, 'sidePane.computer'), icon: <Monitor className="size-3.5" /> },
   ];
 
+  const hideTabStripInFullscreen = sidePaneFullscreen && activeTab?.kind === 'computer';
+
   return (
-    <section className="flex h-full w-full flex-col overflow-hidden border-l border-border bg-background text-foreground">
-      {/* Tab Strip */}
+    <section
+      className={`flex h-full w-full flex-col overflow-hidden bg-background text-foreground ${
+        hideTabStripInFullscreen ? '' : 'border-l border-border'
+      }`}
+    >
+      {/* Tab Strip (hidden in immersive Computer fullscreen; controls live in draggable floating bubble) */}
+      {!hideTabStripInFullscreen && (
       <div className="flex h-12 shrink-0 items-center justify-between gap-1 border-b border-border px-3">
         <div className="flex min-w-0 flex-1 items-center gap-1">
           <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
@@ -196,6 +203,7 @@ export function WorkbenchSidebar() {
           </button>
         </div>
       </div>
+      )}
 
       {/* Tab Body */}
       <div className="min-h-0 flex-1 overflow-auto">

@@ -7764,13 +7764,71 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
         );
       });
 
-      // Full-page overlay fullscreen toggle without remounting ComputerTabPanel
+      // Full-page immersive fullscreen toggle via single header button -> floating draggable orb & menu
       const paneContainer = screen.getByTestId('side-pane-container');
       expect(paneContainer.getAttribute('data-fullscreen')).toBe('false');
-      fireEvent.click(screen.getByTestId('computer-fullscreen-toggle'));
-      expect(paneContainer.getAttribute('data-fullscreen')).toBe('true');
+      expect(screen.queryByTestId('computer-fullscreen-toggle')).toBeNull();
+      expect(screen.queryByTestId('computer-floating-orb')).toBeNull();
       fireEvent.click(screen.getByTestId('side-pane-fullscreen-toggle'));
+      expect(paneContainer.getAttribute('data-fullscreen')).toBe('true');
+      // Header tab strip & docked bars collapse into the floating translucent orb
+      expect(screen.queryByTestId('side-pane-fullscreen-toggle')).toBeNull();
+      const orb = screen.getByTestId('computer-floating-orb');
+      expect(screen.queryByTestId('computer-floating-menu')).toBeNull();
+      fireEvent.click(orb);
+      expect(screen.getByTestId('computer-floating-menu')).toBeTruthy();
+      fireEvent.click(screen.getByTestId('computer-floating-exit-fullscreen'));
       expect(paneContainer.getAttribute('data-fullscreen')).toBe('false');
+
+      // Switching sessions on the same runner keeps the Computer tab open, stream alive, and selected display intact
+      const startCallsBeforeSwitch = rpcSpy.mock.calls.filter(([t]) => t === 'display.session.start').length;
+      useNexStore.setState({
+        sessions: [
+          {
+            id: 's_cu_tab',
+            runner_id: 'run_1',
+            depth: 0,
+            title: 'Session A',
+            workspace_path: '/w',
+            agent_profile_slug: 'main',
+            model_id: 'claude',
+            provider_id: 'anthropic',
+            permission_mode: 'full_access',
+            status: 'idle',
+            latest_context_tokens: 0,
+            context_window_limit: 200000,
+            created_at: 1,
+            updated_at: 1,
+            last_active_at: 1,
+          },
+          {
+            id: 's_cu_tab_2',
+            runner_id: 'run_1',
+            depth: 0,
+            title: 'Session B',
+            workspace_path: '/w',
+            agent_profile_slug: 'main',
+            model_id: 'claude',
+            provider_id: 'anthropic',
+            permission_mode: 'full_access',
+            status: 'idle',
+            latest_context_tokens: 0,
+            context_window_limit: 200000,
+            created_at: 2,
+            updated_at: 2,
+            last_active_at: 2,
+          },
+        ],
+      });
+      await act(async () => {
+        await useNexStore.getState().selectSession('s_cu_tab_2', { preloaded: [[], []] });
+      });
+      expect(useNexStore.getState().sidePaneVisible).toBe(true);
+      expect(screen.getByTestId('computer-tab-panel')).toBeTruthy();
+      expect((screen.getByTestId('computer-display-select') as HTMLSelectElement).value).toBe('2');
+      // Stream should NOT restart when switching sessions on the same runner
+      const startCallsAfterSwitch = rpcSpy.mock.calls.filter(([t]) => t === 'display.session.start').length;
+      expect(startCallsAfterSwitch).toBe(startCallsBeforeSwitch);
     } finally {
       wsClient.connected = prevConnected;
       rpcSpy.mockRestore();

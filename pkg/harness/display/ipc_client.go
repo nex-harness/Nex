@@ -537,6 +537,8 @@ func parseReadyJSON(raw []byte) ReadyPayload {
 		EncoderName    string            `json:"encoder_name"`
 		LogicalWidth   int               `json:"logical_width"`
 		LogicalHeight  int               `json:"logical_height"`
+		PhysicalWidth  int               `json:"physical_width"`
+		PhysicalHeight int               `json:"physical_height"`
 		ScaleFactor    float64           `json:"scale_factor"`
 		Codecs         []CodecCapability `json:"codecs"`
 		Displays       []DisplayInfo     `json:"displays"`
@@ -576,12 +578,14 @@ func parseReadyJSON(raw []byte) ReadyPayload {
 			scale = 1.0
 		}
 		out.Displays = []DisplayInfo{{
-			ID:          "main",
-			Name:        "Main Display",
-			Width:       wire.LogicalWidth,
-			Height:      wire.LogicalHeight,
-			ScaleFactor: scale,
-			Primary:     true,
+			ID:             "main",
+			Name:           "Main Display",
+			Width:          wire.LogicalWidth,
+			Height:         wire.LogicalHeight,
+			PhysicalWidth:  wire.PhysicalWidth,
+			PhysicalHeight: wire.PhysicalHeight,
+			ScaleFactor:    scale,
+			Primary:        true,
 		}}
 	}
 	return out

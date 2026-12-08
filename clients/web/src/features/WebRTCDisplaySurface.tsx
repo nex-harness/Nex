@@ -7,7 +7,13 @@ import { formatMsg, type MessageKey } from '../i18n/messages';
 export interface WebRTCDisplaySurfaceProps {
   sessionId: string;
   streamId: string;
+  runnerId?: string;
   targetKind?: 'desktop' | 'browser';
+  initialDisplayId?: string;
+  initialWidth?: number;
+  initialHeight?: number;
+  initialMaxFps?: number;
+  fullscreen?: boolean;
   interactive: boolean;
   onStatsChange?: (stats: { transport: 'webrtc' | 'mjpeg_fallback'; codec?: string; rttMs?: number }) => void;
 }
@@ -20,7 +26,13 @@ export interface WebRTCDisplaySurfaceProps {
 export function WebRTCDisplaySurface({
   sessionId,
   streamId,
+  runnerId = '',
   targetKind = 'desktop',
+  initialDisplayId,
+  initialWidth,
+  initialHeight,
+  initialMaxFps,
+  fullscreen = false,
   interactive,
   onStatsChange,
 }: WebRTCDisplaySurfaceProps) {
@@ -36,6 +48,22 @@ export function WebRTCDisplaySurface({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const initialOptsRef = useRef({
+    displayId: initialDisplayId,
+    width: initialWidth,
+    height: initialHeight,
+    maxFps: initialMaxFps,
+  });
+  initialOptsRef.current = {
+    displayId: initialDisplayId,
+    width: initialWidth,
+    height: initialHeight,
+    maxFps: initialMaxFps,
+  };
+  const onStatsChangeRef = useRef(onStatsChange);
+  onStatsChangeRef.current = onStatsChange;
 
   const [transport, setTransport] = useState<'webrtc' | 'mjpeg_fallback'>('mjpeg_fallback');
   const [hasFrame, setHasFrame] = useState(false);
@@ -45,6 +73,7 @@ export function WebRTCDisplaySurface({
     let alive = true;
     let unsubICE: (() => void) | null = null;
     let statsTimer: number | null = null;
+    const bootstrapSessionId = sessionIdRef.current;
 
     // Always subscribe to 0x11 MJPEG fallback frames
     const offFrame = wsClient.onComputerFrame(streamId, (jpeg) => {
@@ -74,17 +103,22 @@ export function WebRTCDisplaySurface({
     });
 
     const bootstrap = async () => {
+      const initOpts = initialOptsRef.current;
       const st = await startDisplaySession({
-        session_id: sessionId,
+        session_id: bootstrapSessionId,
         stream_id: streamId,
         target_kind: targetKind,
+        ...(initOpts.displayId ? { display_id: initOpts.displayId } : {}),
+        ...(initOpts.width && initOpts.width > 0 ? { width: initOpts.width } : {}),
+        ...(initOpts.height && initOpts.height > 0 ? { height: initOpts.height } : {}),
+        ...(initOpts.maxFps && initOpts.maxFps > 0 ? { max_fps: initOpts.maxFps } : {}),
       });
       if (!alive) return;
 
       const wantWebRTC = st?.transport === 'webrtc' && typeof RTCPeerConnection !== 'undefined';
       if (!wantWebRTC) {
         setTransport('mjpeg_fallback');
-        onStatsChange?.({ transport: 'mjpeg_fallback' });
+        onStatsChangeRef.current?.({ transport: 'mjpeg_fallback' });
         return;
       }
 
@@ -127,7 +161,7 @@ export function WebRTCDisplaySurface({
         pc.onicecandidate = (ev) => {
           if (ev.candidate) {
             sendDisplayWebRTCICE({
-              session_id: sessionId,
+              session_id: sessionIdRef.current,
               stream_id: streamId,
               candidate: ev.candidate.candidate,
               sdp_mid: ev.candidate.sdpMid || undefined,
@@ -140,7 +174,7 @@ export function WebRTCDisplaySurface({
           if (!alive) return;
           if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
             setTransport('mjpeg_fallback');
-            onStatsChange?.({ transport: 'mjpeg_fallback' });
+            onStatsChangeRef.current?.({ transport: 'mjpeg_fallback' });
           }
         };
 
@@ -158,7 +192,7 @@ export function WebRTCDisplaySurface({
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
         const answer = await sendDisplayWebRTCOffer({
-          session_id: sessionId,
+          session_id: bootstrapSessionId,
           stream_id: streamId,
           sdp: offer.sdp || '',
           ice_servers: st.ice_servers,
@@ -166,12 +200,12 @@ export function WebRTCDisplaySurface({
         if (!alive || !answer?.sdp) {
           pc.close();
           setTransport('mjpeg_fallback');
-          onStatsChange?.({ transport: 'mjpeg_fallback' });
+          onStatsChangeRef.current?.({ transport: 'mjpeg_fallback' });
           return;
         }
         await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
         setTransport('webrtc');
-        onStatsChange?.({ transport: 'webrtc', codec: answer.codec || st.codec });
+        onStatsChangeRef.current?.({ transport: 'webrtc', codec: answer.codec || st.codec });
 
         statsTimer = window.setInterval(async () => {
           if (!alive || pc.connectionState !== 'connected') return;
@@ -183,14 +217,14 @@ export function WebRTCDisplaySurface({
                 rttMs = Math.round(stat.currentRoundTripTime * 1000);
               }
             });
-            onStatsChange?.({ transport: 'webrtc', codec: answer.codec || st.codec, rttMs });
+            onStatsChangeRef.current?.({ transport: 'webrtc', codec: answer.codec || st.codec, rttMs });
           } catch {
             // ignore stats errors
           }
         }, 2500);
       } catch {
         setTransport('mjpeg_fallback');
-        onStatsChange?.({ transport: 'mjpeg_fallback' });
+        onStatsChangeRef.current?.({ transport: 'mjpeg_fallback' });
       }
     };
 
@@ -205,9 +239,9 @@ export function WebRTCDisplaySurface({
       dcRef.current = null;
       pcRef.current?.close();
       pcRef.current = null;
-      void stopDisplaySession({ session_id: sessionId, stream_id: streamId });
+      void stopDisplaySession({ session_id: bootstrapSessionId, stream_id: streamId });
     };
-  }, [sessionId, streamId, targetKind, startDisplaySession, stopDisplaySession, sendDisplayWebRTCOffer, sendDisplayWebRTCICE]);
+  }, [streamId, runnerId, targetKind, startDisplaySession, stopDisplaySession, sendDisplayWebRTCOffer, sendDisplayWebRTCICE]);
 
   const dispatchInput = (ev: Parameters<typeof sendComputerInput>[0]) => {
     const dc = dcRef.current;
@@ -223,9 +257,34 @@ export function WebRTCDisplaySurface({
   };
 
   const normalizedPointer = (e: React.MouseEvent<HTMLElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
-    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+    const el = e.currentTarget;
+    const rect = el.getBoundingClientRect();
+    let contentW = rect.width;
+    let contentH = rect.height;
+    let offX = rect.left;
+    let offY = rect.top;
+    // Account for object-contain letterboxing inside full-size <video> / <canvas>
+    const intrinsicW =
+      el instanceof HTMLVideoElement
+        ? el.videoWidth
+        : el instanceof HTMLCanvasElement
+          ? el.width
+          : 0;
+    const intrinsicH =
+      el instanceof HTMLVideoElement
+        ? el.videoHeight
+        : el instanceof HTMLCanvasElement
+          ? el.height
+          : 0;
+    if (intrinsicW > 0 && intrinsicH > 0 && rect.width > 0 && rect.height > 0) {
+      const scale = Math.min(rect.width / intrinsicW, rect.height / intrinsicH);
+      contentW = intrinsicW * scale;
+      contentH = intrinsicH * scale;
+      offX = rect.left + (rect.width - contentW) / 2;
+      offY = rect.top + (rect.height - contentH) / 2;
+    }
+    const nx = Math.max(0, Math.min(1, (e.clientX - offX) / Math.max(1, contentW)));
+    const ny = Math.max(0, Math.min(1, (e.clientY - offY) / Math.max(1, contentH)));
     return { norm_x: nx, norm_y: ny, normalized: true };
   };
 
@@ -277,7 +336,11 @@ export function WebRTCDisplaySurface({
     : 'cursor-default outline-none';
 
   return (
-    <div className="flex-1 relative overflow-auto flex items-center justify-center bg-black/90 p-2">
+    <div
+      className={`flex-1 relative overflow-hidden flex items-center justify-center bg-black ${
+        fullscreen ? 'p-0' : 'p-2'
+      }`}
+    >
       <video
         ref={videoRef}
         data-testid="display-webrtc-video"
@@ -295,7 +358,7 @@ export function WebRTCDisplaySurface({
           if (interactive) e.preventDefault();
         }}
         style={{ cursor: interactive ? cursorStyle : 'default' }}
-        className={`max-w-full max-h-full object-contain ${interactiveClass} ${
+        className={`${fullscreen ? 'w-full h-full' : 'max-w-full max-h-full'} object-contain ${interactiveClass} ${
           transport === 'webrtc' ? 'block' : 'hidden'
         }`}
       />
@@ -313,7 +376,7 @@ export function WebRTCDisplaySurface({
           if (interactive) e.preventDefault();
         }}
         style={{ cursor: interactive ? cursorStyle : 'default' }}
-        className={`max-w-full max-h-full object-contain ${interactiveClass} ${
+        className={`${fullscreen ? 'w-full h-full' : 'max-w-full max-h-full'} object-contain ${interactiveClass} ${
           transport === 'mjpeg_fallback' ? 'block' : 'hidden'
         }`}
       />

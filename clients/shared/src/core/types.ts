@@ -711,6 +711,8 @@ export interface ComputerDisplayInfo {
   y: number;
   width: number;
   height: number;
+  physical_width?: number;
+  physical_height?: number;
   scale?: number;
   scale_factor?: number;
   primary: boolean;

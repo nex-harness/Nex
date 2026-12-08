@@ -684,6 +684,7 @@ export interface AppState {
   browserProbes: Record<string, BrowserProbeResult>;
   browserInstalling: Record<string, boolean>;
   computerStates: Record<string, ComputerSessionState>;
+  computerStreamPrefs: Record<string, { displayId: string; resolutionKey: string; fps: number }>;
   computerAutoOpenedSessions: Record<string, boolean>;
   computerProbes: Record<string, ComputerProbeResult>;
   notificationToasts: InAppNotificationToast[];
@@ -880,6 +881,10 @@ export interface AppState {
   resolveComputerHandoff: (sessionId: string, resumed: boolean) => void;
   probeRunnerComputer: (runnerId: string) => Promise<ComputerProbeResult | null>;
   installRunnerDisplay: (runnerId: string, mirror?: string) => Promise<ComputerProbeResult | null>;
+  setComputerStreamPrefs: (
+    runnerId: string,
+    prefs: Partial<{ displayId: string; resolutionKey: string; fps: number }>,
+  ) => void;
   startDisplaySession: (req: {
     session_id?: string;
     stream_id?: string;
@@ -1109,6 +1114,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   browserProbes: {},
   browserInstalling: {},
   computerStates: {},
+  computerStreamPrefs: {},
   computerAutoOpenedSessions: {},
   computerProbes: {},
   notificationToasts: [],
@@ -2537,6 +2543,26 @@ export const useNexStore = create<AppState>((set, get) => ({
         prevKey !== nextKey
           ? savedSidePaneBySession[nextKey] || { sidePaneVisible: false, rightTabs: [], activeRightTabId: '' }
           : { sidePaneVisible: s.sidePaneVisible, rightTabs: s.rightTabs, activeRightTabId: s.activeRightTabId };
+      // Preserve an active Computer Use desktop tab across session switches when staying on the same runner
+      // so the live WebRTC desktop stream & selected display stay alive without reloading.
+      const nextRunnerId = metaBefore?.runner_id || s.selectedRunnerId;
+      const activeWasComputer =
+        prevKey !== nextKey &&
+        s.sidePaneVisible &&
+        nextRunnerId === s.selectedRunnerId &&
+        s.rightTabs.some((t) => t.id === s.activeRightTabId && t.kind === 'computer');
+      const finalSidePane = activeWasComputer
+        ? (() => {
+            const existingComp = restoredSidePane.rightTabs.find((t) => t.kind === 'computer');
+            const prevComp = s.rightTabs.find((t) => t.kind === 'computer')!;
+            const mergedTabs = existingComp ? restoredSidePane.rightTabs : [...restoredSidePane.rightTabs, prevComp];
+            return {
+              sidePaneVisible: true,
+              rightTabs: mergedTabs,
+              activeRightTabId: existingComp ? existingComp.id : prevComp.id,
+            };
+          })()
+        : restoredSidePane;
       const restoredDraft = wireTextToComposerDisplay(readPersistedComposerDraft(sessionId), s.sessions);
       return {
         mainView: preserveView ? s.mainView : 'workspace',
@@ -2550,9 +2576,9 @@ export const useNexStore = create<AppState>((set, get) => ({
         thinkingEffort: nextEffort,
         permissionMode: nextPerm,
         sidePaneBySession: pruneSidePaneCache(savedSidePaneBySession, nextKey),
-        sidePaneVisible: restoredSidePane.sidePaneVisible,
-        rightTabs: restoredSidePane.rightTabs,
-        activeRightTabId: restoredSidePane.activeRightTabId,
+        sidePaneVisible: finalSidePane.sidePaneVisible,
+        rightTabs: finalSidePane.rightTabs,
+        activeRightTabId: finalSidePane.activeRightTabId,
         ...(nextUnread !== s.unreadSessionIds ? { unreadSessionIds: nextUnread } : {}),
       };
     });
@@ -2740,6 +2766,24 @@ export const useNexStore = create<AppState>((set, get) => ({
         prevKey !== nextKey
           ? savedSidePaneBySession[nextKey] || { sidePaneVisible: false, rightTabs: [], activeRightTabId: '' }
           : { sidePaneVisible: s.sidePaneVisible, rightTabs: s.rightTabs, activeRightTabId: s.activeRightTabId };
+      const nextRunnerId = runnerId || s.selectedRunnerId;
+      const activeWasComputer =
+        prevKey !== nextKey &&
+        s.sidePaneVisible &&
+        nextRunnerId === s.selectedRunnerId &&
+        s.rightTabs.some((t) => t.id === s.activeRightTabId && t.kind === 'computer');
+      const finalSidePane = activeWasComputer
+        ? (() => {
+            const existingComp = restoredSidePane.rightTabs.find((t) => t.kind === 'computer');
+            const prevComp = s.rightTabs.find((t) => t.kind === 'computer')!;
+            const mergedTabs = existingComp ? restoredSidePane.rightTabs : [...restoredSidePane.rightTabs, prevComp];
+            return {
+              sidePaneVisible: true,
+              rightTabs: mergedTabs,
+              activeRightTabId: existingComp ? existingComp.id : prevComp.id,
+            };
+          })()
+        : restoredSidePane;
       const restoredDraft = wireTextToComposerDisplay(readPersistedComposerDraft(''), s.sessions);
       return {
         mainView: 'workspace',
@@ -2757,9 +2801,9 @@ export const useNexStore = create<AppState>((set, get) => ({
         thinkingEffort: s.draftThinkingEffort,
         permissionMode: readDraftPermissionMode(),
         sidePaneBySession: pruneSidePaneCache(savedSidePaneBySession, nextKey),
-        sidePaneVisible: restoredSidePane.sidePaneVisible,
-        rightTabs: restoredSidePane.rightTabs,
-        activeRightTabId: restoredSidePane.activeRightTabId,
+        sidePaneVisible: finalSidePane.sidePaneVisible,
+        rightTabs: finalSidePane.rightTabs,
+        activeRightTabId: finalSidePane.activeRightTabId,
       };
     });
   },
@@ -4132,6 +4176,19 @@ export const useNexStore = create<AppState>((set, get) => ({
       return errRes;
     }
     return null;
+  },
+
+  setComputerStreamPrefs: (runnerId, prefs) => {
+    const key = runnerId || 'default';
+    set((s) => {
+      const prev = s.computerStreamPrefs[key] || { displayId: '', resolutionKey: 'native', fps: 30 };
+      return {
+        computerStreamPrefs: {
+          ...s.computerStreamPrefs,
+          [key]: { ...prev, ...prefs },
+        },
+      };
+    });
   },
 
   startDisplaySession: async (req) => {

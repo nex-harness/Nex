@@ -3,8 +3,6 @@ import {
   ArrowRight,
   Globe,
   Hand,
-  Maximize2,
-  Minimize2,
   Monitor,
   Plus,
   RotateCw,
@@ -26,8 +24,6 @@ export function BrowserTabPanel() {
   const sendBrowserControl = useNexStore((s) => s.sendBrowserControl);
   const sendBrowserInput = useNexStore((s) => s.sendBrowserInput);
   const resolveBrowserHandoff = useNexStore((s) => s.resolveBrowserHandoff);
-  const sidePaneFullscreen = useNexStore((s) => s.sidePaneFullscreen);
-  const toggleSidePaneFullscreen = useNexStore((s) => s.toggleSidePaneFullscreen);
 
   const sessionKey = activeSessionId || 'default';
   const sessionState = browserStates[sessionKey];
@@ -333,20 +329,6 @@ export function BrowserTabPanel() {
           className="flex size-7 items-center justify-center rounded-md text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground disabled:opacity-40"
         >
           {isMobileViewport ? <Smartphone className="size-3.5" /> : <Monitor className="size-3.5" />}
-        </button>
-
-        <button
-          type="button"
-          data-testid="browser-fullscreen-toggle"
-          onClick={toggleSidePaneFullscreen}
-          title={formatMsg(locale, sidePaneFullscreen ? 'sidePane.exitFullscreen' : 'sidePane.enterFullscreen')}
-          className={`flex size-7 items-center justify-center rounded-md transition-colors ${
-            sidePaneFullscreen
-              ? 'bg-accent/15 text-accent hover:bg-accent/25'
-              : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
-          }`}
-        >
-          {sidePaneFullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
         </button>
 
         {activeTabId && (

@@ -1010,12 +1010,23 @@ func (m *Manager) buildState(ss *streamSession) SessionStatePayload {
 		st.DisplayID = d.ID
 		st.LogicalWidth = d.Width
 		st.LogicalHeight = d.Height
+		nativeW := d.PhysicalWidth
+		nativeH := d.PhysicalHeight
+		if nativeW <= 0 || nativeH <= 0 {
+			if d.ScaleFactor > 1.0 && d.Width > 0 && d.Height > 0 {
+				nativeW = int(math.Round(float64(d.Width) * d.ScaleFactor))
+				nativeH = int(math.Round(float64(d.Height) * d.ScaleFactor))
+			} else {
+				nativeW = d.Width
+				nativeH = d.Height
+			}
+		}
 		if ss.width > 0 && ss.height > 0 {
 			st.Width = ss.width
 			st.Height = ss.height
 		} else {
-			st.Width = d.Width
-			st.Height = d.Height
+			st.Width = nativeW
+			st.Height = nativeH
 		}
 		st.ScaleFactor = d.ScaleFactor
 	}

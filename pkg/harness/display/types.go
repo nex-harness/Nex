@@ -30,14 +30,16 @@ type CodecCapability struct {
 
 // DisplayInfo describes a physical or virtual monitor exposed by nex-display.
 type DisplayInfo struct {
-	ID          string  `json:"id"`
-	Name        string  `json:"name"`
-	X           int     `json:"x"`
-	Y           int     `json:"y"`
-	Width       int     `json:"width"`       // logical points
-	Height      int     `json:"height"`      // logical points
-	ScaleFactor float64 `json:"scale_factor"` // e.g. 2.0 on Retina
-	Primary     bool    `json:"primary"`
+	ID             string  `json:"id"`
+	Name           string  `json:"name"`
+	X              int     `json:"x"`
+	Y              int     `json:"y"`
+	Width          int     `json:"width"`                     // logical points
+	Height         int     `json:"height"`                    // logical points
+	PhysicalWidth  int     `json:"physical_width,omitempty"`  // native backing pixels (e.g. 3840 on 4K HiDPI)
+	PhysicalHeight int     `json:"physical_height,omitempty"` // native backing pixels (e.g. 2160 on 4K HiDPI)
+	ScaleFactor    float64 `json:"scale_factor"`              // e.g. 2.0 on Retina
+	Primary        bool    `json:"primary"`
 }
 
 // WindowInfo describes the currently focused application window.
