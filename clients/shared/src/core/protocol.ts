@@ -1,4 +1,4 @@
-import { safeStorageGet, safeStorageRemove, safeStorageSet } from './storage';
+import { safeStorageGet } from './storage';
 
 export { safeStorageGet, safeStorageRemove, safeStorageSet } from './storage';
 export type { PlatformStorage } from './storage';
@@ -90,16 +90,8 @@ export function setRuntimeServerUrl(url: string): void {
   runtimeServerUrl = url ? url.trim().replace(/\/+$/, '') : '';
 }
 
-export function getRuntimeServerUrl(): string {
-  return runtimeServerUrl;
-}
-
 export function setRuntimeAuthToken(token: string): void {
   runtimeAuthToken = token ? token.trim() : '';
-}
-
-export function getRuntimeAuthToken(): string {
-  return runtimeAuthToken;
 }
 
 export function isEmbeddedMyGoHost(): boolean {

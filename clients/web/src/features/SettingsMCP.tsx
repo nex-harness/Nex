@@ -21,7 +21,7 @@ import { apiFetch } from '../core/protocol';
 import { useNexStore } from '../core/store';
 import type { MCPExposure, MCPProbeResult, MCPServerRecord, MCPToolEntry } from '../core/types';
 import { formatMsg } from '../i18n/messages';
-import { groupWorkspacesByRunner, normalizeWorkspacePath, runnerDisplayName } from './runnerWorkspaces';
+import { groupWorkspacesByRunner, runnerDisplayName } from './runnerWorkspaces';
 import {
   SectionHeading,
   SettingsGroupCard,

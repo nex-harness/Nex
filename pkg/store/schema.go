@@ -259,6 +259,7 @@ CREATE TABLE IF NOT EXISTS turn_telemetry (
 );
 
 CREATE INDEX IF NOT EXISTS idx_telemetry_session ON turn_telemetry(session_id, turn_idx);
+CREATE INDEX IF NOT EXISTS idx_telemetry_session_recorded ON turn_telemetry(session_id, recorded_at DESC);
 
 CREATE TABLE IF NOT EXISTS outbox_events (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

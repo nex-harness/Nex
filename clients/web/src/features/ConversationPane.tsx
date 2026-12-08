@@ -63,7 +63,7 @@ import {
   SESSION_REF_BOUNDARY,
 } from '../core/sessionRefs';
 import { useNexStore } from '../core/store';
-import { ChatTurnItem, ModelMeta, ThinkingEffort, ToolCallCard, WorkflowRecord } from '../core/types';
+import { ChatTurnItem, ThinkingEffort, ToolCallCard, WorkflowRecord } from '../core/types';
 import { formatMsg, type LocaleCode, type MessageKey } from '../i18n/messages';
 import { AboutModal } from './AboutModal';
 import { ChatLoading } from './ChatLoading';

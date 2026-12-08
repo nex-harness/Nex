@@ -1,6 +1,5 @@
 import { Plus, SquareTerminal, X } from 'lucide-react';
 import { type PointerEvent as ReactPointerEvent, useEffect, useState } from 'react';
-import { emptyStreamState } from './core/reducer';
 import { readPersistedSessionId, readPersistedViewState, useNexStore } from './core/store';
 import { AuthGate } from './features/AuthGate';
 import { CommandPaletteModal } from './features/CommandPaletteModal';

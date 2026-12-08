@@ -339,20 +339,27 @@ func (s *Store) GetSession(ctx context.Context, id string) (*SessionRecord, erro
 	`, id))
 }
 
-// DeleteActiveSession deletes a session (and its child subagent sessions) from main.db and decrements blob refs.
+const activeSessionTreeCTE = `WITH RECURSIVE _tree(id) AS (
+	SELECT id FROM sessions WHERE id = ?
+	UNION ALL
+	SELECT s.id FROM sessions s JOIN _tree t ON s.parent_session_id = t.id
+)`
+
+// DeleteActiveSession deletes a session (and all descendant subagent sessions recursively)
+// from main.db and decrements CAS blob reference counts.
 func (s *Store) DeleteActiveSession(ctx context.Context, sessionID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	var hashes []string
-	rows, err := s.mainDB.QueryContext(ctx, `
+	rows, err := s.mainDB.QueryContext(ctx, activeSessionTreeCTE+`
 		SELECT blob_hashes_json FROM session_events
-		WHERE session_id IN (SELECT id FROM sessions WHERE id = ? OR parent_session_id = ?)
-	`, sessionID, sessionID)
+		WHERE session_id IN (SELECT id FROM _tree)
+	`, sessionID)
 	if err == nil {
 		for rows.Next() {
 			var raw string
-			if rows.Scan(&raw) == nil {
+			if rows.Scan(&raw) == nil && raw != "" && raw != "[]" {
 				var hs []string
 				_ = json.Unmarshal([]byte(raw), &hs)
 				hashes = append(hashes, hs...)
@@ -361,36 +368,10 @@ func (s *Store) DeleteActiveSession(ctx context.Context, sessionID string) error
 		rows.Close()
 	}
 
-	telRows, err := s.mainDB.QueryContext(ctx, `
-		SELECT breakdown_json, system_prompt_blob_hash, raw_trace_blob_hash FROM turn_telemetry
-		WHERE session_id IN (SELECT id FROM sessions WHERE id = ? OR parent_session_id = ?)
-	`, sessionID, sessionID)
-	if err == nil {
-		for telRows.Next() {
-			var bdStr, sysH, rawH string
-			if telRows.Scan(&bdStr, &sysH, &rawH) == nil {
-				if sysH != "" {
-					hashes = append(hashes, sysH)
-				}
-				if rawH != "" {
-					hashes = append(hashes, rawH)
-				}
-				var items []ContextCategoryItem
-				_ = json.Unmarshal([]byte(bdStr), &items)
-				for _, it := range items {
-					if it.BlobHash != "" {
-						hashes = append(hashes, it.BlobHash)
-					}
-				}
-			}
-		}
-		telRows.Close()
-	}
-
-	cpRows, err := s.mainDB.QueryContext(ctx, `
+	cpRows, err := s.mainDB.QueryContext(ctx, activeSessionTreeCTE+`
 		SELECT blob_hash FROM file_checkpoints
-		WHERE blob_hash != '' AND session_id IN (SELECT id FROM sessions WHERE id = ? OR parent_session_id = ?)
-	`, sessionID, sessionID)
+		WHERE session_id IN (SELECT id FROM _tree) AND blob_hash != ''
+	`, sessionID)
 	if err == nil {
 		for cpRows.Next() {
 			var h string
@@ -401,21 +382,50 @@ func (s *Store) DeleteActiveSession(ctx context.Context, sessionID string) error
 		cpRows.Close()
 	}
 
+	telRows, err := s.mainDB.QueryContext(ctx, activeSessionTreeCTE+`
+		SELECT breakdown_json, system_prompt_blob_hash, raw_trace_blob_hash FROM turn_telemetry
+		WHERE session_id IN (SELECT id FROM _tree)
+	`, sessionID)
+	if err == nil {
+		for telRows.Next() {
+			var bdStr, sysH, rawH string
+			if telRows.Scan(&bdStr, &sysH, &rawH) == nil {
+				if sysH != "" {
+					hashes = append(hashes, sysH)
+				}
+				if rawH != "" {
+					hashes = append(hashes, rawH)
+				}
+				if bdStr != "" && bdStr != "[]" {
+					var items []ContextCategoryItem
+					_ = json.Unmarshal([]byte(bdStr), &items)
+					for _, it := range items {
+						if it.BlobHash != "" {
+							hashes = append(hashes, it.BlobHash)
+						}
+					}
+				}
+			}
+		}
+		telRows.Close()
+	}
+
 	tx, err := s.mainDB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	_, _ = tx.ExecContext(ctx, `DELETE FROM file_checkpoints WHERE session_id IN (SELECT id FROM sessions WHERE id = ? OR parent_session_id = ?)`, sessionID, sessionID)
-	_, _ = tx.ExecContext(ctx, `DELETE FROM turn_telemetry WHERE session_id IN (SELECT id FROM sessions WHERE id = ? OR parent_session_id = ?)`, sessionID, sessionID)
-	_, _ = tx.ExecContext(ctx, `DELETE FROM session_events WHERE session_id IN (SELECT id FROM sessions WHERE id = ? OR parent_session_id = ?)`, sessionID, sessionID)
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id = ? OR parent_session_id = ?`, sessionID, sessionID); err != nil {
+	_, _ = tx.ExecContext(ctx, activeSessionTreeCTE+` DELETE FROM file_checkpoints WHERE session_id IN (SELECT id FROM _tree)`, sessionID)
+	_, _ = tx.ExecContext(ctx, activeSessionTreeCTE+` DELETE FROM turn_telemetry WHERE session_id IN (SELECT id FROM _tree)`, sessionID)
+	_, _ = tx.ExecContext(ctx, activeSessionTreeCTE+` DELETE FROM session_events WHERE session_id IN (SELECT id FROM _tree)`, sessionID)
+	if _, err := tx.ExecContext(ctx, activeSessionTreeCTE+` DELETE FROM sessions WHERE id IN (SELECT id FROM _tree)`, sessionID); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	clear(s.sessionMaxSeq)
 	if len(hashes) > 0 {
 		_ = s.DecrefBlobs(ctx, hashes)
 	}
@@ -506,6 +516,24 @@ type OutboxEntry struct {
 	CreatedAt int64           `json:"created_at"`
 }
 
+// sessionMaxSeqLocked returns the current max seq for sessionID (caller must hold s.mu).
+func (s *Store) sessionMaxSeqLocked(ctx context.Context, tx *sql.Tx, sessionID string) (uint64, error) {
+	if s.sessionMaxSeq != nil {
+		if maxSeq, ok := s.sessionMaxSeq[sessionID]; ok {
+			return maxSeq, nil
+		}
+	}
+	var maxSeq sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(seq) FROM session_events WHERE session_id = ?`, sessionID).Scan(&maxSeq); err != nil {
+		return 0, err
+	}
+	val := uint64(maxSeq.Int64)
+	if s.sessionMaxSeq != nil {
+		s.sessionMaxSeq[sessionID] = val
+	}
+	return val, nil
+}
+
 // AppendSessionEvent atomically assigns the next monotonic seq (if ev.Seq == 0), persists the event,
 // increments referenced blob ref_counts, and optionally enqueues an Outbox entry for offline sync.
 func (s *Store) AppendSessionEvent(ctx context.Context, ev SessionEvent, enqueueOutbox bool) (SessionEvent, error) {
@@ -518,13 +546,13 @@ func (s *Store) AppendSessionEvent(ctx context.Context, ev SessionEvent, enqueue
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var maxSeq sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT MAX(seq) FROM session_events WHERE session_id = ?`, ev.SessionID).Scan(&maxSeq); err != nil {
+	maxSeq, err := s.sessionMaxSeqLocked(ctx, tx, ev.SessionID)
+	if err != nil {
 		return ev, err
 	}
 	// Guarantee strictly monotonic sequence numbers even if Runner's local seq counter started lower than Server's history!
-	if ev.Seq == 0 || ev.Seq <= uint64(maxSeq.Int64) {
-		ev.Seq = uint64(maxSeq.Int64) + 1
+	if ev.Seq == 0 || ev.Seq <= maxSeq {
+		ev.Seq = maxSeq + 1
 	}
 	if ev.CreatedAt == 0 {
 		ev.CreatedAt = time.Now().UnixMilli()
@@ -532,22 +560,26 @@ func (s *Store) AppendSessionEvent(ctx context.Context, ev SessionEvent, enqueue
 	if len(ev.Payload) == 0 {
 		ev.Payload = json.RawMessage(`{}`)
 	}
-	hashesJSON, _ := json.Marshal(ev.BlobHashes)
-	if len(hashesJSON) == 0 || string(hashesJSON) == "null" {
-		hashesJSON = []byte("[]")
+	hashesStr := "[]"
+	if len(ev.BlobHashes) > 0 {
+		if hashesJSON, err := json.Marshal(ev.BlobHashes); err == nil && len(hashesJSON) > 0 && string(hashesJSON) != "null" {
+			hashesStr = string(hashesJSON)
+		}
 	}
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO session_events (session_id, seq, turn_idx, event_type, payload_json, blob_hashes_json, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(session_id, seq) DO NOTHING
-	`, ev.SessionID, ev.Seq, ev.TurnIdx, ev.EventType, string(ev.Payload), string(hashesJSON), ev.CreatedAt)
+	`, ev.SessionID, ev.Seq, ev.TurnIdx, ev.EventType, string(ev.Payload), hashesStr, ev.CreatedAt)
 	if err != nil {
 		return ev, err
 	}
 
-	if err := IncrefBlobs(ctx, tx, ev.BlobHashes); err != nil {
-		return ev, err
+	if len(ev.BlobHashes) > 0 {
+		if err := IncrefBlobs(ctx, tx, ev.BlobHashes); err != nil {
+			return ev, err
+		}
 	}
 
 	_, _ = tx.ExecContext(ctx, `UPDATE sessions SET updated_at = ?, last_active_at = ? WHERE id = ?`, ev.CreatedAt, ev.CreatedAt, ev.SessionID)
@@ -565,7 +597,123 @@ func (s *Store) AppendSessionEvent(ctx context.Context, ev SessionEvent, enqueue
 	if err := tx.Commit(); err != nil {
 		return ev, err
 	}
+	if s.sessionMaxSeq != nil && ev.Seq > maxSeq {
+		s.sessionMaxSeq[ev.SessionID] = ev.Seq
+	}
 	return ev, nil
+}
+
+// AppendSessionEventsBatch atomically persists a slice of session events in a single SQLite
+// transaction with prepared statements, assigning strictly monotonic sequence numbers per session.
+func (s *Store) AppendSessionEventsBatch(ctx context.Context, events []SessionEvent, enqueueOutbox bool) ([]SessionEvent, error) {
+	if len(events) == 0 {
+		return nil, nil
+	}
+	if len(events) == 1 {
+		saved, err := s.AppendSessionEvent(ctx, events[0], enqueueOutbox)
+		if err != nil {
+			return nil, err
+		}
+		return []SessionEvent{saved}, nil
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.mainDB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	insertEvStmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO session_events (session_id, seq, turn_idx, event_type, payload_json, blob_hashes_json, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(session_id, seq) DO NOTHING
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer insertEvStmt.Close()
+
+	var insertOutboxStmt *sql.Stmt
+	if enqueueOutbox {
+		insertOutboxStmt, err = tx.PrepareContext(ctx, `
+			INSERT INTO outbox_events (session_id, seq, frame_type, frame_json, acked, created_at)
+			VALUES (?, ?, 'session.event', ?, 0, ?)
+		`)
+		if err != nil {
+			return nil, err
+		}
+		defer insertOutboxStmt.Close()
+	}
+
+	nowMs := time.Now().UnixMilli()
+	localMax := make(map[string]uint64, 4)
+	latestTs := make(map[string]int64, 4)
+	var allHashes []string
+	out := make([]SessionEvent, len(events))
+
+	for i, ev := range events {
+		maxSeq, ok := localMax[ev.SessionID]
+		if !ok {
+			var qErr error
+			maxSeq, qErr = s.sessionMaxSeqLocked(ctx, tx, ev.SessionID)
+			if qErr != nil {
+				return nil, qErr
+			}
+		}
+		if ev.Seq == 0 || ev.Seq <= maxSeq {
+			ev.Seq = maxSeq + 1
+		}
+		localMax[ev.SessionID] = ev.Seq
+		if ev.CreatedAt == 0 {
+			ev.CreatedAt = nowMs
+		}
+		if ev.CreatedAt > latestTs[ev.SessionID] {
+			latestTs[ev.SessionID] = ev.CreatedAt
+		}
+		if len(ev.Payload) == 0 {
+			ev.Payload = json.RawMessage(`{}`)
+		}
+		hashesStr := "[]"
+		if len(ev.BlobHashes) > 0 {
+			if hashesJSON, mErr := json.Marshal(ev.BlobHashes); mErr == nil && len(hashesJSON) > 0 && string(hashesJSON) != "null" {
+				hashesStr = string(hashesJSON)
+			}
+			allHashes = append(allHashes, ev.BlobHashes...)
+		}
+
+		if _, err := insertEvStmt.ExecContext(ctx, ev.SessionID, ev.Seq, ev.TurnIdx, ev.EventType, string(ev.Payload), hashesStr, ev.CreatedAt); err != nil {
+			return nil, err
+		}
+		if enqueueOutbox {
+			frameBytes, _ := json.Marshal(ev)
+			if _, err := insertOutboxStmt.ExecContext(ctx, ev.SessionID, ev.Seq, string(frameBytes), ev.CreatedAt); err != nil {
+				return nil, err
+			}
+		}
+		out[i] = ev
+	}
+
+	if len(allHashes) > 0 {
+		if err := IncrefBlobs(ctx, tx, allHashes); err != nil {
+			return nil, err
+		}
+	}
+	for sid, ts := range latestTs {
+		_, _ = tx.ExecContext(ctx, `UPDATE sessions SET updated_at = ?, last_active_at = ? WHERE id = ?`, ts, ts, sid)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if s.sessionMaxSeq != nil {
+		for sid, seq := range localMax {
+			s.sessionMaxSeq[sid] = seq
+		}
+	}
+	return out, nil
 }
 
 // ListSessionEventsAfter returns all events for sessionID with seq > afterSeq ordered by seq ASC.
@@ -600,7 +748,7 @@ func (s *Store) ListSessionEventsPage(ctx context.Context, sessionID string, bef
 		return nil, false, err
 	}
 	defer rows.Close()
-	var desc []SessionEvent
+	desc := make([]SessionEvent, 0, fetchLimit)
 	for rows.Next() {
 		var ev SessionEvent
 		var payloadStr, hashesStr string
@@ -608,7 +756,9 @@ func (s *Store) ListSessionEventsPage(ctx context.Context, sessionID string, bef
 			return nil, false, err
 		}
 		ev.Payload = json.RawMessage(payloadStr)
-		_ = json.Unmarshal([]byte(hashesStr), &ev.BlobHashes)
+		if hashesStr != "" && hashesStr != "[]" && hashesStr != "null" {
+			_ = json.Unmarshal([]byte(hashesStr), &ev.BlobHashes)
+		}
 		desc = append(desc, ev)
 	}
 	if err := rows.Err(); err != nil {
@@ -626,10 +776,9 @@ func (s *Store) ListSessionEventsPage(ctx context.Context, sessionID string, bef
 	return desc, hasMore, nil
 }
 
-// TruncateSessionEventsFrom deletes all session_events with seq >= fromSeq (alongside
-// corresponding turn_telemetry rows recorded at or after the truncated cutoff), decrements
-// any CAS blob references from the removed rows, and refreshes latest_context_tokens / updated_at
-// so editing a message rolls back the timeline cleanly.
+// TruncateSessionEventsFrom atomically deletes all session_events with seq >= fromSeq
+// (alongside corresponding turn_telemetry, file_checkpoints, and exclusive CAS blobs) and refreshes
+// latest_context_tokens / updated_at so editing a message rolls back the timeline cleanly.
 func (s *Store) TruncateSessionEventsFrom(ctx context.Context, sessionID string, fromSeq uint64) (int64, error) {
 	if fromSeq == 0 {
 		return 0, nil
@@ -637,73 +786,118 @@ func (s *Store) TruncateSessionEventsFrom(ctx context.Context, sessionID string,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var cutoffMs int64
-	_ = s.mainDB.QueryRowContext(
+	tx, err := s.mainDB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var cutoffMs, minTruncTurn, maxTruncTurn int64
+	_ = tx.QueryRowContext(
 		ctx,
-		`SELECT COALESCE(MIN(created_at), 0) FROM session_events WHERE session_id = ? AND seq >= ?`,
+		`SELECT COALESCE(MIN(created_at), 0), COALESCE(MIN(turn_idx), 0), COALESCE(MAX(turn_idx), 0)
+		 FROM session_events WHERE session_id = ? AND seq >= ?`,
 		sessionID, fromSeq,
-	).Scan(&cutoffMs)
+	).Scan(&cutoffMs, &minTruncTurn, &maxTruncTurn)
+
+	var remainingCount, maxRemainingTurn int64
+	_ = tx.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*), COALESCE(MAX(turn_idx), -1) FROM session_events WHERE session_id = ? AND seq < ?`,
+		sessionID, fromSeq,
+	).Scan(&remainingCount, &maxRemainingTurn)
 
 	var hashes []string
-	if rows, err := s.mainDB.QueryContext(ctx, `SELECT blob_hashes_json FROM session_events WHERE session_id = ? AND seq >= ?`, sessionID, fromSeq); err == nil {
-		for rows.Next() {
+	evRows, qErr := tx.QueryContext(ctx, `SELECT blob_hashes_json FROM session_events WHERE session_id = ? AND seq >= ?`, sessionID, fromSeq)
+	if qErr == nil {
+		for evRows.Next() {
 			var raw string
-			if rows.Scan(&raw) == nil {
+			if evRows.Scan(&raw) == nil && raw != "" && raw != "[]" {
 				var hs []string
 				_ = json.Unmarshal([]byte(raw), &hs)
 				hashes = append(hashes, hs...)
 			}
 		}
-		rows.Close()
+		evRows.Close()
 	}
-	if cutoffMs > 0 {
-		if rows, err := s.mainDB.QueryContext(ctx, `SELECT breakdown_json, system_prompt_blob_hash, raw_trace_blob_hash FROM turn_telemetry WHERE session_id = ? AND recorded_at >= ?`, sessionID, cutoffMs/1000); err == nil {
-			for rows.Next() {
-				var bdStr, sysH, rawH string
-				if rows.Scan(&bdStr, &sysH, &rawH) == nil {
-					if sysH != "" {
-						hashes = append(hashes, sysH)
-					}
-					if rawH != "" {
-						hashes = append(hashes, rawH)
-					}
-					var items []ContextCategoryItem
-					_ = json.Unmarshal([]byte(bdStr), &items)
-					for _, it := range items {
-						if it.BlobHash != "" {
-							hashes = append(hashes, it.BlobHash)
-						}
-					}
-				}
+	cpRows, cpErr := tx.QueryContext(ctx, `SELECT blob_hash FROM file_checkpoints WHERE session_id = ? AND event_seq >= ? AND blob_hash != ''`, sessionID, int64(fromSeq))
+	if cpErr == nil {
+		for cpRows.Next() {
+			var h string
+			if cpRows.Scan(&h) == nil && h != "" {
+				hashes = append(hashes, h)
 			}
-			rows.Close()
 		}
+		cpRows.Close()
 	}
 
-	res, err := s.mainDB.ExecContext(ctx, `DELETE FROM session_events WHERE session_id = ? AND seq >= ?`, sessionID, fromSeq)
+	_, _ = tx.ExecContext(ctx, `DELETE FROM file_checkpoints WHERE session_id = ? AND event_seq >= ?`, sessionID, int64(fromSeq))
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM session_events WHERE session_id = ? AND seq >= ?`, sessionID, fromSeq)
 	if err != nil {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
 
-	if cutoffMs > 0 {
-		_, _ = s.mainDB.ExecContext(
-			ctx,
-			`DELETE FROM turn_telemetry WHERE session_id = ? AND recorded_at >= ?`,
-			sessionID, cutoffMs/1000,
-		)
+	if n > 0 {
+		var telWhere string
+		var telArgs []any
+		switch {
+		case remainingCount == 0:
+			telWhere = `session_id = ?`
+			telArgs = []any{sessionID}
+		case maxTruncTurn > 0 && minTruncTurn > maxRemainingTurn:
+			telWhere = `session_id = ? AND turn_idx >= ?`
+			telArgs = []any{sessionID, minTruncTurn}
+		case cutoffMs > 0:
+			telWhere = `session_id = ? AND recorded_at >= ?`
+			telArgs = []any{sessionID, cutoffMs / 1000}
+		}
+		if telWhere != "" {
+			telRows, tErr := tx.QueryContext(ctx, `SELECT breakdown_json, system_prompt_blob_hash, raw_trace_blob_hash FROM turn_telemetry WHERE `+telWhere, telArgs...)
+			if tErr == nil {
+				for telRows.Next() {
+					var bdStr, sysH, rawH string
+					if telRows.Scan(&bdStr, &sysH, &rawH) == nil {
+						if sysH != "" {
+							hashes = append(hashes, sysH)
+						}
+						if rawH != "" {
+							hashes = append(hashes, rawH)
+						}
+						if bdStr != "" && bdStr != "[]" {
+							var items []ContextCategoryItem
+							_ = json.Unmarshal([]byte(bdStr), &items)
+							for _, it := range items {
+								if it.BlobHash != "" {
+									hashes = append(hashes, it.BlobHash)
+								}
+							}
+						}
+					}
+				}
+				telRows.Close()
+			}
+			_, _ = tx.ExecContext(ctx, `DELETE FROM turn_telemetry WHERE `+telWhere, telArgs...)
+		}
 	}
+
 	var latestTokens int
-	_ = s.mainDB.QueryRowContext(
+	_ = tx.QueryRowContext(
 		ctx,
 		`SELECT COALESCE((SELECT total_context_tokens FROM turn_telemetry WHERE session_id = ? ORDER BY recorded_at DESC, rowid DESC LIMIT 1), 0)`,
 		sessionID,
 	).Scan(&latestTokens)
-	_, _ = s.mainDB.ExecContext(
+	_, _ = tx.ExecContext(
 		ctx,
 		`UPDATE sessions SET latest_context_tokens = ?, updated_at = ? WHERE id = ?`,
 		latestTokens, time.Now().UnixMilli(), sessionID,
 	)
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	delete(s.sessionMaxSeq, sessionID)
 	if len(hashes) > 0 {
 		_ = s.DecrefBlobs(ctx, hashes)
 	}
@@ -755,7 +949,7 @@ func (s *Store) ForkSession(ctx context.Context, sourceSessionID string, upToSeq
 	if err != nil {
 		return forked, nil, err
 	}
-	var copied []SessionEvent
+	var toCopy []SessionEvent
 	openAgentRun := false
 	lastTurnIdx := 0
 	for i, ev := range srcEvents {
@@ -770,18 +964,14 @@ func (s *Store) ForkSession(ctx context.Context, sourceSessionID string, upToSeq
 			}
 			_ = i
 		}
-		saved, aErr := s.AppendSessionEvent(ctx, SessionEvent{
+		toCopy = append(toCopy, SessionEvent{
 			SessionID:  forked.ID,
 			TurnIdx:    ev.TurnIdx,
 			EventType:  ev.EventType,
 			Payload:    ev.Payload,
 			BlobHashes: ev.BlobHashes,
 			CreatedAt:  ev.CreatedAt,
-		}, false)
-		if aErr != nil {
-			return forked, copied, aErr
-		}
-		copied = append(copied, saved)
+		})
 		if ev.TurnIdx > 0 {
 			lastTurnIdx = ev.TurnIdx
 		}
@@ -797,16 +987,17 @@ func (s *Store) ForkSession(ctx context.Context, sourceSessionID string, upToSeq
 	}
 	// Guarantee a forked session NEVER remains stuck in running/streaming state!
 	if openAgentRun {
-		savedEnd, aErr := s.AppendSessionEvent(ctx, SessionEvent{
+		toCopy = append(toCopy, SessionEvent{
 			SessionID: forked.ID,
 			TurnIdx:   lastTurnIdx,
 			EventType: "agent_end",
 			Payload:   json.RawMessage(`{"type":"agent_end"}`),
 			CreatedAt: now,
-		}, false)
-		if aErr == nil {
-			copied = append(copied, savedEnd)
-		}
+		})
+	}
+	copied, cErr := s.AppendSessionEventsBatch(ctx, toCopy, false)
+	if cErr != nil {
+		return forked, copied, cErr
 	}
 	return forked, copied, nil
 }
@@ -816,13 +1007,16 @@ func (s *Store) ImportSessionSnapshot(ctx context.Context, sess SessionRecord, e
 	if _, err := s.CreateOrUpdateSession(ctx, sess); err != nil {
 		return err
 	}
-	for _, ev := range events {
-		ev.SessionID = sess.ID
-		if _, err := s.AppendSessionEvent(ctx, ev, false); err != nil {
-			return err
-		}
+	if len(events) == 0 {
+		return nil
 	}
-	return nil
+	batch := make([]SessionEvent, len(events))
+	for i, ev := range events {
+		ev.SessionID = sess.ID
+		batch[i] = ev
+	}
+	_, err := s.AppendSessionEventsBatch(ctx, batch, false)
+	return err
 }
 
 func queryEventsFromDB(ctx context.Context, db *sql.DB, sessionID string, afterSeq uint64) ([]SessionEvent, error) {
@@ -842,7 +1036,9 @@ func queryEventsFromDB(ctx context.Context, db *sql.DB, sessionID string, afterS
 			return nil, err
 		}
 		ev.Payload = json.RawMessage(payloadStr)
-		_ = json.Unmarshal([]byte(hashesStr), &ev.BlobHashes)
+		if hashesStr != "" && hashesStr != "[]" && hashesStr != "null" {
+			_ = json.Unmarshal([]byte(hashesStr), &ev.BlobHashes)
+		}
 		out = append(out, ev)
 	}
 	return out, rows.Err()

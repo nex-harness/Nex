@@ -130,8 +130,6 @@ export function formatElapsed(ms: number): string {
   return `${s}s`;
 }
 
-type PanelMode = 'panel' | 'mini';
-
 interface TerminalEntry {
   id: string;
   title: string;

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import {
   apiFetch,
   applySessionEvent,
+  applySessionEvents,
   DEFAULT_LOCALE,
   emptyStreamState,
   isSupportedLocale,
@@ -795,10 +796,7 @@ export const useMobileStore = create<MobileState>((set, get) => ({
       const events = await apiFetch<RawSessionEventRow[]>(
         `/api/v1/sessions/${encodeURIComponent(sessionId)}/events?${query}`,
       );
-      let stream = afterSeq > 0 && existing ? existing : emptyStreamState();
-      for (const ev of events || []) {
-        stream = applySessionEvent(stream, nextRunnerId, ev);
-      }
+      let stream = applySessionEvents(afterSeq > 0 && existing ? existing : emptyStreamState(), nextRunnerId, events || []);
       if (afterSeq === 0) {
         const firstSeq = (events || []).length > 0 ? events[0].seq : 0;
         stream = {
@@ -886,10 +884,7 @@ export const useMobileStore = create<MobileState>((set, get) => ({
       );
       const meta = get().sessions.find((s) => s.id === sessionId);
       const runnerId = meta?.runner_id || get().selectedRunnerId;
-      let olderState = emptyStreamState();
-      for (const ev of olderEvs || []) {
-        olderState = applySessionEvent(olderState, runnerId, ev);
-      }
+      const olderState = applySessionEvents(emptyStreamState(), runnerId, olderEvs || []);
       const sealedOlderItems = sealRunningItems(olderState.items);
       const newFirstSeq = (olderEvs || []).length > 0 ? olderEvs[0].seq : beforeSeq;
       const hasMore = newFirstSeq > 1 && (olderEvs || []).length >= OLDER_EVENTS_LIMIT;

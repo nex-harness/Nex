@@ -9,10 +9,35 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
 )
+
+var (
+	zstdEncOnce sync.Once
+	zstdEnc     *zstd.Encoder
+	zstdEncErr  error
+
+	zstdDecOnce sync.Once
+	zstdDec     *zstd.Decoder
+	zstdDecErr  error
+)
+
+func getZstdEncoder() (*zstd.Encoder, error) {
+	zstdEncOnce.Do(func() {
+		zstdEnc, zstdEncErr = zstd.NewWriter(nil)
+	})
+	return zstdEnc, zstdEncErr
+}
+
+func getZstdDecoder() (*zstd.Decoder, error) {
+	zstdDecOnce.Do(func() {
+		zstdDec, zstdDecErr = zstd.NewReader(nil)
+	})
+	return zstdDec, zstdDecErr
+}
 
 func (s *Store) blobFilePath(hash string) string {
 	if len(hash) < 4 {
@@ -36,12 +61,11 @@ func (s *Store) PutBlob(ctx context.Context, data []byte, mime string, addRefs i
 		if err := os.MkdirAll(filepath.Dir(targetPath), 0o700); err != nil {
 			return "", 0, fmt.Errorf("store: mkdir blob shard: %w", err)
 		}
-		enc, err := zstd.NewWriter(nil)
+		enc, err := getZstdEncoder()
 		if err != nil {
 			return "", 0, fmt.Errorf("store: zstd writer: %w", err)
 		}
 		compressed := enc.EncodeAll(data, make([]byte, 0, len(data)/2+64))
-		_ = enc.Close()
 
 		tmpPath := fmt.Sprintf("%s.%d.tmp", targetPath, time.Now().UnixNano())
 		if err := os.WriteFile(tmpPath, compressed, 0o600); err != nil {
@@ -84,11 +108,10 @@ func (s *Store) GetBlob(ctx context.Context, hash string) ([]byte, string, error
 	if err != nil {
 		return nil, "", fmt.Errorf("store: read blob %s: %w", hash, err)
 	}
-	dec, err := zstd.NewReader(nil)
+	dec, err := getZstdDecoder()
 	if err != nil {
 		return nil, "", fmt.Errorf("store: zstd reader: %w", err)
 	}
-	defer dec.Close()
 
 	decompressed, err := dec.DecodeAll(rawCompressed, nil)
 	if err != nil {
