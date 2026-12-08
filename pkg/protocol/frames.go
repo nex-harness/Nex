@@ -98,10 +98,11 @@ const (
 	TypeBrowserClearData = "browser.clear_data"
 
 	// Unified Display Streaming (WebRTC + MJPEG fallback) & Computer Use (Spec 19)
-	TypeDisplayProbe        = "display.probe"
-	TypeDisplayInstall      = "display.install"
-	TypeDisplaySessionStart = "display.session.start"
-	TypeDisplaySessionStop  = "display.session.stop"
+	TypeDisplayProbe         = "display.probe"
+	TypeDisplayInstall       = "display.install"
+	TypeDisplaySessionStart  = "display.session.start"
+	TypeDisplaySessionUpdate = "display.session.update"
+	TypeDisplaySessionStop   = "display.session.stop"
 	TypeDisplayState        = "display.state"
 	TypeDisplayWebRTCOffer  = "display.webrtc.offer"
 	TypeDisplayWebRTCAnswer = "display.webrtc.answer"

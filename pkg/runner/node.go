@@ -78,6 +78,7 @@ type DisplayHandler interface {
 	Config() display.Config
 	Probe(ctx context.Context) display.ProbeResult
 	StartSession(ctx context.Context, req display.SessionStartRequest) display.SessionStatePayload
+	UpdateSession(ctx context.Context, req display.SessionUpdateRequest) (display.SessionStatePayload, error)
 	StopSession(ctx context.Context, req display.SessionStopRequest)
 	EmergencyStop(ctx context.Context, sessionID, streamID string)
 	HandleWebRTCOffer(ctx context.Context, offer display.WebRTCOfferPayload) (display.WebRTCAnswerPayload, error)
@@ -1810,6 +1811,32 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 			_ = n.sendEnvelope(ctx, reply)
 		}()
 
+	case protocol.TypeDisplaySessionUpdate:
+		go func() {
+			var reply protocol.Envelope
+			if n.cfg.Display == nil {
+				reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "display subsystem not initialized"})
+			} else {
+				var req display.SessionUpdateRequest
+				if err := json.Unmarshal(env.Payload, &req); err != nil {
+					reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "invalid display.session.update: " + err.Error()})
+				} else {
+					if req.SessionID == "" {
+						req.SessionID = env.SessionID
+					}
+					st, err := n.cfg.Display.UpdateSession(ctx, req)
+					if err != nil {
+						reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": err.Error()})
+					} else {
+						reply, _ = protocol.NewEnvelope(protocol.TypeDisplayState, st)
+						reply.SessionID = st.SessionID
+					}
+				}
+			}
+			reply.ReplyTo = env.ID
+			_ = n.sendEnvelope(ctx, reply)
+		}()
+
 	case protocol.TypeDisplaySessionStop:
 		go func() {
 			var req display.SessionStopRequest
@@ -1898,8 +1925,8 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 				reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "display subsystem not initialized"})
 			} else {
 				res := n.cfg.Display.Probe(ctx)
-				if !res.Installed {
-					res.Message = "Build and launch NexDisplay.app on macOS (./scripts/build-macos-companion.sh) or install nex-display on Linux."
+				if !res.Installed && res.InstallHint != "" {
+					res.Message = res.InstallHint
 				}
 				reply, _ = protocol.NewEnvelope(protocol.TypeDisplayInstall, res)
 			}

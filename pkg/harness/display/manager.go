@@ -8,6 +8,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"math"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,9 @@ type streamSession struct {
 	sessionID  string
 	targetKind TargetKind
 	displayID  string
+	width      int
+	height     int
+	fps        int
 	codec      string
 	transport  TransportMode
 	webrtc     *WebRTCSession
@@ -125,16 +129,28 @@ func (m *Manager) StreamIDForSession(sessionID string) string {
 }
 
 func (m *Manager) defaultInitParams(displayID, codec string) InitParams {
+	return m.buildInitParams(displayID, codec, 0, 0, 0)
+}
+
+func (m *Manager) buildInitParams(displayID, codec string, width, height, fps int) InitParams {
 	cfg := m.Config()
 	if codec == "" || codec == "auto" {
 		codec = "h264"
 	}
+	if fps <= 0 {
+		fps = cfg.MaxFPS
+	}
+	if fps > 60 {
+		fps = 60
+	}
 	return InitParams{
 		TargetKind: "desktop",
 		DisplayID:  displayID,
+		Width:      width,
+		Height:     height,
 		Codec:      codec,
 		CodecTier:  "auto",
-		MaxFPS:     cfg.MaxFPS,
+		MaxFPS:     fps,
 		BitrateBps: uint32(cfg.MaxBitrateKbps) * 1000,
 		EnableGPU:  true,
 	}
@@ -195,12 +211,21 @@ func (m *Manager) handleClipboardChanged(text string) {
 
 func (m *Manager) Probe(ctx context.Context) ProbeResult {
 	res := ProbeResult{
-		SocketPath: m.ipc.SocketPath(),
+		Platform:    runtime.GOOS,
+		Arch:        runtime.GOARCH,
+		SocketPath:  m.ipc.SocketPath(),
+		InstallHint: platformInstallHint(),
 	}
 	pj, live, err := m.ipc.ProbeOneShot(ctx)
 	if err != nil {
 		res.Message = err.Error()
 		return res
+	}
+	if pj.Platform != "" {
+		res.Platform = pj.Platform
+	}
+	if pj.Arch != "" {
+		res.Arch = pj.Arch
 	}
 	res.Installed = true
 	res.Available = true
@@ -224,7 +249,7 @@ func (m *Manager) Probe(ctx context.Context) ProbeResult {
 			Encoder: c.HWDriver,
 		})
 	}
-	if !res.Permissions.ScreenRecording || !res.Permissions.Accessibility {
+	if res.Platform == "darwin" && (!res.Permissions.ScreenRecording || !res.Permissions.Accessibility) {
 		res.Message = "macOS Screen Recording or Accessibility permission not granted"
 	} else {
 		res.Message = "ready"
@@ -243,7 +268,11 @@ func (m *Manager) StartSession(ctx context.Context, req SessionStartRequest) Ses
 		targetKind = TargetDesktop
 	}
 
-	ready, err := m.ipc.EnsureConnected(ctx, m.defaultInitParams(req.DisplayID, req.Codec))
+	fps := req.MaxFPS
+	if fps <= 0 {
+		fps = cfg.MaxFPS
+	}
+	ready, err := m.ipc.EnsureConnected(ctx, m.buildInitParams(req.DisplayID, req.Codec, req.Width, req.Height, fps))
 	transport := TransportMJPEGFallback
 	selectedCodec := ""
 	if err == nil && len(ready.Codecs) > 0 {
@@ -262,6 +291,9 @@ func (m *Manager) StartSession(ctx context.Context, req SessionStartRequest) Ses
 		sessionID:  req.SessionID,
 		targetKind: targetKind,
 		displayID:  req.DisplayID,
+		width:      req.Width,
+		height:     req.Height,
+		fps:        fps,
 		codec:      selectedCodec,
 		transport:  transport,
 	}
@@ -394,18 +426,80 @@ func (m *Manager) HandleWebRTCOffer(ctx context.Context, offer WebRTCOfferPayloa
 	ss.codec = codec
 	ss.transport = TransportWebRTC
 	displayID := ss.displayID
+	width := ss.width
+	height := ss.height
+	fps := ss.fps
 	m.mu.Unlock()
 
 	if prevWebRTC != nil {
 		prevWebRTC.Close()
 	}
 
-	// Re-init encoder with negotiated codec and unpause stream + request instant IDR.
-	_ = m.ipc.SendInit(m.defaultInitParams(displayID, codec))
+	// Re-init encoder with negotiated codec, target display, resolution & FPS, then unpause + instant IDR.
+	_ = m.ipc.SendInit(m.buildInitParams(displayID, codec, width, height, fps))
 	_ = m.ipc.SendPauseStream(false)
 	_ = m.ipc.SendForceIDR()
 
 	return answer, nil
+}
+
+// UpdateSession switches the active monitor, output resolution, or FPS without tearing down WebRTC.
+func (m *Manager) UpdateSession(ctx context.Context, req SessionUpdateRequest) (SessionStatePayload, error) {
+	streamID := strings.TrimSpace(req.StreamID)
+	if streamID == "" {
+		streamID = m.StreamIDForSession(req.SessionID)
+	}
+	m.mu.Lock()
+	ss := m.streams[streamID]
+	if ss == nil {
+		ss = &streamSession{
+			streamID:   streamID,
+			sessionID:  req.SessionID,
+			targetKind: TargetDesktop,
+			fps:        m.cfg.MaxFPS,
+			transport:  TransportWebRTC,
+		}
+		m.streams[streamID] = ss
+	}
+	if req.DisplayID != "" {
+		ss.displayID = req.DisplayID
+	}
+	if req.Width >= 0 {
+		ss.width = req.Width
+	}
+	if req.Height >= 0 {
+		ss.height = req.Height
+	}
+	if req.MaxFPS > 0 {
+		if req.MaxFPS > 60 {
+			req.MaxFPS = 60
+		}
+		ss.fps = req.MaxFPS
+	}
+	displayID := ss.displayID
+	codec := ss.codec
+	width := ss.width
+	height := ss.height
+	fps := ss.fps
+	hasWebRTC := ss.webrtc != nil
+	m.mu.Unlock()
+
+	if _, err := m.ipc.EnsureConnected(ctx, m.buildInitParams(displayID, codec, width, height, fps)); err != nil {
+		return SessionStatePayload{}, err
+	}
+	if err := m.ipc.SendInit(m.buildInitParams(displayID, codec, width, height, fps)); err != nil {
+		return SessionStatePayload{}, err
+	}
+	if hasWebRTC {
+		_ = m.ipc.SendPauseStream(false)
+		_ = m.ipc.SendForceIDR()
+	}
+
+	st := m.buildState(ss)
+	if m.onState != nil {
+		m.onState(st)
+	}
+	return st, nil
 }
 
 func (m *Manager) HandleWebRTCICE(payload WebRTCICEPayload) error {
@@ -887,6 +981,10 @@ func (m *Manager) EmitActiveState(_ context.Context, sessionID string, snap *Sna
 
 func (m *Manager) buildState(ss *streamSession) SessionStatePayload {
 	cfg := m.Config()
+	fps := ss.fps
+	if fps <= 0 {
+		fps = cfg.MaxFPS
+	}
 	st := SessionStatePayload{
 		SessionID:  ss.sessionID,
 		StreamID:   ss.streamID,
@@ -896,10 +994,12 @@ func (m *Manager) buildState(ss *streamSession) SessionStatePayload {
 		Active:     true,
 		Streaming:  true,
 		DisplayID:  ss.displayID,
+		FPS:        fps,
 		ICEServers: cfg.ICEServers,
 		Handoff:    m.CurrentHandoff(ss.sessionID),
 	}
 	if ready := m.ipc.ReadyInfo(); ready != nil && len(ready.Displays) > 0 {
+		st.Displays = ready.Displays
 		d := ready.Displays[0]
 		for _, cand := range ready.Displays {
 			if (ss.displayID != "" && cand.ID == ss.displayID) || (ss.displayID == "" && cand.Primary) {
@@ -910,8 +1010,13 @@ func (m *Manager) buildState(ss *streamSession) SessionStatePayload {
 		st.DisplayID = d.ID
 		st.LogicalWidth = d.Width
 		st.LogicalHeight = d.Height
-		st.Width = d.Width
-		st.Height = d.Height
+		if ss.width > 0 && ss.height > 0 {
+			st.Width = ss.width
+			st.Height = ss.height
+		} else {
+			st.Width = d.Width
+			st.Height = d.Height
+		}
 		st.ScaleFactor = d.ScaleFactor
 	}
 	return st

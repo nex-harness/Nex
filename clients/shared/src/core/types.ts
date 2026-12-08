@@ -743,17 +743,21 @@ export interface ComputerSessionState {
   streaming: boolean;
   mode?: string;
   display_id?: string;
+  displays?: ComputerDisplayInfo[];
   width?: number;
   height?: number;
   logical_width?: number;
   logical_height?: number;
   scale_factor?: number;
+  fps?: number;
   ice_servers?: Array<{ urls: string[]; username?: string; credential?: string }>;
   active_window?: ComputerWindowInfo | null;
   handoff?: ComputerHandoffState | null;
 }
 
 export interface ComputerProbeResult {
+  platform?: 'darwin' | 'linux' | 'windows' | string;
+  arch?: string;
   installed?: boolean;
   available: boolean;
   mode?: string;
@@ -763,6 +767,7 @@ export interface ComputerProbeResult {
   codecs?: DisplayCodecCapability[];
   companion_ready: boolean;
   socket_path?: string;
+  install_hint?: string;
   permissions: {
     screen_recording: boolean;
     accessibility: boolean;

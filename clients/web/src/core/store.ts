@@ -630,6 +630,7 @@ export interface AppState {
   settingsSection: SettingsSectionId;
   sidebarVisible: boolean;
   sidePaneVisible: boolean;
+  sidePaneFullscreen: boolean;
   showBottomPanel: boolean;
   quickSearchOpen: boolean;
   previewImage: { src: string; alt?: string; kind?: 'image' | 'pdf' } | null;
@@ -704,6 +705,8 @@ export interface AppState {
   togglePinSession: (sessionId: string) => void;
   toggleSidebar: () => void;
   toggleSidePane: () => void;
+  setSidePaneFullscreen: (fullscreen: boolean) => void;
+  toggleSidePaneFullscreen: () => void;
   toggleBottomPanel: () => void;
   setQuickSearchOpen: (open: boolean) => void;
   openImagePreview: (img: { src: string; alt?: string; kind?: 'image' | 'pdf' }) => void;
@@ -882,6 +885,17 @@ export interface AppState {
     target_kind?: 'desktop' | 'browser';
     display_id?: string;
     codec?: string;
+    max_fps?: number;
+    width?: number;
+    height?: number;
+  }) => Promise<ComputerSessionState | null>;
+  updateDisplaySession: (req: {
+    session_id?: string;
+    stream_id?: string;
+    display_id?: string;
+    width?: number;
+    height?: number;
+    max_fps?: number;
   }) => Promise<ComputerSessionState | null>;
   stopDisplaySession: (req: { session_id?: string; stream_id?: string }) => Promise<void>;
   sendDisplayWebRTCOffer: (offer: {
@@ -987,6 +1001,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   settingsSection: INITIAL_VIEW_STATE.settingsSection,
   sidebarVisible: typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
   sidePaneVisible: false,
+  sidePaneFullscreen: false,
   showBottomPanel: false,
   quickSearchOpen: false,
   previewImage: null,
@@ -1148,10 +1163,12 @@ export const useNexStore = create<AppState>((set, get) => ({
         return { sidePaneVisible: true, rightTabs: [launcherTab], activeRightTabId: launcherTab.id };
       }
       if (!nextOpen && s.rightTabs.length === 1 && s.rightTabs[0].kind === 'new_tab') {
-        return { sidePaneVisible: false, rightTabs: [], activeRightTabId: '' };
+        return { sidePaneVisible: false, sidePaneFullscreen: false, rightTabs: [], activeRightTabId: '' };
       }
-      return { sidePaneVisible: nextOpen };
+      return { sidePaneVisible: nextOpen, ...(nextOpen ? {} : { sidePaneFullscreen: false }) };
     }),
+  setSidePaneFullscreen: (fullscreen) => set({ sidePaneFullscreen: fullscreen }),
+  toggleSidePaneFullscreen: () => set((s) => ({ sidePaneFullscreen: !s.sidePaneFullscreen })),
   toggleBottomPanel: () => {
     const next = !get().showBottomPanel;
     set({ showBottomPanel: next });
@@ -2227,6 +2244,7 @@ export const useNexStore = create<AppState>((set, get) => ({
                 ...state.computerStates,
                 [sid]: {
                   ...st,
+                  displays: st.displays && st.displays.length > 0 ? st.displays : prev?.displays,
                   handoff: st.handoff !== undefined ? st.handoff : (prev?.handoff ?? null),
                 },
               },
@@ -3358,7 +3376,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     set((s) => {
       const filtered = s.rightTabs.filter((t) => t.id !== tabId);
       if (filtered.length === 0) {
-        return { rightTabs: [], activeRightTabId: '', sidePaneVisible: false };
+        return { rightTabs: [], activeRightTabId: '', sidePaneVisible: false, sidePaneFullscreen: false };
       }
       const nextActive = s.activeRightTabId === tabId ? filtered[filtered.length - 1]?.id || '' : s.activeRightTabId;
       return { rightTabs: filtered, activeRightTabId: nextActive };
@@ -4028,6 +4046,7 @@ export const useNexStore = create<AppState>((set, get) => ({
               ...s.computerStates,
               [targetSid]: {
                 ...st,
+                displays: st.displays && st.displays.length > 0 ? st.displays : prev?.displays,
                 handoff: st.handoff !== undefined ? st.handoff : (prev?.handoff ?? null),
               },
             },
@@ -4113,6 +4132,7 @@ export const useNexStore = create<AppState>((set, get) => ({
               ...s.computerStates,
               [targetSid]: {
                 ...st,
+                displays: st.displays && st.displays.length > 0 ? st.displays : prev?.displays,
                 handoff: st.handoff !== undefined ? st.handoff : (prev?.handoff ?? null),
               },
             },
@@ -4135,6 +4155,40 @@ export const useNexStore = create<AppState>((set, get) => ({
     } catch {
       // ignore
     }
+  },
+
+  updateDisplaySession: async (req) => {
+    const rid = get().selectedRunnerId;
+    const sid = req.session_id || get().activeSessionId || 'default';
+    if (!rid || !wsClient.connected) return null;
+    try {
+      const resp = await wsClient.requestRPC<typeof req & { session_id: string }, ComputerSessionState>(
+        'display.session.update',
+        { ...req, session_id: sid },
+        { runner_id: rid, session_id: sid },
+      );
+      if (resp.payload) {
+        const st = resp.payload;
+        const targetSid = st.session_id || sid;
+        set((s) => {
+          const prev = s.computerStates[targetSid];
+          return {
+            computerStates: {
+              ...s.computerStates,
+              [targetSid]: {
+                ...st,
+                displays: st.displays && st.displays.length > 0 ? st.displays : prev?.displays,
+                handoff: st.handoff !== undefined ? st.handoff : (prev?.handoff ?? null),
+              },
+            },
+          };
+        });
+        return st;
+      }
+    } catch {
+      // ignore transient RPC errors
+    }
+    return null;
   },
 
   sendDisplayWebRTCOffer: async (offer) => {

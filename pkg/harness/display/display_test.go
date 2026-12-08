@@ -43,6 +43,7 @@ func TestCanonicalIPCProtocolAndWebRTCNegotiation(t *testing.T) {
 	var mu sync.Mutex
 	gotForceIDR := false
 	var lastMouse MousePacket
+	var lastInit InitParams
 
 	go func() {
 		conn, err := ln.Accept()
@@ -58,6 +59,11 @@ func TestCanonicalIPCProtocolAndWebRTCNegotiation(t *testing.T) {
 			}
 			switch f.Type {
 			case MsgInit:
+				var p InitParams
+				_ = json.Unmarshal(f.Payload, &p)
+				mu.Lock()
+				lastInit = p
+				mu.Unlock()
 				_ = WriteIPCJSON(conn, MsgReady, 0, map[string]any{
 					"version":        "0.1.0",
 					"backend":        "macos_sck",
@@ -74,6 +80,7 @@ func TestCanonicalIPCProtocolAndWebRTCNegotiation(t *testing.T) {
 					},
 					"displays": []DisplayInfo{
 						{ID: "1", Name: "Built-in", Width: 1512, Height: 982, ScaleFactor: 2.0, Primary: true},
+						{ID: "2", Name: "Studio Display", Width: 2560, Height: 1440, ScaleFactor: 2.0, Primary: false},
 					},
 					"permissions": map[string]bool{
 						"screen_capture":  true,
@@ -180,5 +187,28 @@ func TestCanonicalIPCProtocolAndWebRTCNegotiation(t *testing.T) {
 	mu.Unlock()
 	if !idr {
 		t.Fatalf("expected MsgForceIDR sent to nex-display")
+	}
+
+	// Dynamic monitor, resolution, and FPS switch via UpdateSession
+	upd, err := mgr.UpdateSession(ctx, SessionUpdateRequest{
+		SessionID: "sess_1",
+		StreamID:  "disp_sess_1",
+		DisplayID: "2",
+		Width:     1920,
+		Height:    1080,
+		MaxFPS:    60,
+	})
+	if err != nil {
+		t.Fatalf("update session failed: %v", err)
+	}
+	if upd.DisplayID != "2" || upd.Width != 1920 || upd.Height != 1080 || upd.FPS != 60 || len(upd.Displays) != 2 {
+		t.Fatalf("unexpected updated session state: %+v", upd)
+	}
+	time.Sleep(30 * time.Millisecond)
+	mu.Lock()
+	gotInit := lastInit
+	mu.Unlock()
+	if gotInit.DisplayID != "2" || gotInit.Width != 1920 || gotInit.Height != 1080 || gotInit.MaxFPS != 60 {
+		t.Fatalf("expected updated INIT sent to nex-display, got %+v", gotInit)
 	}
 }

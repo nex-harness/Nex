@@ -7685,6 +7685,12 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
             height: 800,
             logical_width: 2560,
             logical_height: 1600,
+            display_id: '1',
+            fps: 30,
+            displays: [
+              { id: '1', name: 'Built-in', x: 0, y: 0, width: 1512, height: 982, scale_factor: 2, primary: true },
+              { id: '2', name: 'Studio Display', x: 1512, y: 0, width: 2560, height: 1440, scale_factor: 2, primary: false },
+            ],
             active_window: { app_name: 'Finder', title: 'Desktop' },
             handoff: {
               session_id: 's_cu_tab',
@@ -7729,6 +7735,42 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
         }),
         expect.objectContaining({ runner_id: 'run_1', session_id: 's_cu_tab' }),
       );
+
+      // Multi-display, resolution, and FPS switching via display.session.update
+      fireEvent.change(screen.getByTestId('computer-display-select'), { target: { value: '2' } });
+      await waitFor(() => {
+        expect(rpcSpy).toHaveBeenCalledWith(
+          'display.session.update',
+          expect.objectContaining({
+            session_id: 's_cu_tab',
+            stream_id: 'cu_s_cu_tab',
+            display_id: '2',
+          }),
+          expect.objectContaining({ runner_id: 'run_1', session_id: 's_cu_tab' }),
+        );
+      });
+
+      fireEvent.change(screen.getByTestId('computer-resolution-select'), { target: { value: '1920x1080' } });
+      fireEvent.change(screen.getByTestId('computer-fps-select'), { target: { value: '60' } });
+      await waitFor(() => {
+        expect(rpcSpy).toHaveBeenCalledWith(
+          'display.session.update',
+          expect.objectContaining({
+            width: 1920,
+            height: 1080,
+            max_fps: 60,
+          }),
+          expect.objectContaining({ runner_id: 'run_1', session_id: 's_cu_tab' }),
+        );
+      });
+
+      // Full-page overlay fullscreen toggle without remounting ComputerTabPanel
+      const paneContainer = screen.getByTestId('side-pane-container');
+      expect(paneContainer.getAttribute('data-fullscreen')).toBe('false');
+      fireEvent.click(screen.getByTestId('computer-fullscreen-toggle'));
+      expect(paneContainer.getAttribute('data-fullscreen')).toBe('true');
+      fireEvent.click(screen.getByTestId('side-pane-fullscreen-toggle'));
+      expect(paneContainer.getAttribute('data-fullscreen')).toBe('false');
     } finally {
       wsClient.connected = prevConnected;
       rpcSpy.mockRestore();

@@ -141,12 +141,15 @@ func (c Config) Normalized() Config {
 
 // ProbeResult is returned by display.probe (and computer.probe alias).
 type ProbeResult struct {
+	Platform       string            `json:"platform,omitempty"` // "darwin" | "linux" | "windows"
+	Arch           string            `json:"arch,omitempty"`     // "arm64" | "amd64"
 	Installed      bool              `json:"installed"`
 	Available      bool              `json:"available"`
 	CompanionReady bool              `json:"companion_ready"`
 	Version        string            `json:"version,omitempty"`
 	Backend        string            `json:"backend,omitempty"`
 	SocketPath     string            `json:"socket_path,omitempty"`
+	InstallHint    string            `json:"install_hint,omitempty"`
 	HasGPU         bool              `json:"has_gpu"`
 	Codecs         []CodecCapability `json:"codecs,omitempty"`
 	Displays       []DisplayInfo     `json:"displays,omitempty"`
@@ -165,6 +168,16 @@ type SessionStartRequest struct {
 	MaxFPS     int        `json:"max_fps,omitempty"`
 	Width      int        `json:"width,omitempty"`
 	Height     int        `json:"height,omitempty"`
+}
+
+// SessionUpdateRequest adjusts an active display stream's target monitor, resolution, or FPS on the fly.
+type SessionUpdateRequest struct {
+	SessionID string `json:"session_id,omitempty"`
+	StreamID  string `json:"stream_id,omitempty"`
+	DisplayID string `json:"display_id,omitempty"`
+	Width     int    `json:"width,omitempty"`  // 0 = native display width
+	Height    int    `json:"height,omitempty"` // 0 = native display height
+	MaxFPS    int    `json:"max_fps,omitempty"`
 }
 
 // SessionStopRequest is sent by clients via display.session.stop.
@@ -193,11 +206,13 @@ type SessionStatePayload struct {
 	Active        bool                       `json:"active"`
 	Streaming     bool                       `json:"streaming"`
 	DisplayID     string                     `json:"display_id,omitempty"`
+	Displays      []DisplayInfo              `json:"displays,omitempty"`
 	Width         int                        `json:"width,omitempty"`
 	Height        int                        `json:"height,omitempty"`
 	LogicalWidth  int                        `json:"logical_width,omitempty"`
 	LogicalHeight int                        `json:"logical_height,omitempty"`
 	ScaleFactor   float64                    `json:"scale_factor,omitempty"`
+	FPS           int                        `json:"fps,omitempty"`
 	ICEServers    []protocol.ICEServerConfig `json:"ice_servers,omitempty"`
 	ActiveWindow  *WindowInfo                `json:"active_window,omitempty"`
 	Handoff       *HandoffState              `json:"handoff,omitempty"`

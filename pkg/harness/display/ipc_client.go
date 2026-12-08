@@ -112,7 +112,13 @@ func ResolveBinaryPath() string {
 			)
 		}
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
+	if runtime.GOOS == "windows" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			candidates = append(candidates,
+				filepath.Join(home, ".nex-runner", "display", "nex-display.exe"),
+			)
+		}
+	} else if home, err := os.UserHomeDir(); err == nil && home != "" {
 		candidates = append(candidates,
 			filepath.Join(home, ".nex-runner", "display", "nex-display"),
 		)
@@ -177,49 +183,51 @@ func (c *IPCClient) Connected() bool {
 	return c.conn != nil
 }
 
-// ProbeOneShot probes either a live NexDisplay.app socket or invokes `nex-display --probe`.
+// ProbeOneShot probes either a live NexDisplay.app socket (macOS) or invokes `nex-display --probe`.
 func (c *IPCClient) ProbeOneShot(ctx context.Context) (*ProbeJSON, bool, error) {
-	// 1. Try connecting to a running standalone NexDisplay.app listening socket first.
-	if ready, err := c.EnsureConnected(ctx, InitParams{
-		TargetKind: "desktop",
-		Codec:      "h264",
-		CodecTier:  "auto",
-		MaxFPS:     30,
-		BitrateBps: 3_000_000,
-		EnableGPU:  true,
-	}); err == nil && ready != nil {
-		pj := &ProbeJSON{
-			Version:  ready.Version,
-			Platform: runtime.GOOS,
-			Arch:     runtime.GOARCH,
-			Backend:  ready.Backend,
-			HasGPU:   ready.HasGPU,
-			Displays: ready.Displays,
+	// 1. On macOS (or when a display socket already exists), try connecting to the listening socket first.
+	if runtime.GOOS == "darwin" || socketExists(c.socketPath) {
+		if ready, err := c.EnsureConnected(ctx, InitParams{
+			TargetKind: "desktop",
+			Codec:      "h264",
+			CodecTier:  "auto",
+			MaxFPS:     30,
+			BitrateBps: 3_000_000,
+			EnableGPU:  true,
+		}); err == nil && ready != nil {
+			pj := &ProbeJSON{
+				Version:  ready.Version,
+				Platform: runtime.GOOS,
+				Arch:     runtime.GOARCH,
+				Backend:  ready.Backend,
+				HasGPU:   ready.HasGPU,
+				Displays: ready.Displays,
+			}
+			pj.Permissions.ScreenCapture = ready.Permissions.ScreenRecording
+			pj.Permissions.ScreenRecording = ready.Permissions.ScreenRecording
+			pj.Permissions.InputInjection = ready.Permissions.Accessibility
+			pj.Permissions.Accessibility = ready.Permissions.Accessibility
+			for _, cc := range ready.Codecs {
+				pj.Codecs = append(pj.Codecs, struct {
+					Codec    string `json:"codec"`
+					Hardware bool   `json:"hardware"`
+					Software bool   `json:"software"`
+					HWDriver string `json:"hw_driver,omitempty"`
+				}{
+					Codec:    cc.Codec,
+					Hardware: strings.EqualFold(cc.Accel, "hardware"),
+					Software: strings.EqualFold(cc.Accel, "software"),
+					HWDriver: cc.Encoder,
+				})
+			}
+			return pj, true, nil
 		}
-		pj.Permissions.ScreenCapture = ready.Permissions.ScreenRecording
-		pj.Permissions.ScreenRecording = ready.Permissions.ScreenRecording
-		pj.Permissions.InputInjection = ready.Permissions.Accessibility
-		pj.Permissions.Accessibility = ready.Permissions.Accessibility
-		for _, cc := range ready.Codecs {
-			pj.Codecs = append(pj.Codecs, struct {
-				Codec    string `json:"codec"`
-				Hardware bool   `json:"hardware"`
-				Software bool   `json:"software"`
-				HWDriver string `json:"hw_driver,omitempty"`
-			}{
-				Codec:    cc.Codec,
-				Hardware: strings.EqualFold(cc.Accel, "hardware"),
-				Software: strings.EqualFold(cc.Accel, "software"),
-				HWDriver: cc.Encoder,
-			})
-		}
-		return pj, true, nil
 	}
 
 	// 2. Fallback to one-shot `nex-display --probe` CLI binary if installed.
 	bin := ResolveBinaryPath()
 	if bin == "" {
-		return nil, false, fmt.Errorf("NexDisplay.app is not running (%s) and nex-display binary not found", c.socketPath)
+		return nil, false, errors.New(platformNotInstalledMessage(c.socketPath))
 	}
 	pCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
@@ -232,6 +240,36 @@ func (c *IPCClient) ProbeOneShot(ctx context.Context) (*ProbeJSON, bool, error) 
 		return nil, false, fmt.Errorf("parse nex-display --probe JSON: %w", err)
 	}
 	return &pj, false, nil
+}
+
+func socketExists(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func platformNotInstalledMessage(socketPath string) string {
+	switch runtime.GOOS {
+	case "darwin":
+		return fmt.Sprintf("NexDisplay.app is not running (%s) and nex-display binary not found", socketPath)
+	case "windows":
+		return "nex-display.exe is not installed (Windows WGC backend coming soon)"
+	default:
+		return "nex-display binary is not installed on Linux (~/.nex-runner/display/nex-display)"
+	}
+}
+
+func platformInstallHint() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "Install & launch NexDisplay.app (from nex-display repo: ./scripts/build-macos-app.sh && open dist/macos/NexDisplay.app)"
+	case "windows":
+		return "Download nex-display-windows-amd64.exe to %USERPROFILE%\\.nex-runner\\display\\nex-display.exe (Windows WGC adaptor in progress)"
+	default:
+		return "Install nex-display to ~/.nex-runner/display/nex-display (or click Install once Linux release is published)"
+	}
 }
 
 // EnsureConnected dials an already-running NexDisplay.app socket, or spawns `nex-display --ipc-socket`.
@@ -260,7 +298,7 @@ func (c *IPCClient) EnsureConnected(ctx context.Context, initParams InitParams) 
 		// Attempt 2: spawn nex-display sidecar child passing --ipc-socket <ephemeral>.
 		bin := ResolveBinaryPath()
 		if bin == "" {
-			return nil, fmt.Errorf("NexDisplay.app not running on %s and nex-display binary not found", c.socketPath)
+			return nil, errors.New(platformNotInstalledMessage(c.socketPath))
 		}
 		ephemeralSock := fmt.Sprintf("/tmp/nex-disp-%d-%d.sock", os.Getpid(), time.Now().UnixNano())
 		_ = os.Remove(ephemeralSock)

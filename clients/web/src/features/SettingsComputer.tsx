@@ -193,6 +193,11 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
           <div className="space-y-2">
             {onlineRunners.map((r) => {
               const probe = computerProbes[r.id];
+              const runnerOS = (probe?.platform || r.os || '').toLowerCase();
+              const isMacOS = runnerOS === 'darwin' || runnerOS === 'macos';
+              const isReady = isMacOS
+                ? Boolean(probe?.available && probe.permissions.screen_recording && probe.permissions.accessibility)
+                : Boolean(probe?.available);
               return (
                 <div
                   key={r.id}
@@ -201,7 +206,12 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
                   <div className="min-w-0 space-y-1">
                     <div className="font-medium flex items-center gap-2 flex-wrap">
                       <span>{r.name || r.id}</span>
-                      {probe?.available && probe.permissions.screen_recording && probe.permissions.accessibility ? (
+                      {runnerOS && (
+                        <span className="px-1.5 py-0.5 rounded bg-surface-elevated border border-border font-mono text-[10px] text-ink-muted">
+                          {runnerOS}/{probe?.arch || r.arch || ''}
+                        </span>
+                      )}
+                      {isReady ? (
                         <span className="inline-flex items-center gap-1 text-emerald-500 text-[11px]">
                           <CheckCircle2 size={12} /> {t('settings.computer.statusReady')}
                         </span>
@@ -223,12 +233,16 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
                     </div>
                     {probe && (
                       <div className="text-[11px] text-ink-muted flex flex-wrap gap-3">
-                        <span>
-                          {t('settings.computer.permScreen')}: {probe.permissions.screen_recording ? 'OK' : 'Missing'}
-                        </span>
-                        <span>
-                          {t('settings.computer.permAccessibility')}: {probe.permissions.accessibility ? 'OK' : 'Missing'}
-                        </span>
+                        {isMacOS && (
+                          <>
+                            <span>
+                              {t('settings.computer.permScreen')}: {probe.permissions.screen_recording ? 'OK' : 'Missing'}
+                            </span>
+                            <span>
+                              {t('settings.computer.permAccessibility')}: {probe.permissions.accessibility ? 'OK' : 'Missing'}
+                            </span>
+                          </>
+                        )}
                         {probe.codecs && probe.codecs.length > 0 && (
                           <span>
                             Codecs: {probe.codecs.map((c) => `${c.codec.toUpperCase()}(${c.accel === 'hardware' ? 'HW' : 'SW'})`).join(', ')}
@@ -237,6 +251,11 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
                         {probe.displays && probe.displays.length > 0 && (
                           <span>
                             {t('settings.computer.displays')}: {probe.displays.length}
+                          </span>
+                        )}
+                        {!isReady && probe.install_hint && (
+                          <span className="w-full text-[11px] text-ink-muted/90 font-mono">
+                            {probe.install_hint}
                           </span>
                         )}
                       </div>

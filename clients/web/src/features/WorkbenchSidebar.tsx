@@ -12,8 +12,10 @@ import {
   GitCommitHorizontal,
   Globe,
   Loader2,
+  Maximize2,
   MessageSquare,
   MessageSquareText,
+  Minimize2,
   Minus,
   Monitor,
   PanelRightClose,
@@ -62,6 +64,9 @@ export function WorkbenchSidebar() {
   const refreshGitSummary = useNexStore((s) => s.refreshGitSummary);
   const appendComposerRef = useNexStore((s) => s.appendComposerRef);
   const toggleSidePane = useNexStore((s) => s.toggleSidePane);
+  const sidePaneFullscreen = useNexStore((s) => s.sidePaneFullscreen);
+  const toggleSidePaneFullscreen = useNexStore((s) => s.toggleSidePaneFullscreen);
+  const setSidePaneFullscreen = useNexStore((s) => s.setSidePaneFullscreen);
 
   const handleReviewRefresh = useCallback(() => {
     void refreshGitSummary(true);
@@ -84,6 +89,21 @@ export function WorkbenchSidebar() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [plusMenuOpen]);
+
+  useEffect(() => {
+    if (!sidePaneFullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const target = e.target as HTMLElement | null;
+      // Do not steal Escape when user is interactively controlling remote desktop/browser canvas or typing inside an input.
+      if (target && (target.tagName === 'CANVAS' || target.tagName === 'VIDEO' || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+        return;
+      }
+      setSidePaneFullscreen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [sidePaneFullscreen, setSidePaneFullscreen]);
 
   const menuItems: Array<{ kind: WorkbenchTabKind; label: string; icon: ReactNode }> = [
     { kind: 'new_tab', label: formatMsg(locale, 'sidePane.newTab'), icon: <Plus className="size-3.5" /> },
@@ -150,15 +170,31 @@ export function WorkbenchSidebar() {
           </div>
         </div>
 
-        <button
-          type="button"
-          data-testid="side-pane-close"
-          onClick={toggleSidePane}
-          title={formatMsg(locale, 'sidePane.collapse')}
-          className="flex size-7 shrink-0 items-center justify-center rounded-lg text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
-        >
-          <PanelRightClose className="size-4" />
-        </button>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            data-testid="side-pane-fullscreen-toggle"
+            onClick={toggleSidePaneFullscreen}
+            title={formatMsg(locale, sidePaneFullscreen ? 'sidePane.exitFullscreen' : 'sidePane.enterFullscreen')}
+            aria-label={formatMsg(locale, sidePaneFullscreen ? 'sidePane.exitFullscreen' : 'sidePane.enterFullscreen')}
+            className={`flex size-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
+              sidePaneFullscreen
+                ? 'bg-accent/15 text-accent hover:bg-accent/25'
+                : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
+            }`}
+          >
+            {sidePaneFullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+          </button>
+          <button
+            type="button"
+            data-testid="side-pane-close"
+            onClick={toggleSidePane}
+            title={formatMsg(locale, 'sidePane.collapse')}
+            className="flex size-7 shrink-0 items-center justify-center rounded-lg text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+          >
+            <PanelRightClose className="size-4" />
+          </button>
+        </div>
       </div>
 
       {/* Tab Body */}

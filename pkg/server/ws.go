@@ -738,7 +738,7 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 		case protocol.TypeWorkspaceReq, protocol.TypePTYOpen, protocol.TypePTYResize, protocol.TypePTYClose, protocol.TypePTYList,
 			protocol.TypeBrowserControl, protocol.TypeBrowserProbe, protocol.TypeBrowserClearData,
 			protocol.TypeComputerControl, protocol.TypeComputerProbe,
-			protocol.TypeDisplayProbe, protocol.TypeDisplaySessionStart, protocol.TypeDisplaySessionStop,
+			protocol.TypeDisplayProbe, protocol.TypeDisplaySessionStart, protocol.TypeDisplaySessionUpdate, protocol.TypeDisplaySessionStop,
 			protocol.TypeDisplayWebRTCOffer, protocol.TypeDisplayWebRTCAnswer:
 			go s.proxyClientRPC(ctx, cc, env)
 

@@ -26,6 +26,7 @@ export function App() {
   const mainView = useNexStore((s) => s.mainView);
   const sidebarVisible = useNexStore((s) => s.sidebarVisible);
   const sidePaneVisible = useNexStore((s) => s.sidePaneVisible);
+  const sidePaneFullscreen = useNexStore((s) => s.sidePaneFullscreen);
   const showBottomPanel = useNexStore((s) => s.showBottomPanel);
   const selectedRunnerId = useNexStore((s) => s.selectedRunnerId);
   const bottomTerminals = useNexStore((s) => s.bottomTerminals);
@@ -313,15 +314,20 @@ export function App() {
         )}
       </div>
 
-      {/* Smooth Nex Animated Right Side Pane (Full-screen overlay sheet on Mobile) */}
+      {/* Smooth Nex Animated Right Side Pane (Full-screen overlay on Mobile or when Fullscreen expanded) */}
       {shouldMountSidePane && (
         <div
           data-testid="side-pane-container"
           data-state={sidePaneVisible ? 'open' : 'closed'}
+          data-fullscreen={sidePaneFullscreen ? 'true' : 'false'}
           aria-hidden={!sidePaneVisible}
-          style={isCompact ? undefined : { width: sidePaneVisible ? `${effectiveSidePaneWidth}px` : '0px' }}
+          style={
+            isCompact || sidePaneFullscreen
+              ? undefined
+              : { width: sidePaneVisible ? `${effectiveSidePaneWidth}px` : '0px' }
+          }
           className={
-            isCompact
+            isCompact || sidePaneFullscreen
               ? `nex-safe-top nex-safe-bottom fixed inset-0 z-40 bg-background transition-opacity duration-200 ease-out ${
                   sidePaneVisible ? 'opacity-100' : 'pointer-events-none opacity-0'
                 }`
@@ -330,7 +336,7 @@ export function App() {
                 } ${sidePaneVisible ? 'opacity-100' : 'pointer-events-none opacity-0'}`
           }
         >
-          {!isCompact && sidePaneVisible && (
+          {!isCompact && !sidePaneFullscreen && sidePaneVisible && (
             <div
               role="separator"
               onPointerDown={(e) =>
@@ -339,7 +345,10 @@ export function App() {
               className="absolute top-0 left-0 z-20 h-full w-1.5 cursor-col-resize transition-colors hover:bg-resize-handle/40"
             />
           )}
-          <div style={isCompact ? undefined : { width: `${effectiveSidePaneWidth}px` }} className="h-full w-full">
+          <div
+            style={isCompact || sidePaneFullscreen ? undefined : { width: `${effectiveSidePaneWidth}px` }}
+            className="h-full w-full"
+          >
             <WorkbenchSidebar />
           </div>
         </div>
