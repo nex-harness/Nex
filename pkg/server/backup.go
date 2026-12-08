@@ -21,7 +21,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/remote"
+	"github.com/nex-harness/nex/pkg/store"
 )
 
 const (
@@ -76,6 +78,86 @@ func (s *Server) handleStorageUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, usage)
+}
+
+type runnerOptimizeStatus struct {
+	RunnerID string                       `json:"runner_id"`
+	Result   *store.StorageOptimizeResult `json:"result,omitempty"`
+	Error    string                       `json:"error,omitempty"`
+}
+
+func (s *Server) handleStorageOptimize(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.backupMu.TryLock() {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "Another storage or backup operation is already in progress",
+			"code":  backupErrBusy,
+		})
+		return
+	}
+	defer s.backupMu.Unlock()
+
+	var body struct {
+		IncludeRunners *bool `json:"include_runners"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&body)
+	}
+	includeRunners := true
+	if body.IncludeRunners != nil {
+		includeRunners = *body.IncludeRunners
+	}
+
+	serverRes, err := s.store.OptimizeStorage(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	var runnerStatuses []runnerOptimizeStatus
+	if includeRunners {
+		s.mu.RLock()
+		runnerIDs := make([]string, 0, len(s.runners))
+		for id := range s.runners {
+			runnerIDs = append(runnerIDs, id)
+		}
+		s.mu.RUnlock()
+
+		for _, rid := range runnerIDs {
+			reqEnv, _ := protocol.NewEnvelope(protocol.TypeStorageOptimize, map[string]any{})
+			resp, rpcErr := s.callRunnerRPC(r.Context(), rid, reqEnv, 5*time.Minute)
+			if rpcErr != nil {
+				runnerStatuses = append(runnerStatuses, runnerOptimizeStatus{
+					RunnerID: rid,
+					Error:    rpcErr.Error(),
+				})
+				continue
+			}
+			var reply protocol.StorageOptimizeReplyPayload
+			if uErr := json.Unmarshal(resp.Payload, &reply); uErr != nil {
+				runnerStatuses = append(runnerStatuses, runnerOptimizeStatus{
+					RunnerID: rid,
+					Error:    uErr.Error(),
+				})
+				continue
+			}
+			runnerStatuses = append(runnerStatuses, runnerOptimizeStatus{
+				RunnerID: rid,
+				Result:   reply.Result,
+				Error:    reply.Error,
+			})
+		}
+	}
+
+	usage, _ := s.store.ComputeStorageUsage(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"server":  serverRes,
+		"runners": runnerStatuses,
+		"usage":   usage,
+	})
 }
 
 func (s *Server) handleBackupExport(w http.ResponseWriter, r *http.Request) {

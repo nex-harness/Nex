@@ -120,12 +120,13 @@ func BuildTurnTelemetry(
 	blobByCat := make(map[string]string)
 
 	if st != nil {
-		msgBytes, _ := json.Marshal(req.Messages)
-		if len(msgBytes) > 0 && string(msgBytes) != "null" && string(msgBytes) != "[]" {
-			if h, _, err := st.PutBlob(ctx, msgBytes, "application/json", 0); err == nil {
-				blobByCat[CatMessages] = h
-			}
-		}
+		// Sanitize messages for telemetry traces by stripping raw base64 image payloads
+		// (the original images remain intact in session_events; telemetry UI only renders metadata).
+		// We store a single rawTraceSnapshot blob and do not duplicate req.Messages into a second
+		// standalone CatMessages blob — ContextPopover falls back to extracting `.messages` from
+		// RawTraceBlobHash.
+		sanitizedMsgs := sanitizeMessagesForTrace(req.Messages)
+		sanitizedResp := sanitizeMessagePtrForTrace(respMsg)
 		for _, cat := range []string{CatSystemPrompt, CatSystemTools, CatMCPTools, CatSkills, CatMetaContext} {
 			txt := contentByCat[cat].String()
 			if txt != "" {
@@ -142,8 +143,8 @@ func BuildTurnTelemetry(
 			SystemPrompt:   req.SystemPrompt,
 			SystemSections: req.SystemSections,
 			Tools:          req.Tools,
-			Messages:       req.Messages,
-			Response:       respMsg,
+			Messages:       sanitizedMsgs,
+			Response:       sanitizedResp,
 			Usage:          usage,
 		}
 		if traceBytes, err := json.Marshal(traceObj); err == nil {
@@ -223,6 +224,50 @@ type TurnMeta struct {
 	TriggerSource string // "chat" | "subagent" | "cron"
 	ContextWindow int
 	Pricing       ai.ModelPricing
+}
+
+// sanitizeMessagesForTrace returns a shallow-cloned copy of msgs with inline base64
+// image payloads stripped so per-turn trace blobs don't duplicate megabytes of image
+// bytes on every turn (the full images are already persisted in session_events).
+func sanitizeMessagesForTrace(msgs []ai.Message) []ai.Message {
+	if len(msgs) == 0 {
+		return nil
+	}
+	out := make([]ai.Message, len(msgs))
+	for i, m := range msgs {
+		out[i] = sanitizeMessageForTrace(m)
+	}
+	return out
+}
+
+func sanitizeMessagePtrForTrace(m *ai.Message) *ai.Message {
+	if m == nil {
+		return nil
+	}
+	cp := sanitizeMessageForTrace(*m)
+	return &cp
+}
+
+func sanitizeMessageForTrace(m ai.Message) ai.Message {
+	hasB64 := false
+	for _, b := range m.Content {
+		if b.DataB64 != "" {
+			hasB64 = true
+			break
+		}
+	}
+	if !hasB64 {
+		return m
+	}
+	cp := m
+	cp.Content = make([]ai.ContentBlock, len(m.Content))
+	for i, b := range m.Content {
+		if b.DataB64 != "" {
+			b.DataB64 = ""
+		}
+		cp.Content[i] = b
+	}
+	return cp
 }
 
 // estimateMessageTokenBytes approximates the byte weight of conversation messages

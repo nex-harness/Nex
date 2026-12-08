@@ -59,6 +59,14 @@ func (s *Store) RecordFileCheckpoint(ctx context.Context, sessionID string, even
 	existed := 1
 	blobHash := ""
 
+	// Only increment blob ref_count if the checkpoint row was actually inserted (avoid leaking a ref on conflict).
+	var existing int
+	if err := s.mainDB.QueryRowContext(ctx, `
+		SELECT 1 FROM file_checkpoints WHERE session_id = ? AND event_seq = ? AND file_path = ?
+	`, sessionID, int64(eventSeq), cleanPath).Scan(&existing); err == nil && existing == 1 {
+		return nil
+	}
+
 	data, err := os.ReadFile(cleanPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -67,7 +75,7 @@ func (s *Store) RecordFileCheckpoint(ctx context.Context, sessionID string, even
 			return fmt.Errorf("store: read file for checkpoint %s: %w", cleanPath, err)
 		}
 	} else {
-		hash, _, bErr := s.PutBlob(ctx, data, "application/octet-stream", 1)
+		hash, _, bErr := s.PutBlob(ctx, data, "application/octet-stream", 0)
 		if bErr != nil {
 			return fmt.Errorf("store: put blob for checkpoint %s: %w", cleanPath, bErr)
 		}
@@ -75,12 +83,20 @@ func (s *Store) RecordFileCheckpoint(ctx context.Context, sessionID string, even
 	}
 
 	now := time.Now().UnixMilli()
-	_, err = s.mainDB.ExecContext(ctx, `
+	res, err := s.mainDB.ExecContext(ctx, `
 		INSERT INTO file_checkpoints (id, session_id, event_seq, tool_call_id, file_path, existed, blob_hash, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(session_id, event_seq, file_path) DO NOTHING
 	`, newID("cp"), sessionID, int64(eventSeq), toolCallID, cleanPath, existed, blobHash, now)
-	return err
+	if err != nil {
+		return err
+	}
+	if blobHash != "" {
+		if affected, _ := res.RowsAffected(); affected > 0 {
+			_, _ = s.mainDB.ExecContext(ctx, `UPDATE blob_refs SET ref_count = ref_count + 1 WHERE hash = ?`, blobHash)
+		}
+	}
+	return nil
 }
 
 // ListFileCheckpoints returns all recorded file checkpoints for sessionID ordered by event_seq ASC.
@@ -197,10 +213,25 @@ func (s *Store) RewindSessionFiles(ctx context.Context, sessionID string, before
 		succeededPaths = append(succeededPaths, cp.FilePath)
 	}
 
+	var removedBlobHashes []string
 	for _, p := range succeededPaths {
+		if cpRows, qErr := s.mainDB.QueryContext(ctx, `
+			SELECT blob_hash FROM file_checkpoints WHERE session_id = ? AND event_seq >= ? AND file_path = ? AND blob_hash != ''
+		`, sessionID, int64(beforeSeq), p); qErr == nil {
+			for cpRows.Next() {
+				var h string
+				if cpRows.Scan(&h) == nil && h != "" {
+					removedBlobHashes = append(removedBlobHashes, h)
+				}
+			}
+			cpRows.Close()
+		}
 		_, _ = s.mainDB.ExecContext(ctx, `
 			DELETE FROM file_checkpoints WHERE session_id = ? AND event_seq >= ? AND file_path = ?
 		`, sessionID, int64(beforeSeq), p)
+	}
+	if len(removedBlobHashes) > 0 {
+		_ = s.DecrefBlobs(ctx, removedBlobHashes)
 	}
 	return res, nil
 }

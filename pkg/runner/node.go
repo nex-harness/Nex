@@ -1311,6 +1311,20 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 			_ = n.sendEnvelope(ctx, reply)
 		}()
 
+	case protocol.TypeStorageOptimize:
+		go func() {
+			var respPayload protocol.StorageOptimizeReplyPayload
+			res, err := n.store.OptimizeStorage(ctx)
+			if err != nil {
+				respPayload.Error = err.Error()
+			} else {
+				respPayload.Result = res
+			}
+			reply, _ := protocol.NewEnvelope(protocol.TypeStorageOptimizeReply, respPayload)
+			reply.ReplyTo = env.ID
+			_ = n.sendEnvelope(ctx, reply)
+		}()
+
 	case protocol.TypeSkillsDiscover:
 		go func() {
 			var req protocol.SkillsDiscoverPayload

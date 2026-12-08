@@ -299,7 +299,35 @@ func TestBackupExportRequiresAuthWhenEnabled(t *testing.T) {
 	if code, _ := doJSON(t, http.MethodGet, ts.URL+"/api/v1/storage/usage", "", nil); code != http.StatusUnauthorized {
 		t.Fatalf("storage usage without auth = %d, want 401", code)
 	}
+	if code, _ := doJSON(t, http.MethodPost, ts.URL+"/api/v1/storage/optimize", "", map[string]any{}); code != http.StatusUnauthorized {
+		t.Fatalf("storage optimize without auth = %d, want 401", code)
+	}
 	if _, res := exportBackupBytes(t, ts.URL, "", true); res.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("backup export without auth = %d, want 401", res.StatusCode)
+	}
+}
+
+func TestStorageOptimizeEndpoint(t *testing.T) {
+	_, ts, st := newTestServer(t, nil)
+	seedBackupTestStore(t, st)
+	// Add an orphan blob so optimize has something concrete to reclaim.
+	if _, _, err := st.PutBlob(context.Background(), []byte(strings.Repeat("ORPHAN", 2048)), "application/octet-stream", 1); err != nil {
+		t.Fatal(err)
+	}
+	code, body := doJSON(t, http.MethodPost, ts.URL+"/api/v1/storage/optimize", "", map[string]any{
+		"include_runners": false,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("POST /api/v1/storage/optimize status=%d body=%v", code, body)
+	}
+	srvRes, _ := body["server"].(map[string]any)
+	if srvRes == nil {
+		t.Fatalf("missing server result in response: %v", body)
+	}
+	if orphans, _ := srvRes["orphan_blobs_deleted"].(float64); orphans < 1 {
+		t.Fatalf("expected >=1 orphan blob deleted, got %v", srvRes)
+	}
+	if body["usage"] == nil {
+		t.Fatalf("expected refreshed usage summary in response: %v", body)
 	}
 }

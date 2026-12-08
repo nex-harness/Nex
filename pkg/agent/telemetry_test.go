@@ -66,12 +66,28 @@ func TestBuildTurnTelemetryExcludesBase64ImagePayloads(t *testing.T) {
 	if sysToolsItem == nil || sysToolsItem.Pct < 10.0 {
 		t.Fatalf("expected CatSystemTools pct >= 10%% (not diluted by base64 image), got %+v", sysToolsItem)
 	}
-	if msgItem.BlobHash == "" {
-		t.Fatalf("expected raw CatMessages blob hash to still be stored in CAS")
+	if msgItem.BlobHash != "" {
+		t.Fatalf("expected CatMessages not to duplicate a separate blob when raw_trace_blob_hash holds messages, got %q", msgItem.BlobHash)
 	}
-	rawMsgBlob, _, err := st.GetBlob(ctx, msgItem.BlobHash)
-	if err != nil || len(rawMsgBlob) < len(largeB64) {
-		t.Fatalf("expected CAS raw messages blob to preserve full base64 payload, got len=%d err=%v", len(rawMsgBlob), err)
+	if tel.RawTraceBlobHash == "" {
+		t.Fatalf("expected raw_trace_blob_hash to be stored in CAS")
+	}
+	rawTraceBlob, _, err := st.GetBlob(ctx, tel.RawTraceBlobHash)
+	if err != nil {
+		t.Fatalf("GetBlob(rawTrace): %v", err)
+	}
+	if len(rawTraceBlob) >= 64*1024 {
+		t.Fatalf("expected sanitized raw trace blob to strip base64 image payload (< 64KB), got %d bytes", len(rawTraceBlob))
+	}
+	if !strings.Contains(string(rawTraceBlob), "inspect this screenshot") || !strings.Contains(string(rawTraceBlob), "image/png") {
+		t.Fatalf("expected sanitized raw trace blob to retain text and image mime metadata, got %s", string(rawTraceBlob))
+	}
+	if strings.Contains(string(rawTraceBlob), largeB64[:128]) {
+		t.Fatalf("expected sanitized raw trace blob to strip raw base64 image bytes")
+	}
+	// Original req.Messages must remain untouched so the LLM request still carries the image.
+	if req.Messages[0].Content[1].DataB64 != largeB64 {
+		t.Fatalf("expected original req.Messages base64 payload to remain unmodified")
 	}
 }
 

@@ -6,6 +6,7 @@ import {
   HardDrive,
   Lock,
   RefreshCw,
+  Sparkles,
   Upload,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -57,12 +58,42 @@ function defaultBackupFilename(): string {
   return `nex-backup-${stamp}.tar.gz`;
 }
 
+interface StorageOptimizeResult {
+  microcompact_events_compacted: number;
+  microcompact_bytes_saved: number;
+  telemetry_blobs_deduplicated: number;
+  trace_blobs_sanitized: number;
+  trace_bytes_saved: number;
+  outbox_rows_deleted: number;
+  orphan_blobs_deleted: number;
+  orphan_blob_bytes_freed: number;
+  total_bytes_before: number;
+  total_bytes_after: number;
+  reclaimed_bytes: number;
+}
+
+interface StorageOptimizeResponse {
+  server: StorageOptimizeResult;
+  runners?: Array<{
+    runner_id: string;
+    result?: StorageOptimizeResult;
+    error?: string;
+  }>;
+  usage?: StorageUsageSummary;
+}
+
 export function SettingsStorageBackupSection({ onFlash }: { onFlash: (msg: string) => void }) {
   const { locale, refreshInitialData, checkAuthStatus } = useNexStore();
 
   const [usage, setUsage] = useState<StorageUsageSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState('');
+
+  // Optimize state
+  const [includeRunnersOptimize, setIncludeRunnersOptimize] = useState(true);
+  const [optimizing, setOptimizing] = useState(false);
+  const [optimizeErr, setOptimizeErr] = useState('');
+  const [optimizeReport, setOptimizeReport] = useState<StorageOptimizeResponse | null>(null);
 
   // Export state
   const [includeBlobs, setIncludeBlobs] = useState(true);
@@ -95,6 +126,44 @@ export function SettingsStorageBackupSection({ onFlash }: { onFlash: (msg: strin
   useEffect(() => {
     void loadUsage();
   }, [loadUsage]);
+
+  const handleOptimize = async () => {
+    setOptimizeErr('');
+    setOptimizing(true);
+    try {
+      const res = await apiFetch<StorageOptimizeResponse>('/api/v1/storage/optimize', {
+        method: 'POST',
+        body: JSON.stringify({ include_runners: includeRunnersOptimize }),
+      });
+      setOptimizeReport(res);
+      if (res.usage) {
+        setUsage(res.usage);
+      } else {
+        await loadUsage();
+      }
+      const runners = res.runners || [];
+      const runnerSaved = runners.reduce((sum, r) => sum + (r.result?.reclaimed_bytes ?? 0), 0);
+      if (runners.length > 0) {
+        onFlash(
+          formatMsg(locale, 'settings.storage.optimizeDoneWithRunners', {
+            saved: formatBytes(res.server.reclaimed_bytes),
+            runnerSaved: formatBytes(runnerSaved),
+            runnerCount: runners.length,
+          }),
+        );
+      } else {
+        onFlash(
+          formatMsg(locale, 'settings.storage.optimizeDone', {
+            saved: formatBytes(res.server.reclaimed_bytes),
+          }),
+        );
+      }
+    } catch (err) {
+      setOptimizeErr(backupErrorMessage(locale, err));
+    } finally {
+      setOptimizing(false);
+    }
+  };
 
   const handleExport = async () => {
     setExportErr('');
@@ -403,6 +472,83 @@ export function SettingsStorageBackupSection({ onFlash }: { onFlash: (msg: strin
               );
             })
           )}
+        </div>
+      </SettingsGroupCard>
+
+      {/* Lossless storage optimization */}
+      <SectionHeading
+        title={formatMsg(locale, 'settings.storage.optimizeHeading')}
+        description={formatMsg(locale, 'settings.storage.optimizeDesc')}
+      />
+
+      <SettingsGroupCard>
+        <SettingsRow
+          label={formatMsg(locale, 'settings.storage.optimizeIncludeRunners')}
+          description={formatMsg(locale, 'settings.storage.optimizeIncludeRunnersDesc')}
+        >
+          <Toggle
+            checked={includeRunnersOptimize}
+            onChange={setIncludeRunnersOptimize}
+            testId="storage-optimize-include-runners"
+          />
+        </SettingsRow>
+        <div className="space-y-3 border-t border-border px-5 py-3.5">
+          {optimizeErr && (
+            <div className="rounded-lg border border-destructive/30 bg-destructive-surface px-3 py-2 text-ui-xs text-destructive-surface-fg">
+              {optimizeErr}
+            </div>
+          )}
+          {optimizeReport && (
+            <div
+              data-testid="storage-optimize-report"
+              className="space-y-1.5 rounded-lg border border-border bg-surface/60 px-3.5 py-2.5 text-ui-xs text-foreground-subtle"
+            >
+              <div className="font-medium text-foreground">
+                {formatMsg(locale, 'settings.storage.optimizeSummary', {
+                  saved: formatBytes(optimizeReport.server.reclaimed_bytes),
+                  before: formatBytes(optimizeReport.server.total_bytes_before),
+                  after: formatBytes(optimizeReport.server.total_bytes_after),
+                  microcompacts: optimizeReport.server.microcompact_events_compacted,
+                  traces: optimizeReport.server.trace_blobs_sanitized,
+                  orphans: optimizeReport.server.orphan_blobs_deleted,
+                })}
+              </div>
+              {optimizeReport.runners && optimizeReport.runners.length > 0 && (
+                <div className="space-y-0.5 pt-0.5 font-mono text-ui-xs text-foreground-subtlest">
+                  {optimizeReport.runners.map((r) => (
+                    <div key={r.runner_id}>
+                      {r.error
+                        ? formatMsg(locale, 'settings.storage.optimizeRunnerError', {
+                            runnerId: r.runner_id,
+                            error: r.error,
+                          })
+                        : formatMsg(locale, 'settings.storage.optimizeRunnerRow', {
+                            runnerId: r.runner_id,
+                            saved: formatBytes(r.result?.reclaimed_bytes ?? 0),
+                            orphans: r.result?.orphan_blobs_deleted ?? 0,
+                          })}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          <div className="flex items-center justify-end">
+            <button
+              type="button"
+              data-testid="storage-optimize-btn"
+              disabled={optimizing}
+              onClick={() => void handleOptimize()}
+              className="inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-card px-4 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
+            >
+              <Sparkles className={`size-4 ${optimizing ? 'animate-pulse' : ''}`} />
+              <span>
+                {optimizing
+                  ? formatMsg(locale, 'settings.storage.optimizing')
+                  : formatMsg(locale, 'settings.storage.optimizeBtn')}
+              </span>
+            </button>
+          </div>
         </div>
       </SettingsGroupCard>
 

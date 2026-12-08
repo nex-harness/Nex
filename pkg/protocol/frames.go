@@ -63,8 +63,10 @@ const (
 	TypeUIResolve       = "ui.resolve"
 
 	// On-demand CAS Trace Blob Pull & Remote Server-Hosted MCP Call
-	TypeBlobFetch       = "blob.fetch"
-	TypeBlobData        = "blob.data"
+	TypeBlobFetch            = "blob.fetch"
+	TypeBlobData             = "blob.data"
+	TypeStorageOptimize      = "storage.optimize"
+	TypeStorageOptimizeReply = "storage.optimize_reply"
 	TypeMCPRemoteCall   = "mcp.remote_call"
 	TypeMCPRemoteResult = "mcp.remote_result"
 	TypeSkillsDiscover     = "skills.discover"
@@ -515,6 +517,12 @@ type SessionRewindPayload struct {
 	Action    string `json:"action"` // "list" | "rewind"
 	SessionID string `json:"session_id"`
 	BeforeSeq uint64 `json:"before_seq,omitempty"`
+}
+
+// StorageOptimizeReplyPayload returns the lossless cleanup summary from a Runner.
+type StorageOptimizeReplyPayload struct {
+	Result *store.StorageOptimizeResult `json:"result,omitempty"`
+	Error  string                       `json:"error,omitempty"`
 }
 
 // --- Binary Fast-Path Frame for libghostty Remote PTY ---

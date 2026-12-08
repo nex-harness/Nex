@@ -555,7 +555,8 @@ func (s *Server) FetchBlobFromAnyRunner(ctx context.Context, hash string) ([]byt
 		}
 		var bd protocol.BlobDataPayload
 		if err := json.Unmarshal(resp.Payload, &bd); err == nil && bd.Error == "" && len(bd.Data) > 0 {
-			_, _, _ = s.store.PutBlob(ctx, bd.Data, bd.Mime, 1)
+			// Cache fetched blob on server with addRefs=0; OptimizeStorage/reconciliation tracks live references.
+			_, _, _ = s.store.PutBlob(ctx, bd.Data, bd.Mime, 0)
 			return bd.Data, bd.Mime, nil
 		}
 	}

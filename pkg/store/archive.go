@@ -256,6 +256,34 @@ func (s *Store) DeleteArchivedSessionPermanently(ctx context.Context, sessionID 
 	}
 	telRows.Close()
 
+	// Also collect and clean up any leftover file_checkpoints in main.db belonging to this archived session.
+	var checkpointHashes []string
+	if cpRows, cErr := s.mainDB.QueryContext(ctx, `
+		SELECT blob_hash FROM file_checkpoints
+		WHERE blob_hash != '' AND session_id IN (
+			SELECT id FROM sessions WHERE id = ? OR parent_session_id = ?
+		)
+	`, sessionID, sessionID); cErr == nil {
+		for cpRows.Next() {
+			var h string
+			if cpRows.Scan(&h) == nil && h != "" {
+				checkpointHashes = append(checkpointHashes, h)
+			}
+		}
+		cpRows.Close()
+	}
+	if cpRows, cErr := s.mainDB.QueryContext(ctx, `
+		SELECT blob_hash FROM file_checkpoints WHERE blob_hash != '' AND session_id = ?
+	`, sessionID); cErr == nil {
+		for cpRows.Next() {
+			var h string
+			if cpRows.Scan(&h) == nil && h != "" {
+				checkpointHashes = append(checkpointHashes, h)
+			}
+		}
+		cpRows.Close()
+	}
+
 	tx, err := s.archiveDB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -278,7 +306,10 @@ func (s *Store) DeleteArchivedSessionPermanently(ctx context.Context, sessionID 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	_, _ = s.mainDB.ExecContext(ctx, `DELETE FROM file_checkpoints WHERE session_id = ?`, sessionID)
+	_, _ = s.archiveDB.ExecContext(ctx, `PRAGMA incremental_vacuum(64)`)
 
+	allBlobHashes = append(allBlobHashes, checkpointHashes...)
 	if len(allBlobHashes) > 0 {
 		return s.DecrefBlobs(ctx, allBlobHashes)
 	}

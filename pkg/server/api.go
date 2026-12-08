@@ -105,6 +105,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/remote/tsnet/install", s.handleRemoteTSNetInstall)
 	s.mux.HandleFunc("/api/v1/remote/tsnet", s.handleRemoteTSNetUninstall)
 	s.mux.HandleFunc("/api/v1/storage/usage", s.handleStorageUsage)
+	s.mux.HandleFunc("/api/v1/storage/optimize", s.handleStorageOptimize)
 	s.mux.HandleFunc("/api/v1/backup/export", s.handleBackupExport)
 	s.mux.HandleFunc("/api/v1/backup/import", s.handleBackupImport)
 

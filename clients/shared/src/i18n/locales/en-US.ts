@@ -1730,6 +1730,17 @@ export const enUS = {
   "mobile.sessions.statusRunning": "Running",
   "mobile.sessions.statusUnread": "Unread",
   "mobile.sessions.statusError": "Error",
+  "settings.storage.optimizeHeading": "Storage Optimization",
+  "settings.storage.optimizeDesc": "Safely reclaim disk space without affecting conversation history, search, or viewing: compacts legacy microcompact snapshots, deduplicates telemetry traces, strips duplicate image payloads from debug traces, sweeps orphaned blobs, and vacuums SQLite.",
+  "settings.storage.optimizeIncludeRunners": "Also optimize connected online Runners",
+  "settings.storage.optimizeIncludeRunnersDesc": "Run the same lossless cleanup on all currently online Runner local databases and blob caches.",
+  "settings.storage.optimizeBtn": "Optimize Storage",
+  "settings.storage.optimizing": "Optimizing…",
+  "settings.storage.optimizeDone": "Storage optimized: reclaimed {saved} on server.",
+  "settings.storage.optimizeDoneWithRunners": "Storage optimized: reclaimed {saved} on server and {runnerSaved} across {runnerCount} runner(s).",
+  "settings.storage.optimizeSummary": "Reclaimed {saved} ({before} → {after}) · {microcompacts} legacy snapshots compacted · {traces} traces sanitized · {orphans} orphaned blobs removed",
+  "settings.storage.optimizeRunnerRow": "{runnerId}: reclaimed {saved} ({orphans} orphaned blobs removed)",
+  "settings.storage.optimizeRunnerError": "{runnerId}: {error}",
 } as const;
 
 export type MessageKey = keyof typeof enUS;

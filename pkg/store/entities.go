@@ -361,12 +361,53 @@ func (s *Store) DeleteActiveSession(ctx context.Context, sessionID string) error
 		rows.Close()
 	}
 
+	telRows, err := s.mainDB.QueryContext(ctx, `
+		SELECT breakdown_json, system_prompt_blob_hash, raw_trace_blob_hash FROM turn_telemetry
+		WHERE session_id IN (SELECT id FROM sessions WHERE id = ? OR parent_session_id = ?)
+	`, sessionID, sessionID)
+	if err == nil {
+		for telRows.Next() {
+			var bdStr, sysH, rawH string
+			if telRows.Scan(&bdStr, &sysH, &rawH) == nil {
+				if sysH != "" {
+					hashes = append(hashes, sysH)
+				}
+				if rawH != "" {
+					hashes = append(hashes, rawH)
+				}
+				var items []ContextCategoryItem
+				_ = json.Unmarshal([]byte(bdStr), &items)
+				for _, it := range items {
+					if it.BlobHash != "" {
+						hashes = append(hashes, it.BlobHash)
+					}
+				}
+			}
+		}
+		telRows.Close()
+	}
+
+	cpRows, err := s.mainDB.QueryContext(ctx, `
+		SELECT blob_hash FROM file_checkpoints
+		WHERE blob_hash != '' AND session_id IN (SELECT id FROM sessions WHERE id = ? OR parent_session_id = ?)
+	`, sessionID, sessionID)
+	if err == nil {
+		for cpRows.Next() {
+			var h string
+			if cpRows.Scan(&h) == nil && h != "" {
+				hashes = append(hashes, h)
+			}
+		}
+		cpRows.Close()
+	}
+
 	tx, err := s.mainDB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	_, _ = tx.ExecContext(ctx, `DELETE FROM file_checkpoints WHERE session_id IN (SELECT id FROM sessions WHERE id = ? OR parent_session_id = ?)`, sessionID, sessionID)
 	_, _ = tx.ExecContext(ctx, `DELETE FROM turn_telemetry WHERE session_id IN (SELECT id FROM sessions WHERE id = ? OR parent_session_id = ?)`, sessionID, sessionID)
 	_, _ = tx.ExecContext(ctx, `DELETE FROM session_events WHERE session_id IN (SELECT id FROM sessions WHERE id = ? OR parent_session_id = ?)`, sessionID, sessionID)
 	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id = ? OR parent_session_id = ?`, sessionID, sessionID); err != nil {
@@ -378,6 +419,7 @@ func (s *Store) DeleteActiveSession(ctx context.Context, sessionID string) error
 	if len(hashes) > 0 {
 		_ = s.DecrefBlobs(ctx, hashes)
 	}
+	_, _ = s.mainDB.ExecContext(ctx, `PRAGMA incremental_vacuum(64)`)
 	return nil
 }
 
@@ -585,18 +627,58 @@ func (s *Store) ListSessionEventsPage(ctx context.Context, sessionID string, bef
 }
 
 // TruncateSessionEventsFrom deletes all session_events with seq >= fromSeq (alongside
-// corresponding turn_telemetry rows recorded at or after the truncated cutoff) and refreshes
-// latest_context_tokens / updated_at so editing a message rolls back the timeline cleanly.
+// corresponding turn_telemetry rows recorded at or after the truncated cutoff), decrements
+// any CAS blob references from the removed rows, and refreshes latest_context_tokens / updated_at
+// so editing a message rolls back the timeline cleanly.
 func (s *Store) TruncateSessionEventsFrom(ctx context.Context, sessionID string, fromSeq uint64) (int64, error) {
 	if fromSeq == 0 {
 		return 0, nil
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	var cutoffMs int64
 	_ = s.mainDB.QueryRowContext(
 		ctx,
 		`SELECT COALESCE(MIN(created_at), 0) FROM session_events WHERE session_id = ? AND seq >= ?`,
 		sessionID, fromSeq,
 	).Scan(&cutoffMs)
+
+	var hashes []string
+	if rows, err := s.mainDB.QueryContext(ctx, `SELECT blob_hashes_json FROM session_events WHERE session_id = ? AND seq >= ?`, sessionID, fromSeq); err == nil {
+		for rows.Next() {
+			var raw string
+			if rows.Scan(&raw) == nil {
+				var hs []string
+				_ = json.Unmarshal([]byte(raw), &hs)
+				hashes = append(hashes, hs...)
+			}
+		}
+		rows.Close()
+	}
+	if cutoffMs > 0 {
+		if rows, err := s.mainDB.QueryContext(ctx, `SELECT breakdown_json, system_prompt_blob_hash, raw_trace_blob_hash FROM turn_telemetry WHERE session_id = ? AND recorded_at >= ?`, sessionID, cutoffMs/1000); err == nil {
+			for rows.Next() {
+				var bdStr, sysH, rawH string
+				if rows.Scan(&bdStr, &sysH, &rawH) == nil {
+					if sysH != "" {
+						hashes = append(hashes, sysH)
+					}
+					if rawH != "" {
+						hashes = append(hashes, rawH)
+					}
+					var items []ContextCategoryItem
+					_ = json.Unmarshal([]byte(bdStr), &items)
+					for _, it := range items {
+						if it.BlobHash != "" {
+							hashes = append(hashes, it.BlobHash)
+						}
+					}
+				}
+			}
+			rows.Close()
+		}
+	}
 
 	res, err := s.mainDB.ExecContext(ctx, `DELETE FROM session_events WHERE session_id = ? AND seq >= ?`, sessionID, fromSeq)
 	if err != nil {
@@ -622,6 +704,9 @@ func (s *Store) TruncateSessionEventsFrom(ctx context.Context, sessionID string,
 		`UPDATE sessions SET latest_context_tokens = ?, updated_at = ? WHERE id = ?`,
 		latestTokens, time.Now().UnixMilli(), sessionID,
 	)
+	if len(hashes) > 0 {
+		_ = s.DecrefBlobs(ctx, hashes)
+	}
 	return n, nil
 }
 
@@ -789,7 +874,7 @@ func (s *Store) ListUnackedOutbox(ctx context.Context, limit int) ([]OutboxEntry
 }
 
 func (s *Store) AckOutboxUpTo(ctx context.Context, maxID int64) error {
-	_, err := s.mainDB.ExecContext(ctx, `UPDATE outbox_events SET acked = 1 WHERE id <= ?`, maxID)
+	_, err := s.mainDB.ExecContext(ctx, `DELETE FROM outbox_events WHERE id <= ?`, maxID)
 	return err
 }
 
