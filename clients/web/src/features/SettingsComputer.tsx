@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Monitor, RefreshCw, CheckCircle2, AlertTriangle, Cpu } from 'lucide-react';
+import { Monitor, RefreshCw, CheckCircle2, AlertTriangle, Cpu, Download } from 'lucide-react';
 import { useNexStore } from '../core/store';
 import { apiFetch } from '../core/protocol';
 import { formatMsg, type MessageKey } from '../i18n/messages';
@@ -12,6 +12,7 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
   const runners = useNexStore((s) => s.runners);
   const computerProbes = useNexStore((s) => s.computerProbes);
   const probeRunnerComputer = useNexStore((s) => s.probeRunnerComputer);
+  const installRunnerDisplay = useNexStore((s) => s.installRunnerDisplay);
 
   const [enabled, setEnabled] = useState(Boolean(prefs?.computer_enabled));
   const [browserWebRTC, setBrowserWebRTC] = useState(prefs?.display_browser_webrtc ?? true);
@@ -22,6 +23,7 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
   const [iceURL, setIceURL] = useState(prefs?.display_ice_servers?.[0]?.urls?.[0] || 'stun:stun.l.google.com:19302');
   const [saving, setSaving] = useState(false);
   const [probingId, setProbingId] = useState<string | null>(null);
+  const [installingId, setInstallingId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!prefs) return;
@@ -261,22 +263,42 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
                       </div>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    disabled={probingId === r.id}
-                    onClick={async () => {
-                      setProbingId(r.id);
-                      try {
-                        await probeRunnerComputer(r.id);
-                      } finally {
-                        setProbingId(null);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-border text-[11px] hover:bg-surface-elevated shrink-0"
-                  >
-                    <RefreshCw size={12} className={probingId === r.id ? 'animate-spin' : ''} />
-                    {t('settings.computer.probe')}
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!isMacOS && !isReady && (
+                      <button
+                        type="button"
+                        disabled={installingId === r.id}
+                        onClick={async () => {
+                          setInstallingId(r.id);
+                          try {
+                            await installRunnerDisplay(r.id, prefs?.display_download_mirror);
+                          } finally {
+                            setInstallingId(null);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-accent/40 bg-accent/10 text-accent text-[11px] hover:bg-accent/20 disabled:opacity-50"
+                      >
+                        <Download size={12} className={installingId === r.id ? 'animate-pulse' : ''} />
+                        {installingId === r.id ? t('settings.computer.installing') : t('settings.computer.install')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={probingId === r.id}
+                      onClick={async () => {
+                        setProbingId(r.id);
+                        try {
+                          await probeRunnerComputer(r.id);
+                        } finally {
+                          setProbingId(null);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-border text-[11px] hover:bg-surface-elevated"
+                    >
+                      <RefreshCw size={12} className={probingId === r.id ? 'animate-spin' : ''} />
+                      {t('settings.computer.probe')}
+                    </button>
+                  </div>
                 </div>
               );
             })}

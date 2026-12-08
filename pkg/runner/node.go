@@ -77,6 +77,7 @@ type DisplayHandler interface {
 	UpdateConfig(cfg display.Config)
 	Config() display.Config
 	Probe(ctx context.Context) display.ProbeResult
+	Install(ctx context.Context, mirrorOverride string) (display.ProbeResult, error)
 	StartSession(ctx context.Context, req display.SessionStartRequest) display.SessionStatePayload
 	UpdateSession(ctx context.Context, req display.SessionUpdateRequest) (display.SessionStatePayload, error)
 	StopSession(ctx context.Context, req display.SessionStopRequest)
@@ -1924,9 +1925,13 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 			if n.cfg.Display == nil {
 				reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "display subsystem not initialized"})
 			} else {
-				res := n.cfg.Display.Probe(ctx)
-				if !res.Installed && res.InstallHint != "" {
-					res.Message = res.InstallHint
+				var req struct {
+					Mirror string `json:"mirror,omitempty"`
+				}
+				_ = json.Unmarshal(env.Payload, &req)
+				res, err := n.cfg.Display.Install(ctx, req.Mirror)
+				if err != nil {
+					res.Message = err.Error()
 				}
 				reply, _ = protocol.NewEnvelope(protocol.TypeDisplayInstall, res)
 			}

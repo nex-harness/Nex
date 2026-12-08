@@ -255,7 +255,7 @@ func platformNotInstalledMessage(socketPath string) string {
 	case "darwin":
 		return fmt.Sprintf("NexDisplay.app is not running (%s) and nex-display binary not found", socketPath)
 	case "windows":
-		return "nex-display.exe is not installed (Windows WGC backend coming soon)"
+		return "nex-display.exe is not installed (%USERPROFILE%\\.nex-runner\\display\\nex-display.exe)"
 	default:
 		return "nex-display binary is not installed on Linux (~/.nex-runner/display/nex-display)"
 	}
@@ -264,15 +264,16 @@ func platformNotInstalledMessage(socketPath string) string {
 func platformInstallHint() string {
 	switch runtime.GOOS {
 	case "darwin":
-		return "Install & launch NexDisplay.app (from nex-display repo: ./scripts/build-macos-app.sh && open dist/macos/NexDisplay.app)"
+		return "Build & launch NexDisplay.app (nex-display: ./scripts/build-macos-app.sh && open dist/macos/NexDisplay.app)"
 	case "windows":
-		return "Download nex-display-windows-amd64.exe to %USERPROFILE%\\.nex-runner\\display\\nex-display.exe (Windows WGC adaptor in progress)"
+		return "Copy nex-display-windows-amd64.exe to %USERPROFILE%\\.nex-runner\\display\\nex-display.exe (or click Install)"
 	default:
-		return "Install nex-display to ~/.nex-runner/display/nex-display (or click Install once Linux release is published)"
+		return "Copy nex-display-linux-<arch> to ~/.nex-runner/display/nex-display (or click Install)"
 	}
 }
 
-// EnsureConnected dials an already-running NexDisplay.app socket, or spawns `nex-display --ipc-socket`.
+// EnsureConnected dials an already-running NexDisplay.app socket (Unix), or spawns `nex-display`
+// passing `--ipc-tcp 127.0.0.1:<port>` on Windows or `--ipc-socket <ephemeral>` on Unix.
 // Once connected, sends INIT (0x01) and waits for READY (0x81).
 func (c *IPCClient) EnsureConnected(ctx context.Context, initParams InitParams) (*ReadyPayload, error) {
 	c.mu.Lock()
@@ -286,33 +287,49 @@ func (c *IPCClient) EnsureConnected(ctx context.Context, initParams InitParams) 
 	var conn net.Conn
 	var childCmd *exec.Cmd
 	var ln net.Listener
+	var ephemeralSock string
 
-	// Attempt 1: dial running standalone NexDisplay.app socket.
-	var d net.Dialer
-	dialCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
-	dialConn, dialErr := d.DialContext(dialCtx, "unix", c.socketPath)
-	cancel()
-	if dialErr == nil {
-		conn = dialConn
-	} else {
-		// Attempt 2: spawn nex-display sidecar child passing --ipc-socket <ephemeral>.
+	// Attempt 1: on non-Windows, dial an already-running standalone daemon/app socket if present.
+	if runtime.GOOS != "windows" && c.socketPath != "" {
+		var d net.Dialer
+		dialCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+		dialConn, dialErr := d.DialContext(dialCtx, "unix", c.socketPath)
+		cancel()
+		if dialErr == nil {
+			conn = dialConn
+		}
+	}
+
+	if conn == nil {
+		// Attempt 2: spawn nex-display sidecar child.
 		bin := ResolveBinaryPath()
 		if bin == "" {
 			return nil, errors.New(platformNotInstalledMessage(c.socketPath))
 		}
-		ephemeralSock := fmt.Sprintf("/tmp/nex-disp-%d-%d.sock", os.Getpid(), time.Now().UnixNano())
-		_ = os.Remove(ephemeralSock)
 		var err error
-		ln, err = net.Listen("unix", ephemeralSock)
-		if err != nil {
-			return nil, fmt.Errorf("listen ephemeral display socket: %w", err)
+		var cmd *exec.Cmd
+		if runtime.GOOS == "windows" {
+			ln, err = net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				return nil, fmt.Errorf("listen loopback display ipc: %w", err)
+			}
+			cmd = exec.Command(bin, "--ipc-tcp", ln.Addr().String())
+		} else {
+			ephemeralSock = filepath.Join(os.TempDir(), fmt.Sprintf("nex-disp-%d-%d.sock", os.Getpid(), time.Now().UnixNano()))
+			_ = os.Remove(ephemeralSock)
+			ln, err = net.Listen("unix", ephemeralSock)
+			if err != nil {
+				return nil, fmt.Errorf("listen ephemeral display socket: %w", err)
+			}
+			_ = os.Chmod(ephemeralSock, 0o600)
+			cmd = exec.Command(bin, "--ipc-socket", ephemeralSock)
 		}
-		_ = os.Chmod(ephemeralSock, 0o600)
 
-		cmd := exec.Command(bin, "--ipc-socket", ephemeralSock)
 		if err := cmd.Start(); err != nil {
 			_ = ln.Close()
-			_ = os.Remove(ephemeralSock)
+			if ephemeralSock != "" {
+				_ = os.Remove(ephemeralSock)
+			}
 			return nil, fmt.Errorf("spawn nex-display: %w", err)
 		}
 		childCmd = cmd
@@ -333,17 +350,23 @@ func (c *IPCClient) EnsureConnected(ctx context.Context, initParams InitParams) 
 		case aerr := <-errCh:
 			_ = cmd.Process.Kill()
 			_ = ln.Close()
-			_ = os.Remove(ephemeralSock)
+			if ephemeralSock != "" {
+				_ = os.Remove(ephemeralSock)
+			}
 			return nil, fmt.Errorf("accept nex-display: %w", aerr)
 		case <-time.After(3 * time.Second):
 			_ = cmd.Process.Kill()
 			_ = ln.Close()
-			_ = os.Remove(ephemeralSock)
+			if ephemeralSock != "" {
+				_ = os.Remove(ephemeralSock)
+			}
 			return nil, errors.New("timed out waiting for nex-display to connect")
 		case <-ctx.Done():
 			_ = cmd.Process.Kill()
 			_ = ln.Close()
-			_ = os.Remove(ephemeralSock)
+			if ephemeralSock != "" {
+				_ = os.Remove(ephemeralSock)
+			}
 			return nil, ctx.Err()
 		}
 	}

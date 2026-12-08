@@ -1294,6 +1294,8 @@ export const enUS = {
   "settings.computer.permAccessibility": "Accessibility",
   "settings.computer.displays": "Displays",
   "settings.computer.probe": "Probe",
+  "settings.computer.install": "Install",
+  "settings.computer.installing": "Installing...",
   "settings.computer.saved": "Computer Use settings saved",
   "notify.defaultSessionTitle": "Session",
   "notify.openSession": "Open session",

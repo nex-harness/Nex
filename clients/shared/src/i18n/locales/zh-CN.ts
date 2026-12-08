@@ -1296,6 +1296,8 @@ export const zhCN = {
   "settings.computer.permAccessibility": "辅助功能权限",
   "settings.computer.displays": "显示器数量",
   "settings.computer.probe": "检测状态",
+  "settings.computer.install": "安装",
+  "settings.computer.installing": "安装中…",
   "settings.computer.saved": "桌面控制设置已保存",
   "notify.defaultSessionTitle": "会话",
   "notify.openSession": "前往会话",

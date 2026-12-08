@@ -879,6 +879,7 @@ export interface AppState {
   }) => void;
   resolveComputerHandoff: (sessionId: string, resumed: boolean) => void;
   probeRunnerComputer: (runnerId: string) => Promise<ComputerProbeResult | null>;
+  installRunnerDisplay: (runnerId: string, mirror?: string) => Promise<ComputerProbeResult | null>;
   startDisplaySession: (req: {
     session_id?: string;
     stream_id?: string;
@@ -4094,6 +4095,32 @@ export const useNexStore = create<AppState>((set, get) => ({
         'display.probe',
         {},
         { runner_id: runnerId },
+      );
+      if (resp.payload) {
+        set((s) => ({ computerProbes: { ...s.computerProbes, [runnerId]: resp.payload! } }));
+        return resp.payload;
+      }
+    } catch (err) {
+      const errRes: ComputerProbeResult = {
+        available: false,
+        companion_ready: false,
+        permissions: { screen_recording: false, accessibility: false },
+        message: String(err),
+      };
+      set((s) => ({ computerProbes: { ...s.computerProbes, [runnerId]: errRes } }));
+      return errRes;
+    }
+    return null;
+  },
+
+  installRunnerDisplay: async (runnerId, mirror) => {
+    if (!runnerId) return null;
+    try {
+      const resp = await wsClient.requestRPC<{ mirror?: string }, ComputerProbeResult>(
+        'display.install',
+        mirror ? { mirror } : {},
+        { runner_id: runnerId },
+        600_000,
       );
       if (resp.payload) {
         set((s) => ({ computerProbes: { ...s.computerProbes, [runnerId]: resp.payload! } }));
