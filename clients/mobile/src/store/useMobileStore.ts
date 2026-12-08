@@ -5,6 +5,7 @@ import {
   DEFAULT_LOCALE,
   emptyStreamState,
   isSupportedLocale,
+  resolveEffectiveEffort,
   safeStorageGet,
   safeStorageRemove,
   safeStorageSet,
@@ -17,11 +18,14 @@ import {
   type Envelope,
   type LocaleCode,
   type ModelMeta,
+  type PluginRecord,
   type RawSessionEventRow,
   type RunnerRecord,
   type SessionRecord,
   type SessionStreamState,
+  type SkillRecord,
   type ThinkingEffort,
+  type WorkflowRecord,
 } from '@nex/shared';
 import type { ThemePreference } from '@/theme/ThemeProvider';
 import { hydrateNativeStorage } from '@/platform/storage';
@@ -88,6 +92,9 @@ export interface MobileState {
   runners: RunnerRecord[];
   models: ModelMeta[];
   sessions: SessionRecord[];
+  skills: SkillRecord[];
+  plugins: PluginRecord[];
+  workflows: WorkflowRecord[];
   recentWorkspaces: RecentWorkspaceEntry[];
   activeSessionId: string;
   selectedRunnerId: string;
@@ -124,6 +131,8 @@ export interface MobileState {
   selectRunner: (runnerId: string, workspacePath?: string) => void;
   selectWorkspace: (path: string, runnerId?: string) => void;
   browseRunnerDirs: (runnerId: string, path?: string) => Promise<BrowseDirsResult | null>;
+  searchWorkspaceFiles: (query: string) => Promise<string[]>;
+  listWorkspaceWorkflows: () => Promise<WorkflowRecord[]>;
   selectModel: (providerId: string, modelId: string) => void;
   setThinkingEffort: (effort: ThinkingEffort) => void;
   setPermissionMode: (mode: MobilePermissionMode) => void;
@@ -138,7 +147,37 @@ export interface MobileState {
 const INITIAL_EVENTS_LIMIT = 400;
 const OLDER_EVENTS_LIMIT = 400;
 const UNREAD_STORAGE_KEY = 'nex.mobile.unreadSessions';
+const DRAFT_EFFORT_STORAGE_KEY = 'nex.mobile.draftThinkingEffort';
+const DRAFT_PERM_STORAGE_KEY = 'nex.mobile.draftPermissionMode';
 let wsListenersBound = false;
+
+function encodeStoredEffort(effort: ThinkingEffort): string {
+  const clean = String(effort || '').trim();
+  return clean === '' ? 'off' : clean;
+}
+
+function decodeStoredEffort(raw?: string | null): ThinkingEffort | undefined {
+  if (raw == null) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed === 'off' || trimmed === 'none') return '';
+  return trimmed as ThinkingEffort;
+}
+
+function normalizePermissionMode(raw?: string | null): MobilePermissionMode | undefined {
+  if (raw === 'full_access' || raw === 'interactive' || raw === 'read_only' || raw === 'plan') {
+    return raw;
+  }
+  return undefined;
+}
+
+function readDraftEffort(): ThinkingEffort {
+  return decodeStoredEffort(safeStorageGet(DRAFT_EFFORT_STORAGE_KEY)) ?? 'medium';
+}
+
+function readDraftPermissionMode(): MobilePermissionMode {
+  return normalizePermissionMode(safeStorageGet(DRAFT_PERM_STORAGE_KEY)) ?? 'interactive';
+}
 
 function loadUnreadMap(): Record<string, boolean> {
   const raw = safeStorageGet(UNREAD_STORAGE_KEY);
@@ -402,6 +441,9 @@ export const useMobileStore = create<MobileState>((set, get) => ({
   runners: [],
   models: [],
   sessions: [],
+  skills: [],
+  plugins: [],
+  workflows: [],
   recentWorkspaces: [],
   activeSessionId: '',
   selectedRunnerId: '',
@@ -433,6 +475,8 @@ export const useMobileStore = create<MobileState>((set, get) => ({
       rawTheme === 'dark' || rawTheme === 'light' || rawTheme === 'system' ? rawTheme : 'system';
     const expandThinking = safeStorageGet('nex.mobile.expandThinking') === '1';
     const savedWorkspacePath = safeStorageGet('nex.mobile.selectedWorkspacePath') || '';
+    const draftEffort = readDraftEffort();
+    const draftPerm = readDraftPermissionMode();
 
     set({
       serverUrl: savedUrl,
@@ -443,6 +487,8 @@ export const useMobileStore = create<MobileState>((set, get) => ({
       themePreference,
       expandThinking,
       selectedWorkspacePath: savedWorkspacePath,
+      thinkingEffort: draftEffort,
+      permissionMode: draftPerm,
     });
 
     if (savedUrl) {
@@ -628,10 +674,13 @@ export const useMobileStore = create<MobileState>((set, get) => ({
 
   refreshAll: async () => {
     try {
-      const [runners, models, sessions] = await Promise.all([
+      const [runners, models, sessions, skills, plugins, workflows] = await Promise.all([
         apiFetch<RunnerRecord[]>('/api/v1/runners').catch(() => [] as RunnerRecord[]),
         apiFetch<ModelMeta[]>('/api/v1/models').catch(() => [] as ModelMeta[]),
         apiFetch<SessionRecord[]>('/api/v1/sessions').catch(() => [] as SessionRecord[]),
+        apiFetch<SkillRecord[]>('/api/v1/skills').catch(() => [] as SkillRecord[]),
+        apiFetch<PluginRecord[]>('/api/v1/plugins').catch(() => [] as PluginRecord[]),
+        apiFetch<WorkflowRecord[]>('/api/v1/workflows').catch(() => [] as WorkflowRecord[]),
       ]);
       const prev = get();
       const onlineRunners = (runners || []).filter((r) => r.status === 'online');
@@ -663,17 +712,31 @@ export const useMobileStore = create<MobileState>((set, get) => ({
           '';
       }
 
-      // If no active session yet and sessions exist, load the most recent non-archived one
+      // Sync active session's server-persisted model, thinking effort & permission mode
       const nextActiveSessionId = prev.activeSessionId;
+      const activeMeta = nextActiveSessionId
+        ? (sessions || []).find((s) => s.id === nextActiveSessionId)
+        : undefined;
+      const syncedEffort = activeMeta
+        ? decodeStoredEffort(activeMeta.thinking_effort) ?? prev.thinkingEffort
+        : prev.thinkingEffort;
+      const syncedPerm = activeMeta
+        ? normalizePermissionMode(activeMeta.permission_mode) ?? prev.permissionMode
+        : prev.permissionMode;
 
       set({
         runners: runners || [],
         models: enabledModels,
         sessions: sessions || [],
-        selectedRunnerId: nextRunnerId,
-        selectedWorkspacePath: nextWorkspace,
-        selectedProviderId: chosenModel?.provider_id || prev.selectedProviderId,
-        selectedModelId: chosenModel?.id || prev.selectedModelId,
+        skills: skills || [],
+        plugins: plugins || [],
+        workflows: workflows || [],
+        selectedRunnerId: activeMeta?.runner_id || nextRunnerId,
+        selectedWorkspacePath: activeMeta?.workspace_path || nextWorkspace,
+        selectedProviderId: activeMeta?.provider_id || chosenModel?.provider_id || prev.selectedProviderId,
+        selectedModelId: activeMeta?.model_id || chosenModel?.id || prev.selectedModelId,
+        thinkingEffort: syncedEffort,
+        permissionMode: syncedPerm,
       });
 
       if (!nextActiveSessionId) {
@@ -701,6 +764,10 @@ export const useMobileStore = create<MobileState>((set, get) => ({
         delete nextUnread[sessionId];
         persistUnreadMap(nextUnread);
       }
+      const nextEffort =
+        decodeStoredEffort(sess?.thinking_effort) ?? readDraftEffort();
+      const nextPerm =
+        normalizePermissionMode(sess?.permission_mode) ?? readDraftPermissionMode();
       return {
         activeSessionId: sessionId,
         loadingSessionId: sessionId,
@@ -708,6 +775,8 @@ export const useMobileStore = create<MobileState>((set, get) => ({
         selectedWorkspacePath: nextWorkspace,
         selectedProviderId: sess?.provider_id || prev.selectedProviderId,
         selectedModelId: sess?.model_id || prev.selectedModelId,
+        thinkingEffort: nextEffort,
+        permissionMode: nextPerm,
         recentWorkspaces:
           nextRunnerId && nextWorkspace
             ? recordRecentWorkspace(prev.recentWorkspaces, nextRunnerId, nextWorkspace)
@@ -739,15 +808,43 @@ export const useMobileStore = create<MobileState>((set, get) => ({
           loadingOlderHistory: false,
         };
       }
-      // Refresh latest session metadata to avoid stale status (e.g. session became running/idle on another device)
-      const latestMeta = get().sessions.find((s) => s.id === sessionId);
+      // Sync latest session metadata from server (e.g. if thinking_effort / permission_mode
+      // was updated on Web/Desktop) and check running state.
+      const freshMeta = await apiFetch<SessionRecord>(
+        `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
+      ).catch(() => null);
+      const latestMeta = freshMeta || get().sessions.find((s) => s.id === sessionId);
+      const effectiveRunnerId = latestMeta?.runner_id || nextRunnerId;
+      const effectiveWorkspace = latestMeta?.workspace_path || nextWorkspace;
       if (latestMeta && latestMeta.status !== 'running') {
         stream = { ...stream, running: false, items: sealRunningItems(stream.items) };
       }
-      set((prev) => ({
-        streams: { ...prev.streams, [sessionId]: stream },
-        loadingSessionId: prev.loadingSessionId === sessionId ? '' : prev.loadingSessionId,
-      }));
+      set((prev) => {
+        const isStillActive = prev.activeSessionId === sessionId;
+        const freshEffort =
+          freshMeta && isStillActive ? decodeStoredEffort(freshMeta.thinking_effort) : undefined;
+        const freshPerm =
+          freshMeta && isStillActive ? normalizePermissionMode(freshMeta.permission_mode) : undefined;
+        return {
+          streams: { ...prev.streams, [sessionId]: stream },
+          loadingSessionId: prev.loadingSessionId === sessionId ? '' : prev.loadingSessionId,
+          ...(freshMeta
+            ? {
+                sessions: prev.sessions.map((s) => (s.id === sessionId ? { ...s, ...freshMeta } : s)),
+              }
+            : {}),
+          ...(isStillActive && effectiveRunnerId ? { selectedRunnerId: effectiveRunnerId } : {}),
+          ...(isStillActive && effectiveWorkspace ? { selectedWorkspacePath: effectiveWorkspace } : {}),
+          ...(freshEffort !== undefined ? { thinkingEffort: freshEffort } : {}),
+          ...(freshPerm !== undefined ? { permissionMode: freshPerm } : {}),
+          ...(freshMeta && isStillActive && freshMeta.provider_id && freshMeta.model_id
+            ? {
+                selectedProviderId: freshMeta.provider_id,
+                selectedModelId: freshMeta.model_id,
+              }
+            : {}),
+        };
+      });
       // Subscribe on WS so we receive live session.event frames from other devices / runners!
       wsClient.sendEnvelope('client.subscribe', {
         session_id: sessionId,
@@ -851,6 +948,8 @@ export const useMobileStore = create<MobileState>((set, get) => ({
       activeSessionId: '',
       selectedRunnerId: nextRunnerId,
       selectedWorkspacePath: nextWs,
+      thinkingEffort: readDraftEffort(),
+      permissionMode: readDraftPermissionMode(),
     });
   },
 
@@ -908,13 +1007,116 @@ export const useMobileStore = create<MobileState>((set, get) => ({
     }
   },
 
-  selectModel: (providerId, modelId) => {
-    safeStorageSet('nex.mobile.selectedModel', `${providerId}::${modelId}`);
-    set({ selectedProviderId: providerId, selectedModelId: modelId });
+  searchWorkspaceFiles: async (query) => {
+    const s = get();
+    const sess = s.activeSessionId ? s.sessions.find((x) => x.id === s.activeSessionId) : undefined;
+    const runnerId = sess?.runner_id || s.selectedRunnerId;
+    const wsPath = sess?.workspace_path || s.selectedWorkspacePath;
+    if (!runnerId || !wsClient.connected) return [];
+    try {
+      const resp = await wsClient.requestRPC<
+        { action: string; query: string; workspace_path?: string },
+        { files: string[] }
+      >(
+        'workspace.req',
+        { action: 'file_search', query, workspace_path: wsPath || undefined },
+        { runner_id: runnerId, session_id: s.activeSessionId || undefined },
+      );
+      return resp.payload?.files || [];
+    } catch {
+      return [];
+    }
   },
 
-  setThinkingEffort: (effort) => set({ thinkingEffort: effort }),
-  setPermissionMode: (mode) => set({ permissionMode: mode }),
+  listWorkspaceWorkflows: async () => {
+    const s = get();
+    const sess = s.activeSessionId ? s.sessions.find((x) => x.id === s.activeSessionId) : undefined;
+    const runnerId = sess?.runner_id || s.selectedRunnerId;
+    const wsPath = sess?.workspace_path || s.selectedWorkspacePath;
+    if (!runnerId || !wsClient.connected) return [];
+    try {
+      const resp = await wsClient.requestRPC<
+        { action: string; workspace_path?: string },
+        { workflows: Array<Omit<WorkflowRecord, 'id' | 'enabled' | 'body'> & { source?: string; body?: string }> }
+      >(
+        'workspace.req',
+        { action: 'workflows_list', workspace_path: wsPath || undefined },
+        { runner_id: runnerId, session_id: s.activeSessionId || undefined },
+      );
+      return (resp.payload?.workflows || []).map((wf) => ({
+        id: `ws_${wf.name}`,
+        name: wf.name,
+        title: wf.title || wf.name,
+        description: wf.description || '',
+        kind: wf.kind === 'code' ? 'code' : 'prompt',
+        body: wf.body || '',
+        enabled: true,
+      }));
+    } catch {
+      return [];
+    }
+  },
+
+  selectModel: (providerId, modelId) => {
+    safeStorageSet('nex.mobile.selectedModel', `${providerId}::${modelId}`);
+    const cur = get();
+    const sid = cur.activeSessionId;
+    const hasSession = Boolean(sid && cur.sessions.some((sess) => sess.id === sid));
+    set((s) => ({
+      selectedProviderId: providerId,
+      selectedModelId: modelId,
+      sessions: hasSession
+        ? s.sessions.map((sess) =>
+            sess.id === sid ? { ...sess, provider_id: providerId, model_id: modelId } : sess,
+          )
+        : s.sessions,
+    }));
+    if (hasSession) {
+      void apiFetch(`/api/v1/sessions/${encodeURIComponent(sid)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ provider_id: providerId, model_id: modelId }),
+      }).catch(() => {});
+    }
+  },
+
+  setThinkingEffort: (effort) => {
+    const cur = get();
+    const encoded = encodeStoredEffort(effort);
+    safeStorageSet(DRAFT_EFFORT_STORAGE_KEY, encoded);
+    const sid = cur.activeSessionId;
+    const hasSession = Boolean(sid && cur.sessions.some((sess) => sess.id === sid));
+    set((s) => ({
+      thinkingEffort: effort,
+      sessions: hasSession
+        ? s.sessions.map((sess) => (sess.id === sid ? { ...sess, thinking_effort: encoded } : sess))
+        : s.sessions,
+    }));
+    if (hasSession) {
+      void apiFetch(`/api/v1/sessions/${encodeURIComponent(sid)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ thinking_effort: encoded }),
+      }).catch(() => {});
+    }
+  },
+
+  setPermissionMode: (mode) => {
+    const cur = get();
+    safeStorageSet(DRAFT_PERM_STORAGE_KEY, mode);
+    const sid = cur.activeSessionId;
+    const hasSession = Boolean(sid && cur.sessions.some((sess) => sess.id === sid));
+    set((s) => ({
+      permissionMode: mode,
+      sessions: hasSession
+        ? s.sessions.map((sess) => (sess.id === sid ? { ...sess, permission_mode: mode } : sess))
+        : s.sessions,
+    }));
+    if (hasSession) {
+      void apiFetch(`/api/v1/sessions/${encodeURIComponent(sid)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ permission_mode: mode }),
+      }).catch(() => {});
+    }
+  },
 
   sendMessage: async (text, attachments = []) => {
     const promptText = text.trim();
@@ -945,6 +1147,11 @@ export const useMobileStore = create<MobileState>((set, get) => ({
           }))
         : undefined;
 
+    const activeModel = s.models.find(
+      (m) => m.provider_id === s.selectedProviderId && m.id === s.selectedModelId,
+    );
+    const effectiveEffort = resolveEffectiveEffort(activeModel, s.thinkingEffort);
+
     let sessionId = s.activeSessionId;
     const nowMs = Date.now();
     if (!sessionId) {
@@ -958,7 +1165,7 @@ export const useMobileStore = create<MobileState>((set, get) => ({
         title: deriveTitle(promptText || 'Image message'),
         provider_id: s.selectedProviderId,
         model_id: s.selectedModelId,
-        thinking_effort: s.thinkingEffort,
+        thinking_effort: encodeStoredEffort(s.thinkingEffort),
         permission_mode: s.permissionMode,
         status: 'running',
         latest_context_tokens: 0,
@@ -987,6 +1194,7 @@ export const useMobileStore = create<MobileState>((set, get) => ({
           images,
           provider_id: s.selectedProviderId,
           model_id: s.selectedModelId,
+          thinking_effort: effectiveEffort,
           permission_mode: s.permissionMode,
           workspace_path: s.selectedWorkspacePath || '',
         };
@@ -1032,7 +1240,7 @@ export const useMobileStore = create<MobileState>((set, get) => ({
         workspace_path: s.selectedWorkspacePath || undefined,
         provider_id: s.selectedProviderId,
         model_id: s.selectedModelId,
-        thinking_effort: s.thinkingEffort,
+        thinking_effort: effectiveEffort,
         permission_mode: s.permissionMode,
         text: promptText,
         images,

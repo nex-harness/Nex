@@ -21,10 +21,18 @@ import { RADIUS, SPACING } from '@/theme/tokens';
 import { useTheme } from '@/theme/ThemeProvider';
 import { useResponsiveLayout } from '@/theme/useResponsiveLayout';
 
-const PERMISSION_MODES: Array<{ value: MobilePermissionMode; key: 'mobile.picker.modeInteractive' | 'mobile.picker.modePlan' | 'mobile.picker.modeFullAccess' }> = [
+const PERMISSION_MODES: Array<{
+  value: MobilePermissionMode;
+  key:
+    | 'mobile.picker.modeInteractive'
+    | 'mobile.picker.modePlan'
+    | 'mobile.picker.modeFullAccess'
+    | 'mobile.picker.modeReadOnly';
+}> = [
   { value: 'interactive', key: 'mobile.picker.modeInteractive' },
   { value: 'plan', key: 'mobile.picker.modePlan' },
   { value: 'full_access', key: 'mobile.picker.modeFullAccess' },
+  { value: 'read_only', key: 'mobile.picker.modeReadOnly' },
 ];
 
 /**

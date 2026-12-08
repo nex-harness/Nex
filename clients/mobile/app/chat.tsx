@@ -53,6 +53,9 @@ export default function ChatScreen() {
   const models = useMobileStore((s) => s.models);
   const sessions = useMobileStore((s) => s.sessions);
   const recentWorkspaces = useMobileStore((s) => s.recentWorkspaces);
+  const skills = useMobileStore((s) => s.skills);
+  const plugins = useMobileStore((s) => s.plugins);
+  const workflows = useMobileStore((s) => s.workflows);
   const activeSessionId = useMobileStore((s) => s.activeSessionId);
   const selectedRunnerId = useMobileStore((s) => s.selectedRunnerId);
   const selectedWorkspacePath = useMobileStore((s) => s.selectedWorkspacePath);
@@ -70,6 +73,8 @@ export default function ChatScreen() {
   const selectRunner = useMobileStore((s) => s.selectRunner);
   const selectWorkspace = useMobileStore((s) => s.selectWorkspace);
   const browseRunnerDirs = useMobileStore((s) => s.browseRunnerDirs);
+  const searchWorkspaceFiles = useMobileStore((s) => s.searchWorkspaceFiles);
+  const listWorkspaceWorkflows = useMobileStore((s) => s.listWorkspaceWorkflows);
   const selectModel = useMobileStore((s) => s.selectModel);
   const setThinkingEffort = useMobileStore((s) => s.setThinkingEffort);
   const setPermissionMode = useMobileStore((s) => s.setPermissionMode);
@@ -611,9 +616,19 @@ export default function ChatScreen() {
                 running={stream.running}
                 keyboardVisible={keyboardHeight > 0}
                 modelLabel={selectedModel?.display_name || selectedModelId}
+                selectedModel={selectedModel}
+                thinkingEffort={thinkingEffort}
+                permissionMode={permissionMode}
                 runnerLabel={selectedRunner?.name || selectedRunnerId}
                 workspaceLabel={wsLeaf}
                 runnerOnline={selectedRunner?.status === 'online'}
+                sessions={sessions}
+                activeSessionId={activeSessionId}
+                skills={skills}
+                plugins={plugins}
+                workflows={workflows}
+                onSearchWorkspaceFiles={searchWorkspaceFiles}
+                onListWorkspaceWorkflows={listWorkspaceWorkflows}
                 onOpenModelPicker={() => {
                   Keyboard.dismiss();
                   setModelPickerOpen(true);

@@ -1,6 +1,8 @@
 import {
   applySessionEvent,
+  buildComposerSlashCommands,
   buildTurnTimeline,
+  detectComposerAutocomplete,
   emptyStreamState,
   formatMsg,
   partitionTurnTimeline,
@@ -237,5 +239,57 @@ describe('@nex/shared integration in React Native runtime', () => {
         writable: true,
       });
     }
+  });
+
+  it('detects /commands, @file mentions, and #session references and builds slash command catalog', () => {
+    expect(detectComposerAutocomplete('/pl', 3)).toEqual({
+      kind: 'slash',
+      query: 'pl',
+      replaceStart: 0,
+      replaceEnd: 3,
+    });
+    expect(detectComposerAutocomplete('check @app/chat', 15)).toEqual({
+      kind: 'mention',
+      query: 'app/chat',
+      replaceStart: 6,
+      replaceEnd: 15,
+    });
+    expect(detectComposerAutocomplete('see #sess_1', 11)).toEqual({
+      kind: 'session',
+      query: 'sess_1',
+      replaceStart: 4,
+      replaceEnd: 11,
+    });
+    expect(detectComposerAutocomplete('hello /not-start', 16)).toBeNull();
+
+    const commands = buildComposerSlashCommands({
+      locale: 'zh-CN',
+      workflows: [
+        {
+          id: 'wf1',
+          name: 'release',
+          title: 'Release',
+          description: 'Ship release',
+          kind: 'prompt',
+          body: '',
+          enabled: true,
+        },
+      ],
+      skills: [
+        {
+          id: 'sk1',
+          name: 'swiftui',
+          description: 'SwiftUI helper',
+          body: '',
+          enabled: true,
+          scope: 'global',
+        } as never,
+      ],
+    });
+    expect(commands.some((c) => c.command === '/plan')).toBe(true);
+    expect(commands.some((c) => c.command === '/release')).toBe(true);
+    expect(commands.some((c) => c.command === '/swiftui')).toBe(true);
+    expect(formatMsg('zh-CN', 'mobile.picker.modeShortFullAccess')).toBe('完全');
+    expect(formatMsg('zh-CN', 'mobile.picker.modeShortInteractive')).toBe('询问');
   });
 });
