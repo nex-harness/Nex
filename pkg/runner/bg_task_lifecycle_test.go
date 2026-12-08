@@ -351,3 +351,184 @@ func TestForegroundAbortDoesNotKillDetachedBackgroundTasksAndIndividualStopWorks
 		t.Fatalf("expected 0 remaining background tasks after individual stops, got %+v", final)
 	}
 }
+
+func TestBackgroundTaskObservedByTaskOutputDoesNotEmitPostTurnWakeup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	workDir := t.TempDir()
+	var capturedTaskID string
+
+	prov := &bgLifecycleMockProvider{}
+	prov.handler = func(callIdx int, _ context.Context, req *ai.StreamRequest, ch chan<- ai.StreamEvent) {
+		switch callIdx {
+		case 0:
+			// Launch a fast-failing background command.
+			msg := &ai.Message{
+				Role: ai.RoleAssistant,
+				Content: []ai.ContentBlock{
+					ai.ToolCallBlock("call_bg_fail", "bash", json.RawMessage(`{"command":"echo bad-flag >&2 && exit 2","description":"Fast failing bg cmd","run_in_background":true}`)),
+				},
+			}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonToolUse}
+		case 1:
+			// Extract task_id from tool result and inspect it via task_output (after waiting briefly so onComplete already raced and queued the notification).
+			for _, m := range req.Messages {
+				if m.Role == ai.RoleToolResult && m.ToolCallID == "call_bg_fail" {
+					txt := extractMsgText(m)
+					for _, tok := range strings.Fields(txt) {
+						tok = strings.TrimRight(tok, ".,:")
+						if strings.HasPrefix(tok, "bg_") {
+							capturedTaskID = tok
+							break
+						}
+					}
+				}
+			}
+			time.Sleep(150 * time.Millisecond)
+			args, _ := json.Marshal(map[string]any{
+				"task_id": capturedTaskID,
+				"block":   true,
+			})
+			msg := &ai.Message{
+				Role: ai.RoleAssistant,
+				Content: []ai.ContentBlock{
+					ai.ToolCallBlock("call_task_out", "task_output", args),
+				},
+			}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonToolUse}
+		case 2:
+			// Model already observed the failure via task_output and finishes normally.
+			msg := &ai.Message{
+				Role:    ai.RoleAssistant,
+				Content: []ai.ContentBlock{ai.TextBlock("Saw failure via task_output and recovered.")},
+			}
+			ch <- ai.StreamEvent{Type: ai.StreamEventTextDelta, TextDelta: "Saw failure via task_output and recovered."}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonEndTurn}
+		default:
+			t.Errorf("unexpected extra model turn %d after task_output already observed background failure; last msg=%q",
+				callIdx, extractMsgText(req.Messages[len(req.Messages)-1]))
+			msg := &ai.Message{
+				Role:    ai.RoleAssistant,
+				Content: []ai.ContentBlock{ai.TextBlock("unexpected")},
+			}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonEndTurn}
+		}
+	}
+
+	node, err := NewNode(Config{
+		RunnerID:         "run_bg_dedup",
+		Name:             "BG Dedup Runner",
+		DataDir:          t.TempDir(),
+		WorkspaceDefault: workDir,
+		ProviderOverride: prov,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+	wiring := AttachDefaultSubsystems(node)
+	defer wiring.Close()
+
+	sessID := "sess_bg_dedup_1"
+	_, err = node.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID:      sessID,
+		Text:           "Start and check background command",
+		WorkspacePath:  workDir,
+		PermissionMode: string(agent.PermissionFullAccess),
+	}, "chat", false)
+	if err != nil {
+		t.Fatalf("ExecutePrompt failed: %v", err)
+	}
+
+	// Wait briefly to confirm no delayed wake-up turn fires after completion.
+	time.Sleep(250 * time.Millisecond)
+
+	reqs := prov.capturedRequests()
+	if len(reqs) != 3 {
+		t.Fatalf("expected exactly 3 model calls (start bg, task_output, final reply) with zero duplicate post-turn wake-up, got %d", len(reqs))
+	}
+	for i, r := range reqs {
+		for _, m := range r.Messages {
+			if m.Role == ai.RoleUser && strings.Contains(extractMsgText(m), "[Background command ") {
+				t.Fatalf("request %d unexpectedly contained duplicate background notification message: %q", i, extractMsgText(m))
+			}
+		}
+	}
+}
+
+func TestBackgroundTaskNotCheckedByModelDeliversOnNextToolTurnNotAfterFinalReply(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	workDir := t.TempDir()
+	var sawBgNoticeInTurn int
+
+	prov := &bgLifecycleMockProvider{}
+	prov.handler = func(callIdx int, _ context.Context, req *ai.StreamRequest, ch chan<- ai.StreamEvent) {
+		for _, m := range req.Messages {
+			if m.Role == ai.RoleUser && strings.Contains(extractMsgText(m), "[Background command ") && sawBgNoticeInTurn == 0 {
+				sawBgNoticeInTurn = callIdx
+			}
+		}
+		switch callIdx {
+		case 0:
+			// Start fast-failing background command; do NOT call task_output.
+			msg := &ai.Message{
+				Role: ai.RoleAssistant,
+				Content: []ai.ContentBlock{
+					ai.ToolCallBlock("call_bg_unseen", "bash", json.RawMessage(`{"command":"echo unseen-err >&2 && exit 3","description":"Unchecked bg cmd","run_in_background":true}`)),
+				},
+			}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonToolUse}
+		case 1:
+			// Simulate doing another tool step while the background task finishes.
+			time.Sleep(150 * time.Millisecond)
+			msg := &ai.Message{
+				Role: ai.RoleAssistant,
+				Content: []ai.ContentBlock{
+					ai.ToolCallBlock("call_other", "bash", json.RawMessage(`{"command":"echo ok","description":"Other foreground step"}`)),
+				},
+			}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonToolUse}
+		default:
+			msg := &ai.Message{
+				Role:    ai.RoleAssistant,
+				Content: []ai.ContentBlock{ai.TextBlock("Handled unseen background failure in-flight.")},
+			}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonEndTurn}
+		}
+	}
+
+	node, err := NewNode(Config{
+		RunnerID:         "run_bg_inflight",
+		Name:             "BG Inflight Runner",
+		DataDir:          t.TempDir(),
+		WorkspaceDefault: workDir,
+		ProviderOverride: prov,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+	wiring := AttachDefaultSubsystems(node)
+	defer wiring.Close()
+
+	_, err = node.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID:      "sess_bg_inflight_1",
+		Text:           "Run bg and keep working",
+		WorkspacePath:  workDir,
+		PermissionMode: string(agent.PermissionFullAccess),
+	}, "chat", false)
+	if err != nil {
+		t.Fatalf("ExecutePrompt failed: %v", err)
+	}
+
+	reqs := prov.capturedRequests()
+	if len(reqs) != 3 {
+		t.Fatalf("expected 3 turns total (bg notice delivered before final reply, not as an extra 4th post-reply turn), got %d", len(reqs))
+	}
+	if sawBgNoticeInTurn == 0 || sawBgNoticeInTurn > 2 {
+		t.Fatalf("expected unchecked background failure to be surfaced during active turns (<=2), saw in turn %d", sawBgNoticeInTurn)
+	}
+}

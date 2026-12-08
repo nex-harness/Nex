@@ -340,7 +340,7 @@ func (n *Node) getOrCreateSessionBgTasks(sessionID string) *tools.BackgroundTask
 		},
 		func(snap tools.BackgroundTaskSnapshot) {
 			n.emitBackgroundTasksSnapshot(sessionID)
-			if snap.Status == "killed" {
+			if snap.Status == "killed" || snap.FinalObserved {
 				return
 			}
 			var sb strings.Builder
@@ -352,9 +352,12 @@ func (n *Node) getOrCreateSessionBgTasks(sessionID string) *tools.BackgroundTask
 				sb.WriteString("Output:\n")
 				sb.WriteString(strings.TrimRight(snap.OutputTail, "\n"))
 			}
-			n.wakeSessionWithBackgroundNotification(sessionID, sb.String())
+			n.wakeSessionWithBackgroundNotification(sessionID, snap.TaskID, sb.String())
 		},
 	)
+	mgr.SetOnFinalObserved(func(taskID string) {
+		n.cancelPendingBackgroundNotification(sessionID, taskID)
+	})
 	n.sessionBgTasks[sessionID] = mgr
 	n.mu.Unlock()
 	return mgr
@@ -408,7 +411,19 @@ func (n *Node) emitBackgroundTasksSnapshot(sessionID string) {
 	n.recordAndEmitSessionEvent(context.Background(), sessionID, 0, string(agent.EventBackgroundTasksUpdated), payload, nil)
 }
 
-func (n *Node) wakeSessionWithBackgroundNotification(parentSessionID, noteText string) {
+func (n *Node) cancelPendingBackgroundNotification(parentSessionID, taskID string) {
+	if strings.TrimSpace(parentSessionID) == "" || strings.TrimSpace(taskID) == "" {
+		return
+	}
+	n.mu.Lock()
+	as := n.activeSessions[parentSessionID]
+	n.mu.Unlock()
+	if as != nil && as.loop != nil {
+		as.loop.CancelBackgroundNotification(taskID)
+	}
+}
+
+func (n *Node) wakeSessionWithBackgroundNotification(parentSessionID, taskID, noteText string) {
 	if strings.TrimSpace(parentSessionID) == "" || strings.TrimSpace(noteText) == "" {
 		return
 	}
@@ -416,7 +431,7 @@ func (n *Node) wakeSessionWithBackgroundNotification(parentSessionID, noteText s
 	as := n.activeSessions[parentSessionID]
 	n.mu.Unlock()
 	if as != nil {
-		as.loop.FollowUp(ai.NewUserTextMessage(noteText))
+		as.loop.EnqueueBackgroundNotification(taskID, ai.NewUserTextMessage(noteText))
 		return
 	}
 	payload := protocol.PromptPayload{

@@ -322,7 +322,7 @@ func (w *DefaultRuntimeWiring) NotifyParentBackgroundDone(parentSessionID, subag
 		return
 	}
 	noteText := fmt.Sprintf("[Background subagent %s completed]\n%s", subagentID, summary)
-	w.node.wakeSessionWithBackgroundNotification(parentSessionID, noteText)
+	w.node.wakeSessionWithBackgroundNotification(parentSessionID, subagentID, noteText)
 }
 
 func (w *DefaultRuntimeWiring) ListBackgroundSubagents(parentSessionID string) []protocol.BackgroundTaskInfo {

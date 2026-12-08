@@ -20,26 +20,28 @@ type bgTask struct {
 	cancel    context.CancelFunc
 	doneCh    chan struct{}
 
-	mu           sync.Mutex
-	buf          strings.Builder
-	readPos      int
-	finished     bool
-	exitCode     int
-	errMsg       string
-	stoppedBy    string
-	streamFilter *StreamFilter
+	mu            sync.Mutex
+	buf           strings.Builder
+	readPos       int
+	finished      bool
+	finalObserved bool
+	exitCode      int
+	errMsg        string
+	stoppedBy     string
+	streamFilter  *StreamFilter
 }
 
 // BackgroundTaskSnapshot describes the state and tail output of a managed background bash command.
 type BackgroundTaskSnapshot struct {
-	TaskID     string
-	Command    string
-	WorkDir    string
-	Status     string // "running" | "completed" | "failed" | "killed"
-	ExitCode   int
-	StartedAt  int64
-	StoppedBy  string
-	OutputTail string
+	TaskID        string
+	Command       string
+	WorkDir       string
+	Status        string // "running" | "completed" | "failed" | "killed"
+	ExitCode      int
+	StartedAt     int64
+	StoppedBy     string
+	OutputTail    string
+	FinalObserved bool // true when task_output already observed this terminal status
 }
 
 func (t *bgTask) Write(p []byte) (int, error) {
@@ -72,12 +74,13 @@ func (t *bgTask) Write(p []byte) (int, error) {
 
 // BackgroundTaskManager supervises long-running background bash commands within a session.
 type BackgroundTaskManager struct {
-	mu         sync.Mutex
-	tasks      map[string]*bgTask
-	extraEnv   map[string]string
-	redactor   *SecretRedactor
-	onStart    func(BackgroundTaskSnapshot)
-	onComplete func(BackgroundTaskSnapshot)
+	mu              sync.Mutex
+	tasks           map[string]*bgTask
+	extraEnv        map[string]string
+	redactor        *SecretRedactor
+	onStart         func(BackgroundTaskSnapshot)
+	onComplete      func(BackgroundTaskSnapshot)
+	onFinalObserved func(taskID string)
 }
 
 func NewBackgroundTaskManager() *BackgroundTaskManager {
@@ -91,6 +94,15 @@ func (m *BackgroundTaskManager) SetCallbacks(onStart, onComplete func(Background
 	m.mu.Lock()
 	m.onStart = onStart
 	m.onComplete = onComplete
+	m.mu.Unlock()
+}
+
+// SetOnFinalObserved installs a callback invoked when task_output has observed a task's terminal
+// status (completed/failed) or task_stop explicitly stopped it, so the caller can suppress or
+// cancel any duplicate/stale background completion wake-up notification for taskID.
+func (m *BackgroundTaskManager) SetOnFinalObserved(fn func(taskID string)) {
+	m.mu.Lock()
+	m.onFinalObserved = fn
 	m.mu.Unlock()
 }
 
@@ -170,14 +182,15 @@ func (m *BackgroundTaskManager) Start(workDir, command string, timeout time.Dura
 			tail = tail[len(tail)-maxTailBytes:]
 		}
 		snap := BackgroundTaskSnapshot{
-			TaskID:     id,
-			Command:    command,
-			WorkDir:    workDir,
-			Status:     status,
-			ExitCode:   exitCode,
-			StartedAt:  task.startedAt.UnixMilli(),
-			StoppedBy:  task.stoppedBy,
-			OutputTail: tail,
+			TaskID:        id,
+			Command:       command,
+			WorkDir:       workDir,
+			Status:        status,
+			ExitCode:      exitCode,
+			StartedAt:     task.startedAt.UnixMilli(),
+			StoppedBy:     task.stoppedBy,
+			OutputTail:    tail,
+			FinalObserved: task.finalObserved,
 		}
 		task.mu.Unlock()
 
@@ -217,22 +230,37 @@ func (m *BackgroundTaskManager) ReadOutput(ctx context.Context, taskID string, w
 	}
 
 	task.mu.Lock()
-	defer task.mu.Unlock()
 	full := task.buf.String()
 	delta := ""
 	if task.readPos < len(full) {
 		delta = full[task.readPos:]
 		task.readPos = len(full)
 	}
+	observedFinal := false
 	if task.finished {
 		status = "completed"
 		if task.exitCode != 0 {
 			status = "failed"
 		}
+		if !task.finalObserved {
+			task.finalObserved = true
+			observedFinal = true
+		}
 	} else {
 		status = "running"
 	}
-	return delta, status, task.exitCode, nil
+	code := task.exitCode
+	task.mu.Unlock()
+
+	if observedFinal {
+		m.mu.Lock()
+		cb := m.onFinalObserved
+		m.mu.Unlock()
+		if cb != nil {
+			cb(taskID)
+		}
+	}
+	return delta, status, code, nil
 }
 
 // StopWithInitiator terminates a running background task and records who stopped it ("user" or "model").
@@ -247,7 +275,14 @@ func (m *BackgroundTaskManager) StopWithInitiator(taskID, initiator string) erro
 	if !task.finished && initiator != "" {
 		task.stoppedBy = initiator
 	}
+	task.finalObserved = true
 	task.mu.Unlock()
+	m.mu.Lock()
+	cb := m.onFinalObserved
+	m.mu.Unlock()
+	if cb != nil {
+		cb(taskID)
+	}
 	task.cancel()
 	select {
 	case <-task.doneCh:

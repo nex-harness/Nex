@@ -60,11 +60,17 @@ type Loop struct {
 	messages                []ai.Message
 	steerQ                  []ai.Message
 	followUpQ               []ai.Message
+	bgNotifications         []queuedBgNotification
 	turnIdx                 int
 	running                 bool
 	cancelActiveTurn        context.CancelFunc
 	lastObservedInputTokens int // authoritative prompt token count reported by provider on latest turn
 	lastObservedMsgCount    int // len(l.messages) when lastObservedInputTokens was recorded
+}
+
+type queuedBgNotification struct {
+	taskID string
+	msg    ai.Message
 }
 
 // NewLoop constructs an Agent Loop from cfg and optional initial conversation history.
@@ -129,6 +135,58 @@ func (l *Loop) FollowUp(msg ai.Message) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.followUpQ = append(l.followUpQ, msg)
+}
+
+// EnqueueBackgroundNotification queues an async background task completion/failure notice
+// tagged by taskID so it can be delivered on the next turn boundary (or cancelled if the
+// model already read/stopped the task via task_output/task_stop).
+func (l *Loop) EnqueueBackgroundNotification(taskID string, msg ai.Message) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if taskID != "" {
+		for i := range l.bgNotifications {
+			if l.bgNotifications[i].taskID == taskID {
+				l.bgNotifications[i].msg = msg
+				return
+			}
+		}
+	}
+	l.bgNotifications = append(l.bgNotifications, queuedBgNotification{taskID: taskID, msg: msg})
+}
+
+// CancelBackgroundNotification removes any pending queued background notification for taskID
+// (e.g. after task_output already observed the task's terminal status or task_stop cancelled it).
+func (l *Loop) CancelBackgroundNotification(taskID string) bool {
+	if taskID == "" {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	kept := l.bgNotifications[:0]
+	removed := false
+	for _, n := range l.bgNotifications {
+		if n.taskID == taskID {
+			removed = true
+			continue
+		}
+		kept = append(kept, n)
+	}
+	l.bgNotifications = kept
+	return removed
+}
+
+func (l *Loop) popBackgroundNotifications() []ai.Message {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.bgNotifications) == 0 {
+		return nil
+	}
+	out := make([]ai.Message, len(l.bgNotifications))
+	for i, n := range l.bgNotifications {
+		out[i] = n.msg
+	}
+	l.bgNotifications = nil
+	return out
 }
 
 // Messages returns a snapshot copy of the conversation history.
@@ -629,19 +687,34 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 				smCopy := sm
 				l.emit(Event{Type: EventMessageEnd, TurnIdx: turnNo, Message: &smCopy})
 			}
-			// Continue loop so model processes tool results (and any steer messages)
+			// Deliver any unconsumed background task completion notices right after tool execution
+			// so the model sees them in the very next turn instead of after the entire run finishes.
+			for _, bm := range l.popBackgroundNotifications() {
+				l.appendMessage(bm)
+				bmCopy := bm
+				l.emit(Event{Type: EventMessageEnd, TurnIdx: turnNo, Message: &bmCopy})
+			}
+			// Continue loop so model processes tool results (and any steer / background notices)
 			continue
 		}
 
 		lastStopReason = stopReason
 		l.emit(Event{Type: EventTurnEnd, TurnIdx: turnNo, Telemetry: telemetryPtr})
 
-		// Check Steer queue first, then FollowUp queue before ending the run
+		// Check Steer queue first, then pending background notifications, then FollowUp queue before ending the run
 		if steers := l.popSteer(); len(steers) > 0 {
 			for _, sm := range steers {
 				l.appendMessage(sm)
 				smCopy := sm
 				l.emit(Event{Type: EventMessageEnd, Message: &smCopy})
+			}
+			continue
+		}
+		if bgMsgs := l.popBackgroundNotifications(); len(bgMsgs) > 0 {
+			for _, bm := range bgMsgs {
+				l.appendMessage(bm)
+				bmCopy := bm
+				l.emit(Event{Type: EventMessageEnd, Message: &bmCopy})
 			}
 			continue
 		}
