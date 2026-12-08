@@ -1,0 +1,191 @@
+import type { SessionRecord } from './types';
+
+/**
+ * Raw wire token syntax understood by backend `ExtractSessionReferences`: `#sess_...` / `#session_...`.
+ */
+export const SESSION_REF_REGEX = /#((?:sess|session)_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)/g;
+
+/**
+ * Display token syntax shown inside the composer textarea so users see a readable
+ * title pill (`#Title`) instead of an opaque `#sess_uuid` string, while still
+ * allowing atomic cursor deletion and lossless wire-format serialization.
+ *
+ * We use the invisible Word Joiner (`\u2060`) as a zero-width delimiter around
+ * `#<title>` (or `#<id>` when untitled) so that:
+ * - Visual width / line-wrap matches 1:1 between the `<textarea>` and its
+ *   highlight backdrop overlay (zero cursor drift!).
+ * - Any title containing spaces or CJK punctuation stays unambiguously bounded
+ *   for highlighting, atomic Backspace/Delete removal, and wire conversion.
+ */
+export const SESSION_REF_BOUNDARY = '\u2060';
+
+export const COMPOSER_SESSION_TOKEN_RE = /\u2060#([^\u2060\n]+)\u2060/g;
+
+export interface SessionRefSpan {
+  start: number;
+  end: number;
+  raw: string;
+  label: string;
+  sessionId?: string;
+}
+
+export function extractPromptSessionRefs(text: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const m of text.matchAll(SESSION_REF_REGEX)) {
+    const id = m[1];
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+/**
+ * Sanitizes a session title for display inside a single-line composer token.
+ */
+export function formatSessionRefLabel(session: { id: string; title?: string }): string {
+  const clean = (session.title || '')
+    .replace(/[\u2060\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return session.id;
+  return clean.length > 48 ? `${clean.slice(0, 48)}…` : clean;
+}
+
+/**
+ * Builds an inline display token for the composer (`\u2060#Title\u2060`).
+ */
+export function buildSessionDisplayToken(label: string): string {
+  const clean = label.replace(/[\u2060\r\n]+/g, ' ').trim();
+  return `${SESSION_REF_BOUNDARY}#${clean}${SESSION_REF_BOUNDARY}`;
+}
+
+/**
+ * Converts wire-format `#sess_...` tokens into readable `\u2060#Title\u2060` display tokens
+ * and returns the accompanying `label -> sessionId` lookup map.
+ */
+export function wireTextToComposerDisplay(
+  wireText: string,
+  sessions: ReadonlyArray<Pick<SessionRecord, 'id' | 'title'>>,
+): { text: string; refMap: Record<string, string> } {
+  if (!wireText) return { text: wireText, refMap: {} };
+  const byId = new Map<string, Pick<SessionRecord, 'id' | 'title'>>();
+  for (const s of sessions) {
+    byId.set(s.id, s);
+  }
+  const refMap: Record<string, string> = {};
+  const text = wireText.replace(SESSION_REF_REGEX, (full, sid: string) => {
+    const target = byId.get(sid);
+    if (!target) return full;
+    const label = formatSessionRefLabel(target);
+    refMap[label] = sid;
+    return buildSessionDisplayToken(label);
+  });
+  return { text, refMap };
+}
+
+/**
+ * Converts composer display text (which may contain `\u2060#Title\u2060` tokens) back to
+ * canonical wire format (`#sess_...`) before sending to the Runner / Server.
+ */
+export function composerDisplayToWireText(
+  displayText: string,
+  refMap: Readonly<Record<string, string>>,
+  sessions?: ReadonlyArray<Pick<SessionRecord, 'id' | 'title'>>,
+): string {
+  if (!displayText || !displayText.includes(SESSION_REF_BOUNDARY)) return displayText;
+  return displayText.replace(COMPOSER_SESSION_TOKEN_RE, (_full, label: string) => {
+    const directId = refMap[label];
+    if (directId) return `#${directId}`;
+    if (sessions) {
+      const matched = sessions.find((s) => formatSessionRefLabel(s) === label || s.id === label);
+      if (matched) return `#${matched.id}`;
+    }
+    return `#${label}`;
+  });
+}
+
+/**
+ * Locates all atomic session-reference spans in the composer text — both
+ * delimited display tokens (`\u2060#Title\u2060`) and raw `#sess_...` tokens.
+ */
+export function findSessionRefSpans(
+  text: string,
+  refMap?: Readonly<Record<string, string>>,
+): SessionRefSpan[] {
+  const spans: SessionRefSpan[] = [];
+  if (!text) return spans;
+
+  for (const m of text.matchAll(COMPOSER_SESSION_TOKEN_RE)) {
+    const start = m.index ?? 0;
+    const raw = m[0];
+    const label = m[1] || '';
+    spans.push({
+      start,
+      end: start + raw.length,
+      raw,
+      label,
+      sessionId: refMap?.[label],
+    });
+  }
+
+  for (const m of text.matchAll(SESSION_REF_REGEX)) {
+    const start = m.index ?? 0;
+    const raw = m[0];
+    const end = start + raw.length;
+    // Skip if already covered by a delimited display token.
+    if (spans.some((sp) => start >= sp.start && end <= sp.end)) continue;
+    spans.push({
+      start,
+      end,
+      raw,
+      label: m[1] || raw.slice(1),
+      sessionId: m[1],
+    });
+  }
+
+  spans.sort((a, b) => a.start - b.start);
+  return spans;
+}
+
+/**
+ * Computes the resulting text and caret position when pressing Backspace or Delete
+ * adjacent to (or inside) an atomic session-reference token.
+ *
+ * Returns `null` if the keypress should fall through to normal character editing.
+ */
+export function computeAtomicSessionRefDelete(
+  text: string,
+  selectionStart: number,
+  selectionEnd: number,
+  key: 'Backspace' | 'Delete',
+  refMap?: Readonly<Record<string, string>>,
+): { nextText: string; nextCursor: number } | null {
+  if (selectionStart !== selectionEnd) return null;
+  const spans = findSessionRefSpans(text, refMap);
+  if (spans.length === 0) return null;
+
+  const cursor = selectionStart;
+  for (const sp of spans) {
+    if (key === 'Backspace') {
+      // Case 1: Caret is right after the token, or right after a single trailing space following the token.
+      const trailingSpaceEnd = text[sp.end] === ' ' ? sp.end + 1 : sp.end;
+      if ((cursor > sp.start && cursor <= sp.end) || (cursor === trailingSpaceEnd && text[sp.end] === ' ')) {
+        const deleteEnd = cursor === trailingSpaceEnd ? trailingSpaceEnd : text[sp.end] === ' ' ? sp.end + 1 : sp.end;
+        const nextText = text.slice(0, sp.start) + text.slice(deleteEnd);
+        return { nextText, nextCursor: sp.start };
+      }
+    } else {
+      // Delete forward: caret is at the start of the token or anywhere inside it.
+      if (cursor >= sp.start && cursor < sp.end) {
+        const deleteEnd = text[sp.end] === ' ' ? sp.end + 1 : sp.end;
+        const nextText = text.slice(0, sp.start) + text.slice(deleteEnd);
+        return { nextText, nextCursor: sp.start };
+      }
+    }
+  }
+
+  return null;
+}

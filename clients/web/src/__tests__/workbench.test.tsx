@@ -911,15 +911,23 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByTestId('context-popover')).toBeNull();
 
-    // 2. Typing `#` opens session reference autocomplete and inserts `#sess_weather_ref `
+    // 2. Typing `#` opens session reference autocomplete and inserts a single inline link-styled title token
+    // (without rendering a duplicate strip above the textarea), while mapping back to `#sess_weather_ref` on send.
     const input = screen.getByTestId('composer-input') as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: '参考一下 #天气', selectionStart: 8 } });
     expect(screen.getByTestId('composer-session-menu')).toBeTruthy();
     expect(screen.getByTestId('session-ref-option-0').textContent).toContain('北京明天天气查询');
 
     fireEvent.mouseDown(screen.getByTestId('session-ref-option-0'));
-    expect(useNexStore.getState().composerText).toBe('参考一下 #sess_weather_ref ');
-    expect(screen.getByTestId('composer-session-refs')).toBeTruthy();
+    expect(useNexStore.getState().composerText).toBe('参考一下 \u2060#北京明天天气查询\u2060 ');
+    expect(useNexStore.getState().composerSessionRefs['北京明天天气查询']).toBe('sess_weather_ref');
+    expect(screen.getByTestId('composer-inline-session-ref').textContent).toContain('#北京明天天气查询');
+    expect(screen.queryByTestId('composer-session-refs')).toBeNull();
+
+    // 3. Pressing Backspace after the inline session reference removes the entire token atomically
+    input.setSelectionRange(input.value.length, input.value.length);
+    fireEvent.keyDown(input, { key: 'Backspace' });
+    expect(useNexStore.getState().composerText).toBe('参考一下 ');
   });
 
   it('supports turn tick scroll, collapsed-sidebar header padding, right-aligned workbench + menu, and settings syntax highlighting', () => {
@@ -7466,6 +7474,179 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       expect(screen.getByTestId('trajectory-export-json-btn')).toBeTruthy();
     } finally {
       globalThis.fetch = origFetch;
+    }
+  });
+
+  it('lists sessions across all runners in # picker, scrolls active item on arrow keys, deletes session ref atomically, and serializes title refs back to #sess_id on send', () => {
+    const sendEnvelopeSpy = vi.spyOn(wsClient, 'sendEnvelope').mockImplementation(() => 'env_test');
+    const scrollIntoViewSpy = vi.fn();
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoViewSpy;
+
+    try {
+      const runners = [
+        {
+          id: 'run_mac',
+          name: 'MacBook',
+          hostname: 'macbook.local',
+          os: 'darwin',
+          arch: 'arm64',
+          shell: '/bin/zsh',
+          workspace_default: '/repo/mac',
+          status: 'online' as const,
+          last_seen_at: 20000,
+          created_at: 1000,
+          capabilities: [],
+          version: '1.0.0',
+          tags: [],
+          synced_config_rev: 1,
+        },
+        {
+          id: 'run_linux',
+          name: 'LinuxBox',
+          hostname: 'linuxbox.local',
+          os: 'linux',
+          arch: 'amd64',
+          shell: '/bin/bash',
+          workspace_default: '/repo/linux',
+          status: 'online' as const,
+          last_seen_at: 20000,
+          created_at: 1000,
+          capabilities: [],
+          version: '1.0.0',
+          tags: [],
+          synced_config_rev: 1,
+        },
+      ];
+      // 15 sessions across both runners (exceeding the old 12-item cap) so runner 2 sessions are also listed
+      const sessions = [
+        {
+          id: 'sess_current',
+          runner_id: 'run_mac',
+          depth: 0,
+          title: '当前对话',
+          workspace_path: '/repo/mac',
+          agent_profile_slug: 'main',
+          model_id: 'gpt-5',
+          provider_id: 'p1',
+          permission_mode: 'interactive' as const,
+          status: 'idle' as const,
+          latest_context_tokens: 0,
+          context_window_limit: 128000,
+          created_at: 20000,
+          updated_at: 20000,
+          last_active_at: 20000,
+        },
+        ...Array.from({ length: 13 }, (_, i) => ({
+          id: `sess_mac_${i + 1}`,
+          runner_id: 'run_mac',
+          depth: 0,
+          title: `Mac 会话 ${i + 1}`,
+          workspace_path: '/repo/mac',
+          agent_profile_slug: 'main',
+          model_id: 'gpt-5',
+          provider_id: 'p1',
+          permission_mode: 'interactive' as const,
+          status: 'idle' as const,
+          latest_context_tokens: 0,
+          context_window_limit: 128000,
+          created_at: 10000 - i * 10,
+          updated_at: 10000 - i * 10,
+          last_active_at: 10000 - i * 10,
+        })),
+        {
+          id: 'sess_linux_target',
+          runner_id: 'run_linux',
+          depth: 0,
+          title: '跨Runner发现与代码同步',
+          workspace_path: '/srv/linux-app',
+          agent_profile_slug: 'main',
+          model_id: 'gpt-5',
+          provider_id: 'p1',
+          permission_mode: 'interactive' as const,
+          status: 'idle' as const,
+          latest_context_tokens: 0,
+          context_window_limit: 128000,
+          created_at: 5000,
+          updated_at: 5000,
+          last_active_at: 5000,
+        },
+      ];
+
+      useNexStore.setState({
+        locale: 'zh-CN',
+        mainView: 'workspace',
+        activeSessionId: 'sess_current',
+        selectedRunnerId: 'run_mac',
+        selectedWorkspacePath: '/repo/mac',
+        selectedProviderId: 'p1',
+        selectedModelId: 'gpt-5',
+        runners,
+        providers: [{ id: 'p1', name: 'OpenAI', kind: 'openai_responses', base_url: 'https://example.com' } as any],
+        models: [
+          {
+            id: 'gpt-5',
+            provider_id: 'p1',
+            display_name: 'GPT-5',
+            source: 'custom',
+            context_window: 128000,
+            max_output_tokens: 4096,
+            supports_vision: true,
+            supports_pdf: false,
+            supports_tools: true,
+            supports_reasoning: true,
+            supports_caching: true,
+            pricing: { input_per_1m: 0, output_per_1m: 0, cache_read_per_1m: 0, cache_write_per_1m: 0 },
+          },
+        ],
+        sessions,
+        streams: { sess_current: emptyStreamState() },
+        composerText: '',
+        composerSessionRefs: {},
+      });
+
+      render(<App />);
+      const input = screen.getByTestId('composer-input') as HTMLTextAreaElement;
+
+      // Open `#` menu -> all 14 other sessions across both runners are shown (not truncated to 12)
+      fireEvent.change(input, { target: { value: '看看 #', selectionStart: 4 } });
+      const menu = screen.getByTestId('composer-session-menu');
+      expect(menu).toBeTruthy();
+      expect(screen.getByTestId('session-ref-option-13').textContent).toContain('跨Runner发现与代码同步');
+      expect(screen.getByTestId('session-ref-option-13').textContent).toContain('LinuxBox');
+      expect(screen.getByTestId('session-ref-option-13').getAttribute('data-ac-idx')).toBe('13');
+
+      // Navigating down with ArrowDown calls scrollIntoView on the newly active item
+      scrollIntoViewSpy.mockClear();
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      expect(scrollIntoViewSpy).toHaveBeenCalled();
+
+      // Filter by runner name `LinuxBox` and select via Enter
+      fireEvent.change(input, { target: { value: '看看 #LinuxBox', selectionStart: 12 } });
+      expect(screen.getByTestId('session-ref-option-0').textContent).toContain('跨Runner发现与代码同步');
+      fireEvent.keyDown(input, { key: 'Enter' });
+
+      expect(useNexStore.getState().composerText).toBe('看看 \u2060#跨Runner发现与代码同步\u2060 ');
+      expect(screen.queryByTestId('composer-session-refs')).toBeNull();
+      expect(screen.getByTestId('composer-inline-session-ref').textContent).toContain('#跨Runner发现与代码同步');
+
+      // Send converts inline display token back to canonical `#sess_linux_target` wire format
+      fireEvent.keyDown(input, { key: 'Enter' });
+      expect(sendEnvelopeSpy).toHaveBeenCalled();
+      const sentPayload = sendEnvelopeSpy.mock.calls.find((c) => c[0] === 'session.prompt')?.[1] as { text?: string };
+      expect(sentPayload?.text).toBe('看看 #sess_linux_target');
+
+      // Also verify Delete key removes token atomically when caret is at the start of the token
+      act(() => {
+        useNexStore.getState().registerComposerSessionRef('跨Runner发现与代码同步', 'sess_linux_target');
+        useNexStore.getState().setComposerText('前缀 \u2060#跨Runner发现与代码同步\u2060 后缀');
+      });
+      input.setSelectionRange(3, 3);
+      fireEvent.keyDown(input, { key: 'Delete' });
+      expect(useNexStore.getState().composerText).toBe('前缀 后缀');
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+      sendEnvelopeSpy.mockRestore();
     }
   });
 });

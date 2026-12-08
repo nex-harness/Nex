@@ -55,6 +55,13 @@ import {
 import { type CSSProperties, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clampEffortIndex, formatEffortLabel, resolveEffortLevels } from '../core/effort';
 import { emptyStreamState } from '../core/reducer';
+import { getRunnerTint } from '../core/runnerColors';
+import {
+  buildSessionDisplayToken,
+  computeAtomicSessionRefDelete,
+  formatSessionRefLabel,
+  SESSION_REF_BOUNDARY,
+} from '../core/sessionRefs';
 import { useNexStore } from '../core/store';
 import { ChatTurnItem, ModelMeta, ThinkingEffort, ToolCallCard, WorkflowRecord } from '../core/types';
 import { formatMsg, type LocaleCode, type MessageKey } from '../i18n/messages';
@@ -670,23 +677,10 @@ function cleanUserDisplayText(raw: string): string {
   return raw.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/gi, '').trim() || raw;
 }
 
-const SESSION_REF_REGEX = /#((?:sess|session)_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)/g;
-
-function extractPromptSessionRefs(text: string): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const m of text.matchAll(SESSION_REF_REGEX)) {
-    const id = m[1];
-    if (id && !seen.has(id)) {
-      seen.add(id);
-      out.push(id);
-    }
-  }
-  return out;
-}
-
-// Shared tokenizer for `/command`, `@file`, and `#session` tokens in both Composer and UserBubble
-const SPECIAL_TOKEN_RE = /(^|[\s\n])(\/[a-zA-Z][a-zA-Z0-9:_-]*(?=$|[\s\n])|@[a-zA-Z0-9._/~:-]+|#[a-zA-Z][a-zA-Z0-9_-]*)/g;
+// Shared tokenizer for `/command`, `@file`, and `#session` tokens in both Composer and UserBubble.
+// Matches delimited display session tokens (`\u2060#Title\u2060`) and `#sess_...` anywhere (including after CJK text
+// without spaces), as well as whitespace-delimited `/command`, `@file`, and `#tag`.
+const SPECIAL_TOKEN_RE = /(\u2060#[^\u2060\n]+\u2060|#(?:sess|session)_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)|(^|[\s\n])(\/[a-zA-Z][a-zA-Z0-9:_-]*(?=$|[\s\n])|@[a-zA-Z0-9._/~:-]+|#[a-zA-Z][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*)/g;
 
 const BUILTIN_SLASH_COMMAND_SET = new Set([
   '/compact',
@@ -729,8 +723,9 @@ function renderHighlightedSpecialTokens(
   let keyIdx = 0;
   for (const m of raw.matchAll(SPECIAL_TOKEN_RE)) {
     const matchStart = m.index ?? 0;
-    const prefix = m[1] || '';
-    const token = m[2] || '';
+    const isDirectSessionRef = Boolean(m[1]);
+    const prefix = isDirectSessionRef ? '' : m[2] || '';
+    const token = isDirectSessionRef ? m[1] : m[3] || '';
     const tokenStart = matchStart + prefix.length;
     if (tokenStart > last) {
       nodes.push(<span key={`t_${keyIdx++}`}>{raw.slice(last, tokenStart)}</span>);
@@ -766,9 +761,21 @@ function renderHighlightedSpecialTokens(
           {token}
         </span>,
       );
+    } else if (token.startsWith(SESSION_REF_BOUNDARY)) {
+      // Delimited inline session reference (`\u2060#Title\u2060`) rendered as a link-like highlighted span
+      // in the composer backdrop so its character metrics stay 1:1 with the transparent textarea.
+      nodes.push(
+        <span
+          key={`sref_${keyIdx++}`}
+          data-testid={opts?.forBackdrop ? 'composer-inline-session-ref' : undefined}
+          className="rounded bg-brand-blue/12 font-normal text-brand-blue underline decoration-brand-blue/45 underline-offset-2"
+        >
+          {token}
+        </span>,
+      );
     } else if (token.startsWith('#')) {
       const refId = token.slice(1);
-      if (!opts?.forBackdrop && refId.startsWith('sess_') && opts?.onClickSessionRef) {
+      if (!opts?.forBackdrop && (refId.startsWith('sess_') || refId.startsWith('session_')) && opts?.onClickSessionRef) {
         const target = opts.sessions?.find((s) => s.id === refId);
         const label = target?.title || refId;
         nodes.push(
@@ -777,7 +784,7 @@ function renderHighlightedSpecialTokens(
             type="button"
             onClick={() => opts.onClickSessionRef?.(refId)}
             title={opts.locale ? formatMsg(opts.locale, 'chat.openReferencedSession', { refId }) : refId}
-            className="mx-0.5 inline-flex max-w-[240px] items-center gap-1 rounded-md border border-brand-blue/30 bg-brand-blue/10 px-1.5 py-0.5 align-baseline text-ui-xs font-medium text-brand-blue transition-colors hover:bg-brand-blue/20"
+            className="mx-0.5 inline-flex max-w-[260px] items-center gap-0.5 rounded bg-brand-blue/12 px-1 py-0.5 align-baseline font-medium text-brand-blue underline decoration-brand-blue/45 underline-offset-2 transition-colors hover:bg-brand-blue/20"
           >
             <Hash className="size-3 shrink-0" />
             <span className="truncate">{label}</span>
@@ -789,7 +796,7 @@ function renderHighlightedSpecialTokens(
             key={`hash_${keyIdx++}`}
             className={
               opts?.forBackdrop
-                ? 'rounded bg-brand-blue/15 text-brand-blue'
+                ? 'rounded bg-brand-blue/12 text-brand-blue underline decoration-brand-blue/45 underline-offset-2'
                 : 'inline-block rounded bg-brand-blue/12 px-1 py-0.5 font-mono text-[0.92em] font-medium text-brand-blue'
             }
           >
@@ -1481,8 +1488,9 @@ function detectAutocomplete(text: string, cursor: number): AutocompleteTrigger |
     };
   }
 
-  // Inline `#session` conversation reference autocomplete (Nex `#` parity)
-  const sessionMatch = /(?:^|\s)#([^\s#]*)$/.exec(before);
+  // Inline `#session` conversation reference autocomplete (Nex `#` parity).
+  // Allow `#` at start, after whitespace, or after CJK/punctuation, while avoiding re-triggering inside `\u2060#Title\u2060`.
+  const sessionMatch = /(?:^|[\s\u3000-\u303f\uff00-\uffef\u4e00-\u9fff])#([^\s#\u2060]*)$/.exec(before);
   if (sessionMatch) {
     const query = sessionMatch[1] || '';
     const hashPos = safeCursor - query.length - 1;
@@ -1586,6 +1594,7 @@ function Composer({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const modelPopoverRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const MAX_COMPOSER_HEIGHT = 200;
@@ -1618,6 +1627,9 @@ function Composer({
   const providers = useNexStore((s) => s.providers);
   const sessions = useNexStore((s) => s.sessions);
   const activeSessionId = useNexStore((s) => s.activeSessionId);
+  const composerSessionRefs = useNexStore((s) => s.composerSessionRefs);
+  const registerComposerSessionRef = useNexStore((s) => s.registerComposerSessionRef);
+  const runnerBadgeStyle = useNexStore((s) => s.preferences.runner_badge_style);
   const skills = useNexStore((s) => s.skills);
   const plugins = useNexStore((s) => s.plugins);
   const workflows = useNexStore((s) => s.workflows);
@@ -2003,23 +2015,26 @@ function Composer({
       .slice(0, 12);
   }, [acTrigger, slashCommands]);
 
+  const runnerById = useMemo(() => new Map(runners.map((r) => [r.id, r])), [runners]);
+
   const filteredSessions = useMemo(() => {
     if (acTrigger?.kind !== 'session') return [];
-    const q = acTrigger.query.toLowerCase();
+    const tokens = acTrigger.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return sessions
-      .filter((s) => s.id !== activeSessionId && (s.depth ?? 0) === 0)
-      .filter(
-        (s) =>
-          !q ||
-          (s.title || '').toLowerCase().includes(q) ||
-          s.id.toLowerCase().includes(q) ||
-          (s.workspace_path || '').toLowerCase().includes(q),
-      )
-      .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0))
-      .slice(0, 12);
-  }, [acTrigger, sessions, activeSessionId]);
+      .filter((s) => {
+        if (s.id === activeSessionId || (s.depth ?? 0) !== 0) return false;
+        if (s.id.startsWith('sess_cron_') && s.status !== 'running') return false;
+        return true;
+      })
+      .filter((s) => {
+        if (tokens.length === 0) return true;
+        const rName = runnerById.get(s.runner_id)?.name || '';
+        const haystack = `${s.title || ''} ${s.id} ${s.workspace_path || ''} ${rName} ${s.runner_id || ''}`.toLowerCase();
+        return tokens.every((tok) => haystack.includes(tok));
+      })
+      .sort((a, b) => (b.last_active_at || b.updated_at || b.created_at || 0) - (a.last_active_at || a.updated_at || a.created_at || 0));
+  }, [acTrigger, sessions, activeSessionId, runnerById]);
 
-  const referencedSessionIds = useMemo(() => extractPromptSessionRefs(composerText), [composerText]);
   const activeSessionTitle = useMemo(
     () => sessions.find((s) => s.id === activeSessionId)?.title,
     [sessions, activeSessionId],
@@ -2076,12 +2091,30 @@ function Composer({
     });
   };
 
+  const applySessionRefChoice = (sess: { id: string; title?: string }) => {
+    const label = formatSessionRefLabel(sess);
+    registerComposerSessionRef(label, sess.id);
+    applyAutocompleteChoice(`${buildSessionDisplayToken(label)} `);
+  };
+
   useEffect(() => {
     const container = acMenuRef.current;
     if (!container) return;
     const activeEl = container.querySelector(`[data-ac-idx="${activeAcIdx}"]`) as HTMLElement | null;
-    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+    if (!activeEl) return;
+    if (typeof activeEl.scrollIntoView === 'function') {
       activeEl.scrollIntoView({ block: 'nearest' });
+    }
+    // Also ensure scroll container adjusts even when scrollIntoView is a no-op or in sticky headers
+    if (container.scrollHeight > container.clientHeight && activeEl.offsetHeight > 0) {
+      const itemTop = activeEl.offsetTop;
+      const itemBottom = itemTop + activeEl.offsetHeight;
+      const headerPad = 28;
+      if (itemTop < container.scrollTop + headerPad) {
+        container.scrollTop = Math.max(0, itemTop - headerPad);
+      } else if (itemBottom > container.scrollTop + container.clientHeight) {
+        container.scrollTop = itemBottom - container.clientHeight;
+      }
     }
   }, [activeAcIdx, acTrigger?.kind, acTrigger?.query]);
 
@@ -2185,7 +2218,7 @@ function Composer({
       }
       className="nex-popover-up absolute bottom-full left-0 right-0 z-50 mb-2 max-h-64 overflow-y-auto rounded-xl border border-border bg-popover p-1.5 shadow-xl"
     >
-      <div className="flex items-center justify-between px-2 py-1 text-[11px] font-medium text-foreground-subtlest">
+      <div className="sticky top-0 z-10 flex items-center justify-between bg-popover px-2 py-1 text-[11px] font-medium text-foreground-subtlest">
         <span>
           {acTrigger.kind === 'slash'
             ? formatMsg(locale, 'chat.commandsSkills')
@@ -2244,15 +2277,22 @@ function Composer({
         ) : (
           filteredSessions.map((sess, idx) => {
             const folder = sess.workspace_path ? baseName(sess.workspace_path) : '';
+            const runnerMeta = runnerById.get(sess.runner_id);
+            const runnerName = runnerMeta?.name || sess.runner_id || '';
+            const runnerTint =
+              runners.length > 1 && runnerName
+                ? getRunnerTint(sess.runner_id, runnerMeta?.status, runnerBadgeStyle, runnerMeta?.color)
+                : null;
             const shortId = sess.id.length > 16 ? `${sess.id.slice(0, 14)}…` : sess.id;
             return (
               <button
                 key={sess.id}
                 type="button"
+                data-ac-idx={idx}
                 data-testid={`session-ref-option-${idx}`}
                 onMouseDown={(e) => {
                   e.preventDefault();
-                  applyAutocompleteChoice(`#${sess.id} `);
+                  applySessionRefChoice(sess);
                 }}
                 onMouseEnter={() => setActiveAcIdx(idx)}
                 className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
@@ -2263,6 +2303,13 @@ function Composer({
                 <span className="min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground">
                   {sess.title || sess.id}
                 </span>
+                {runnerTint && (
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${runnerTint.badge}`}
+                  >
+                    {runnerName}
+                  </span>
+                )}
                 {folder && (
                   <span className="hidden shrink-0 rounded bg-surface px-1.5 py-0.5 text-[10px] text-foreground-subtlest sm:inline">
                     {folder}
@@ -2286,6 +2333,7 @@ function Composer({
             <button
               key={relPath}
               type="button"
+              data-ac-idx={idx}
               data-testid={`mention-option-${idx}`}
               onMouseDown={(e) => {
                 e.preventDefault();
@@ -2303,34 +2351,6 @@ function Composer({
           );
         })
       )}
-    </div>
-  ) : null;
-
-  const referencedSessionStrip = referencedSessionIds.length > 0 ? (
-    <div data-testid="composer-session-refs" className="mb-1.5 flex flex-wrap gap-1.5">
-      {referencedSessionIds.map((refId) => {
-        const target = sessions.find((s) => s.id === refId);
-        return (
-          <span
-            key={refId}
-            className="inline-flex max-w-[260px] items-center gap-1 rounded-lg border border-brand-blue/30 bg-brand-blue/10 px-2 py-0.5 text-ui-xs text-brand-blue"
-          >
-            <Hash className="size-3 shrink-0" />
-            <span className="truncate font-medium">{target?.title || refId}</span>
-            <button
-              type="button"
-              aria-label={formatMsg(locale, 'chat.removeSessionReference')}
-              onClick={() => {
-                const next = composerText.replace(new RegExp(`#${refId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s?`, 'g'), '');
-                setComposerText(next);
-              }}
-              className="ml-0.5 rounded p-0.5 transition-colors hover:bg-brand-blue/20"
-            >
-              <X className="size-2.5" />
-            </button>
-          </span>
-        );
-      })}
     </div>
   ) : null;
 
@@ -2383,8 +2403,8 @@ function Composer({
     const re = new RegExp(SPECIAL_TOKEN_RE.source, SPECIAL_TOKEN_RE.flags);
     let m: RegExpExecArray | null;
     while ((m = re.exec(composerText)) !== null) {
-      const tok = m[2];
-      if (tok[0] !== '/' || isKnownSlashCommand(tok, knownSlashCommands)) {
+      const tok = m[1] || m[3] || '';
+      if (tok && (tok[0] !== '/' || isKnownSlashCommand(tok, knownSlashCommands))) {
         return true;
       }
     }
@@ -2426,10 +2446,10 @@ function Composer({
         </div>
       )}
       {attachmentStrip}
-      {referencedSessionStrip}
       <div className="relative w-full">
         {hasSpecialTokens && (
           <div
+            ref={backdropRef}
             aria-hidden="true"
             className={`${isDraft ? 'min-h-[52px]' : 'min-h-[24px]'} pointer-events-none absolute inset-0 max-h-[200px] overflow-hidden whitespace-pre-wrap break-words text-ui-base leading-relaxed text-foreground`}
           >
@@ -2445,6 +2465,12 @@ function Composer({
           data-testid="composer-input"
           rows={isDraft ? 2 : 1}
           value={composerText}
+        spellCheck={!hasSpecialTokens}
+        onScroll={(e) => {
+          if (backdropRef.current) {
+            backdropRef.current.scrollTop = e.currentTarget.scrollTop;
+          }
+        }}
         onChange={(e) => {
           setComposerText(e.target.value);
           setCursorPos(e.target.selectionStart ?? e.target.value.length);
@@ -2483,6 +2509,31 @@ function Composer({
             imeComposingRef.current ||
             e.keyCode === 229 ||
             Date.now() - imeCompositionEndAtRef.current < 100;
+          if ((e.key === 'Backspace' || e.key === 'Delete') && !isIMEEvent) {
+            const el = e.currentTarget;
+            const selStart = el.selectionStart ?? composerText.length;
+            const selEnd = el.selectionEnd ?? selStart;
+            const atomic = computeAtomicSessionRefDelete(
+              composerText,
+              selStart,
+              selEnd,
+              e.key,
+              composerSessionRefs,
+            );
+            if (atomic) {
+              e.preventDefault();
+              setComposerText(atomic.nextText);
+              setCursorPos(atomic.nextCursor);
+              setAcDismissed(false);
+              window.requestAnimationFrame(() => {
+                const ta = textareaRef.current;
+                if (ta) {
+                  ta.setSelectionRange(atomic.nextCursor, atomic.nextCursor);
+                }
+              });
+              return;
+            }
+          }
           if (showAcPopover && acTrigger && acItemCount > 0) {
             if (e.key === 'ArrowDown' || (e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'n')) {
               e.preventDefault();
@@ -2506,7 +2557,7 @@ function Composer({
                 if (chosen) applyAutocompleteChoice(chosen.insertText);
               } else if (acTrigger.kind === 'session') {
                 const chosenSess = filteredSessions[activeAcIdx];
-                if (chosenSess) applyAutocompleteChoice(`#${chosenSess.id} `);
+                if (chosenSess) applySessionRefChoice(chosenSess);
               } else {
                 const chosenFile = mentionFiles[activeAcIdx];
                 if (chosenFile) applyAutocompleteChoice(`@${chosenFile} `);

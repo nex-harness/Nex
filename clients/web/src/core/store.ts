@@ -12,6 +12,7 @@ import {
   setRuntimeServerUrl,
 } from './protocol';
 import { applySessionEvent, emptyStreamState, mergeCompactedTelemetry, RawSessionEventRow, sealRunningItems, SessionStreamState } from './reducer';
+import { composerDisplayToWireText, wireTextToComposerDisplay } from './sessionRefs';
 import {
   AgentProfile,
   AppUpdateCheckResult,
@@ -664,6 +665,7 @@ export interface AppState {
   permissionMode: 'full_access' | 'interactive' | 'read_only' | 'plan';
   activeSessionId: string;
   composerText: string;
+  composerSessionRefs: Record<string, string>;
   composerAttachments: ComposerAttachment[];
   composerAttachmentsBySession: Record<string, ComposerAttachment[]>;
   editingMessage: { sessionId: string; seq: number; originalText: string } | null;
@@ -701,6 +703,7 @@ export interface AppState {
   closeImagePreview: () => void;
 
   setComposerText: (text: string) => void;
+  registerComposerSessionRef: (label: string, sessionId: string) => void;
   startEditingMessage: (sessionId: string, seq: number, text: string) => void;
   cancelEditingMessage: () => void;
   addComposerAttachment: (att: ComposerAttachment) => void;
@@ -1004,6 +1007,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   })(),
   activeSessionId: '',
   composerText: readPersistedComposerDraft(''),
+  composerSessionRefs: {},
   composerAttachments: [],
   composerAttachmentsBySession: {},
   editingMessage: null,
@@ -1091,21 +1095,29 @@ export const useNexStore = create<AppState>((set, get) => ({
   closeImagePreview: () => set({ previewImage: null }),
 
   setComposerText: (text) => {
-    persistComposerDraft(get().activeSessionId, text);
+    const st = get();
+    const wire = composerDisplayToWireText(text, st.composerSessionRefs, st.sessions);
+    persistComposerDraft(st.activeSessionId, wire);
     set({ composerText: text });
   },
+  registerComposerSessionRef: (label, sessionId) =>
+    set((s) => ({
+      composerSessionRefs: { ...s.composerSessionRefs, [label]: sessionId },
+    })),
   startEditingMessage: (sessionId, seq, text) => {
+    const converted = wireTextToComposerDisplay(text, get().sessions);
     persistComposerDraft(sessionId, text);
-    set({
-      composerText: text,
+    set((s) => ({
+      composerText: converted.text,
+      composerSessionRefs: { ...s.composerSessionRefs, ...converted.refMap },
       editingMessage: { sessionId, seq, originalText: text },
-    });
+    }));
   },
   cancelEditingMessage: () => {
     const cur = get();
     if (!cur.editingMessage) return;
     persistComposerDraft(cur.activeSessionId, '');
-    set({ composerText: '', editingMessage: null });
+    set({ composerText: '', composerSessionRefs: {}, editingMessage: null });
   },
   addComposerAttachment: (att) =>
     set((s) => {
@@ -2290,6 +2302,10 @@ export const useNexStore = create<AppState>((set, get) => ({
       );
       const mergedSessions =
         preservedOptimistic.length > 0 ? [...preservedOptimistic, ...fetchedSessions] : fetchedSessions;
+      const upgradedComposer =
+        state.composerText && /#(?:sess|session)_/.test(state.composerText)
+          ? wireTextToComposerDisplay(state.composerText, mergedSessions)
+          : null;
 
       return {
         runners: runners || [],
@@ -2307,6 +2323,12 @@ export const useNexStore = create<AppState>((set, get) => ({
         selectedModelId: nextModelId,
         thinkingEffort: nextThinkingEffort,
         permissionMode: nextPermissionMode,
+        ...(upgradedComposer
+          ? {
+              composerText: upgradedComposer.text,
+              composerSessionRefs: { ...state.composerSessionRefs, ...upgradedComposer.refMap },
+            }
+          : {}),
       };
     });
   },
@@ -2375,10 +2397,12 @@ export const useNexStore = create<AppState>((set, get) => ({
         prevKey !== nextKey
           ? savedSidePaneBySession[nextKey] || { sidePaneVisible: false, rightTabs: [], activeRightTabId: '' }
           : { sidePaneVisible: s.sidePaneVisible, rightTabs: s.rightTabs, activeRightTabId: s.activeRightTabId };
+      const restoredDraft = wireTextToComposerDisplay(readPersistedComposerDraft(sessionId), s.sessions);
       return {
         mainView: preserveView ? s.mainView : 'workspace',
         activeSessionId: sessionId,
-        composerText: readPersistedComposerDraft(sessionId),
+        composerText: restoredDraft.text,
+        composerSessionRefs: restoredDraft.refMap,
         composerAttachments: s.composerAttachmentsBySession[nextKey] || [],
         editingMessage: s.editingMessage?.sessionId === sessionId ? s.editingMessage : null,
         selectedProviderId: resolvedBefore.providerId,
@@ -2582,10 +2606,12 @@ export const useNexStore = create<AppState>((set, get) => ({
         prevKey !== nextKey
           ? savedSidePaneBySession[nextKey] || { sidePaneVisible: false, rightTabs: [], activeRightTabId: '' }
           : { sidePaneVisible: s.sidePaneVisible, rightTabs: s.rightTabs, activeRightTabId: s.activeRightTabId };
+      const restoredDraft = wireTextToComposerDisplay(readPersistedComposerDraft(''), s.sessions);
       return {
         mainView: 'workspace',
         activeSessionId: '',
-        composerText: readPersistedComposerDraft(''),
+        composerText: restoredDraft.text,
+        composerSessionRefs: restoredDraft.refMap,
         composerAttachments: s.composerAttachmentsBySession[nextKey] || [],
         editingMessage: null,
         selectedRunnerId: runnerId || s.selectedRunnerId,
@@ -2635,8 +2661,10 @@ export const useNexStore = create<AppState>((set, get) => ({
       delete nextAttachMap[composerDraftKey(sessionId)];
       if (s.activeSessionId === sessionId) {
         persistActiveSessionId('');
+        const restoredDraft = wireTextToComposerDisplay(readPersistedComposerDraft(''), s.sessions);
         updates.activeSessionId = '';
-        updates.composerText = readPersistedComposerDraft('');
+        updates.composerText = restoredDraft.text;
+        updates.composerSessionRefs = restoredDraft.refMap;
         updates.composerAttachments = nextAttachMap[composerDraftKey('')] || [];
       }
       updates.composerAttachmentsBySession = nextAttachMap;
@@ -2674,8 +2702,12 @@ export const useNexStore = create<AppState>((set, get) => ({
     await get().refreshInitialData();
     await get().selectSession(forked.id);
     if (opts?.prefillText !== undefined) {
+      const converted = wireTextToComposerDisplay(opts.prefillText, get().sessions);
       persistComposerDraft(forked.id, opts.prefillText);
-      set({ composerText: opts.prefillText });
+      set((s) => ({
+        composerText: converted.text,
+        composerSessionRefs: { ...s.composerSessionRefs, ...converted.refMap },
+      }));
     }
     return forked.id;
   },
@@ -2715,14 +2747,15 @@ export const useNexStore = create<AppState>((set, get) => ({
 
   sendPromptOrSteer: (overrideText, mode = 'follow_up', overrideAttachments) => {
     const s = get();
-    const text = (overrideText ?? s.composerText).trim();
+    const rawText = (overrideText ?? s.composerText).trim();
+    const text = composerDisplayToWireText(rawText, s.composerSessionRefs, s.sessions).trim();
     if (
       overrideText === undefined &&
       s.editingMessage &&
       s.editingMessage.sessionId === s.activeSessionId
     ) {
       const { sessionId: editSid, seq: editSeq } = s.editingMessage;
-      set({ editingMessage: null, composerText: '' });
+      set({ editingMessage: null, composerText: '', composerSessionRefs: {} });
       persistComposerDraft(editSid, '');
       if (text) {
         void get().editAndResendMessage(editSid, editSeq, text);
@@ -2796,7 +2829,12 @@ export const useNexStore = create<AppState>((set, get) => ({
         set((prev) => {
           const nextMap = { ...prev.composerAttachmentsBySession };
           delete nextMap[composerDraftKey(sessionId)];
-          return { composerText: '', composerAttachments: [], composerAttachmentsBySession: nextMap };
+          return {
+            composerText: '',
+            composerSessionRefs: {},
+            composerAttachments: [],
+            composerAttachmentsBySession: nextMap,
+          };
         });
       }
       return;
@@ -2927,7 +2965,12 @@ export const useNexStore = create<AppState>((set, get) => ({
         const nextMap = { ...prev.composerAttachmentsBySession };
         if (wasDraft) delete nextMap[composerDraftKey('')];
         delete nextMap[composerDraftKey(sessionId)];
-        return { composerText: '', composerAttachments: [], composerAttachmentsBySession: nextMap };
+        return {
+          composerText: '',
+          composerSessionRefs: {},
+          composerAttachments: [],
+          composerAttachmentsBySession: nextMap,
+        };
       });
     }
   },
@@ -3058,8 +3101,10 @@ export const useNexStore = create<AppState>((set, get) => ({
       delete nextAttachMap[composerDraftKey(sessionId)];
       if (s.activeSessionId === sessionId) {
         persistActiveSessionId('');
+        const restoredDraft = wireTextToComposerDisplay(readPersistedComposerDraft(''), s.sessions);
         updates.activeSessionId = '';
-        updates.composerText = readPersistedComposerDraft('');
+        updates.composerText = restoredDraft.text;
+        updates.composerSessionRefs = restoredDraft.refMap;
         updates.composerAttachments = nextAttachMap[composerDraftKey('')] || [];
       }
       updates.composerAttachmentsBySession = nextAttachMap;
