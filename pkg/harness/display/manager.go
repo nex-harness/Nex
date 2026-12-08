@@ -557,7 +557,9 @@ func (m *Manager) StopSession(_ context.Context, req SessionStopRequest) {
 }
 
 func (m *Manager) EmergencyStop(ctx context.Context, sessionID, streamID string) {
-	m.StopSession(ctx, SessionStopRequest{SessionID: sessionID, StreamID: streamID})
+	// Cancel any pending human handoff without tearing down the user's live viewing stream.
+	_ = ctx
+	_ = streamID
 	m.ResolveHandoff(sessionID, false)
 }
 
@@ -1056,6 +1058,12 @@ func (m *Manager) HandleLegacyControl(ctx context.Context, raw json.RawMessage) 
 		return SessionStatePayload{SessionID: req.SessionID, StreamID: req.StreamID, TargetKind: TargetDesktop, Active: false, Streaming: false}, nil
 	case "emergency_stop":
 		m.EmergencyStop(ctx, req.SessionID, req.StreamID)
+		m.mu.Lock()
+		ss := m.streams[req.StreamID]
+		m.mu.Unlock()
+		if ss != nil {
+			return m.buildState(ss), nil
+		}
 		return SessionStatePayload{SessionID: req.SessionID, StreamID: req.StreamID, TargetKind: TargetDesktop, Active: false, Streaming: false}, nil
 	default:
 		return SessionStatePayload{SessionID: req.SessionID, StreamID: req.StreamID, TargetKind: TargetDesktop}, nil

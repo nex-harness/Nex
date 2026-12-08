@@ -1258,7 +1258,7 @@ export const zhCN = {
   "computer.releaseControl": "释放控制",
   "computer.startStream": "开始推流",
   "computer.stopStream": "停止推流",
-  "computer.emergencyStop": "紧急停止",
+  "computer.emergencyStop": "中止操作",
   "computer.handoffTitle": "需要人工协助",
   "computer.handoffDesc": "请完成桌面操作后将控制权交还给 Nex。",
   "computer.handoffResume": "交还给 Nex",

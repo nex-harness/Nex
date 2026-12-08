@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Monitor, Hand, OctagonX, Play, Square, Minimize2, SlidersHorizontal, X } from 'lucide-react';
+import { Monitor, Hand, OctagonX, Minimize2, SlidersHorizontal, X } from 'lucide-react';
 import { useNexStore } from '../core/store';
 import { formatMsg, type MessageKey } from '../i18n/messages';
 import { WebRTCDisplaySurface } from './WebRTCDisplaySurface';
@@ -39,6 +39,7 @@ export function ComputerTabPanel() {
   const setComputerStreamPrefs = useNexStore((s) => s.setComputerStreamPrefs);
   const runnerProbe = useNexStore((s) => (selectedRunnerId ? s.computerProbes[selectedRunnerId] : undefined));
   const sendComputerControl = useNexStore((s) => s.sendComputerControl);
+  const abortActiveSession = useNexStore((s) => s.abortActiveSession);
   const updateDisplaySession = useNexStore((s) => s.updateDisplaySession);
   const resolveComputerHandoff = useNexStore((s) => s.resolveComputerHandoff);
   const sidePaneFullscreen = useNexStore((s) => s.sidePaneFullscreen);
@@ -327,27 +328,15 @@ export function ComputerTabPanel() {
         </button>
         <button
           type="button"
-          onClick={() =>
-            void sendComputerControl({
-              session_id: activeSessionId,
-              stream_id: streamId,
-              action: isStreaming ? 'stream_stop' : 'stream_start',
-            })
-          }
-          className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md border text-[11px] transition-colors ${baseBtn}`}
-        >
-          {isStreaming ? <Square size={11} /> : <Play size={11} />}
-          {isStreaming ? t('computer.stopStream') : t('computer.startStream')}
-        </button>
-        <button
-          type="button"
-          onClick={() =>
+          data-testid="computer-abort-action"
+          onClick={() => {
+            abortActiveSession();
             void sendComputerControl({
               session_id: activeSessionId,
               stream_id: streamId,
               action: 'emergency_stop',
-            })
-          }
+            });
+          }}
           className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md border text-[11px] transition-colors ${dangerBtn}`}
         >
           <OctagonX size={12} />
@@ -361,7 +350,7 @@ export function ComputerTabPanel() {
               setFloatingOpen(false);
               setSidePaneFullscreen(false);
             }}
-            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md border border-white/20 bg-white/10 text-[11px] text-white hover:bg-white/20 transition-colors"
+            className="col-span-2 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md border border-white/20 bg-white/10 text-[11px] text-white hover:bg-white/20 transition-colors"
           >
             <Minimize2 size={12} />
             {t('computer.exitFullscreen')}

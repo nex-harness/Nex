@@ -1045,7 +1045,7 @@ func (s *Server) proxyClientRPCWithTimeout(ctx context.Context, cc *clientConn, 
 					s.computerToRunner[ccReq.StreamID] = runnerID
 					s.mu.Unlock()
 				}
-			} else if ccReq.Action == "stream_stop" || ccReq.Action == "emergency_stop" {
+			} else if ccReq.Action == "stream_stop" {
 				cc.subMu.Lock()
 				delete(cc.computerAttached, ccReq.StreamID)
 				cc.subMu.Unlock()

@@ -1256,7 +1256,7 @@ export const enUS = {
   "computer.releaseControl": "Release Control",
   "computer.startStream": "Start Stream",
   "computer.stopStream": "Stop Stream",
-  "computer.emergencyStop": "Emergency Stop",
+  "computer.emergencyStop": "Abort Action",
   "computer.handoffTitle": "Human Action Required",
   "computer.handoffDesc": "Complete the desktop step and hand control back to Nex.",
   "computer.handoffResume": "Resume Nex",

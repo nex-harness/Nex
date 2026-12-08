@@ -7764,6 +7764,19 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
         );
       });
 
+      expect(screen.getByTestId('computer-abort-action')).toBeTruthy();
+      fireEvent.click(screen.getByTestId('computer-abort-action'));
+      expect(sendSpy).toHaveBeenCalledWith(
+        'session.abort',
+        {},
+        expect.objectContaining({ runner_id: 'run_1', session_id: 's_cu_tab' }),
+      );
+      expect(rpcSpy).toHaveBeenCalledWith(
+        'computer.control',
+        expect.objectContaining({ action: 'emergency_stop', session_id: 's_cu_tab' }),
+        expect.objectContaining({ runner_id: 'run_1', session_id: 's_cu_tab' }),
+      );
+
       // Full-page immersive fullscreen toggle via single header button -> floating draggable orb & menu
       const paneContainer = screen.getByTestId('side-pane-container');
       expect(paneContainer.getAttribute('data-fullscreen')).toBe('false');
