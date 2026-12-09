@@ -2168,14 +2168,16 @@ export function applySessionEvents(
           { ...ev, seq: ev.seq },
         );
         // Sync updated compaction fields
-        items.length = 0;
-        items.push(...single.items);
-        dirtyItems.clear();
-        dirtyParts.clear();
-        dirtyTools.clear();
-        itemCaches.clear();
-        toolIndexSeeded = false;
-        toolLoc.clear();
+        if (single.items !== items) {
+          items.length = 0;
+          items.push(...single.items);
+          dirtyItems.clear();
+          dirtyParts.clear();
+          dirtyTools.clear();
+          itemCaches.clear();
+          toolIndexSeeded = false;
+          toolLoc.clear();
+        }
         uiBadges = single.uiBadges;
         badgesCloned = true;
         lastCompactedAt = single.lastCompactedAt;

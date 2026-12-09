@@ -408,4 +408,76 @@ describe('Property Tests & Formal Invariant Proofs (Web/Shared)', () => {
       expect(ok).toBe(checks.length && checks.upper && checks.lower && checks.digit && checks.special);
     }
   });
+
+  it('Regression: applySessionEvents preserves prior items across microcompact compactions while inserting cards for manual/auto compactions', () => {
+    const events: RawSessionEventRow[] = [
+      {
+        session_id: 's_micro',
+        seq: 1,
+        turn_idx: 0,
+        event_type: 'message_end',
+        payload: { message: { role: 'user', content: [{ type: 'text', text: 'First question' }] } },
+        created_at: 1700000001000,
+      },
+      {
+        session_id: 's_micro',
+        seq: 2,
+        turn_idx: 0,
+        event_type: 'message_end',
+        payload: { message: { role: 'assistant', content: [{ type: 'text', text: 'First answer' }] } },
+        created_at: 1700000002000,
+      },
+      {
+        session_id: 's_micro',
+        seq: 3,
+        turn_idx: 0,
+        event_type: 'compaction',
+        payload: {
+          reason: 'microcompact',
+          compaction: { status: 'completed', before_messages: 10, after_messages: 10, before_tokens: 90000, after_tokens: 75000 },
+        },
+        created_at: 1700000003000,
+      },
+      {
+        session_id: 's_micro',
+        seq: 4,
+        turn_idx: 1,
+        event_type: 'message_end',
+        payload: { message: { role: 'user', content: [{ type: 'text', text: 'Second question' }] } },
+        created_at: 1700000004000,
+      },
+      {
+        session_id: 's_micro',
+        seq: 5,
+        turn_idx: 1,
+        event_type: 'compaction',
+        payload: {
+          reason: 'manual',
+          compaction: { status: 'completed', before_messages: 12, after_messages: 4, before_tokens: 78000, after_tokens: 12000, summary: 'Compacted summary' },
+        },
+        created_at: 1700000005000,
+      },
+      {
+        session_id: 's_micro',
+        seq: 6,
+        turn_idx: 2,
+        event_type: 'message_end',
+        payload: { message: { role: 'assistant', content: [{ type: 'text', text: 'Third answer' }] } },
+        created_at: 1700000006000,
+      },
+    ];
+
+    const batched = applySessionEvents(emptyStreamState(), 'r1', events);
+    const sequential = events.reduce((s, ev) => applySessionEvent(s, 'r1', ev), emptyStreamState());
+
+    expect(batched).toEqual(sequential);
+    expect(batched.items.map((it) => [it.role, it.text])).toEqual([
+      ['user', 'First question'],
+      ['assistant', 'First answer'],
+      ['user', 'Second question'],
+      ['compaction', ''],
+      ['assistant', 'Third answer'],
+    ]);
+    expect(batched.items[3]?.compaction?.reason).toBe('manual');
+  });
 });

@@ -3792,6 +3792,60 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     expect(screen.queryByTestId('load-earlier-turns-bar')).toBeNull();
   });
 
+  it('shows clickable load-older-history button when hasMoreHistory is true and hiddenTurnCount is 0', async () => {
+    const loadOlderSpy = vi.fn().mockResolvedValue(undefined);
+    useNexStore.setState({
+      locale: 'zh-CN',
+      mainView: 'workspace',
+      activeSessionId: 'sess_older_hist',
+      loadOlderEvents: loadOlderSpy,
+      sessions: [
+        {
+          id: 'sess_older_hist',
+          runner_id: 'run_1',
+          depth: 0,
+          title: 'Older History Session',
+          workspace_path: '/tmp/ws',
+          agent_profile_slug: 'main',
+          model_id: 'm1',
+          provider_id: 'p1',
+          permission_mode: 'full_access',
+          status: 'idle',
+          latest_context_tokens: 0,
+          context_window_limit: 128000,
+          created_at: 1000,
+          updated_at: 2000,
+          last_active_at: 2000,
+        },
+      ],
+      streams: {
+        sess_older_hist: {
+          firstSeq: 216,
+          hasMoreHistory: true,
+          loadingOlderHistory: false,
+          lastSeq: 1215,
+          running: false,
+          items: [
+            { id: 'usr_1', seq: 1103, role: 'user', text: 'Recent message', thinking: '', toolCalls: [] },
+          ],
+          latestTelemetry: null,
+          turnTelemetries: [],
+          uiBadges: {},
+          pendingApproval: null,
+          pendingUIPrompt: null,
+          todos: [],
+          goals: [],
+        },
+      },
+    });
+
+    render(<App />);
+    const btn = screen.getByTestId('load-older-history-btn');
+    expect(btn).toBeTruthy();
+    fireEvent.click(btn);
+    await waitFor(() => expect(loadOlderSpy).toHaveBeenCalledWith('sess_older_hist'));
+  });
+
   it('bounds turn-tick-rail within max height and increases density / samples cleanly for long conversations', () => {
     const makeItems = (n: number) =>
       Array.from({ length: n }, (_, i) => ({

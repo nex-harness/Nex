@@ -4043,9 +4043,23 @@ export function ConversationPane() {
     [],
   );
 
+  const handleLoadOlderHistory = useCallback(() => {
+    if (!activeSessionId || !currentStream.hasMoreHistory || currentStream.loadingOlderHistory) return;
+    const scrollEl = scrollRef.current;
+    if (scrollEl) {
+      prependScrollAnchorRef.current = {
+        prevScrollHeight: scrollEl.scrollHeight,
+        prevScrollTop: scrollEl.scrollTop,
+      };
+    }
+    followingRef.current = false;
+    setVisibleTurnLimit((prev) => prev + LOAD_MORE_TURNS_STEP);
+    void loadOlderEvents(activeSessionId);
+  }, [activeSessionId, currentStream.hasMoreHistory, currentStream.loadingOlderHistory, loadOlderEvents]);
+
   useLayoutEffect(() => {
     const anchor = prependScrollAnchorRef.current;
-    if (!anchor) return;
+    if (!anchor || currentStream.loadingOlderHistory) return;
     prependScrollAnchorRef.current = null;
     const scrollEl = scrollRef.current;
     if (!scrollEl) return;
@@ -4053,7 +4067,7 @@ export function ConversationPane() {
     if (delta > 0) {
       scrollEl.scrollTop = anchor.prevScrollTop + delta;
     }
-  }, [hiddenTurnCount]);
+  }, [hiddenTurnCount, items.length, currentStream.loadingOlderHistory]);
 
   const registerTurnRef = useCallback((id: string, el: HTMLDivElement | null) => {
     if (el) {
@@ -4546,11 +4560,7 @@ export function ConversationPane() {
               el.scrollTop <= 160 &&
               activeSessionId
             ) {
-              prependScrollAnchorRef.current = {
-                prevScrollHeight: el.scrollHeight,
-                prevScrollTop: el.scrollTop,
-              };
-              void loadOlderEvents(activeSessionId);
+              handleLoadOlderHistory();
               return;
             }
             const scrollRect = el.getBoundingClientRect();
@@ -4632,12 +4642,25 @@ export function ConversationPane() {
             </div>
           ) : (
             <div ref={contentRef} className="mx-auto max-w-4xl space-y-5">
-              {hiddenTurnCount === 0 && currentStream.hasMoreHistory && currentStream.loadingOlderHistory && (
+              {hiddenTurnCount === 0 && currentStream.hasMoreHistory && activeSessionId && (
                 <div
                   data-testid="load-older-history-bar"
-                  className="flex items-center justify-center gap-2 py-1 text-ui-xs text-foreground-subtlest"
+                  className="flex items-center justify-center gap-2 py-1"
                 >
-                  <span>{formatMsg(locale, 'chat.loadingOlderHistory')}</span>
+                  {currentStream.loadingOlderHistory ? (
+                    <span className="text-ui-xs text-foreground-subtlest">
+                      {formatMsg(locale, 'chat.loadingOlderHistory')}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="load-older-history-btn"
+                      onClick={handleLoadOlderHistory}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-full border border-border bg-card px-3.5 text-ui-xs font-medium text-foreground-subtle shadow-2xs transition-colors hover:border-border-hover hover:bg-hover hover:text-foreground"
+                    >
+                      <span>{formatMsg(locale, 'chat.loadOlderHistory')}</span>
+                    </button>
+                  )}
                 </div>
               )}
               {hiddenTurnCount > 0 && (
