@@ -18,12 +18,19 @@ const FPS_PRESETS = [15, 30, 60] as const;
 const FLOATING_FAB_SIZE = 44;
 const FLOATING_MARGIN = 12;
 
-export function ComputerTabPanel() {
+export function ComputerTabPanel({
+  standaloneRunnerId,
+  defaultControl = false,
+}: {
+  standaloneRunnerId?: string;
+  defaultControl?: boolean;
+} = {}) {
   const locale = useNexStore((s) => s.locale);
   const t = (key: MessageKey) => formatMsg(locale, key);
   const activeSessionId = useNexStore((s) => s.activeSessionId) || 'default';
   const selectedRunnerId = useNexStore((s) => s.selectedRunnerId);
-  const runnerKey = selectedRunnerId || 'default';
+  const effectiveRunnerId = standaloneRunnerId || selectedRunnerId;
+  const runnerKey = effectiveRunnerId || 'default';
   const computerState = useNexStore((s) => s.computerStates[activeSessionId]);
   const runnerComputerState = useNexStore((s) => {
     const cur = s.computerStates[activeSessionId];
@@ -37,15 +44,17 @@ export function ComputerTabPanel() {
   });
   const streamPrefs = useNexStore((s) => s.computerStreamPrefs[runnerKey]);
   const setComputerStreamPrefs = useNexStore((s) => s.setComputerStreamPrefs);
-  const runnerProbe = useNexStore((s) => (selectedRunnerId ? s.computerProbes[selectedRunnerId] : undefined));
+  const runnerProbe = useNexStore((s) => (effectiveRunnerId ? s.computerProbes[effectiveRunnerId] : undefined));
+  const probeRunnerComputer = useNexStore((s) => s.probeRunnerComputer);
   const sendComputerControl = useNexStore((s) => s.sendComputerControl);
   const abortActiveSession = useNexStore((s) => s.abortActiveSession);
   const updateDisplaySession = useNexStore((s) => s.updateDisplaySession);
   const resolveComputerHandoff = useNexStore((s) => s.resolveComputerHandoff);
   const sidePaneFullscreen = useNexStore((s) => s.sidePaneFullscreen);
   const setSidePaneFullscreen = useNexStore((s) => s.setSidePaneFullscreen);
+  const isFullscreen = Boolean(standaloneRunnerId) || sidePaneFullscreen;
 
-  const [humanControl, setHumanControl] = useState(false);
+  const [humanControl, setHumanControl] = useState(defaultControl);
   const [floatingOpen, setFloatingOpen] = useState(false);
   const [fabPos, setFabPos] = useState<{ x: number; y: number }>(() => ({
     x: typeof window !== 'undefined' ? Math.max(FLOATING_MARGIN, window.innerWidth - FLOATING_FAB_SIZE - 20) : 24,
@@ -68,16 +77,22 @@ export function ComputerTabPanel() {
     moved: boolean;
   } | null>(null);
 
+  useEffect(() => {
+    if (standaloneRunnerId && !runnerProbe) {
+      void probeRunnerComputer(standaloneRunnerId);
+    }
+  }, [standaloneRunnerId, runnerProbe, probeRunnerComputer]);
+
   // Close the floating drawer whenever leaving fullscreen.
   useEffect(() => {
-    if (!sidePaneFullscreen) {
+    if (!isFullscreen) {
       setFloatingOpen(false);
     }
-  }, [sidePaneFullscreen]);
+  }, [isFullscreen]);
 
   // Keep floating orb within viewport bounds on resize.
   useEffect(() => {
-    if (!sidePaneFullscreen) return;
+    if (!isFullscreen) return;
     const clampToContainer = () => {
       const rect = containerRef.current?.getBoundingClientRect();
       const maxX = Math.max(FLOATING_MARGIN, (rect?.width || window.innerWidth) - FLOATING_FAB_SIZE - FLOATING_MARGIN);
@@ -90,7 +105,7 @@ export function ComputerTabPanel() {
     clampToContainer();
     window.addEventListener('resize', clampToContainer);
     return () => window.removeEventListener('resize', clampToContainer);
-  }, [sidePaneFullscreen]);
+  }, [isFullscreen]);
 
   const effectiveState = computerState || runnerComputerState;
   // Keep streamId stable across session switches on the same runner so switching conversations
@@ -348,7 +363,14 @@ export function ComputerTabPanel() {
             data-testid="computer-floating-exit-fullscreen"
             onClick={() => {
               setFloatingOpen(false);
-              setSidePaneFullscreen(false);
+              if (standaloneRunnerId) {
+                window.close();
+                if (!window.closed) {
+                  window.location.assign('/');
+                }
+              } else {
+                setSidePaneFullscreen(false);
+              }
             }}
             className="col-span-2 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md border border-white/20 bg-white/10 text-[11px] text-white hover:bg-white/20 transition-colors"
           >
@@ -363,7 +385,7 @@ export function ComputerTabPanel() {
   return (
     <div ref={containerRef} data-testid="computer-tab-panel" className="relative flex flex-col h-full bg-surface text-ink">
       {/* Docked toolbars (hidden in immersive fullscreen; collapsed into draggable floating orb) */}
-      {!sidePaneFullscreen && (
+      {!isFullscreen && (
         <>
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-border text-xs">
             <div className="flex items-center gap-2 min-w-0">
@@ -403,7 +425,7 @@ export function ComputerTabPanel() {
         <div
           data-testid="computer-handoff-banner"
           className={
-            sidePaneFullscreen
+            isFullscreen
               ? 'absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center justify-between gap-3 px-4 py-2 rounded-xl bg-surface/90 backdrop-blur-md border border-warning/40 shadow-lg text-xs max-w-[90vw]'
               : 'flex items-center justify-between gap-3 px-3 py-2 bg-warning/15 border-b border-warning/30 text-xs'
           }
@@ -445,13 +467,13 @@ export function ComputerTabPanel() {
         initialWidth={initialResPreset.width}
         initialHeight={initialResPreset.height}
         initialMaxFps={effectiveFps}
-        fullscreen={sidePaneFullscreen}
+        fullscreen={isFullscreen}
         interactive={interactive}
         onStatsChange={setSurfaceStats}
       />
 
       {/* Fullscreen draggable translucent floating orb & expandable control card */}
-      {sidePaneFullscreen && (
+      {isFullscreen && (
         <div
           style={{ left: `${fabPos.x}px`, top: `${fabPos.y}px` }}
           className="absolute z-40 select-none"

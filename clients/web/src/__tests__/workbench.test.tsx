@@ -7902,4 +7902,98 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       sendSpy.mockRestore();
     }
   });
+
+  it('opens a ready runner in a new fullscreen remote desktop tab from Remote Desktop Control settings', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const prevUrl = window.location.href;
+    const prevConnected = wsClient.connected;
+    wsClient.connected = true;
+    try {
+      useNexStore.setState({
+        locale: 'zh-CN',
+        mainView: 'settings',
+        settingsSection: 'computer',
+        selectedRunnerId: 'run_win',
+        runners: [
+          {
+            id: 'run_win',
+            name: 'WORKSTATION',
+            hostname: 'WORKSTATION',
+            os: 'windows',
+            arch: 'amd64',
+            shell: 'pwsh',
+            version: '0.8.0',
+            tags: [],
+            status: 'online',
+            last_seen_at: Date.now(),
+            synced_config_rev: 1,
+            workspace_default: 'C:\\Users\\tylinux',
+          },
+          {
+            id: 'run_not_ready',
+            name: 'UnreadyNode',
+            hostname: 'unready',
+            os: 'linux',
+            arch: 'amd64',
+            shell: 'bash',
+            version: '0.8.0',
+            tags: [],
+            status: 'online',
+            last_seen_at: Date.now(),
+            synced_config_rev: 1,
+            workspace_default: '/tmp',
+          },
+        ],
+        computerProbes: {
+          run_win: {
+            installed: true,
+            available: true,
+            companion_ready: true,
+            platform: 'windows',
+            arch: 'amd64',
+            backend: 'windows_gdi',
+            permissions: { screen_recording: true, accessibility: true },
+            codecs: [{ codec: 'h264', accel: 'software', encoder: 'openh264' }],
+            displays: [{ id: 'display-0', name: 'DISPLAY1', x: 0, y: 0, width: 3840, height: 2160, primary: true }],
+          },
+          run_not_ready: {
+            installed: false,
+            available: false,
+            companion_ready: false,
+            platform: 'linux',
+            arch: 'amd64',
+            permissions: { screen_recording: false, accessibility: false },
+          },
+        },
+      });
+
+      const { unmount } = render(<App />);
+      const openBtn = screen.getByTestId('computer-runner-open-run_win');
+      expect(openBtn).toBeTruthy();
+      expect(screen.queryByTestId('computer-runner-open-run_not_ready')).toBeNull();
+
+      fireEvent.click(openBtn);
+      expect(openSpy).toHaveBeenCalledTimes(1);
+      const [openedUrl, target, features] = openSpy.mock.calls[0];
+      const parsed = new URL(String(openedUrl));
+      expect(parsed.searchParams.get('view')).toBe('remote-desktop');
+      expect(parsed.searchParams.get('runner')).toBe('run_win');
+      expect(target).toBe('_blank');
+      expect(features).toContain('noopener');
+      unmount();
+
+      // Navigating directly to ?view=remote-desktop&runner=run_win mounts standalone fullscreen remote desktop
+      window.history.replaceState(null, '', '/?view=remote-desktop&runner=run_win');
+      useNexStore.setState({ mainView: 'workspace', wsConnected: true });
+      render(<App />);
+      const standalone = screen.getByTestId('standalone-remote-desktop');
+      expect(standalone.getAttribute('data-runner-id')).toBe('run_win');
+      expect(screen.getByTestId('computer-tab-panel')).toBeTruthy();
+      expect(screen.getByTestId('computer-floating-orb')).toBeTruthy();
+    } finally {
+      window.history.replaceState(null, '', prevUrl);
+      wsClient.connected = prevConnected;
+      openSpy.mockRestore();
+    }
+  });
 });

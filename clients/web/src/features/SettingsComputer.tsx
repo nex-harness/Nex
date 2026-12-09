@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Cpu, Download, LoaderCircle, Monitor, RefreshCw } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Cpu, Download, ExternalLink, LoaderCircle, Monitor, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../core/protocol';
 import { useNexStore } from '../core/store';
@@ -265,6 +265,24 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {isReady && (
+                      <button
+                        type="button"
+                        data-testid={`computer-runner-open-${r.id}`}
+                        onClick={() => {
+                          const url = new URL(window.location.href);
+                          url.search = '';
+                          url.hash = '';
+                          url.searchParams.set('view', 'remote-desktop');
+                          url.searchParams.set('runner', r.id);
+                          window.open(url.toString(), '_blank', 'noopener,noreferrer');
+                        }}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-ui-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+                      >
+                        <ExternalLink className="size-3.5" />
+                        <span>{formatMsg(locale, 'settings.computer.openRemote')}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       data-testid={`computer-runner-probe-${r.id}`}

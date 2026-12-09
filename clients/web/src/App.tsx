@@ -3,6 +3,7 @@ import { type PointerEvent as ReactPointerEvent, useEffect, useState } from 'rea
 import { readPersistedSessionId, readPersistedViewState, useNexStore } from './core/store';
 import { AuthGate } from './features/AuthGate';
 import { CommandPaletteModal } from './features/CommandPaletteModal';
+import { ComputerTabPanel } from './features/ComputerTabPanel';
 import { ApprovalModal } from './features/ControlModals';
 import { ConversationPane } from './features/ConversationPane';
 import { DesktopTopOverlay } from './features/DesktopTopOverlay';
@@ -17,10 +18,23 @@ import { WorkbenchSidebar } from './features/WorkbenchSidebar';
 import { hostBridge } from './host/bridge';
 import { formatMsg } from './i18n/messages';
 
+function readStandaloneRemoteRunnerId(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('view') !== 'remote-desktop') return '';
+    return (params.get('runner') || '').trim();
+  } catch {
+    return '';
+  }
+}
+
 export function App() {
   const serverConnectRequired = useNexStore((s) => s.serverConnectRequired);
   const authEnabled = useNexStore((s) => s.authEnabled);
   const authenticated = useNexStore((s) => s.authenticated);
+  const wsConnected = useNexStore((s) => s.wsConnected);
+  const runners = useNexStore((s) => s.runners);
   const locale = useNexStore((s) => s.locale);
   const mainView = useNexStore((s) => s.mainView);
   const sidebarVisible = useNexStore((s) => s.sidebarVisible);
@@ -28,6 +42,7 @@ export function App() {
   const sidePaneFullscreen = useNexStore((s) => s.sidePaneFullscreen);
   const showBottomPanel = useNexStore((s) => s.showBottomPanel);
   const selectedRunnerId = useNexStore((s) => s.selectedRunnerId);
+  const standaloneRemoteRunnerId = readStandaloneRemoteRunnerId();
   const bottomTerminals = useNexStore((s) => s.bottomTerminals);
   const activeBottomTermId = useNexStore((s) => s.activeBottomTermId);
   const bootstrap = useNexStore((s) => s.bootstrap);
@@ -53,6 +68,16 @@ export function App() {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  useEffect(() => {
+    if (!standaloneRemoteRunnerId) return;
+    if (selectedRunnerId !== standaloneRemoteRunnerId) {
+      useNexStore.setState({ selectedRunnerId: standaloneRemoteRunnerId });
+    }
+    const target = runners.find((r) => r.id === standaloneRemoteRunnerId);
+    const label = target?.name || standaloneRemoteRunnerId;
+    document.title = `${label} — ${formatMsg(locale, 'settings.computer.title')}`;
+  }, [standaloneRemoteRunnerId, selectedRunnerId, runners, locale]);
 
   useEffect(() => {
     const offProgress = hostBridge.onUpdateProgress((p) => {
@@ -180,6 +205,27 @@ export function App() {
 
   if (authEnabled && !authenticated) {
     return <AuthGate />;
+  }
+
+  if (standaloneRemoteRunnerId) {
+    const targetRunner = runners.find((r) => r.id === standaloneRemoteRunnerId);
+    const runnerLabel = targetRunner?.name || standaloneRemoteRunnerId;
+    return (
+      <div
+        data-testid="standalone-remote-desktop"
+        data-runner-id={standaloneRemoteRunnerId}
+        className="nex-safe-top nex-safe-bottom h-dvh w-screen overflow-hidden bg-black text-foreground"
+      >
+        {wsConnected && selectedRunnerId === standaloneRemoteRunnerId ? (
+          <ComputerTabPanel standaloneRunnerId={standaloneRemoteRunnerId} defaultControl />
+        ) : (
+          <div className="flex h-full w-full items-center justify-center text-ui-sm text-white/75">
+            {formatMsg(locale, 'computer.connectingRunner', { runner: runnerLabel })}
+          </div>
+        )}
+        <NotificationToastStack />
+      </div>
+    );
   }
 
   if (mainView === 'settings') {
