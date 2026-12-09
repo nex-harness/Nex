@@ -84,6 +84,12 @@ func (m *Manager) Install(ctx context.Context, mirrorOverride string) (ProbeResu
 	}
 	if runtime.GOOS != "windows" {
 		_ = os.Chmod(tmpPath, 0o755)
+	} else {
+		// On Windows, close any active IPC child holding nex-display.exe open and remove existing file before rename.
+		if m.ipc != nil {
+			m.ipc.Close()
+		}
+		_ = os.Remove(destPath)
 	}
 	if err := os.Rename(tmpPath, destPath); err != nil {
 		_ = os.Remove(tmpPath)
