@@ -264,7 +264,7 @@ func platformNotInstalledMessage(socketPath string) string {
 func platformInstallHint() string {
 	switch runtime.GOOS {
 	case "darwin":
-		return "Build & launch NexDisplay.app (nex-display: ./scripts/build-macos-app.sh && open dist/macos/NexDisplay.app)"
+		return "Click Install to download signed NexDisplay.app from GitHub Releases (or open /Applications/NexDisplay.app)"
 	case "windows":
 		return "Copy nex-display-windows-amd64.exe to %USERPROFILE%\\.nex-runner\\display\\nex-display.exe (or click Install)"
 	default:

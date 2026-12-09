@@ -212,3 +212,21 @@ func TestCanonicalIPCProtocolAndWebRTCNegotiation(t *testing.T) {
 		t.Fatalf("expected updated INIT sent to nex-display, got %+v", gotInit)
 	}
 }
+
+func TestReleaseAssetName(t *testing.T) {
+	cases := []struct {
+		goos, goarch, want string
+	}{
+		{"darwin", "arm64", "NexDisplay-darwin-universal.app.zip"},
+		{"darwin", "amd64", "NexDisplay-darwin-universal.app.zip"},
+		{"linux", "amd64", "nex-display-linux-amd64"},
+		{"linux", "arm64", "nex-display-linux-arm64"},
+		{"windows", "amd64", "nex-display-windows-amd64.exe"},
+		{"freebsd", "amd64", ""},
+	}
+	for _, tc := range cases {
+		if got := releaseAssetName(tc.goos, tc.goarch); got != tc.want {
+			t.Fatalf("releaseAssetName(%q, %q) = %q, want %q", tc.goos, tc.goarch, got, tc.want)
+		}
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -14,28 +15,25 @@ import (
 
 const defaultReleaseBase = "https://github.com/nex-harness/nex-display/releases/latest/download"
 
-// Install downloads the prebuilt nex-display binary for Linux/Windows into ~/.nex-runner/display/
-// (respecting an optional DownloadMirror base URL). On macOS it checks NexDisplay.app and returns guidance.
+// Install downloads the prebuilt nex-display release artifact from GitHub Releases (or DownloadMirror):
+//   - On macOS: downloads signed/notarized NexDisplay-darwin-universal.app.zip, installs to /Applications (or ~/Applications), and launches it.
+//   - On Linux/Windows: installs nex-display / nex-display.exe into ~/.nex-runner/display/.
 func (m *Manager) Install(ctx context.Context, mirrorOverride string) (ProbeResult, error) {
-	if runtime.GOOS == "darwin" {
-		res := m.Probe(ctx)
-		if !res.Available {
-			res.Message = platformInstallHint()
-		}
-		return res, nil
-	}
-
-	assetName := releaseAssetName(runtime.GOOS, runtime.GOARCH)
-	if assetName == "" {
-		return m.Probe(ctx), fmt.Errorf("unsupported display platform %s/%s", runtime.GOOS, runtime.GOARCH)
-	}
-
 	base := strings.TrimSpace(mirrorOverride)
 	if base == "" {
 		base = strings.TrimSpace(m.Config().DownloadMirror)
 	}
 	if base == "" {
 		base = defaultReleaseBase
+	}
+
+	if runtime.GOOS == "darwin" {
+		return m.installDarwin(ctx, base)
+	}
+
+	assetName := releaseAssetName(runtime.GOOS, runtime.GOARCH)
+	if assetName == "" {
+		return m.Probe(ctx), fmt.Errorf("unsupported display platform %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
 	downloadURL := strings.TrimRight(base, "/") + "/" + assetName
 
@@ -54,31 +52,7 @@ func (m *Manager) Install(ctx context.Context, mirrorOverride string) (ProbeResu
 	destPath := filepath.Join(destDir, binName)
 	tmpPath := destPath + ".download"
 
-	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, downloadURL, nil)
-	if err != nil {
-		return m.Probe(ctx), err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return m.Probe(ctx), fmt.Errorf("download %s: %w", downloadURL, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return m.Probe(ctx), fmt.Errorf("download %s returned HTTP %d", downloadURL, resp.StatusCode)
-	}
-
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-	if err != nil {
-		return m.Probe(ctx), fmt.Errorf("open temp binary: %w", err)
-	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmpPath)
-		return m.Probe(ctx), fmt.Errorf("write display binary: %w", err)
-	}
-	if err := f.Close(); err != nil {
+	if err := downloadToFile(ctx, downloadURL, tmpPath, 0o755); err != nil {
 		_ = os.Remove(tmpPath)
 		return m.Probe(ctx), err
 	}
@@ -101,8 +75,155 @@ func (m *Manager) Install(ctx context.Context, mirrorOverride string) (ProbeResu
 	return m.Probe(ctx), nil
 }
 
+func (m *Manager) installDarwin(ctx context.Context, base string) (ProbeResult, error) {
+	assetName := releaseAssetName("darwin", runtime.GOARCH)
+	if assetName == "" {
+		return m.Probe(ctx), fmt.Errorf("unsupported macOS arch %s", runtime.GOARCH)
+	}
+	downloadURL := strings.TrimRight(base, "/") + "/" + assetName
+
+	tmpZipFile, err := os.CreateTemp("", "nex-display-*.app.zip")
+	if err != nil {
+		return m.Probe(ctx), fmt.Errorf("create temp archive: %w", err)
+	}
+	tmpZip := tmpZipFile.Name()
+	_ = tmpZipFile.Close()
+	defer os.Remove(tmpZip)
+
+	if err := downloadToFile(ctx, downloadURL, tmpZip, 0o644); err != nil {
+		return m.Probe(ctx), err
+	}
+
+	extractDir, err := os.MkdirTemp("", "nex-display-extract-*")
+	if err != nil {
+		return m.Probe(ctx), fmt.Errorf("create extract dir: %w", err)
+	}
+	defer os.RemoveAll(extractDir)
+
+	// Use ditto to preserve macOS code signatures, symlinks, and notarization tickets.
+	if out, err := exec.CommandContext(ctx, "ditto", "-x", "-k", tmpZip, extractDir).CombinedOutput(); err != nil {
+		return m.Probe(ctx), fmt.Errorf("extract NexDisplay.app failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+
+	extractedApp := filepath.Join(extractDir, "NexDisplay.app")
+	if st, err := os.Stat(extractedApp); err != nil || !st.IsDir() {
+		// Check 1 level down in case the zip contains a parent directory.
+		entries, _ := os.ReadDir(extractDir)
+		for _, e := range entries {
+			if e.IsDir() {
+				cand := filepath.Join(extractDir, e.Name(), "NexDisplay.app")
+				if cst, cerr := os.Stat(cand); cerr == nil && cst.IsDir() {
+					extractedApp = cand
+					break
+				}
+			}
+		}
+		if st, err := os.Stat(extractedApp); err != nil || !st.IsDir() {
+			return m.Probe(ctx), fmt.Errorf("NexDisplay.app not found in %s", assetName)
+		}
+	}
+
+	targetDir := resolveMacOSApplicationsDir()
+	if targetDir == "" {
+		return m.Probe(ctx), fmt.Errorf("cannot resolve writable Applications directory")
+	}
+	targetApp := filepath.Join(targetDir, "NexDisplay.app")
+
+	if m.ipc != nil {
+		m.ipc.Close()
+	}
+	_ = exec.Command("pkill", "-x", "NexDisplay").Run()
+	time.Sleep(250 * time.Millisecond)
+
+	if err := os.RemoveAll(targetApp); err != nil {
+		return m.Probe(ctx), fmt.Errorf("remove previous %s: %w", targetApp, err)
+	}
+	if err := os.Rename(extractedApp, targetApp); err != nil {
+		// Fallback to ditto when crossing filesystem boundaries (e.g. /tmp -> /Applications).
+		if out, derr := exec.CommandContext(ctx, "ditto", extractedApp, targetApp).CombinedOutput(); derr != nil {
+			return m.Probe(ctx), fmt.Errorf("install %s failed: %w (%s)", targetApp, derr, strings.TrimSpace(string(out)))
+		}
+	}
+	_ = exec.Command("xattr", "-dr", "com.apple.quarantine", targetApp).Run()
+
+	if out, err := exec.CommandContext(ctx, "open", "-a", targetApp).CombinedOutput(); err != nil {
+		return m.Probe(ctx), fmt.Errorf("launch %s failed: %w (%s)", targetApp, err, strings.TrimSpace(string(out)))
+	}
+
+	sockPath := m.ipc.SocketPath()
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if socketExists(sockPath) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			break
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+
+	m.SetSocketPath(sockPath)
+	return m.Probe(ctx), nil
+}
+
+func resolveMacOSApplicationsDir() string {
+	if isDirWritable("/Applications") {
+		return "/Applications"
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		userApps := filepath.Join(home, "Applications")
+		if err := os.MkdirAll(userApps, 0o755); err == nil && isDirWritable(userApps) {
+			return userApps
+		}
+	}
+	return ""
+}
+
+func isDirWritable(dir string) bool {
+	f, err := os.CreateTemp(dir, ".nex-write-probe-*")
+	if err != nil {
+		return false
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return true
+}
+
+func downloadToFile(ctx context.Context, downloadURL, destPath string, perm os.FileMode) error {
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, downloadURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("download %s: %w", downloadURL, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("download %s returned HTTP %d", downloadURL, resp.StatusCode)
+	}
+
+	f, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	if err != nil {
+		return fmt.Errorf("open temp file: %w", err)
+	}
+	if _, err := io.Copy(f, resp.Body); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write download: %w", err)
+	}
+	return f.Close()
+}
+
 func releaseAssetName(goos, goarch string) string {
 	switch goos {
+	case "darwin":
+		if goarch == "amd64" || goarch == "arm64" {
+			return "NexDisplay-darwin-universal.app.zip"
+		}
 	case "windows":
 		if goarch == "amd64" || goarch == "arm64" {
 			return fmt.Sprintf("nex-display-windows-%s.exe", goarch)
