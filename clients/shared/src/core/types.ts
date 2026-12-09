@@ -764,6 +764,7 @@ export interface ComputerProbeResult {
   available: boolean;
   mode?: string;
   version?: string;
+  latest_version?: string;
   backend?: string;
   has_gpu?: boolean;
   codecs?: DisplayCodecCapability[];

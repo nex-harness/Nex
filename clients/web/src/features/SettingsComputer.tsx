@@ -17,6 +17,10 @@ import {
 const DEFAULT_ICE_URL = 'stun:stun.l.google.com:19302';
 const DEFAULT_DISPLAY_RELEASE_BASE = 'https://github.com/nex-harness/nex-display/releases/latest/download';
 
+function normalizeVersion(v?: string): string {
+  return (v || '').trim().replace(/^v/i, '');
+}
+
 export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) => void }) {
   const locale = useNexStore((s) => s.locale);
   const preferences = useNexStore((s) => s.preferences);
@@ -223,6 +227,14 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
               ? Boolean(probe?.available && probe.permissions.screen_recording && probe.permissions.accessibility)
               : Boolean(probe?.available);
             const showPrimaryInstall = !probe?.installed || !isReady;
+            const installedVer = normalizeVersion(probe?.version);
+            const latestVer = normalizeVersion(probe?.latest_version);
+            const hasUpdate = Boolean(
+              probe?.installed && latestVer && (!installedVer || installedVer !== latestVer),
+            );
+            const isUpToDate = Boolean(
+              probe?.installed && installedVer && latestVer && installedVer === latestVer,
+            );
 
             return (
               <div key={r.id} className="space-y-2 px-5 py-4">
@@ -254,6 +266,21 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
                     {probe?.backend && (
                       <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtlest">
                         {probe.backend}
+                      </span>
+                    )}
+                    {installedVer && (
+                      <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtlest">
+                        v{installedVer}
+                      </span>
+                    )}
+                    {hasUpdate && (
+                      <span className="rounded-md bg-amber-500/12 px-1.5 py-0.5 font-mono text-ui-xs font-medium text-amber-700 dark:text-amber-300">
+                        → v{latestVer}
+                      </span>
+                    )}
+                    {isUpToDate && (
+                      <span className="rounded-md bg-emerald-500/12 px-1.5 py-0.5 font-mono text-ui-xs font-medium text-emerald-700 dark:text-emerald-300">
+                        {formatMsg(locale, 'settings.computer.latestVersionBadge', { version: latestVer })}
                       </span>
                     )}
                     {probe?.has_gpu && (
@@ -298,6 +325,15 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
                       data-testid={`computer-runner-install-${r.id}`}
                       disabled={installing}
                       onClick={async () => {
+                        if (isUpToDate) {
+                          const ok = window.confirm(
+                            formatMsg(locale, 'settings.computer.confirmReinstall', {
+                              runner: r.name || r.id,
+                              version: installedVer,
+                            }),
+                          );
+                          if (!ok) return;
+                        }
                         setInstallingRunners((prev) => ({ ...prev, [r.id]: true }));
                         try {
                           const res = await installRunnerDisplay(r.id, prefs.display_download_mirror);
@@ -313,7 +349,7 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
                         }
                       }}
                       className={
-                        showPrimaryInstall
+                        showPrimaryInstall || hasUpdate
                           ? 'inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-ui-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50'
                           : 'inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground hover:bg-hover disabled:opacity-50'
                       }
@@ -324,14 +360,13 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
                         <Download className="size-3.5" />
                       )}
                       <span>
-                        {formatMsg(
-                          locale,
-                          installing
-                            ? 'settings.computer.installing'
-                            : probe?.installed
-                              ? 'settings.computer.reinstall'
-                              : 'settings.computer.install',
-                        )}
+                        {installing
+                          ? formatMsg(locale, 'settings.computer.installing')
+                          : !probe?.installed
+                            ? formatMsg(locale, 'settings.computer.install')
+                            : hasUpdate
+                              ? formatMsg(locale, 'settings.computer.updateTo', { version: latestVer })
+                              : formatMsg(locale, 'settings.computer.reinstall')}
                       </span>
                     </button>
                   </div>

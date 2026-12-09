@@ -211,10 +211,11 @@ func (m *Manager) handleClipboardChanged(text string) {
 
 func (m *Manager) Probe(ctx context.Context) ProbeResult {
 	res := ProbeResult{
-		Platform:    runtime.GOOS,
-		Arch:        runtime.GOARCH,
-		SocketPath:  m.ipc.SocketPath(),
-		InstallHint: platformInstallHint(),
+		Platform:      runtime.GOOS,
+		Arch:          runtime.GOARCH,
+		SocketPath:    m.ipc.SocketPath(),
+		InstallHint:   platformInstallHint(),
+		LatestVersion: m.FetchLatestVersion(ctx, ""),
 	}
 	pj, live, err := m.ipc.ProbeOneShot(ctx)
 	if err != nil {
@@ -482,7 +483,32 @@ func (m *Manager) UpdateSession(ctx context.Context, req SessionUpdateRequest) (
 	height := ss.height
 	fps := ss.fps
 	hasWebRTC := ss.webrtc != nil
+	var prevWebRTC *WebRTCSession
+	needMJPEG := false
+	if req.Transport == TransportMJPEGFallback {
+		prevWebRTC = ss.webrtc
+		ss.webrtc = nil
+		ss.transport = TransportMJPEGFallback
+		needMJPEG = ss.mjpegStop == nil
+	}
 	m.mu.Unlock()
+
+	if prevWebRTC != nil {
+		prevWebRTC.Close()
+	}
+	if req.Transport == TransportMJPEGFallback {
+		if _, err := m.ipc.EnsureConnected(ctx, m.buildInitParams(displayID, codec, width, height, fps)); err != nil {
+			return SessionStatePayload{}, err
+		}
+		if needMJPEG {
+			m.startMJPEGLoop(ss)
+		}
+		st := m.buildState(ss)
+		if m.onState != nil {
+			m.onState(st)
+		}
+		return st, nil
+	}
 
 	if _, err := m.ipc.EnsureConnected(ctx, m.buildInitParams(displayID, codec, width, height, fps)); err != nil {
 		return SessionStatePayload{}, err

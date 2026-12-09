@@ -2,6 +2,7 @@ package display
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,10 +11,83 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
 const defaultReleaseBase = "https://github.com/nex-harness/nex-display/releases/latest/download"
+
+var latestVersionCache = struct {
+	mu        sync.Mutex
+	base      string
+	version   string
+	fetchedAt time.Time
+}{}
+
+// FetchLatestVersion queries <base>/latest.json with a short timeout and 5-minute memory cache.
+// Returns "" gracefully if offline or unavailable.
+func (m *Manager) FetchLatestVersion(ctx context.Context, mirrorOverride string) string {
+	base := strings.TrimSpace(mirrorOverride)
+	if base == "" {
+		base = strings.TrimSpace(m.Config().DownloadMirror)
+	}
+	if base == "" {
+		base = defaultReleaseBase
+	}
+	base = strings.TrimRight(base, "/")
+
+	latestVersionCache.mu.Lock()
+	if latestVersionCache.base == base && latestVersionCache.version != "" && time.Since(latestVersionCache.fetchedAt) < 5*time.Minute {
+		v := latestVersionCache.version
+		latestVersionCache.mu.Unlock()
+		return v
+	}
+	latestVersionCache.mu.Unlock()
+
+	v := fetchLatestVersionFromURL(ctx, base+"/latest.json")
+	if v != "" {
+		latestVersionCache.mu.Lock()
+		latestVersionCache.base = base
+		latestVersionCache.version = v
+		latestVersionCache.fetchedAt = time.Now()
+		latestVersionCache.mu.Unlock()
+	}
+	return v
+}
+
+func fetchLatestVersionFromURL(ctx context.Context, latestURL string) string {
+	reqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, latestURL, nil)
+	if err != nil {
+		return ""
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ""
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+	if err != nil {
+		return ""
+	}
+	var payload struct {
+		Version string `json:"version"`
+		Tag     string `json:"tag"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return ""
+	}
+	ver := strings.TrimSpace(payload.Version)
+	if ver == "" {
+		ver = strings.TrimSpace(payload.Tag)
+	}
+	ver = strings.TrimPrefix(strings.TrimPrefix(ver, "v"), "V")
+	return ver
+}
 
 // Install downloads the prebuilt nex-display release artifact from GitHub Releases (or DownloadMirror):
 //   - On macOS: downloads signed/notarized NexDisplay-darwin-universal.app.zip, installs to /Applications (or ~/Applications), and launches it.

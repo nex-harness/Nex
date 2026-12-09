@@ -149,6 +149,7 @@ type ProbeResult struct {
 	Available      bool              `json:"available"`
 	CompanionReady bool              `json:"companion_ready"`
 	Version        string            `json:"version,omitempty"`
+	LatestVersion  string            `json:"latest_version,omitempty"`
 	Backend        string            `json:"backend,omitempty"`
 	SocketPath     string            `json:"socket_path,omitempty"`
 	InstallHint    string            `json:"install_hint,omitempty"`
@@ -174,12 +175,13 @@ type SessionStartRequest struct {
 
 // SessionUpdateRequest adjusts an active display stream's target monitor, resolution, or FPS on the fly.
 type SessionUpdateRequest struct {
-	SessionID string `json:"session_id,omitempty"`
-	StreamID  string `json:"stream_id,omitempty"`
-	DisplayID string `json:"display_id,omitempty"`
-	Width     int    `json:"width,omitempty"`  // 0 = native display width
-	Height    int    `json:"height,omitempty"` // 0 = native display height
-	MaxFPS    int    `json:"max_fps,omitempty"`
+	SessionID string        `json:"session_id,omitempty"`
+	StreamID  string        `json:"stream_id,omitempty"`
+	DisplayID string        `json:"display_id,omitempty"`
+	Width     int           `json:"width,omitempty"`  // 0 = native display width
+	Height    int           `json:"height,omitempty"` // 0 = native display height
+	MaxFPS    int           `json:"max_fps,omitempty"`
+	Transport TransportMode `json:"transport,omitempty"`
 }
 
 // SessionStopRequest is sent by clients via display.session.stop.

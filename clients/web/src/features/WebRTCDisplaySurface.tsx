@@ -39,6 +39,7 @@ export function WebRTCDisplaySurface({
   const locale = useNexStore((s) => s.locale);
   const t = (key: MessageKey) => formatMsg(locale, key);
   const startDisplaySession = useNexStore((s) => s.startDisplaySession);
+  const updateDisplaySession = useNexStore((s) => s.updateDisplaySession);
   const stopDisplaySession = useNexStore((s) => s.stopDisplaySession);
   const sendDisplayWebRTCOffer = useNexStore((s) => s.sendDisplayWebRTCOffer);
   const sendDisplayWebRTCICE = useNexStore((s) => s.sendDisplayWebRTCICE);
@@ -73,7 +74,30 @@ export function WebRTCDisplaySurface({
     let alive = true;
     let unsubICE: (() => void) | null = null;
     let statsTimer: number | null = null;
+    let fellBack = false;
     const bootstrapSessionId = sessionIdRef.current;
+
+    const triggerMJPEGFallback = () => {
+      if (!alive || fellBack) return;
+      fellBack = true;
+      if (statsTimer !== null) {
+        window.clearInterval(statsTimer);
+        statsTimer = null;
+      }
+      dcRef.current?.close();
+      dcRef.current = null;
+      pcRef.current?.close();
+      pcRef.current = null;
+      setTransport('mjpeg_fallback');
+      setHasFrame(false);
+      onStatsChangeRef.current?.({ transport: 'mjpeg_fallback' });
+      void updateDisplaySession({
+        session_id: sessionIdRef.current,
+        stream_id: streamId,
+        runner_id: runnerId || undefined,
+        transport: 'mjpeg_fallback',
+      });
+    };
 
     // Always subscribe to 0x11 MJPEG fallback frames
     const offFrame = wsClient.onComputerFrame(streamId, (jpeg) => {
@@ -154,7 +178,6 @@ export function WebRTCDisplaySurface({
             video.srcObject = ev.streams[0];
             void video.play().catch(() => {});
             setTransport('webrtc');
-            setHasFrame(true);
           }
         };
 
@@ -173,8 +196,7 @@ export function WebRTCDisplaySurface({
         pc.onconnectionstatechange = () => {
           if (!alive) return;
           if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
-            setTransport('mjpeg_fallback');
-            onStatsChangeRef.current?.({ transport: 'mjpeg_fallback' });
+            triggerMJPEGFallback();
           }
         };
 
@@ -198,9 +220,7 @@ export function WebRTCDisplaySurface({
           ice_servers: st.ice_servers,
         });
         if (!alive || !answer?.sdp) {
-          pc.close();
-          setTransport('mjpeg_fallback');
-          onStatsChangeRef.current?.({ transport: 'mjpeg_fallback' });
+          triggerMJPEGFallback();
           return;
         }
         await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
@@ -223,8 +243,7 @@ export function WebRTCDisplaySurface({
           }
         }, 2500);
       } catch {
-        setTransport('mjpeg_fallback');
-        onStatsChangeRef.current?.({ transport: 'mjpeg_fallback' });
+        triggerMJPEGFallback();
       }
     };
 
@@ -241,7 +260,7 @@ export function WebRTCDisplaySurface({
       pcRef.current = null;
       void stopDisplaySession({ session_id: bootstrapSessionId, stream_id: streamId });
     };
-  }, [streamId, runnerId, targetKind, startDisplaySession, stopDisplaySession, sendDisplayWebRTCOffer, sendDisplayWebRTCICE]);
+  }, [streamId, runnerId, targetKind, startDisplaySession, updateDisplaySession, stopDisplaySession, sendDisplayWebRTCOffer, sendDisplayWebRTCICE]);
 
   const dispatchInput = (ev: Parameters<typeof sendComputerInput>[0]) => {
     const dc = dcRef.current;
@@ -348,6 +367,12 @@ export function WebRTCDisplaySurface({
         playsInline
         muted
         tabIndex={0}
+        onLoadedData={(e) => {
+          if (e.currentTarget.videoWidth > 0) setHasFrame(true);
+        }}
+        onPlaying={(e) => {
+          if (e.currentTarget.videoWidth > 0) setHasFrame(true);
+        }}
         onMouseMove={handleMouseEvent('move')}
         onMouseDown={handleMouseEvent('down')}
         onMouseUp={handleMouseEvent('up')}

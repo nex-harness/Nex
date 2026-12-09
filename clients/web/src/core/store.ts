@@ -898,10 +898,12 @@ export interface AppState {
   updateDisplaySession: (req: {
     session_id?: string;
     stream_id?: string;
+    runner_id?: string;
     display_id?: string;
     width?: number;
     height?: number;
     max_fps?: number;
+    transport?: 'webrtc' | 'mjpeg_fallback';
   }) => Promise<ComputerSessionState | null>;
   stopDisplaySession: (req: { session_id?: string; stream_id?: string }) => Promise<void>;
   sendDisplayWebRTCOffer: (offer: {
@@ -4237,13 +4239,14 @@ export const useNexStore = create<AppState>((set, get) => ({
   },
 
   updateDisplaySession: async (req) => {
-    const rid = get().selectedRunnerId;
-    const sid = req.session_id || get().activeSessionId || 'default';
+    const { runner_id: overrideRunnerId, ...payload } = req;
+    const rid = overrideRunnerId || get().selectedRunnerId;
+    const sid = payload.session_id || get().activeSessionId || 'default';
     if (!rid || !wsClient.connected) return null;
     try {
-      const resp = await wsClient.requestRPC<typeof req & { session_id: string }, ComputerSessionState>(
+      const resp = await wsClient.requestRPC<typeof payload & { session_id: string }, ComputerSessionState>(
         'display.session.update',
-        { ...req, session_id: sid },
+        { ...payload, session_id: sid },
         { runner_id: rid, session_id: sid },
       );
       if (resp.payload) {
