@@ -221,6 +221,9 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 		case protocol.TypeTeamRunnersList:
 			go s.handleTeamRunnersList(ctx, rc, env)
 
+		case protocol.TypeTeamSyncProbe:
+			go s.handleTeamSyncProbe(ctx, rc, env)
+
 		case protocol.TypeTeamSpawn:
 			go s.handleTeamSpawn(ctx, rc, env)
 

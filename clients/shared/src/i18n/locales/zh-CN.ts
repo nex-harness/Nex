@@ -1870,4 +1870,10 @@ export const zhCN = {
   "runners.env.browser": "浏览器就绪",
   "runners.env.localMcps": "本地 MCP：{names}",
   "modal.remoteRunnerBadge": "远程执行节点：{runner}",
+  "runners.clearTeamworkCache": "清理协同构建缓存",
+  "runners.clearTeamworkCacheDone": "已清理 {slots} 个槽位，回收 {size}",
+  "runners.clearTeamworkCacheFailed": "清理缓存失败：{error}",
+  "artifact.download": "下载",
+  "artifact.title": "构建产物",
+  "patch.remoteSummary": "远端补丁 ({id}) · {files} 个文件 · +{add} / -{del}",
 } satisfies Record<MessageKey, string>;

@@ -121,13 +121,17 @@ const (
 	TypeComputerProbe   = "computer.probe"
 
 	// Cross-Runner Delegation & Teamwork (Spec 20)
-	TypeTeamRunnersList   = "team.runners_list"
-	TypeTeamRunnersResult = "team.runners_result"
-	TypeTeamSpawn         = "team.spawn"
-	TypeTeamSpawnAck      = "team.spawn_ack"
-	TypeTeamSteer         = "team.steer"
-	TypeTeamProgress      = "team.progress"
-	TypeTeamResult        = "team.result"
+	TypeTeamRunnersList     = "team.runners_list"
+	TypeTeamRunnersResult   = "team.runners_result"
+	TypeTeamSyncProbe       = "team.sync_probe"
+	TypeTeamSyncProbeResult = "team.sync_probe_result"
+	TypeTeamSpawn           = "team.spawn"
+	TypeTeamSpawnAck        = "team.spawn_ack"
+	TypeTeamSteer           = "team.steer"
+	TypeTeamProgress        = "team.progress"
+	TypeTeamResult          = "team.result"
+	TypeTeamCacheClear      = "team.cache_clear"
+	TypeTeamCacheClearReply = "team.cache_clear_result"
 
 	TypeError = "error"
 )
@@ -238,22 +242,79 @@ type TeamRunnersResultPayload struct {
 	Error   string           `json:"error,omitempty"`
 }
 
+// TeamSyncProbePayload asks a target Runner which snapshots exist in its persistent slots for RepoHash.
+type TeamSyncProbePayload struct {
+	TargetRunnerID string `json:"target_runner_id"`
+	RepoHash       string `json:"repo_hash"`
+	RepoRemoteURL  string `json:"repo_remote_url,omitempty"`
+}
+
+// TeamSyncProbeResultPayload returns cached commit heads for the requested repository hash.
+type TeamSyncProbeResultPayload struct {
+	RepoHash  string   `json:"repo_hash"`
+	SlotHeads []string `json:"slot_heads,omitempty"`
+	Error     string   `json:"error,omitempty"`
+}
+
+// TeamSyncSpec carries workspace synchronization metadata for git_snapshot / files_cas / git_branch / none.
+type TeamSyncSpec struct {
+	Mode          string `json:"mode"` // "none" | "git_snapshot" | "files_cas" | "git_branch"
+	RepoHash      string `json:"repo_hash,omitempty"`
+	RepoRemoteURL string `json:"repo_remote_url,omitempty"`
+	BundleID      string `json:"bundle_id,omitempty"`
+	CommitSHA     string `json:"commit_sha,omitempty"`
+	BaseSHA       string `json:"base_sha,omitempty"`
+	BranchRef     string `json:"branch_ref,omitempty"`
+	PreserveCache bool   `json:"preserve_cache,omitempty"`
+	SizeBytes     int64  `json:"size_bytes,omitempty"`
+}
+
+// TeamArtifactRef describes an uploaded artifact produced during a cross-runner or local run.
+type TeamArtifactRef struct {
+	ArtifactID  string `json:"artifact_id"`
+	Name        string `json:"name"`
+	Kind        string `json:"kind"` // "binary" | "screenshot" | "log" | "report" | "other"
+	MimeType    string `json:"mime_type,omitempty"`
+	SHA256      string `json:"sha256,omitempty"`
+	DownloadURL string `json:"download_url"`
+	SizeBytes   int64  `json:"size_bytes"`
+}
+
+// TeamPatchRef describes code changes produced by a remote worker relative to its starting snapshot.
+type TeamPatchRef struct {
+	PatchID      string `json:"patch_id"`
+	FilesChanged int    `json:"files_changed"`
+	Additions    int    `json:"additions"`
+	Deletions    int    `json:"deletions"`
+	DiffPreview  string `json:"diff_preview,omitempty"`
+}
+
+// TeamCacheClearResultPayload reports reclaimed slots and bytes from a runner's teamwork slot pool.
+type TeamCacheClearResultPayload struct {
+	OK           bool   `json:"ok"`
+	RemovedSlots int    `json:"removed_slots"`
+	RemovedBytes int64  `json:"removed_bytes"`
+	Error        string `json:"error,omitempty"`
+}
+
 // TeamSpawnPayload delegates a subagent task from a source Runner to a target Runner via Server.
 type TeamSpawnPayload struct {
-	TaskID           string `json:"task_id"`
-	ParentSessionID  string `json:"parent_session_id"`
-	ParentToolCallID string `json:"parent_tool_call_id,omitempty"`
-	ParentDepth      int    `json:"parent_depth"`
-	SourceRunnerID   string `json:"source_runner_id"`
-	TargetRunnerID   string `json:"target_runner_id"`
-	AgentType        string `json:"agent_type"`
-	Prompt           string `json:"prompt"`
-	Model            string `json:"model,omitempty"`
-	SyncMode         string `json:"sync_mode,omitempty"` // Phase 1: "none"
-	TargetWorkDir    string `json:"target_work_dir,omitempty"`
-	PermissionMode   string `json:"permission_mode,omitempty"`
-	RunInBackground  bool   `json:"run_in_background"`
-	RepoRemoteURL    string `json:"repo_remote_url,omitempty"`
+	TaskID           string        `json:"task_id"`
+	ParentSessionID  string        `json:"parent_session_id"`
+	ParentToolCallID string        `json:"parent_tool_call_id,omitempty"`
+	ParentDepth      int           `json:"parent_depth"`
+	SourceRunnerID   string        `json:"source_runner_id"`
+	TargetRunnerID   string        `json:"target_runner_id"`
+	AgentType        string        `json:"agent_type"`
+	Prompt           string        `json:"prompt"`
+	Model            string        `json:"model,omitempty"`
+	SyncMode         string        `json:"sync_mode,omitempty"`
+	SyncSpec         *TeamSyncSpec `json:"sync_spec,omitempty"`
+	PreserveCache    *bool         `json:"preserve_cache,omitempty"`
+	TargetWorkDir    string        `json:"target_work_dir,omitempty"`
+	PermissionMode   string        `json:"permission_mode,omitempty"`
+	RunInBackground  bool          `json:"run_in_background"`
+	RepoRemoteURL    string        `json:"repo_remote_url,omitempty"`
 }
 
 // TeamSpawnAckPayload acknowledges acceptance or rejection of a cross-runner spawn request.
@@ -285,14 +346,16 @@ type TeamProgressPayload struct {
 
 // TeamResultPayload returns the final result or failure of a cross-runner subagent task.
 type TeamResultPayload struct {
-	TaskID          string `json:"task_id"`
-	ParentSessionID string `json:"parent_session_id"`
-	ChildSessionID  string `json:"child_session_id,omitempty"`
-	TargetRunnerID  string `json:"target_runner_id"`
-	Status          string `json:"status"` // "completed" | "failed" | "aborted"
-	Output          string `json:"output,omitempty"`
-	Error           string `json:"error,omitempty"`
-	DurationMS      int64  `json:"duration_ms,omitempty"`
+	TaskID          string            `json:"task_id"`
+	ParentSessionID string            `json:"parent_session_id"`
+	ChildSessionID  string            `json:"child_session_id,omitempty"`
+	TargetRunnerID  string            `json:"target_runner_id"`
+	Status          string            `json:"status"` // "completed" | "failed" | "aborted"
+	Output          string            `json:"output,omitempty"`
+	Artifacts       []TeamArtifactRef `json:"artifacts,omitempty"`
+	PatchRef        *TeamPatchRef     `json:"patch_ref,omitempty"`
+	Error           string            `json:"error,omitempty"`
+	DurationMS      int64             `json:"duration_ms,omitempty"`
 }
 
 // RunnerUpdatePayload instructs a connected Runner to download and install an update.

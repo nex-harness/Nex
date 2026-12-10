@@ -137,6 +137,8 @@ type Server struct {
 	approvalRoutes   map[string]interactionRoute
 	uiPromptRoutes   map[string]interactionRoute
 	teamDisconnectGrace time.Duration
+	teamStore        *teamStorage
+	teamSweepStop    chan struct{}
 	modelsCache      modelsDevCache
 	releaseCache     releaseManifestCache
 	appUpdateCache   appUpdateCache
@@ -208,7 +210,21 @@ func New(cfg Config) (*Server, error) {
 		teamChildIndex:   make(map[string]string),
 		approvalRoutes:   make(map[string]interactionRoute),
 		uiPromptRoutes:   make(map[string]interactionRoute),
+		teamStore:        newTeamStorage(cfg.Store.DataDir()),
+		teamSweepStop:    make(chan struct{}),
 	}
+	go func() {
+		ticker := time.NewTicker(15 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.teamSweepStop:
+				return
+			case now := <-ticker.C:
+				s.teamStore.sweepExpired(now)
+			}
+		}
+	}()
 	if cfg.EnableRelay {
 		s.relay = relay.New(relay.Config{AuthToken: cfg.RelayToken})
 	}
@@ -256,6 +272,13 @@ func (s *Server) RemoteManager() *remote.HostManager {
 
 // Close releases background remote-access tunnels and relay links cleanly.
 func (s *Server) Close() error {
+	if s.teamSweepStop != nil {
+		select {
+		case <-s.teamSweepStop:
+		default:
+			close(s.teamSweepStop)
+		}
+	}
 	s.stopLANListener()
 	if s.reverseDial != nil {
 		s.reverseDial.Close()

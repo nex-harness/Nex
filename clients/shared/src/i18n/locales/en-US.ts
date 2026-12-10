@@ -1868,6 +1868,12 @@ export const enUS = {
   "runners.env.browser": "Browser",
   "runners.env.localMcps": "MCP: {names}",
   "modal.remoteRunnerBadge": "Remote Runner: {runner}",
+  "runners.clearTeamworkCache": "Clear build slot cache",
+  "runners.clearTeamworkCacheDone": "Cleared {slots} slot(s), reclaimed {size}",
+  "runners.clearTeamworkCacheFailed": "Failed to clear cache: {error}",
+  "artifact.download": "Download",
+  "artifact.title": "Artifact",
+  "patch.remoteSummary": "Remote Patch ({id}) · {files} file(s) · +{add} / -{del}",
 } as const;
 
 export type MessageKey = keyof typeof enUS;

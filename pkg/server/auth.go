@@ -249,6 +249,8 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			p == "/api/v1/runners/install.ps1" ||
 			p == "/api/v1/runners/install.sh" ||
 			strings.HasPrefix(p, "/api/v1/runners/binary/") ||
+			strings.HasPrefix(p, "/api/internal/teamwork/") ||
+			strings.HasPrefix(p, "/api/artifacts/") ||
 			p == "/ws/runner" ||
 			strings.HasPrefix(p, "/llm-proxy/") ||
 			(!strings.HasPrefix(p, "/api/") && p != "/ws/client") {

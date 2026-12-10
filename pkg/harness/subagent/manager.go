@@ -29,6 +29,7 @@ type SpawnRequest struct {
 	ParentToolCallID string `json:"parent_tool_call_id,omitempty"`
 	TargetRunnerID   string `json:"target_runner_id,omitempty"`
 	SyncMode         string `json:"sync_mode,omitempty"`
+	PreserveCache    *bool  `json:"preserve_cache,omitempty"`
 	TargetWorkDir    string `json:"target_work_dir,omitempty"`
 	PermissionMode   string `json:"permission_mode,omitempty"`
 	AgentType        string `json:"agent_type"`      // "explore" (read-only) | "worker" (read-write) | custom slug
@@ -283,10 +284,12 @@ func (m *Manager) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 func (m *Manager) spawnRemote(ctx context.Context, rem RemoteExecutor, req SpawnRequest) (string, error) {
 	syncMode := strings.ToLower(strings.TrimSpace(req.SyncMode))
 	if syncMode == "" {
-		syncMode = "none"
+		syncMode = "auto"
 	}
-	if syncMode != "none" {
-		return "", fmt.Errorf("sync_mode %q is not supported yet (only \"none\" is supported in Phase 1)", req.SyncMode)
+	switch syncMode {
+	case "auto", "git_snapshot", "files_cas", "git_branch", "none":
+	default:
+		return "", fmt.Errorf("unsupported sync_mode %q (expected auto, git_snapshot, files_cas, git_branch, or none)", req.SyncMode)
 	}
 	req.SyncMode = syncMode
 
@@ -616,8 +619,9 @@ func (t *subagentTool) Definition() ai.ToolDefinition {
 				"isolation": {"type": "string", "enum": ["shared", "worktree"], "description": "Use 'worktree' for parallel code edits without file conflicts"},
 				"run_in_background": {"type": "boolean", "description": "Run asynchronously in background and return agent_id immediately (defaults to true for remote runners)"},
 				"target_runner_id": {"type": "string", "description": "Optional remote runner_id from list_runners to execute this subagent on another connected machine"},
-				"sync_mode": {"type": "string", "enum": ["none"], "description": "Workspace sync mode for cross-runner delegation (Phase 1 supports 'none')"},
-				"target_work_dir": {"type": "string", "description": "Optional workspace path on the target runner"}
+				"sync_mode": {"type": "string", "enum": ["auto", "git_snapshot", "files_cas", "git_branch", "none"], "description": "Workspace sync mode for cross-runner delegation: 'auto' (default), 'git_snapshot', 'files_cas', 'git_branch', or 'none'"},
+				"preserve_cache": {"type": "boolean", "description": "Preserve dependency and build caches in target runner's persistent build slot (default true)"},
+				"target_work_dir": {"type": "string", "description": "Optional explicit workspace path on the target runner (implies sync_mode='none' if sync_mode is omitted)"}
 			},
 			"required": ["prompt"]
 		}`),
@@ -627,12 +631,16 @@ func (t *subagentTool) Definition() ai.ToolDefinition {
 func (t *subagentTool) Execute(ctx context.Context, workDir string, rawArgs json.RawMessage, onUpdate tools.UpdateFunc) (tools.Result, error) {
 	var raw struct {
 		SpawnRequest
-		RunInBackgroundPtr *bool `json:"run_in_background"`
+		RunInBackgroundPtr *bool  `json:"run_in_background"`
+		TargetWorkdirAlias string `json:"target_workdir"`
 	}
 	if err := json.Unmarshal(rawArgs, &raw); err != nil {
 		return tools.Result{Output: "invalid subagent arguments: " + err.Error(), IsError: true}, nil
 	}
 	req := raw.SpawnRequest
+	if req.TargetWorkDir == "" && raw.TargetWorkdirAlias != "" {
+		req.TargetWorkDir = raw.TargetWorkdirAlias
+	}
 	req.ParentSessionID = t.parentSessionID
 	req.ParentDepth = t.parentDepth
 	req.WorkDir = workDir

@@ -97,6 +97,125 @@ function parseToolArgs(tc: ToolCallCard): Record<string, unknown> {
   }
 }
 
+interface ParsedArtifactRef {
+  artifact_id: string;
+  name: string;
+  kind?: string;
+  mime_type?: string;
+  sha256?: string;
+  download_url: string;
+  size_bytes?: number;
+}
+
+function formatArtifactBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+function ArtifactAttachmentCard({ art, locale }: { art: ParsedArtifactRef; locale: LocaleCode }) {
+  const isImage =
+    art.kind === 'screenshot' ||
+    Boolean(art.mime_type && art.mime_type.startsWith('image/') && !art.mime_type.includes('svg'));
+  const dlHref = art.download_url.includes('?') ? `${art.download_url}&download=1` : `${art.download_url}?download=1`;
+  return (
+    <div
+      data-testid={`artifact-card-${art.artifact_id}`}
+      className="mt-1.5 rounded-xl border border-border bg-card p-2.5 text-ui-xs"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <FileText className="size-3.5 shrink-0 text-brand-blue" />
+          <span className="truncate font-medium text-foreground">{art.name || art.artifact_id}</span>
+          {art.kind && (
+            <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtle">
+              {art.kind}
+            </span>
+          )}
+          <span className="font-mono text-[11px] text-foreground-subtlest">
+            {formatArtifactBytes(art.size_bytes)}
+          </span>
+          {art.sha256 && (
+            <span className="hidden font-mono text-[10px] text-foreground-subtlest sm:inline">
+              {art.sha256.slice(0, 12)}
+            </span>
+          )}
+        </div>
+        <a
+          href={dlHref}
+          download={art.name || art.artifact_id}
+          className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-border bg-surface px-2 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover"
+        >
+          <Download className="size-3" />
+          <span>{formatMsg(locale, 'artifact.download')}</span>
+        </a>
+      </div>
+      {isImage && (
+        <a href={art.download_url} target="_blank" rel="noreferrer" className="mt-2 block">
+          <img
+            src={art.download_url}
+            alt={art.name || art.artifact_id}
+            className="max-h-48 rounded-lg border border-border object-contain"
+          />
+        </a>
+      )}
+    </div>
+  );
+}
+
+function parseSingleArtifact(output: string): ParsedArtifactRef | null {
+  try {
+    const obj = JSON.parse(output) as Record<string, unknown>;
+    if (obj && typeof obj.artifact_id === 'string' && typeof obj.download_url === 'string') {
+      return obj as unknown as ParsedArtifactRef;
+    }
+  } catch {
+    // ignore non-json
+  }
+  return null;
+}
+
+function parseRemoteSubagentExtras(output: string): {
+  artifacts: ParsedArtifactRef[];
+  patchHeader?: { id: string; files: number; add: number; del: number };
+  patchDiff?: string;
+} {
+  const artifacts: ParsedArtifactRef[] = [];
+  const artMarker = '[Remote Artifacts]\n';
+  const artIdx = output.indexOf(artMarker);
+  if (artIdx >= 0) {
+    const rest = output.slice(artIdx + artMarker.length);
+    const patchIdx = rest.indexOf('\n[Remote Patch ');
+    const jsonChunk = (patchIdx >= 0 ? rest.slice(0, patchIdx) : rest).trim();
+    try {
+      const arr = JSON.parse(jsonChunk);
+      if (Array.isArray(arr)) {
+        for (const it of arr) {
+          if (it && typeof it.artifact_id === 'string' && typeof it.download_url === 'string') {
+            artifacts.push(it as ParsedArtifactRef);
+          }
+        }
+      }
+    } catch {
+      // ignore malformed artifact slice
+    }
+  }
+  let patchHeader: { id: string; files: number; add: number; del: number } | undefined;
+  let patchDiff: string | undefined;
+  const patchMatch = /\[Remote Patch ([^:]+): (\d+) file\(s\), \+(\d+)\/-(\d+)\]\n(?:```diff\n([\s\S]*?)```)?/.exec(output);
+  if (patchMatch) {
+    patchHeader = {
+      id: patchMatch[1],
+      files: Number(patchMatch[2]),
+      add: Number(patchMatch[3]),
+      del: Number(patchMatch[4]),
+    };
+    patchDiff = patchMatch[5]?.trimEnd();
+  }
+  return { artifacts, patchHeader, patchDiff };
+}
+
 function baseName(pathText: string): string {
   return pathText.split(/[\\/]/).filter(Boolean).pop() || pathText;
 }
@@ -510,8 +629,36 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
     );
   }
 
+  if (tc.name === 'publish_artifact') {
+    const art = !running && tc.status !== 'error' ? parseSingleArtifact(output) : null;
+    const summary = String(args.name || args.path || '');
+    return (
+      <div className="flex max-w-full flex-col">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
+        >
+          <FileText className={`size-3.5 shrink-0 text-brand-blue ${running ? 'animate-pulse' : ''}`} />
+          <span className={`shrink-0 font-medium ${running ? 'animated-gradient-text' : 'text-foreground-subtle'}`}>
+            {formatMsg(locale, 'artifact.title')}
+          </span>
+          {summary && <span className="min-w-0 truncate font-mono text-foreground-subtle">{summary}</span>}
+          {chevron()}
+        </button>
+        {art && <ArtifactAttachmentCard art={art} locale={locale} />}
+        {!art && open && output && (
+          <div className="mb-2 mt-1.5 max-h-60 overflow-auto rounded-xl border border-border bg-card p-2.5 font-mono text-[12px] leading-5 whitespace-pre-wrap text-foreground-subtle">
+            {output}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   if (tc.name === 'subagent') {
     const summary = truncateText(String(args.prompt || args.description || args.title || ''), 60);
+    const extras = !running && output ? parseRemoteSubagentExtras(output) : { artifacts: [] };
     return (
       <div className="flex max-w-full flex-col">
         <button
@@ -527,6 +674,32 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
           {chevron()}
         </button>
         <ToolIndeterminateBar active={running} />
+        {extras.artifacts.map((art) => (
+          <ArtifactAttachmentCard key={art.artifact_id} art={art} locale={locale} />
+        ))}
+        {extras.patchHeader && (
+          <div
+            data-testid={`remote-patch-card-${extras.patchHeader.id}`}
+            className="mt-1.5 rounded-xl border border-border bg-card p-2.5 text-ui-xs"
+          >
+            <div className="flex items-center gap-1.5 font-medium text-foreground">
+              <GitBranch className="size-3.5 shrink-0 text-brand-blue" />
+              <span>
+                {formatMsg(locale, 'patch.remoteSummary', {
+                  id: extras.patchHeader.id,
+                  files: extras.patchHeader.files,
+                  add: extras.patchHeader.add,
+                  del: extras.patchHeader.del,
+                })}
+              </span>
+            </div>
+            {open && extras.patchDiff && (
+              <pre className="mt-2 max-h-60 overflow-auto rounded-lg border border-border bg-surface p-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-foreground-subtle">
+                {extras.patchDiff}
+              </pre>
+            )}
+          </div>
+        )}
         {open && output && (
           <div className="nex-collapsible" data-open={true}>
             <div className="nex-collapsible-inner">

@@ -133,7 +133,7 @@ func AttachDefaultSubsystems(n *Node) *DefaultRuntimeWiring {
 
 	w := &DefaultRuntimeWiring{
 		node:        n,
-		team:        newTeamCoordinator(),
+		team:        newTeamCoordinator(n.cfg.DataDir),
 		browserMgr:  browserMgr,
 		computerMgr: computerMgr,
 		displayMgr:  displayMgr,
@@ -676,8 +676,14 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 	})
 	extraTools = append(extraTools, subTools...)
 
-	// 3. Mount plugin-registered custom tools + schedule_task automation tool
+	// 3. Mount plugin-registered custom tools + publish_artifact + schedule_task automation tool
 	extraTools = append(extraTools, reg.Tools()...)
+	if node != nil && node.IsOnline() {
+		extraTools = append(extraTools, &publishArtifactTool{
+			wiring:    w,
+			sessionID: sess.ID,
+		})
+	}
 	if sess.Depth == 0 {
 		extraTools = append(extraTools, &scheduleTaskTool{
 			node:           node,

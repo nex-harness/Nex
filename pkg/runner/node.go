@@ -1448,7 +1448,7 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 	case protocol.TypeSessionAbort:
 		n.AbortSession(ctx, env.SessionID)
 
-	case protocol.TypeTeamSpawn, protocol.TypeTeamSteer, protocol.TypeTeamProgress, protocol.TypeTeamResult:
+	case protocol.TypeTeamSyncProbe, protocol.TypeTeamCacheClear, protocol.TypeTeamSpawn, protocol.TypeTeamSteer, protocol.TypeTeamProgress, protocol.TypeTeamResult:
 		if th, ok := n.cfg.Extensions.(teamFrameHandler); ok && th != nil {
 			th.HandleTeamFrame(ctx, env)
 		}

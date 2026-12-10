@@ -154,6 +154,32 @@ func (s *Server) handleTeamRunnersList(ctx context.Context, rc *runnerConn, env 
 	_ = rc.sendJSON(ctx, reply)
 }
 
+func (s *Server) handleTeamSyncProbe(ctx context.Context, rc *runnerConn, env protocol.Envelope) {
+	var req protocol.TeamSyncProbePayload
+	if err := json.Unmarshal(env.Payload, &req); err != nil {
+		reply, _ := protocol.NewEnvelope(protocol.TypeTeamSyncProbeResult, protocol.TeamSyncProbeResultPayload{
+			Error: "invalid team.sync_probe payload: " + err.Error(),
+		})
+		reply.ReplyTo = env.ID
+		_ = rc.sendJSON(ctx, reply)
+		return
+	}
+	fwdEnv, err := protocol.NewEnvelope(protocol.TypeTeamSyncProbe, req)
+	if err != nil {
+		return
+	}
+	resp, err := s.callRunnerRPC(ctx, req.TargetRunnerID, fwdEnv, 10*time.Second)
+	var out protocol.TeamSyncProbeResultPayload
+	if err != nil {
+		out = protocol.TeamSyncProbeResultPayload{RepoHash: req.RepoHash, Error: err.Error()}
+	} else if uErr := json.Unmarshal(resp.Payload, &out); uErr != nil {
+		out = protocol.TeamSyncProbeResultPayload{RepoHash: req.RepoHash, Error: uErr.Error()}
+	}
+	reply, _ := protocol.NewEnvelope(protocol.TypeTeamSyncProbeResult, out)
+	reply.ReplyTo = env.ID
+	_ = rc.sendJSON(ctx, reply)
+}
+
 func (s *Server) sendTeamSpawnAckError(ctx context.Context, rc *runnerConn, replyTo, taskID, errMsg string) {
 	ackEnv, _ := protocol.NewEnvelope(protocol.TypeTeamSpawnAck, protocol.TeamSpawnAckPayload{
 		TaskID: taskID,

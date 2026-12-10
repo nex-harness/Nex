@@ -64,6 +64,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/runners/binary/", s.handleRunnerBinaryDownload)
 	s.mux.HandleFunc("/api/v1/runners/update-all", s.handleRunnersUpdateAll)
 	s.mux.HandleFunc("/api/v1/runners/", s.handleRunnerSubroutes)
+	s.mux.HandleFunc("/api/internal/teamwork/bundles", s.handleTeamBundles)
+	s.mux.HandleFunc("/api/internal/teamwork/bundles/", s.handleTeamBundleByID)
+	s.mux.HandleFunc("/api/internal/teamwork/artifacts", s.handleTeamArtifactsUpload)
+	s.mux.HandleFunc("/api/artifacts/", s.handleArtifactDownload)
 	s.mux.HandleFunc("/api/v1/sessions", s.handleSessions)
 	s.mux.HandleFunc("/api/v1/sessions/search", s.handleSessionSearch)
 	s.mux.HandleFunc("/api/v1/sessions/import", s.handleSessionImport)
@@ -798,6 +802,29 @@ func (s *Server) handleRunnerSubroutes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "runner_id": runnerID, "mode": "remote_restart"})
+		return
+	}
+	if action == "teamwork-cache/clear" && r.Method == http.MethodPost {
+		env, err := protocol.NewEnvelope(protocol.TypeTeamCacheClear, map[string]any{"runner_id": runnerID})
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		resp, err := s.callRunnerRPC(r.Context(), runnerID, env, 15*time.Second)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, fmt.Errorf("runner is offline or failed to clear teamwork cache: %w", err))
+			return
+		}
+		var out protocol.TeamCacheClearResultPayload
+		if err := json.Unmarshal(resp.Payload, &out); err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
+		}
+		if out.Error != "" {
+			writeErr(w, http.StatusInternalServerError, errors.New(out.Error))
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
 		return
 	}
 	if action == "" && r.Method == http.MethodDelete {

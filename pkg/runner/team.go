@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +15,8 @@ import (
 	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/harness/subagent"
+	"github.com/nex-harness/nex/pkg/harness/tools"
+	"github.com/nex-harness/nex/pkg/harness/workspacesync"
 	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/store"
 )
@@ -26,16 +31,44 @@ type outboundTeamTask struct {
 }
 
 type teamCoordinator struct {
-	mu            sync.Mutex
-	outbound      map[string]*outboundTeamTask
-	inboundActive map[string]bool
+	mu               sync.Mutex
+	outbound         map[string]*outboundTeamTask
+	inboundActive    map[string]bool
+	sessionArtifacts map[string][]protocol.TeamArtifactRef
+	slotPool         *workspacesync.SlotPool
 }
 
-func newTeamCoordinator() *teamCoordinator {
-	return &teamCoordinator{
-		outbound:      make(map[string]*outboundTeamTask),
-		inboundActive: make(map[string]bool),
+func newTeamCoordinator(dataDir string) *teamCoordinator {
+	var pool *workspacesync.SlotPool
+	if strings.TrimSpace(dataDir) != "" {
+		pool = workspacesync.NewSlotPool(filepath.Join(dataDir, "teamwork-slots"), workspacesync.DefaultMaxSlotsPerRepo)
 	}
+	return &teamCoordinator{
+		outbound:         make(map[string]*outboundTeamTask),
+		inboundActive:    make(map[string]bool),
+		sessionArtifacts: make(map[string][]protocol.TeamArtifactRef),
+		slotPool:         pool,
+	}
+}
+
+func (tc *teamCoordinator) recordSessionArtifact(sessionID string, ref protocol.TeamArtifactRef) {
+	if tc == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	tc.mu.Lock()
+	tc.sessionArtifacts[sessionID] = append(tc.sessionArtifacts[sessionID], ref)
+	tc.mu.Unlock()
+}
+
+func (tc *teamCoordinator) takeSessionArtifacts(sessionID string) []protocol.TeamArtifactRef {
+	if tc == nil || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	tc.mu.Lock()
+	arts := tc.sessionArtifacts[sessionID]
+	delete(tc.sessionArtifacts, sessionID)
+	tc.mu.Unlock()
+	return arts
 }
 
 func (w *DefaultRuntimeWiring) LocalRunnerID() string {
@@ -81,6 +114,154 @@ func (w *DefaultRuntimeWiring) ListRunners(ctx context.Context, workDir string) 
 	return string(b), nil
 }
 
+func sanitizeRefSegment(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := strings.Trim(b.String(), "_")
+	if out == "" {
+		return "task"
+	}
+	return out
+}
+
+func (w *DefaultRuntimeWiring) prepareTeamSyncSpec(ctx context.Context, taskID string, req subagent.SpawnRequest, repoURL string) (*protocol.TeamSyncSpec, string, error) {
+	mode := strings.ToLower(strings.TrimSpace(req.SyncMode))
+	if mode == "" || mode == "auto" {
+		if strings.TrimSpace(req.TargetWorkDir) != "" {
+			mode = "none"
+		} else if strings.TrimSpace(req.WorkDir) != "" && isGitDir(req.WorkDir) {
+			mode = "git_snapshot"
+		} else if strings.TrimSpace(req.WorkDir) != "" {
+			mode = "files_cas"
+		} else {
+			mode = "none"
+		}
+	}
+	if mode == "none" {
+		return nil, "none", nil
+	}
+	if strings.TrimSpace(req.WorkDir) == "" {
+		return nil, "none", fmt.Errorf("sync_mode %q requires a non-empty local workspace path", mode)
+	}
+
+	preserveCache := true
+	if req.PreserveCache != nil {
+		preserveCache = *req.PreserveCache
+	}
+	repoHash := workspacesync.RepoHash(req.WorkDir, repoURL)
+
+	switch mode {
+	case "git_snapshot":
+		if !isGitDir(req.WorkDir) {
+			return nil, mode, fmt.Errorf("sync_mode 'git_snapshot' requires a git repository (use 'files_cas' for non-git directories)")
+		}
+		var slotHeads []string
+		probeEnv, err := protocol.NewEnvelope(protocol.TypeTeamSyncProbe, protocol.TeamSyncProbePayload{
+			TargetRunnerID: req.TargetRunnerID,
+			RepoHash:       repoHash,
+			RepoRemoteURL:  repoURL,
+		})
+		if err == nil {
+			probeCtx, pCancel := context.WithTimeout(ctx, 5*time.Second)
+			resp, pErr := w.node.CallServerRPC(probeCtx, probeEnv, 5*time.Second)
+			pCancel()
+			if pErr == nil {
+				var pRes protocol.TeamSyncProbeResultPayload
+				if json.Unmarshal(resp.Payload, &pRes) == nil && pRes.Error == "" {
+					slotHeads = pRes.SlotHeads
+				}
+			}
+		}
+
+		commitSHA, err := workspacesync.CreateSnapshotCommit(ctx, req.WorkDir)
+		if err != nil {
+			return nil, mode, fmt.Errorf("create git snapshot failed: %w", err)
+		}
+		tmpFile, err := os.CreateTemp("", "nex-team-bnd-*.bundle")
+		if err != nil {
+			return nil, mode, err
+		}
+		bundlePath := tmpFile.Name()
+		_ = tmpFile.Close()
+		defer os.Remove(bundlePath)
+
+		refName, baseSHA, err := workspacesync.CreateBundle(ctx, req.WorkDir, commitSHA, slotHeads, bundlePath)
+		if err != nil {
+			return nil, mode, fmt.Errorf("create git bundle failed: %w", err)
+		}
+		bundleID, _, sizeBytes, err := w.node.UploadTeamBundle(ctx, bundlePath, repoHash+".bundle", req.ParentSessionID)
+		if err != nil {
+			return nil, mode, err
+		}
+		return &protocol.TeamSyncSpec{
+			Mode:          "git_snapshot",
+			RepoHash:      repoHash,
+			RepoRemoteURL: repoURL,
+			BundleID:      bundleID,
+			CommitSHA:     commitSHA,
+			BaseSHA:       baseSHA,
+			BranchRef:     refName,
+			PreserveCache: preserveCache,
+			SizeBytes:     sizeBytes,
+		}, "git_snapshot", nil
+
+	case "files_cas":
+		tmpFile, err := os.CreateTemp("", "nex-team-cas-*.tar.gz")
+		if err != nil {
+			return nil, mode, err
+		}
+		archivePath := tmpFile.Name()
+		_ = tmpFile.Close()
+		defer os.Remove(archivePath)
+
+		if err := workspacesync.PackFilesArchive(ctx, req.WorkDir, archivePath, 100<<20); err != nil {
+			return nil, mode, fmt.Errorf("pack files_cas archive failed: %w", err)
+		}
+		bundleID, _, sizeBytes, err := w.node.UploadTeamBundle(ctx, archivePath, repoHash+".tar.gz", req.ParentSessionID)
+		if err != nil {
+			return nil, mode, err
+		}
+		return &protocol.TeamSyncSpec{
+			Mode:          "files_cas",
+			RepoHash:      repoHash,
+			BundleID:      bundleID,
+			PreserveCache: preserveCache,
+			SizeBytes:     sizeBytes,
+		}, "files_cas", nil
+
+	case "git_branch":
+		if !isGitDir(req.WorkDir) || repoURL == "" {
+			return nil, mode, fmt.Errorf("sync_mode 'git_branch' requires a git repository with remote origin")
+		}
+		commitSHA, err := workspacesync.CreateSnapshotCommit(ctx, req.WorkDir)
+		if err != nil {
+			return nil, mode, fmt.Errorf("create git_branch snapshot failed: %w", err)
+		}
+		branchRef := fmt.Sprintf("refs/nex-team/%s/%s", sanitizeRefSegment(req.ParentSessionID), sanitizeRefSegment(taskID))
+		pushCmd := exec.CommandContext(ctx, "git", "-C", req.WorkDir, "push", "--force", "origin", commitSHA+":"+branchRef)
+		if out, err := pushCmd.CombinedOutput(); err != nil {
+			return nil, mode, fmt.Errorf("git push %s failed: %v (%s)", branchRef, err, strings.TrimSpace(string(out)))
+		}
+		return &protocol.TeamSyncSpec{
+			Mode:          "git_branch",
+			RepoHash:      repoHash,
+			RepoRemoteURL: repoURL,
+			CommitSHA:     commitSHA,
+			BranchRef:     branchRef,
+			PreserveCache: preserveCache,
+		}, "git_branch", nil
+
+	default:
+		return nil, mode, fmt.Errorf("unsupported sync_mode %q", req.SyncMode)
+	}
+}
+
 func (w *DefaultRuntimeWiring) SpawnRemote(
 	ctx context.Context,
 	req subagent.SpawnRequest,
@@ -91,7 +272,7 @@ func (w *DefaultRuntimeWiring) SpawnRemote(
 		return "", nil, nil, fmt.Errorf("runner is offline; cannot spawn remote subagent")
 	}
 	if w.team == nil {
-		w.team = newTeamCoordinator()
+		w.team = newTeamCoordinator(w.node.cfg.DataDir)
 	}
 
 	taskID := "task_" + uuid.NewString()[:12]
@@ -105,6 +286,11 @@ func (w *DefaultRuntimeWiring) SpawnRemote(
 	if strings.TrimSpace(req.WorkDir) != "" && isGitDir(req.WorkDir) {
 		raw, _ := runProbeCommand(ctx, req.WorkDir, "git", "config", "--get", "remote.origin.url")
 		repoURL = SanitizeGitRemoteURL(raw)
+	}
+
+	syncSpec, resolvedSyncMode, syncErr := w.prepareTeamSyncSpec(ctx, taskID, req, repoURL)
+	if syncErr != nil {
+		return "", nil, nil, syncErr
 	}
 
 	taskRec := &outboundTeamTask{
@@ -128,7 +314,9 @@ func (w *DefaultRuntimeWiring) SpawnRemote(
 		AgentType:        req.AgentType,
 		Prompt:           req.Prompt,
 		Model:            req.Model,
-		SyncMode:         req.SyncMode,
+		SyncMode:         resolvedSyncMode,
+		SyncSpec:         syncSpec,
+		PreserveCache:    req.PreserveCache,
 		TargetWorkDir:    req.TargetWorkDir,
 		PermissionMode:   permMode,
 		RunInBackground:  req.RunInBackground,
@@ -141,7 +329,7 @@ func (w *DefaultRuntimeWiring) SpawnRemote(
 		return "", nil, nil, err
 	}
 
-	ackEnv, err := w.node.CallServerRPC(ctx, spawnEnv, 15*time.Second)
+	ackEnv, err := w.node.CallServerRPC(ctx, spawnEnv, 30*time.Second)
 	if err != nil {
 		w.team.mu.Lock()
 		delete(w.team.outbound, taskID)
@@ -200,6 +388,12 @@ func (w *DefaultRuntimeWiring) HandleTeamFrame(ctx context.Context, env protocol
 		return false
 	}
 	switch env.Type {
+	case protocol.TypeTeamSyncProbe:
+		go w.handleIncomingSyncProbe(context.Background(), env)
+		return true
+	case protocol.TypeTeamCacheClear:
+		go w.handleIncomingCacheClear(context.Background(), env)
+		return true
 	case protocol.TypeTeamSpawn:
 		go w.handleIncomingTeamSpawn(context.Background(), env)
 		return true
@@ -215,6 +409,47 @@ func (w *DefaultRuntimeWiring) HandleTeamFrame(ctx context.Context, env protocol
 	default:
 		return false
 	}
+}
+
+func (w *DefaultRuntimeWiring) handleIncomingSyncProbe(ctx context.Context, env protocol.Envelope) {
+	var req protocol.TeamSyncProbePayload
+	if err := json.Unmarshal(env.Payload, &req); err != nil {
+		reply, _ := protocol.NewEnvelope(protocol.TypeTeamSyncProbeResult, protocol.TeamSyncProbeResultPayload{
+			Error: err.Error(),
+		})
+		reply.ReplyTo = env.ID
+		_ = w.node.sendEnvelope(ctx, reply)
+		return
+	}
+	var heads []string
+	if w.team != nil && w.team.slotPool != nil {
+		heads = w.team.slotPool.ProbeSlotHeads(ctx, req.RepoHash)
+	}
+	reply, _ := protocol.NewEnvelope(protocol.TypeTeamSyncProbeResult, protocol.TeamSyncProbeResultPayload{
+		RepoHash:  req.RepoHash,
+		SlotHeads: heads,
+	})
+	reply.ReplyTo = env.ID
+	_ = w.node.sendEnvelope(ctx, reply)
+}
+
+func (w *DefaultRuntimeWiring) handleIncomingCacheClear(ctx context.Context, env protocol.Envelope) {
+	var out protocol.TeamCacheClearResultPayload
+	if w.team == nil || w.team.slotPool == nil {
+		out.OK = true
+	} else {
+		slots, reclaimed, err := w.team.slotPool.ClearAll()
+		out.RemovedSlots = slots
+		out.RemovedBytes = reclaimed
+		if err != nil {
+			out.Error = err.Error()
+		} else {
+			out.OK = true
+		}
+	}
+	reply, _ := protocol.NewEnvelope(protocol.TypeTeamCacheClearReply, out)
+	reply.ReplyTo = env.ID
+	_ = w.node.sendEnvelope(ctx, reply)
 }
 
 func providerAllowedOnRunner(p store.ProviderRecord, runnerID string) bool {
@@ -313,6 +548,94 @@ func (w *DefaultRuntimeWiring) resolveRemoteTargetWorkDir(ctx context.Context, r
 	return w.node.cfg.WorkspaceDefault
 }
 
+func (w *DefaultRuntimeWiring) checkoutRemoteSyncSpec(ctx context.Context, spec *protocol.TeamSyncSpec) (slotDir string, release func(), err error) {
+	if w.team == nil || w.team.slotPool == nil {
+		return "", nil, fmt.Errorf("target runner slot pool is not initialized")
+	}
+	slotDir, release, err = w.team.slotPool.Acquire(spec.RepoHash)
+	if err != nil {
+		return "", nil, err
+	}
+	cleanupOnErr := true
+	defer func() {
+		if cleanupOnErr && release != nil {
+			release()
+		}
+	}()
+
+	switch spec.Mode {
+	case "git_snapshot":
+		tmpFile, err := os.CreateTemp("", "nex-dl-bnd-*.bundle")
+		if err != nil {
+			return "", nil, err
+		}
+		tmpPath := tmpFile.Name()
+		_ = tmpFile.Close()
+		defer os.Remove(tmpPath)
+
+		if err := w.node.DownloadTeamBundle(ctx, spec.BundleID, tmpPath); err != nil {
+			return "", nil, err
+		}
+		if err := w.team.slotPool.CheckoutGitBundle(ctx, slotDir, tmpPath, spec.CommitSHA, spec.BranchRef, spec.PreserveCache); err != nil {
+			return "", nil, err
+		}
+		cleanupOnErr = false
+		return slotDir, release, nil
+
+	case "files_cas":
+		tmpFile, err := os.CreateTemp("", "nex-dl-cas-*.tar.gz")
+		if err != nil {
+			return "", nil, err
+		}
+		tmpPath := tmpFile.Name()
+		_ = tmpFile.Close()
+		defer os.Remove(tmpPath)
+
+		if err := w.node.DownloadTeamBundle(ctx, spec.BundleID, tmpPath); err != nil {
+			return "", nil, err
+		}
+		if err := workspacesync.ExtractFilesArchive(ctx, tmpPath, slotDir, spec.PreserveCache); err != nil {
+			return "", nil, err
+		}
+		cleanupOnErr = false
+		return slotDir, release, nil
+
+	case "git_branch":
+		if _, err := os.Stat(filepath.Join(slotDir, ".git")); err != nil {
+			if out, err := exec.CommandContext(ctx, "git", "init", "-q", slotDir).CombinedOutput(); err != nil {
+				return "", nil, fmt.Errorf("git init slot: %v (%s)", err, strings.TrimSpace(string(out)))
+			}
+		}
+		if out, err := exec.CommandContext(ctx, "git", "-C", slotDir, "fetch", "--force", spec.RepoRemoteURL, spec.BranchRef).CombinedOutput(); err != nil {
+			return "", nil, fmt.Errorf("git fetch %s: %v (%s)", spec.BranchRef, err, strings.TrimSpace(string(out)))
+		}
+		if out, err := exec.CommandContext(ctx, "git", "-C", slotDir, "checkout", "--detach", "--force", "FETCH_HEAD").CombinedOutput(); err != nil {
+			return "", nil, fmt.Errorf("git checkout FETCH_HEAD: %v (%s)", err, strings.TrimSpace(string(out)))
+		}
+		cleanupOnErr = false
+		return slotDir, release, nil
+
+	default:
+		return "", nil, fmt.Errorf("unsupported sync_spec mode %q", spec.Mode)
+	}
+}
+
+func (w *DefaultRuntimeWiring) killSessionProcessTree(sessionID string) {
+	if w == nil || w.node == nil || sessionID == "" {
+		return
+	}
+	w.node.mu.Lock()
+	var bgMgr *tools.BackgroundTaskManager
+	if w.node.sessionBgTasks != nil {
+		bgMgr = w.node.sessionBgTasks[sessionID]
+		delete(w.node.sessionBgTasks, sessionID)
+	}
+	w.node.mu.Unlock()
+	if bgMgr != nil {
+		bgMgr.StopAll()
+	}
+}
+
 func (w *DefaultRuntimeWiring) handleIncomingTeamSpawn(ctx context.Context, env protocol.Envelope) {
 	var req protocol.TeamSpawnPayload
 	if err := json.Unmarshal(env.Payload, &req); err != nil {
@@ -350,6 +673,26 @@ func (w *DefaultRuntimeWiring) handleIncomingTeamSpawn(ctx context.Context, env 
 	}
 
 	effectiveDir := w.resolveRemoteTargetWorkDir(ctx, req)
+	var slotRelease func()
+	if req.SyncSpec != nil && req.SyncSpec.Mode != "" && req.SyncSpec.Mode != "none" {
+		slotDir, rel, syncErr := w.checkoutRemoteSyncSpec(ctx, req.SyncSpec)
+		if syncErr != nil {
+			ack, _ := protocol.NewEnvelope(protocol.TypeTeamSpawnAck, protocol.TeamSpawnAckPayload{
+				TaskID: req.TaskID,
+				Status: "rejected",
+				Error:  "workspace sync failed: " + syncErr.Error(),
+			})
+			ack.ReplyTo = env.ID
+			_ = w.node.sendEnvelope(ctx, ack)
+			return
+		}
+		effectiveDir = slotDir
+		slotRelease = rel
+	}
+	if slotRelease != nil {
+		defer slotRelease()
+	}
+
 	provID, modelID, effort := w.resolveRemoteSubagentModel(ctx, agentType, req.Model)
 	childSessionID := "sess_rsub_" + uuid.NewString()[:8]
 
@@ -402,6 +745,9 @@ func (w *DefaultRuntimeWiring) handleIncomingTeamSpawn(ctx context.Context, env 
 		Text:             req.Prompt,
 	}, "subagent", w.node.IsOnline())
 
+	// Ensure no background subprocesses keep file handles open inside the persistent build slot.
+	w.killSessionProcessTree(childSessionID)
+
 	outText := ""
 	if msg != nil {
 		outText = msg.PlainText()
@@ -413,8 +759,31 @@ func (w *DefaultRuntimeWiring) handleIncomingTeamSpawn(ctx context.Context, env 
 		TargetRunnerID:  w.node.cfg.RunnerID,
 		Status:          "completed",
 		Output:          outText,
+		Artifacts:       w.team.takeSessionArtifacts(childSessionID),
 		DurationMS:      time.Since(start).Milliseconds(),
 	}
+
+	// Compute unified patch back to source if this write-capable git_snapshot task edited code.
+	if runErr == nil && !readOnly && req.SyncSpec != nil && req.SyncSpec.Mode == "git_snapshot" {
+		if diffText, fc, add, del, pErr := workspacesync.GeneratePatch(context.Background(), effectiveDir, req.SyncSpec.CommitSHA); pErr == nil && fc > 0 && diffText != "" {
+			if patchTmp, tErr := os.CreateTemp("", "nex-team-patch-*.diff"); tErr == nil {
+				pPath := patchTmp.Name()
+				_, _ = patchTmp.WriteString(diffText)
+				_ = patchTmp.Close()
+				if patchID, _, _, uErr := w.node.UploadTeamBundle(context.Background(), pPath, childSessionID+".patch", childSessionID); uErr == nil {
+					resPayload.PatchRef = &protocol.TeamPatchRef{
+						PatchID:      patchID,
+						FilesChanged: fc,
+						Additions:    add,
+						Deletions:    del,
+						DiffPreview:  workspacesync.TruncateDiffPreview(diffText),
+					}
+				}
+				_ = os.Remove(pPath)
+			}
+		}
+	}
+
 	if runErr != nil {
 		resPayload.Error = runErr.Error()
 		if ctx.Err() != nil || strings.Contains(strings.ToLower(runErr.Error()), "cancel") {
@@ -476,6 +845,7 @@ func (w *DefaultRuntimeWiring) handleIncomingTeamSteer(ctx context.Context, env 
 				PermissionMode:   rec.PermissionMode,
 				Text:             steer.Message,
 			}, "subagent", w.node.IsOnline())
+			w.killSessionProcessTree(rec.ID)
 			outText := ""
 			if msg != nil {
 				outText = msg.PlainText()
@@ -487,6 +857,7 @@ func (w *DefaultRuntimeWiring) handleIncomingTeamSteer(ctx context.Context, env 
 				TargetRunnerID:  w.node.cfg.RunnerID,
 				Status:          "completed",
 				Output:          outText,
+				Artifacts:       w.team.takeSessionArtifacts(rec.ID),
 				DurationMS:      time.Since(start).Milliseconds(),
 			}
 			if runErr != nil {
@@ -528,6 +899,37 @@ func (w *DefaultRuntimeWiring) handleIncomingTeamResult(env protocol.Envelope) {
 		} else if res.Status == "failed" || res.Status == "aborted" {
 			err = fmt.Errorf("remote subagent %s", res.Status)
 		}
-		task.onDone(res.Output, err)
+		finalOut := formatRemoteTeamOutput(res)
+		task.onDone(finalOut, err)
 	}
+}
+
+func formatRemoteTeamOutput(res protocol.TeamResultPayload) string {
+	var sb strings.Builder
+	sb.WriteString(res.Output)
+	if len(res.Artifacts) > 0 {
+		if sb.Len() > 0 && !strings.HasSuffix(sb.String(), "\n") {
+			sb.WriteString("\n")
+		}
+		sb.WriteString("\n[Remote Artifacts]\n")
+		b, _ := json.MarshalIndent(res.Artifacts, "", "  ")
+		sb.Write(b)
+		sb.WriteString("\n")
+	}
+	if res.PatchRef != nil {
+		if sb.Len() > 0 && !strings.HasSuffix(sb.String(), "\n") {
+			sb.WriteString("\n")
+		}
+		fmt.Fprintf(&sb, "\n[Remote Patch %s: %d file(s), +%d/-%d]\n",
+			res.PatchRef.PatchID, res.PatchRef.FilesChanged, res.PatchRef.Additions, res.PatchRef.Deletions)
+		if strings.TrimSpace(res.PatchRef.DiffPreview) != "" {
+			sb.WriteString("```diff\n")
+			sb.WriteString(res.PatchRef.DiffPreview)
+			if !strings.HasSuffix(res.PatchRef.DiffPreview, "\n") {
+				sb.WriteString("\n")
+			}
+			sb.WriteString("```\n")
+		}
+	}
+	return sb.String()
 }

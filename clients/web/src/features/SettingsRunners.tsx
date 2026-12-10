@@ -240,6 +240,37 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
     }));
   };
 
+  const clearRunnerTeamworkCache = async (r: RunnerRecord) => {
+    setClearingCacheById((prev) => ({ ...prev, [r.id]: true }));
+    try {
+      const res = await apiFetch<{ ok?: boolean; removed_slots?: number; removed_bytes?: number }>(
+        `/api/v1/runners/${encodeURIComponent(r.id)}/teamwork-cache/clear`,
+        { method: 'POST' },
+      );
+      const bytes = res.removed_bytes || 0;
+      const formattedSize =
+        bytes >= 1024 * 1024
+          ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+          : bytes >= 1024
+            ? `${(bytes / 1024).toFixed(1)} KB`
+            : `${bytes} B`;
+      onFlash(
+        formatMsg(locale, 'runners.clearTeamworkCacheDone', {
+          slots: res.removed_slots ?? 0,
+          size: formattedSize,
+        }),
+      );
+    } catch (err) {
+      onFlash(
+        formatMsg(locale, 'runners.clearTeamworkCacheFailed', {
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
+    } finally {
+      setClearingCacheById((prev) => ({ ...prev, [r.id]: false }));
+    }
+  };
+
   const [copied, setCopied] = useState(false);
   const [manualModalOpen, setManualModalOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
@@ -263,6 +294,7 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
   const [configLoading, setConfigLoading] = useState(false);
 
   const [busyById, setBusyById] = useState<Record<string, 'test' | 'deploy' | 'stop'>>({});
+  const [clearingCacheById, setClearingCacheById] = useState<Record<string, boolean>>({});
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
 
   const [runnerAuth, setRunnerAuth] = useState<{
@@ -2625,6 +2657,24 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
                         </select>
                       </label>
                     </div>
+                    {editingRunner.status === 'online' && (
+                      <div className="flex items-center justify-end pt-1">
+                        <button
+                          type="button"
+                          data-testid="modal-runner-clear-teamwork-cache-btn"
+                          disabled={Boolean(clearingCacheById[editingRunner.id])}
+                          onClick={() => void clearRunnerTeamworkCache(editingRunner)}
+                          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-ui-xs font-medium text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground disabled:opacity-50"
+                        >
+                          {clearingCacheById[editingRunner.id] ? (
+                            <LoaderCircle className="size-3 animate-spin" />
+                          ) : (
+                            <Trash2 className="size-3" />
+                          )}
+                          <span>{formatMsg(locale, 'runners.clearTeamworkCache')}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -2875,6 +2925,24 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
                         <option value="deny">{formatMsg(locale, 'runners.delegation.policyDeny')}</option>
                       </select>
                     </label>
+                    {editingRunner?.status === 'online' && (
+                      <div className="flex items-center justify-end border-t border-border/60 pt-2">
+                        <button
+                          type="button"
+                          data-testid="modal-runner-clear-teamwork-cache-btn"
+                          disabled={Boolean(clearingCacheById[editingRunner.id])}
+                          onClick={() => void clearRunnerTeamworkCache(editingRunner)}
+                          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-ui-xs font-medium text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground disabled:opacity-50"
+                        >
+                          {clearingCacheById[editingRunner.id] ? (
+                            <LoaderCircle className="size-3 animate-spin" />
+                          ) : (
+                            <Trash2 className="size-3" />
+                          )}
+                          <span>{formatMsg(locale, 'runners.clearTeamworkCache')}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </>
               )}
