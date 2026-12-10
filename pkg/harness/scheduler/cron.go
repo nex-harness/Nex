@@ -3,8 +3,10 @@ package scheduler
 import (
 	"context"
 	"fmt"
+	"log"
 	"sync"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/kardianos/service"
 	"github.com/nex-harness/nex/pkg/ai"
@@ -54,6 +56,7 @@ func (e *Engine) Reload(ctx context.Context, runnerID string) error {
 
 	parser := cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
 	c := cron.New(cron.WithParser(parser))
+	scheduledCount := 0
 
 	for _, job := range jobs {
 		if !job.Enabled {
@@ -67,20 +70,31 @@ func (e *Engine) Reload(ctx context.Context, runnerID string) error {
 		}
 		jCopy := job
 		spec := jCopy.CronExpr
-		if jCopy.Timezone != "" && jCopy.Timezone != "Local" {
+		hasTZ := jCopy.Timezone != "" && jCopy.Timezone != "Local"
+		if hasTZ {
 			spec = fmt.Sprintf("CRON_TZ=%s %s", jCopy.Timezone, jCopy.CronExpr)
 		}
 		_, err := c.AddFunc(spec, func() {
 			e.fireJob(jCopy.ID)
 		})
+		if err != nil && hasTZ {
+			log.Printf("nex-cron: failed to parse schedule %q with timezone %q for job %s (%v); falling back to Local", jCopy.CronExpr, jCopy.Timezone, jCopy.ID, err)
+			_, err = c.AddFunc(jCopy.CronExpr, func() {
+				e.fireJob(jCopy.ID)
+			})
+		}
 		if err != nil {
-			// Skip malformed schedule without crashing daemon
+			log.Printf("nex-cron: skipping job %s (%q): invalid schedule %q: %v", jCopy.ID, jCopy.Title, spec, err)
 			continue
 		}
+		scheduledCount++
 	}
 
 	c.Start()
 	e.cron = c
+	if len(jobs) > 0 {
+		log.Printf("nex-cron: scheduled %d/%d job(s) for runner %q", scheduledCount, len(jobs), runnerID)
+	}
 	return nil
 }
 
@@ -88,6 +102,7 @@ func (e *Engine) fireJob(jobID string) {
 	ctx := context.Background()
 	jobs, err := e.st.ListCronJobs(ctx, "")
 	if err != nil {
+		log.Printf("nex-cron: failed to load job %s: %v", jobID, err)
 		return
 	}
 	var target *store.CronJobRecord
@@ -101,6 +116,7 @@ func (e *Engine) fireJob(jobID string) {
 		return
 	}
 
+	log.Printf("nex-cron: firing scheduled job %s (%q)", target.ID, target.Title)
 	target.LastRunAt = time.Now().UnixMilli()
 	target.RunCount++
 	if !target.Recurring {
@@ -115,7 +131,9 @@ func (e *Engine) fireJob(jobID string) {
 	_, _ = e.st.UpsertCronJob(ctx, *target)
 
 	if e.exec != nil {
-		_ = e.exec.ExecuteCronPrompt(ctx, *target)
+		if err := e.exec.ExecuteCronPrompt(ctx, *target); err != nil {
+			log.Printf("nex-cron: job %s execution failed: %v", target.ID, err)
+		}
 	}
 }
 

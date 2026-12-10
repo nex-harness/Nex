@@ -489,18 +489,24 @@ func (s *Server) ingestRunnerSessionEvent(ctx context.Context, rc *runnerConn, e
 	}
 	_ = json.Unmarshal(ev.Payload, &evPayload)
 
+	var existingSess *store.SessionRecord
+	if ex, err := s.store.GetSession(ctx, ev.SessionID); err == nil && ex != nil {
+		existingSess = ex
+	}
+	isNewCronSession := existingSess == nil && strings.HasPrefix(ev.SessionID, "sess_cron_")
+
 	if evPayload.SessionMeta != nil {
 		meta := *evPayload.SessionMeta
-		if existing, err := s.store.GetSession(ctx, ev.SessionID); err == nil && existing != nil {
+		if existingSess != nil {
 			// Preserve Server's authoritative title (e.g. user-renamed via PATCH /api/v1/sessions/{id})
 			// so Runner's stale local SessionMeta on agent_start/outbox replay never overwrites it.
-			existingTitle := strings.TrimSpace(existing.Title)
+			existingTitle := strings.TrimSpace(existingSess.Title)
 			if existingTitle != "" && existingTitle != "Runner Session" && existingTitle != "New Conversation" {
-				meta.Title = existing.Title
+				meta.Title = existingSess.Title
 			}
 		}
 		_, _ = s.store.CreateOrUpdateSession(ctx, meta)
-	} else if _, err := s.store.GetSession(ctx, ev.SessionID); err != nil {
+	} else if existingSess == nil {
 		_, _ = s.store.CreateOrUpdateSession(ctx, store.SessionRecord{
 			ID:       ev.SessionID,
 			RunnerID: rc.id,
@@ -511,6 +517,33 @@ func (s *Server) ingestRunnerSessionEvent(ctx context.Context, rc *runnerConn, e
 	savedEv, err := s.store.AppendSessionEvent(ctx, ev, false)
 	if err != nil {
 		return
+	}
+
+	if isNewCronSession {
+		if jobID := parseCronSessionJobID(savedEv.SessionID); jobID != "" {
+			if jobs, jErr := s.store.ListCronJobs(ctx, ""); jErr == nil {
+				for _, job := range jobs {
+					if job.ID == jobID {
+						nowMs := time.Now().UnixMilli()
+						if job.LastRunAt < nowMs {
+							job.LastRunAt = nowMs
+						}
+						job.RunCount++
+						if !job.Recurring {
+							limit := job.MaxRuns
+							if limit <= 0 {
+								limit = 1
+							}
+							if job.RunCount >= limit {
+								job.Enabled = false
+							}
+						}
+						_, _ = s.store.UpsertCronJob(ctx, job)
+						break
+					}
+				}
+			}
+		}
 	}
 
 	if savedEv.EventType == "agent_end" {
@@ -1665,4 +1698,23 @@ func (s *Server) maybeEmitSessionNotification(ctx context.Context, runnerID stri
 			RequestID:    inner.ApprovalID,
 		})
 	}
+}
+
+// parseCronSessionJobID extracts <jobID> from session IDs formatted as "sess_cron_<jobID>_<unixNano>".
+func parseCronSessionJobID(sessionID string) string {
+	if !strings.HasPrefix(sessionID, "sess_cron_") {
+		return ""
+	}
+	rest := strings.TrimPrefix(sessionID, "sess_cron_")
+	idx := strings.LastIndex(rest, "_")
+	if idx <= 0 || idx+1 >= len(rest) {
+		return ""
+	}
+	tsPart := rest[idx+1:]
+	for i := 0; i < len(tsPart); i++ {
+		if tsPart[i] < '0' || tsPart[i] > '9' {
+			return ""
+		}
+	}
+	return rest[:idx]
 }

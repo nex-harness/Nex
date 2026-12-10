@@ -23,6 +23,9 @@ type bgTask struct {
 	mu            sync.Mutex
 	buf           strings.Builder
 	readPos       int
+	everRead      bool
+	activeWaiters int
+	waiterDone    chan struct{}
 	finished      bool
 	finalObserved bool
 	exitCode      int
@@ -138,6 +141,7 @@ func (m *BackgroundTaskManager) Start(workDir, command string, timeout time.Dura
 		startedAt:    time.Now(),
 		cancel:       cancel,
 		doneCh:       make(chan struct{}),
+		waiterDone:   make(chan struct{}, 1),
 		streamFilter: sf,
 	}
 	m.tasks[id] = task
@@ -156,7 +160,6 @@ func (m *BackgroundTaskManager) Start(workDir, command string, timeout time.Dura
 	}
 
 	go func() {
-		defer close(task.doneCh)
 		defer cancel()
 		exitCode, err := runPlatformShellCommand(runCtx, workDir, command, task, extraEnv)
 		task.mu.Lock()
@@ -176,11 +179,40 @@ func (m *BackgroundTaskManager) Start(workDir, command string, timeout time.Dura
 		} else if exitCode != 0 || err != nil {
 			status = "failed"
 		}
+		hadWaiters := task.activeWaiters > 0
+		task.mu.Unlock()
+
+		// Wake any waiting task_output(..., wait=true) callers before evaluating FinalObserved.
+		close(task.doneCh)
+		if hadWaiters {
+			deadline := time.NewTimer(100 * time.Millisecond)
+			for {
+				task.mu.Lock()
+				rem := task.activeWaiters
+				ch := task.waiterDone
+				task.mu.Unlock()
+				if rem <= 0 {
+					break
+				}
+				select {
+				case <-ch:
+				case <-deadline.C:
+					goto doneWaiting
+				}
+			}
+		doneWaiting:
+			deadline.Stop()
+		}
+
+		task.mu.Lock()
 		tail := task.buf.String()
 		const maxTailBytes = 4000
 		if len(tail) > maxTailBytes {
 			tail = tail[len(tail)-maxTailBytes:]
 		}
+		// If the model already read all output and the command then exited 0 with zero new bytes,
+		// avoid re-waking the parent conversation with an identical completion summary.
+		finalObserved := task.finalObserved || (task.everRead && task.readPos >= task.buf.Len() && status == "completed")
 		snap := BackgroundTaskSnapshot{
 			TaskID:        id,
 			Command:       command,
@@ -190,7 +222,7 @@ func (m *BackgroundTaskManager) Start(workDir, command string, timeout time.Dura
 			StartedAt:     task.startedAt.UnixMilli(),
 			StoppedBy:     task.stoppedBy,
 			OutputTail:    tail,
-			FinalObserved: task.finalObserved,
+			FinalObserved: finalObserved,
 		}
 		task.mu.Unlock()
 
@@ -211,21 +243,42 @@ func (m *BackgroundTaskManager) ReadOutput(ctx context.Context, taskID string, w
 		return "", "", 0, fmt.Errorf("background task %q not found", taskID)
 	}
 
+	waitRegistered := false
 	if wait {
-		if waitDuration <= 0 {
-			waitDuration = 10 * time.Second
+		task.mu.Lock()
+		if !task.finished {
+			task.activeWaiters++
+			waitRegistered = true
 		}
-		if waitDuration > 60*time.Second {
-			waitDuration = 60 * time.Second
-		}
-		timer := time.NewTimer(waitDuration)
-		select {
-		case <-task.doneCh:
-			timer.Stop()
-		case <-timer.C:
-		case <-ctx.Done():
-			timer.Stop()
-			return "", "", 0, ctx.Err()
+		task.mu.Unlock()
+
+		if waitRegistered {
+			if waitDuration <= 0 {
+				waitDuration = 10 * time.Second
+			}
+			if waitDuration > 60*time.Second {
+				waitDuration = 60 * time.Second
+			}
+			timer := time.NewTimer(waitDuration)
+			select {
+			case <-task.doneCh:
+				timer.Stop()
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				task.mu.Lock()
+				if task.activeWaiters > 0 {
+					task.activeWaiters--
+				}
+				if task.waiterDone != nil {
+					select {
+					case task.waiterDone <- struct{}{}:
+					default:
+					}
+				}
+				task.mu.Unlock()
+				return "", "", 0, ctx.Err()
+			}
 		}
 	}
 
@@ -235,6 +288,9 @@ func (m *BackgroundTaskManager) ReadOutput(ctx context.Context, taskID string, w
 	if task.readPos < len(full) {
 		delta = full[task.readPos:]
 		task.readPos = len(full)
+	}
+	if len(delta) > 0 || task.readPos > 0 {
+		task.everRead = true
 	}
 	observedFinal := false
 	if task.finished {
@@ -250,6 +306,17 @@ func (m *BackgroundTaskManager) ReadOutput(ctx context.Context, taskID string, w
 		status = "running"
 	}
 	code := task.exitCode
+	if waitRegistered {
+		if task.activeWaiters > 0 {
+			task.activeWaiters--
+		}
+		if task.waiterDone != nil {
+			select {
+			case task.waiterDone <- struct{}{}:
+			default:
+			}
+		}
+	}
 	task.mu.Unlock()
 
 	if observedFinal {

@@ -59,6 +59,10 @@ func (t *scheduleTaskTool) Definition() ai.ToolDefinition {
 					"type": "string",
 					"description": "Standard 5-field cron expression (minute hour day-of-month month day-of-week), e.g. '0 9 * * *'."
 				},
+				"timezone": {
+					"type": "string",
+					"description": "Optional IANA timezone (e.g. 'Asia/Shanghai', 'America/New_York', or 'Local'). Defaults to 'Local'."
+				},
 				"prompt": {
 					"type": "string",
 					"description": "Full autonomous prompt executed when the schedule triggers."
@@ -79,6 +83,7 @@ func (t *scheduleTaskTool) Execute(ctx context.Context, _ string, rawArgs json.R
 		JobID    string `json:"job_id"`
 		Title    string `json:"title"`
 		CronExpr string `json:"cron_expr"`
+		Timezone string `json:"timezone"`
 		Prompt   string `json:"prompt"`
 		Enabled  *bool  `json:"enabled"`
 	}
@@ -98,6 +103,7 @@ func (t *scheduleTaskTool) Execute(ctx context.Context, _ string, rawArgs json.R
 			RunnerID:       t.node.cfg.RunnerID,
 			Title:          strings.TrimSpace(args.Title),
 			CronExpr:       strings.TrimSpace(args.CronExpr),
+			Timezone:       strings.TrimSpace(args.Timezone),
 			Prompt:         strings.TrimSpace(args.Prompt),
 			WorkspacePath:  t.workspacePath,
 			ProviderID:     t.providerID,

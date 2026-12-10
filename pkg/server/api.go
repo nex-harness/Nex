@@ -1592,6 +1592,9 @@ func (s *Server) handleCronJobs(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		if strings.TrimSpace(j.RunnerID) == "" {
+			j.RunnerID = s.firstOnlineRunnerID()
+		}
 		saved, err := s.store.UpsertCronJob(r.Context(), j)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)

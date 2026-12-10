@@ -532,3 +532,182 @@ func TestBackgroundTaskNotCheckedByModelDeliversOnNextToolTurnNotAfterFinalReply
 		t.Fatalf("expected unchecked background failure to be surfaced during active turns (<=2), saw in turn %d", sawBgNoticeInTurn)
 	}
 }
+
+func TestBackgroundTaskWaitTrueSuppressesDuplicatePostTurnWakeup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	workDir := t.TempDir()
+	prov := &bgLifecycleMockProvider{}
+	prov.handler = func(callIdx int, _ context.Context, req *ai.StreamRequest, ch chan<- ai.StreamEvent) {
+		switch callIdx {
+		case 0:
+			msg := &ai.Message{
+				Role: ai.RoleAssistant,
+				Content: []ai.ContentBlock{
+					ai.ToolCallBlock("call_bg_wait", "bash", json.RawMessage(`{"command":"sleep 0.15 && printf 'lint-done\\n'","description":"Waitable bg cmd","run_in_background":true}`)),
+				},
+			}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonToolUse}
+		case 1:
+			var taskID string
+			for _, m := range req.Messages {
+				txt := extractMsgText(m)
+				if idx := strings.Index(txt, "bg_"); idx >= 0 {
+					end := idx
+					for end < len(txt) && (txt[end] == '_' || (txt[end] >= 'a' && txt[end] <= 'z') || (txt[end] >= '0' && txt[end] <= '9')) {
+						end++
+					}
+					taskID = txt[idx:end]
+				}
+			}
+			args, _ := json.Marshal(map[string]any{"task_id": taskID, "wait": true, "wait_seconds": 5})
+			msg := &ai.Message{
+				Role: ai.RoleAssistant,
+				Content: []ai.ContentBlock{
+					ai.ToolCallBlock("call_wait_out", "task_output", args),
+				},
+			}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonToolUse}
+		case 2:
+			msg := &ai.Message{
+				Role:    ai.RoleAssistant,
+				Content: []ai.ContentBlock{ai.TextBlock("Lint finished cleanly.")},
+			}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonEndTurn}
+		default:
+			t.Errorf("unexpected extra post-turn wake-up request #%d after task_output(wait=true)", callIdx)
+			msg := &ai.Message{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("extra")}}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonEndTurn}
+		}
+	}
+
+	node, err := NewNode(Config{
+		RunnerID:         "run_bg_wait_true",
+		Name:             "BG Wait True Runner",
+		DataDir:          t.TempDir(),
+		WorkspaceDefault: workDir,
+		ProviderOverride: prov,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+	wiring := AttachDefaultSubsystems(node)
+	defer wiring.Close()
+
+	_, err = node.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID:      "sess_bg_wait_true_1",
+		Text:           "Run lint and wait for output",
+		WorkspacePath:  workDir,
+		PermissionMode: string(agent.PermissionFullAccess),
+	}, "chat", false)
+	if err != nil {
+		t.Fatalf("ExecutePrompt failed: %v", err)
+	}
+
+	time.Sleep(250 * time.Millisecond)
+
+	reqs := prov.capturedRequests()
+	if len(reqs) != 3 {
+		t.Fatalf("expected exactly 3 model calls with zero duplicate post-turn wake-up after wait=true, got %d", len(reqs))
+	}
+	for i, r := range reqs {
+		for _, m := range r.Messages {
+			if m.Role == ai.RoleUser && strings.Contains(extractMsgText(m), "[Background command ") {
+				t.Fatalf("request %d unexpectedly contained duplicate background notification message: %q", i, extractMsgText(m))
+			}
+		}
+	}
+}
+
+func TestBackgroundTaskReadAllBeforeCleanExitSuppressesPostTurnWakeup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	workDir := t.TempDir()
+	prov := &bgLifecycleMockProvider{}
+	prov.handler = func(callIdx int, _ context.Context, req *ai.StreamRequest, ch chan<- ai.StreamEvent) {
+		switch callIdx {
+		case 0:
+			msg := &ai.Message{
+				Role: ai.RoleAssistant,
+				Content: []ai.ContentBlock{
+					ai.ToolCallBlock("call_bg_poll", "bash", json.RawMessage(`{"command":"printf 'lint-ok\\n' && sleep 0.25","description":"Poll before clean exit","run_in_background":true}`)),
+				},
+			}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonToolUse}
+		case 1:
+			// Give the command enough time to print 'lint-ok' while still sleeping before exit 0.
+			time.Sleep(100 * time.Millisecond)
+			var taskID string
+			for _, m := range req.Messages {
+				txt := extractMsgText(m)
+				if idx := strings.Index(txt, "bg_"); idx >= 0 {
+					end := idx
+					for end < len(txt) && (txt[end] == '_' || (txt[end] >= 'a' && txt[end] <= 'z') || (txt[end] >= '0' && txt[end] <= '9')) {
+						end++
+					}
+					taskID = txt[idx:end]
+				}
+			}
+			args, _ := json.Marshal(map[string]any{"task_id": taskID, "wait": false})
+			msg := &ai.Message{
+				Role: ai.RoleAssistant,
+				Content: []ai.ContentBlock{
+					ai.ToolCallBlock("call_poll_out", "task_output", args),
+				},
+			}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonToolUse}
+		case 2:
+			msg := &ai.Message{
+				Role:    ai.RoleAssistant,
+				Content: []ai.ContentBlock{ai.TextBlock("Already reported lint-ok.")},
+			}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonEndTurn}
+		default:
+			t.Errorf("unexpected extra post-turn wake-up request #%d after all output was already read", callIdx)
+			msg := &ai.Message{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("extra")}}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonEndTurn}
+		}
+	}
+
+	node, err := NewNode(Config{
+		RunnerID:         "run_bg_read_all",
+		Name:             "BG Read All Runner",
+		DataDir:          t.TempDir(),
+		WorkspaceDefault: workDir,
+		ProviderOverride: prov,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+	wiring := AttachDefaultSubsystems(node)
+	defer wiring.Close()
+
+	_, err = node.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID:      "sess_bg_read_all_1",
+		Text:           "Run lint and report",
+		WorkspacePath:  workDir,
+		PermissionMode: string(agent.PermissionFullAccess),
+	}, "chat", false)
+	if err != nil {
+		t.Fatalf("ExecutePrompt failed: %v", err)
+	}
+
+	// Wait past the sleep 0.25s exit so onComplete runs after the main conversation already ended.
+	time.Sleep(350 * time.Millisecond)
+
+	reqs := prov.capturedRequests()
+	if len(reqs) != 3 {
+		t.Fatalf("expected exactly 3 model calls with zero duplicate post-turn wake-up, got %d", len(reqs))
+	}
+	for i, r := range reqs {
+		for _, m := range r.Messages {
+			if m.Role == ai.RoleUser && strings.Contains(extractMsgText(m), "[Background command ") {
+				t.Fatalf("request %d unexpectedly contained duplicate background notification message: %q", i, extractMsgText(m))
+			}
+		}
+	}
+}

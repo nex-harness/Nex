@@ -563,6 +563,7 @@ type ConfigSnapshot struct {
 	Workflows            []store.WorkflowRecord               `json:"workflows,omitempty"`
 	MCPServers           []store.MCPServerRecord              `json:"mcp_servers,omitempty"`
 	CronJobs             []store.CronJobRecord                `json:"cron_jobs,omitempty"`
+	CronJobsSynced       bool                                 `json:"cron_jobs_synced,omitempty"`
 	Credentials          []store.CredentialRecord             `json:"credentials,omitempty"`
 	CredentialsSynced    bool                                 `json:"credentials_synced,omitempty"`
 	Memories             []store.MemoryRecord                 `json:"memories,omitempty"`

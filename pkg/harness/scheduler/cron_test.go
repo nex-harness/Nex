@@ -72,3 +72,68 @@ func TestAutonomousCronFireOneShotLimitAndOSService(t *testing.T) {
 		t.Fatalf("NewOSService failed: %v", err)
 	}
 }
+
+func TestCronTimezoneSchedulingAndFallback(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// 1. Standard 5-field cron with IANA timezone ("Asia/Shanghai") should schedule without error via embedded tzdata.
+	_, err = st.UpsertCronJob(ctx, store.CronJobRecord{
+		RunnerID:  "run_tz",
+		Title:     "Shanghai 9am",
+		CronExpr:  "0 9 * * *",
+		Timezone:  "Asia/Shanghai",
+		Prompt:    "morning summary",
+		Recurring: true,
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Unknown timezone should fall back cleanly to Local rather than dropping the job.
+	fallbackJob, err := st.UpsertCronJob(ctx, store.CronJobRecord{
+		RunnerID:  "run_tz",
+		Title:     "Invalid TZ fallback",
+		CronExpr:  "@every 1s",
+		Timezone:  "Invalid/Zone",
+		Prompt:    "fallback ping",
+		Recurring: false,
+		MaxRuns:   1,
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	execCh := &chanCronExec{fired: make(chan store.CronJobRecord, 4)}
+	eng := NewEngine(st, execCh)
+	defer eng.Stop()
+
+	if err := eng.Reload(ctx, "run_tz"); err != nil {
+		t.Fatalf("Reload failed: %v", err)
+	}
+
+	eng.mu.Lock()
+	entryCount := 0
+	if eng.cron != nil {
+		entryCount = len(eng.cron.Entries())
+	}
+	eng.mu.Unlock()
+	if entryCount != 2 {
+		t.Fatalf("expected 2 scheduled cron entries (IANA tz + fallback), got %d", entryCount)
+	}
+
+	select {
+	case firedJob := <-execCh.fired:
+		if firedJob.ID != fallbackJob.ID {
+			t.Fatalf("unexpected fired job ID: got %s want %s", firedJob.ID, fallbackJob.ID)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for fallback-timezone cron job to fire")
+	}
+}

@@ -1096,6 +1096,19 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 	for _, m := range snap.MCPServers {
 		_ = n.store.UpsertMCPServer(ctx, m)
 	}
+	if snap.CronJobsSynced {
+		if existingCrons, err := n.store.ListCronJobs(ctx, n.cfg.RunnerID); err == nil {
+			keep := make(map[string]struct{}, len(snap.CronJobs))
+			for _, cj := range snap.CronJobs {
+				keep[cj.ID] = struct{}{}
+			}
+			for _, ex := range existingCrons {
+				if _, ok := keep[ex.ID]; !ok {
+					_ = n.store.DeleteCronJob(ctx, ex.ID)
+				}
+			}
+		}
+	}
 	for _, cj := range snap.CronJobs {
 		_, _ = n.store.UpsertCronJob(ctx, cj)
 	}

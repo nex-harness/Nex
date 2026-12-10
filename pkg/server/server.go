@@ -476,6 +476,7 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		Workflows:            allWorkflows,
 		MCPServers:           mcps,
 		CronJobs:             crons,
+		CronJobsSynced:       true,
 		Credentials:          creds,
 		CredentialsSynced:    true,
 		Memories:             memories,
