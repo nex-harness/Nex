@@ -440,6 +440,7 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		Skills:               skills,
 		SkillVisibilityRules: skillVisRules,
 		Plugins:              plugins,
+		PluginsSynced:        true,
 		Workflows:            allWorkflows,
 		MCPServers:           mcps,
 		CronJobs:             crons,

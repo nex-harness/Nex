@@ -3,6 +3,8 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -562,3 +564,53 @@ func TestExecutePromptPersistsUserMessageWhenProviderUnreachableAndContinueSeesI
 type netErrStub struct{ msg string }
 
 func (e *netErrStub) Error() string { return e.msg }
+
+func TestApplyConfigSnapshotPrunesDisabledOrDeletedPlugins(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	node, err := NewNode(Config{
+		RunnerID:         "run_plugin_prune",
+		DataDir:          dataDir,
+		WorkspaceDefault: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+
+	node.ApplyConfigSnapshot(ctx, &protocol.ConfigSnapshot{
+		PluginsSynced: true,
+		Plugins: []store.PluginRecord{
+			{
+				ID:         "pl_auto",
+				Name:       "auto-continue",
+				SourceTS:   "export default function () {}",
+				CompiledJS: "module.exports = function () {};",
+				Enabled:    true,
+			},
+		},
+	})
+
+	plugins, err := node.Store().ListPlugins(ctx)
+	if err != nil || len(plugins) != 1 || plugins[0].Name != "auto-continue" {
+		t.Fatalf("expected auto-continue persisted after initial snapshot, got %+v err=%v", plugins, err)
+	}
+	bundlePath := filepath.Join(dataDir, "plugins", "auto-continue", "bundle.js")
+	if _, err := os.Stat(bundlePath); err != nil {
+		t.Fatalf("expected bundle.js on disk at %s: %v", bundlePath, err)
+	}
+
+	// Empty Plugins + PluginsSynced=true (when plugin is disabled or deleted on Server) must prune it locally.
+	node.ApplyConfigSnapshot(ctx, &protocol.ConfigSnapshot{
+		PluginsSynced: true,
+		Plugins:       nil,
+	})
+
+	pluginsAfter, err := node.Store().ListPlugins(ctx)
+	if err != nil || len(pluginsAfter) != 0 {
+		t.Fatalf("expected disabled/deleted plugin pruned from runner store, got %+v err=%v", pluginsAfter, err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "plugins", "auto-continue")); !os.IsNotExist(err) {
+		t.Fatalf("expected plugin disk directory removed, stat err=%v", err)
+	}
+}

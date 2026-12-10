@@ -298,3 +298,51 @@ func TestTurnEndHookRespectsAutoContinueSafetyCap(t *testing.T) {
 		t.Fatalf("expected StopReasonEndTurn, got %q", hooks.agentEvents[0].StopReason)
 	}
 }
+
+func TestTurnEndHookEmitsUIStatusUpdatedOnContinue(t *testing.T) {
+	var calls int
+	prov := &streamTimeoutMockProvider{
+		handler: func(_ int, _ context.Context, ch chan<- ai.StreamEvent) {
+			calls++
+			if calls == 1 {
+				ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: &ai.Message{Role: ai.RoleAssistant}, StopReason: ai.StopReasonEndTurn}
+				return
+			}
+			ch <- ai.StreamEvent{Type: ai.StreamEventTextDelta, TextDelta: "done"}
+			ch <- ai.StreamEvent{
+				Type:       ai.StreamEventDone,
+				Message:    &ai.Message{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("done")}},
+				StopReason: ai.StopReasonEndTurn,
+			}
+		},
+	}
+
+	hooks := &testTurnEndHooks{
+		onTurnEnd: func(ev TurnEndEvent) (TurnEndDecision, error) {
+			if ev.AutoContinueCount == 0 && ev.IsEmpty {
+				return TurnEndDecision{Continue: true, Message: "continue"}, nil
+			}
+			return TurnEndDecision{}, nil
+		},
+	}
+
+	var statusBadges []Event
+	loop := NewLoop(LoopConfig{
+		SessionID: "sess_hook_badge",
+		Model:     "claude-sonnet-4-5",
+		Provider:  prov,
+		Hooks:     hooks,
+		OnEvent: func(ev Event) {
+			if ev.Type == EventUIStatusUpdated {
+				statusBadges = append(statusBadges, ev)
+			}
+		},
+	}, nil)
+
+	if _, err := loop.Run(context.Background(), userMsgPtr("go")); err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if len(statusBadges) != 1 || statusBadges[0].UIStatusKey != "hook_continue" || statusBadges[0].UIStatusBadge != "#1" {
+		t.Fatalf("expected hook_continue #1 UI status event, got %+v", statusBadges)
+	}
+}

@@ -105,3 +105,49 @@ func TestPTYManagerOpenIOAndReconnectReplay(t *testing.T) {
 	closeEnv, _ := protocol.NewEnvelope(protocol.TypePTYClose, map[string]any{"pty_id": opened.PTYID})
 	_, _ = mgr.HandleControl(ctx, closeEnv, nil, nil)
 }
+
+func TestPTYManagerShellExitFiresSendClosed(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewManager(t.TempDir())
+	defer mgr.CloseAll()
+
+	closedCh := make(chan string, 2)
+	openEnv, _ := protocol.NewEnvelope(protocol.TypePTYOpen, map[string]any{
+		"shell": "/bin/sh",
+		"cols":  80,
+		"rows":  24,
+	})
+	resp, err := mgr.HandleControl(ctx, openEnv, nil, func(closedID string) {
+		closedCh <- closedID
+	})
+	if err != nil {
+		t.Fatalf("PTY open failed: %v", err)
+	}
+	var opened SessionInfo
+	if err := json.Unmarshal(resp.Payload, &opened); err != nil || opened.PTYID == "" {
+		t.Fatalf("invalid opened payload: %s err=%v", string(resp.Payload), err)
+	}
+
+	if err := mgr.WriteStdin(opened.PTYID, []byte("exit\n")); err != nil {
+		t.Fatalf("WriteStdin exit failed: %v", err)
+	}
+
+	select {
+	case gotID := <-closedCh:
+		if gotID != opened.PTYID {
+			t.Fatalf("expected closed pty_id=%q, got %q", opened.PTYID, gotID)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for sendClosed after shell exit")
+	}
+
+	// Ensure sendClosed fired at most once and session was removed from Manager.
+	select {
+	case extra := <-closedCh:
+		t.Fatalf("expected sendClosed to fire once, got extra %q", extra)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := mgr.WriteStdin(opened.PTYID, []byte("echo still_alive\n")); err == nil {
+		t.Fatalf("expected WriteStdin to fail after PTY exited and was removed")
+	}
+}

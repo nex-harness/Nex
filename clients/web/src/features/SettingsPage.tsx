@@ -36,6 +36,7 @@ import {
 import { type ReactNode, useEffect, useState } from 'react';
 import { apiFetch } from '../core/protocol';
 import { useNexStore } from '../core/store';
+import { TERMINAL_THEMES } from '../core/terminalThemes';
 import { ModelMeta, ProviderRecord, SettingsSectionId, UserPreferences } from '../core/types';
 import { hostBridge } from '../host/bridge';
 import { formatMsg, type LocaleCode, type MessageKey, SUPPORTED_LOCALES } from '../i18n/messages';
@@ -1220,6 +1221,16 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
     onFlash(formatMsg(locale, 'settings.themeUpdated'));
   };
 
+  const chooseTerminalTheme = async (terminalThemeId: string) => {
+    const nextPrefs: UserPreferences = { ...preferences, terminal_theme: terminalThemeId };
+    useNexStore.setState({ preferences: nextPrefs });
+    await apiFetch('/api/v1/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(nextPrefs),
+    }).catch(() => {});
+    onFlash(formatMsg(locale, 'settings.terminalThemeUpdated'));
+  };
+
   return (
     <div className="space-y-6">
       <SettingsGroupCard>
@@ -1369,6 +1380,75 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
             className={settingsMonoInputClass}
           />
         </SettingsRow>
+
+        <div className="space-y-3 border-t border-border px-5 py-4">
+          <div>
+            <div className="text-ui-base font-medium text-foreground">
+              {formatMsg(locale, 'settings.terminalTheme')}
+            </div>
+            <p className="mt-1 text-ui-sm leading-relaxed text-foreground-subtle">
+              {formatMsg(locale, 'settings.terminalThemeDesc')}
+            </p>
+          </div>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            {TERMINAL_THEMES.map((preset) => {
+              const active = (preferences.terminal_theme || 'nex-dark') === preset.id;
+              const swatchColors = [
+                preset.theme.red,
+                preset.theme.green,
+                preset.theme.yellow,
+                preset.theme.blue,
+                preset.theme.magenta,
+                preset.theme.cyan,
+              ].filter(Boolean) as string[];
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  data-testid={`terminal-theme-${preset.id}`}
+                  onClick={() => void chooseTerminalTheme(preset.id)}
+                  className={`overflow-hidden rounded-xl border text-left transition-colors ${
+                    active
+                      ? 'border-brand-blue bg-card-selected'
+                      : 'border-border bg-card hover:border-border-hover'
+                  }`}
+                >
+                  <div
+                    style={{
+                      backgroundColor: preset.theme.background,
+                      color: preset.theme.foreground,
+                    }}
+                    className="flex h-14 flex-col justify-between px-3 py-2 font-mono text-[11px]"
+                  >
+                    <div className="flex items-center gap-1 truncate">
+                      <span style={{ color: preset.theme.green || preset.theme.foreground }}>$</span>
+                      <span>ls -la</span>
+                      <span
+                        style={{ backgroundColor: preset.theme.cursor || preset.theme.foreground }}
+                        className="inline-block h-3 w-1.5 opacity-90"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {swatchColors.map((hex, i) => (
+                        <span
+                          key={i}
+                          style={{ backgroundColor: hex }}
+                          className="size-2 rounded-full"
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 px-3 py-2">
+                    <span className="truncate text-ui-sm font-medium text-foreground">
+                      {preset.name}
+                    </span>
+                    {active ? <Check className="size-3.5 shrink-0 text-brand-blue" /> : null}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         <div className="space-y-2 px-5 py-4">
           <div className="text-ui-base font-medium text-foreground">

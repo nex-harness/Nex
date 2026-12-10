@@ -4841,6 +4841,24 @@ export function ConversationPane() {
       {/* Sticky bottom Question Card or Composer (draft mode renders its own centered tray inside the canvas) */}
       {!isDraft && (
         <div className={`shrink-0 px-4 pb-3.5 pt-2 sm:px-8 transition-[padding] duration-200 ease-out ${statusRightReserveClass}`}>
+          {Object.keys(currentStream.uiBadges || {}).length > 0 && (
+            <div
+              data-testid="plugin-status-badges"
+              className="mx-auto mb-2 flex max-w-3xl flex-wrap items-center gap-1.5"
+            >
+              {Object.entries(currentStream.uiBadges)
+                .filter(([, val]) => Boolean(val))
+                .map(([key, badge]) => (
+                  <span
+                    key={key}
+                    className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-ui-xs text-foreground-subtle"
+                  >
+                    <span className="font-mono text-foreground-subtlest">{key}:</span>
+                    <span className="font-medium text-foreground">{badge}</span>
+                  </span>
+                ))}
+            </div>
+          )}
           {currentStream.pendingUIPrompt ? (
             <InlineQuestionCard key={currentStream.pendingUIPrompt.requestId} prompt={currentStream.pendingUIPrompt} />
           ) : (

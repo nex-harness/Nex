@@ -972,6 +972,20 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 		_ = n.store.SaveSkillVisibilityRules(ctx, snap.SkillVisibilityRules)
 	}
 	pluginsDir := filepath.Join(n.cfg.DataDir, "plugins")
+	if snap.Plugins != nil || snap.PluginsSynced {
+		if existingPlugins, err := n.store.ListPlugins(ctx); err == nil {
+			keep := make(map[string]struct{}, len(snap.Plugins))
+			for _, pl := range snap.Plugins {
+				keep[pl.Name] = struct{}{}
+			}
+			for _, ex := range existingPlugins {
+				if _, ok := keep[ex.Name]; !ok {
+					_ = n.store.DeleteResourceByName(ctx, "plugins_registry", "name", ex.Name)
+					_ = os.RemoveAll(filepath.Join(pluginsDir, ex.Name))
+				}
+			}
+		}
+	}
 	for _, pl := range snap.Plugins {
 		_ = n.store.UpsertPlugin(ctx, pl)
 		if pl.CompiledJS != "" {

@@ -631,6 +631,12 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 						l.emit(Event{Type: EventMessageEnd, TurnIdx: turnNo, Message: &contCopy})
 					}
 					autoContinueCount++
+					l.emit(Event{
+						Type:          EventUIStatusUpdated,
+						TurnIdx:       turnNo,
+						UIStatusKey:   "hook_continue",
+						UIStatusBadge: fmt.Sprintf("#%d", autoContinueCount),
+					})
 					hookContinued = true
 					break attemptTurn
 				}
@@ -785,6 +791,12 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 				contCopy := contMsg
 				l.emit(Event{Type: EventMessageEnd, Message: &contCopy})
 				autoContinueCount++
+				l.emit(Event{
+					Type:          EventUIStatusUpdated,
+					TurnIdx:       turnNo,
+					UIStatusKey:   "hook_continue",
+					UIStatusBadge: fmt.Sprintf("#%d", autoContinueCount),
+				})
 				continue
 			}
 		}

@@ -284,7 +284,7 @@ export function WorkbenchSidebar() {
         )}
 
         {activeTab?.kind === 'terminal' && (
-          <GhosttyTerminal ptyId={activeTab.ptyId || ''} runnerId={selectedRunnerId} />
+          <GhosttyTerminal ptyId={activeTab.ptyId || ''} runnerId={selectedRunnerId} visible />
         )}
 
         {activeTab?.kind === 'side_chat' && (

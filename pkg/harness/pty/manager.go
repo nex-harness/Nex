@@ -101,16 +101,23 @@ func (m *Manager) HandleControl(
 
 		// Re-attach to existing PTY session if requested and still alive!
 		if req.PTYID != "" {
-			m.mu.RLock()
+			m.mu.Lock()
 			existing := m.sessions[req.PTYID]
-			m.mu.RUnlock()
 			if existing != nil {
-				_ = existing.handle.Resize(req.Cols, req.Rows)
+				if req.Cols >= 2 && req.Rows >= 2 {
+					existing.info.Cols = req.Cols
+					existing.info.Rows = req.Rows
+					_ = existing.handle.Resize(req.Cols, req.Rows)
+				}
+				infoCopy := existing.info
+				hist := existing.ring.Snapshot()
+				m.mu.Unlock()
 				return protocol.NewEnvelope(protocol.TypePTYOpened, openedPayload{
-					SessionInfo: existing.info,
-					History:     existing.ring.Snapshot(),
+					SessionInfo: infoCopy,
+					History:     hist,
 				})
 			}
+			m.mu.Unlock()
 		}
 
 		cwd := req.WorkspaceCwd
@@ -146,6 +153,24 @@ func (m *Manager) HandleControl(
 		m.sessions[ptyID] = sess
 		m.mu.Unlock()
 
+		var closeNotifyOnce sync.Once
+		notifyClosed := func() {
+			closeNotifyOnce.Do(func() {
+				if sendClosed != nil {
+					sendClosed(ptyID)
+				}
+			})
+		}
+
+		// Watch shell process exit independently so `exit` / Ctrl+D closes the PTY promptly
+		// even if a background child process inherited the slave PTY file descriptor.
+		go func() {
+			_ = h.Wait()
+			time.Sleep(50 * time.Millisecond)
+			m.removeAndClose(ptyID)
+			notifyClosed()
+		}()
+
 		// Stream stdout/stderr bytes over binary fast-path and record into RingBuffer
 		go func() {
 			buf := make([]byte, 16*1024)
@@ -162,11 +187,8 @@ func (m *Manager) HandleControl(
 					break
 				}
 			}
-			_ = h.Wait()
 			m.removeAndClose(ptyID)
-			if sendClosed != nil {
-				sendClosed(ptyID)
-			}
+			notifyClosed()
 		}()
 
 		return protocol.NewEnvelope(protocol.TypePTYOpened, openedPayload{

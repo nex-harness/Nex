@@ -803,6 +803,7 @@ export interface AppState {
   openRightTab: (kind: WorkbenchTabKind, title?: string) => Promise<void>;
   closeRightTab: (tabId: string) => void;
   setActiveRightTab: (tabId: string) => void;
+  focusRightTab: (tabId: string) => void;
   openFileInPreviewTab: (relPath: string, line?: number) => Promise<void>;
   listWorkspaceDir: (relPath: string) => Promise<DirEntry[]>;
   browseRunnerDirs: (runnerId: string, dirPath?: string, includeHidden?: boolean) => Promise<BrowseDirsResult>;
@@ -817,6 +818,7 @@ export interface AppState {
   gitCheckout: (branch: string, createBranch?: boolean) => Promise<{ ok: boolean; error?: string }>;
   spawnBottomTerminal: () => Promise<void>;
   closeBottomTerminal: (id: string) => void;
+  focusBottomTerminal: (id: string) => void;
 
   openBrowserTab: () => void;
   sendBrowserControl: (req: {
@@ -935,6 +937,7 @@ export interface AppState {
 const DEFAULT_PREFS: UserPreferences = {
   theme: 'light',
   code_theme: 'github-light',
+  terminal_theme: 'nex-dark',
   font_family: 'Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif',
   mono_font_family: 'JetBrains Mono, SFMono-Regular, Menlo, monospace',
   expand_thinking: false,
@@ -2297,6 +2300,45 @@ export const useNexStore = create<AppState>((set, get) => ({
           }
           return;
         }
+        if (env.type === 'pty.closed' && env.payload) {
+          const closedPtyId = String((env.payload as { pty_id?: string } | undefined)?.pty_id || '');
+          if (!closedPtyId) return;
+          set((state) => {
+            const hasBottom = state.bottomTerminals.some((t) => t.ptyId === closedPtyId);
+            const hasRight = state.rightTabs.some((t) => t.kind === 'terminal' && t.ptyId === closedPtyId);
+            if (!hasBottom && !hasRight) return {};
+            const patch: Partial<AppState> = {};
+            if (hasBottom) {
+              const remBottom = state.bottomTerminals.filter((t) => t.ptyId !== closedPtyId);
+              const activeRemoved = state.bottomTerminals.some(
+                (t) => t.ptyId === closedPtyId && t.id === state.activeBottomTermId,
+              );
+              patch.bottomTerminals = remBottom;
+              patch.activeBottomTermId = activeRemoved
+                ? remBottom[remBottom.length - 1]?.id || ''
+                : state.activeBottomTermId;
+              patch.showBottomPanel = remBottom.length > 0 ? state.showBottomPanel : false;
+            }
+            if (hasRight) {
+              const remRight = state.rightTabs.filter(
+                (t) => !(t.kind === 'terminal' && t.ptyId === closedPtyId),
+              );
+              const activeRightRemoved = state.rightTabs.some(
+                (t) => t.kind === 'terminal' && t.ptyId === closedPtyId && t.id === state.activeRightTabId,
+              );
+              patch.rightTabs = remRight;
+              if (remRight.length === 0) {
+                patch.activeRightTabId = '';
+                patch.sidePaneVisible = false;
+                patch.sidePaneFullscreen = false;
+              } else if (activeRightRemoved) {
+                patch.activeRightTabId = remRight[remRight.length - 1]?.id || '';
+              }
+            }
+            return patch;
+          });
+          return;
+        }
         if (env.type === 'session.event' && env.payload) {
           const raw = env.payload as RawSessionEventRow;
           const sid = raw.session_id || env.session_id || '';
@@ -3432,6 +3474,12 @@ export const useNexStore = create<AppState>((set, get) => ({
 
   setActiveRightTab: (tabId) => set({ activeRightTabId: tabId }),
 
+  focusRightTab: (tabId) =>
+    set((s) => {
+      if (!s.rightTabs.some((t) => t.id === tabId)) return {};
+      return { mainView: 'workspace', sidePaneVisible: true, activeRightTabId: tabId };
+    }),
+
   openFileInPreviewTab: async (relPath, line) => {
     const stateNow = get();
     const activeSession = stateNow.sessions.find((s) => s.id === stateNow.activeSessionId);
@@ -3883,6 +3931,12 @@ export const useNexStore = create<AppState>((set, get) => ({
       };
     });
   },
+
+  focusBottomTerminal: (id) =>
+    set((s) => {
+      if (!s.bottomTerminals.some((t) => t.id === id)) return {};
+      return { mainView: 'workspace', showBottomPanel: true, activeBottomTermId: id };
+    }),
 
   searchSessions: async (query) => {
     const q = query.trim();

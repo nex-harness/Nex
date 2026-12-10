@@ -87,6 +87,7 @@ export interface MultimodalProviderProfile {
 export interface UserPreferences {
   theme: 'dark' | 'light' | 'system';
   code_theme: string;
+  terminal_theme?: string;
   font_family: string;
   mono_font_family: string;
   expand_thinking: boolean;

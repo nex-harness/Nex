@@ -336,7 +336,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => void spawnBottomTerminal()}
-                  title="New remote libghostty terminal"
+                  title={formatMsg(locale, 'terminal.newTerminal')}
                   className="flex size-6 items-center justify-center rounded-md text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
                 >
                   <Plus className="size-3.5" />
@@ -353,7 +353,7 @@ export function App() {
             </div>
 
             <div className="min-h-0 flex-1 overflow-hidden">
-              <GhosttyTerminal ptyId={activeBottomTerm?.ptyId || ''} runnerId={selectedRunnerId} />
+              <GhosttyTerminal ptyId={activeBottomTerm?.ptyId || ''} runnerId={selectedRunnerId} visible={showBottomPanel} />
             </div>
           </section>
         )}

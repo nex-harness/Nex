@@ -225,6 +225,7 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 		} else if prefs.GoalMaxConsecutiveNoProgress > 5 {
 			prefs.GoalMaxConsecutiveNoProgress = 5
 		}
+		prefs.TerminalTheme = strings.TrimSpace(prefs.TerminalTheme)
 		prefs.GoalVerifierProviderID = strings.TrimSpace(prefs.GoalVerifierProviderID)
 		prefs.GoalVerifierModelID = strings.TrimSpace(prefs.GoalVerifierModelID)
 		if err := s.store.SaveUserPreferences(r.Context(), prefs); err != nil {

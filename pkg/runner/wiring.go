@@ -536,10 +536,15 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 
 	// Load local disk plugins (.nex/plugins > ~/.nex/plugins) first, then enabled TS/JS dynamic plugins from local SQLite snapshot
 	seenPlugins := make(map[string]bool)
+	var loadedPluginNames []string
+	var failedPluginNames []string
 	for _, pl := range extension.DiscoverLocalPlugins(sess.WorkspacePath, "") {
 		seenPlugins[pl.Name] = true
 		if err := reg.LoadTSPlugin(pl.Name, pl.SourceTS, ""); err != nil {
 			log.Printf("[runner] failed to load local plugin %s (%s): %v", pl.Name, pl.FilePath, err)
+			failedPluginNames = append(failedPluginNames, pl.Name)
+		} else {
+			loadedPluginNames = append(loadedPluginNames, pl.Name)
 		}
 	}
 	if plugins, err := node.store.ListPlugins(ctx); err == nil {
@@ -550,8 +555,17 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 			seenPlugins[pl.Name] = true
 			if err := reg.LoadTSPlugin(pl.Name, pl.SourceTS, pl.CompiledJS); err != nil {
 				log.Printf("[runner] failed to load registry plugin %s: %v", pl.Name, err)
+				failedPluginNames = append(failedPluginNames, pl.Name)
+			} else {
+				loadedPluginNames = append(loadedPluginNames, pl.Name)
 			}
 		}
+	}
+	if len(loadedPluginNames) > 0 {
+		uiBridge.SetStatus(ctx, "plugins", strings.Join(loadedPluginNames, ", "), nil)
+	}
+	for _, failName := range failedPluginNames {
+		uiBridge.SetStatus(ctx, "plugin:"+failName, "load error", nil)
 	}
 
 	var extraTools []tools.Tool

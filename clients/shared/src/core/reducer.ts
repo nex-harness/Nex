@@ -1087,8 +1087,8 @@ export function applySessionEvent(
       break;
 
     case 'ui_status_updated': {
-      const key = String(p.key || '');
-      const badge = String(p.badge || '');
+      const key = String(p.key || p.ui_status_key || '');
+      const badge = String(p.badge || p.ui_status_badge || '');
       if (key) {
         uiBadges = { ...uiBadges };
         if (badge) uiBadges[key] = badge;
@@ -2104,8 +2104,8 @@ export function applySessionEvents(
         break;
 
       case 'ui_status_updated': {
-        const key = String(p.key || '');
-        const badge = String(p.badge || '');
+        const key = String(p.key || p.ui_status_key || '');
+        const badge = String(p.badge || p.ui_status_badge || '');
         if (key) {
           if (!badgesCloned) {
             uiBadges = { ...uiBadges };

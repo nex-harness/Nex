@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { useNexStore } from '../core/store';
+import { resolveTerminalTheme } from '../core/terminalThemes';
 import { wsClient } from '../core/wsClient';
 
 let ghosttyInitPromise: Promise<typeof import('ghostty-web')> | null = null;
@@ -13,14 +15,32 @@ function ensureGhosttyLoaded() {
   return ghosttyInitPromise;
 }
 
+type GhosttyTermInstance = InstanceType<Awaited<ReturnType<typeof ensureGhosttyLoaded>>['Terminal']>;
+type GhosttyFitAddonInstance = InstanceType<Awaited<ReturnType<typeof ensureGhosttyLoaded>>['FitAddon']>;
+
 export function GhosttyTerminal({
   ptyId,
   runnerId,
+  visible = true,
 }: {
   ptyId: string;
   runnerId: string;
+  visible?: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const termRef = useRef<GhosttyTermInstance | null>(null);
+  const fitAddonRef = useRef<GhosttyFitAddonInstance | null>(null);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+
+  const terminalThemeId = useNexStore((s) => s.preferences.terminal_theme);
+  const monoFont = useNexStore((s) => s.preferences.mono_font_family);
+  const resolvedTheme = resolveTerminalTheme(terminalThemeId);
+  const themeRef = useRef(resolvedTheme.theme);
+  themeRef.current = resolvedTheme.theme;
+  const fontRef = useRef(monoFont || 'JetBrains Mono, Menlo, Consolas, monospace');
+  fontRef.current = monoFont || 'JetBrains Mono, Menlo, Consolas, monospace';
+
   const [fallbackMode, setFallbackMode] = useState<string | null>(null);
 
   useEffect(() => {
@@ -29,84 +49,190 @@ export function GhosttyTerminal({
 
     let disposed = false;
     let unsubOutput: (() => void) | null = null;
+    let unsubStatus: (() => void) | null = null;
     let resizeObs: ResizeObserver | null = null;
-    let termInstance: { dispose: () => void } | null = null;
+    let resizeTimer: number | null = null;
+    let termInstance: GhosttyTermInstance | null = null;
+    let lastSentCols = 0;
+    let lastSentRows = 0;
+
+    const sendResizeIfNeeded = (cols: number, rows: number) => {
+      if (cols < 2 || rows < 2) return;
+      if (cols === lastSentCols && rows === lastSentRows) return;
+      lastSentCols = cols;
+      lastSentRows = rows;
+      wsClient.sendEnvelope('pty.resize', { pty_id: ptyId, cols, rows }, { runner_id: runnerId });
+    };
 
     ensureGhosttyLoaded()
       .then((ghostty) => {
         if (disposed || !containerRef.current) return;
         const term = new ghostty.Terminal({
           fontSize: 13,
-          fontFamily: 'JetBrains Mono, Menlo, Consolas, monospace',
+          fontFamily: fontRef.current,
           cursorBlink: true,
-          theme: {
-            background: '#09090b',
-            foreground: '#e4e4e7',
-            cursor: '#3b82f6',
-          },
+          theme: themeRef.current,
         });
         const fitAddon = new ghostty.FitAddon();
         term.loadAddon(fitAddon);
         term.open(containerRef.current);
-        fitAddon.fit();
+
         termInstance = term;
+        termRef.current = term;
+        fitAddonRef.current = fitAddon;
+
+        const safeFit = () => {
+          const target = containerRef.current;
+          if (!target || disposed || !visibleRef.current) return;
+          if (target.clientWidth < 20 || target.clientHeight < 20) return;
+          try {
+            fitAddon.fit();
+          } catch {
+            // ignore transient layout resize
+          }
+        };
+
+        safeFit();
 
         term.onData((data: string) => {
           wsClient.sendPTYStdin(ptyId, data);
         });
 
         term.onResize(({ cols, rows }: { cols: number; rows: number }) => {
-          wsClient.sendEnvelope('pty.resize', { pty_id: ptyId, cols, rows }, { runner_id: runnerId });
+          sendResizeIfNeeded(cols, rows);
         });
+
+        // Buffer incoming live PTY chunks while re-attach RPC is in flight so
+        // RingBuffer history replays cleanly before live deltas without losing bytes.
+        let attaching = true;
+        let pendingChunks: Uint8Array[] = [];
+
+        const flushPendingChunks = () => {
+          attaching = false;
+          if (pendingChunks.length === 0) return;
+          for (const chunk of pendingChunks) {
+            term.write(chunk);
+          }
+          pendingChunks = [];
+        };
 
         unsubOutput = wsClient.onPTYOutput(ptyId, (bytes: Uint8Array) => {
-          term.write(bytes);
+          if (disposed) return;
+          if (attaching) {
+            pendingChunks.push(bytes);
+          } else {
+            term.write(bytes);
+          }
         });
 
-        // Re-attach to trigger server RingBuffer history replay if reconnecting
-        wsClient
-          .requestRPC<{ pty_id: string; cols: number; rows: number }, { history?: string }>(
-            'pty.open',
-            { pty_id: ptyId, cols: 100, rows: 24 },
-            { runner_id: runnerId },
-          )
-          .then((resp) => {
-            if (resp.payload?.history) {
-              const raw = Uint8Array.from(atob(resp.payload.history), (c) => c.charCodeAt(0));
-              term.write(raw);
-            }
-          })
-          .catch(() => {});
+        const attachPTY = () => {
+          if (disposed || !wsClient.connected) {
+            flushPendingChunks();
+            return;
+          }
+          attaching = true;
+          const cols = Math.max(2, term.cols || 100);
+          const rows = Math.max(2, term.rows || 24);
+          wsClient
+            .requestRPC<{ pty_id: string; cols: number; rows: number }, { history?: string }>(
+              'pty.open',
+              { pty_id: ptyId, cols, rows },
+              { runner_id: runnerId },
+            )
+            .then((resp) => {
+              if (disposed) return;
+              if (resp.payload?.history) {
+                try {
+                  const raw = Uint8Array.from(atob(resp.payload.history), (c) => c.charCodeAt(0));
+                  term.reset();
+                  term.write(raw);
+                } catch {
+                  // ignore malformed base64 history
+                }
+              }
+              flushPendingChunks();
+              safeFit();
+              sendResizeIfNeeded(term.cols, term.rows);
+            })
+            .catch(() => {
+              if (disposed) return;
+              flushPendingChunks();
+            });
+        };
+
+        attachPTY();
+
+        unsubStatus = wsClient.onStatus((connected) => {
+          if (connected && !disposed) {
+            attachPTY();
+          }
+        });
 
         if (typeof ResizeObserver !== 'undefined') {
           resizeObs = new ResizeObserver(() => {
-            try {
-              fitAddon.fit();
-            } catch {
-              // ignore transient layout resize
-            }
+            if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+            resizeTimer = window.setTimeout(() => {
+              resizeTimer = null;
+              safeFit();
+            }, 60);
           });
           resizeObs.observe(containerRef.current);
+        }
+
+        if (visibleRef.current) {
+          term.focus();
         }
       })
       .catch((err) => {
         if (!disposed) {
-          setFallbackMode(`libghostty WASM unavailable in current environment (${(err as Error).message})`);
+          setFallbackMode(`Terminal unavailable in current environment (${(err as Error).message})`);
         }
       });
 
     return () => {
       disposed = true;
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
       unsubOutput?.();
+      unsubStatus?.();
       resizeObs?.disconnect();
+      termRef.current = null;
+      fitAddonRef.current = null;
       termInstance?.dispose();
     };
   }, [ptyId, runnerId]);
 
+  useEffect(() => {
+    if (!visible || !ptyId) return;
+    const refitAndFocus = () => {
+      const target = containerRef.current;
+      const term = termRef.current;
+      const fitAddon = fitAddonRef.current;
+      if (!target || !term || !fitAddon) return;
+      if (target.clientWidth < 20 || target.clientHeight < 20) return;
+      try {
+        fitAddon.fit();
+      } catch {
+        // ignore transient layout resize
+      }
+      term.focus();
+    };
+    refitAndFocus();
+    const timer = window.setTimeout(refitAndFocus, 220);
+    return () => window.clearTimeout(timer);
+  }, [visible, ptyId]);
+
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    const nextFont = monoFont || 'JetBrains Mono, Menlo, Consolas, monospace';
+    term.renderer?.setTheme(resolvedTheme.theme);
+    term.renderer?.setFontFamily(nextFont);
+  }, [resolvedTheme, monoFont]);
+
   if (!ptyId) {
     return (
       <div className="flex h-full items-center justify-center text-xs text-zinc-500">
-        Click + to launch a remote Ghostty PTY session on the selected Runner
+        Click + to launch a remote terminal session on the selected Runner
       </div>
     );
   }
@@ -115,5 +241,12 @@ export function GhosttyTerminal({
     return <div className="p-3 font-mono text-xs text-zinc-400">{fallbackMode}</div>;
   }
 
-  return <div ref={containerRef} className="h-full w-full overflow-hidden bg-zinc-950 p-1" />;
+  return (
+    <div
+      ref={containerRef}
+      onClick={() => termRef.current?.focus()}
+      style={{ backgroundColor: resolvedTheme.theme.background }}
+      className="h-full w-full overflow-hidden p-1"
+    />
+  );
 }

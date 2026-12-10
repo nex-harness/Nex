@@ -16,6 +16,7 @@ import {
   LoaderCircle,
   Maximize2,
   Minimize2,
+  Plug,
   RefreshCw,
   Square,
   SquareTerminal,
@@ -95,6 +96,7 @@ export function useConversationStatusPanelHasContent(): boolean {
   if ((stream?.goals || []).length > 0) return true;
   if ((stream?.todos || []).length > 0) return true;
   if (bottomTerminals.length > 0 || rightTabs.some((t) => t.kind === 'terminal')) return true;
+  if (Object.keys(stream?.uiBadges || {}).length > 0) return true;
   if ((stream?.backgroundTasks || []).length > 0) return true;
   if (extractBackgroundBashEntries(stream?.items || [], Boolean(stream?.running)).length > 0) return true;
   for (const item of stream?.items || []) {
@@ -136,6 +138,8 @@ interface TerminalEntry {
   startedAt: number;
   kind: 'pty' | 'bash';
   testId?: string;
+  openTestId?: string;
+  onOpen?: () => void;
   onStop: () => void;
 }
 
@@ -158,6 +162,8 @@ export function ConversationStatusPanel({
   const refreshGitSummary = useNexStore((s) => s.refreshGitSummary);
   const closeBottomTerminal = useNexStore((s) => s.closeBottomTerminal);
   const closeRightTab = useNexStore((s) => s.closeRightTab);
+  const focusBottomTerminal = useNexStore((s) => s.focusBottomTerminal);
+  const focusRightTab = useNexStore((s) => s.focusRightTab);
   const abortActiveSession = useNexStore((s) => s.abortActiveSession);
   const stopBackgroundTask = useNexStore((s) => s.stopBackgroundTask);
 
@@ -229,6 +235,8 @@ export function ConversationStatusPanel({
         title: term.title,
         startedAt: term.createdAt,
         kind: 'pty',
+        openTestId: `open-terminal-${term.id}`,
+        onOpen: () => focusBottomTerminal(term.id),
         onStop: () => closeBottomTerminal(term.id),
       });
     }
@@ -238,6 +246,8 @@ export function ConversationStatusPanel({
         title: tab.title,
         startedAt: terminalSeenRef.current[tab.id] || Date.now(),
         kind: 'pty',
+        openTestId: `open-terminal-${tab.id}`,
+        onOpen: () => focusRightTab(tab.id),
         onStop: () => closeRightTab(tab.id),
       });
     }
@@ -274,15 +284,22 @@ export function ConversationStatusPanel({
     bgBashTasks,
     closeBottomTerminal,
     closeRightTab,
+    focusBottomTerminal,
+    focusRightTab,
     abortActiveSession,
     stopBackgroundTask,
   ]);
 
+  const uiBadgeEntries = useMemo(
+    () => Object.entries(stream?.uiBadges || {}).filter(([, val]) => Boolean(val)),
+    [stream?.uiBadges],
+  );
   const hasGit = hasGitChanges(gitSummary);
   const hasGoal = goals.length > 0;
   const hasProgress = todos.length > 0;
   const hasTerminals = activeTerminals.length > 0;
   const hasAgents = subagents.length > 0 || bgAgentTasks.length > 0;
+  const hasPlugins = uiBadgeEntries.length > 0;
 
   const completedCount = todos.filter((t) => t.status === 'completed').length;
   const totalCount = todos.length;
@@ -530,7 +547,7 @@ export function ConversationStatusPanel({
 
           <div className="min-h-0 flex-1 overflow-y-auto px-3.5 pb-3.5 pt-3 space-y-3.5">
               {(() => {
-                const firstSection: 'git' | 'goal' | 'progress' | 'terminals' | 'agents' = hasGit
+                const firstSection: 'git' | 'goal' | 'progress' | 'terminals' | 'agents' | 'plugins' = hasGit
                   ? 'git'
                   : hasGoal
                     ? 'goal'
@@ -538,7 +555,9 @@ export function ConversationStatusPanel({
                       ? 'progress'
                       : hasTerminals
                         ? 'terminals'
-                        : 'agents';
+                        : hasAgents
+                          ? 'agents'
+                          : 'plugins';
                 return (
                   <>
               {/* 1. Git tools */}
@@ -741,7 +760,26 @@ export function ConversationStatusPanel({
 
                   <div className="space-y-2">
                     {activeTerminals.map((term) => (
-                      <div key={`${term.kind}_${term.id}`} className="rounded-xl bg-surface p-3 space-y-2">
+                      <div
+                        key={`${term.kind}_${term.id}`}
+                        data-testid={term.openTestId}
+                        role={term.onOpen ? 'button' : undefined}
+                        tabIndex={term.onOpen ? 0 : undefined}
+                        onClick={term.onOpen}
+                        onKeyDown={
+                          term.onOpen
+                            ? (e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  term.onOpen?.();
+                                }
+                              }
+                            : undefined
+                        }
+                        className={`rounded-xl bg-surface p-3 space-y-2 ${
+                          term.onOpen ? 'cursor-pointer transition-colors hover:bg-hover' : ''
+                        }`}
+                      >
                         <div className="flex items-start gap-2">
                           <SquareTerminal className="mt-0.5 size-4 shrink-0 text-foreground-subtle" />
                           <span className="line-clamp-2 text-ui-base font-medium leading-snug text-foreground">
@@ -755,7 +793,10 @@ export function ConversationStatusPanel({
                           <button
                             type="button"
                             data-testid={term.testId}
-                            onClick={term.onStop}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              term.onStop();
+                            }}
                             className="inline-flex items-center gap-1.5 rounded-md bg-black/[0.06] px-2.5 py-1 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover dark:bg-white/[0.1]"
                           >
                             <span className="size-2.5 rounded-[2px] bg-foreground" />
@@ -900,6 +941,29 @@ export function ConversationStatusPanel({
                       </div>
                     </div>
                   )}
+                </section>
+              )}
+
+              {/* 6. Plugins & runtime status badges */}
+              {hasPlugins && (
+                <section
+                  data-testid="status-panel-plugins"
+                  className={firstSection !== 'plugins' ? 'border-t border-border pt-3' : ''}
+                >
+                  <div className={`text-ui-sm font-medium text-foreground-subtle ${firstSection === 'plugins' ? 'flex min-h-6 items-center pr-14' : ''}`}>
+                    {formatMsg(locale, 'chat.statusPanel.plugins')}
+                  </div>
+                  <div className="mt-2 space-y-1.5">
+                    {uiBadgeEntries.map(([key, badge]) => (
+                      <div key={key} className="flex items-center justify-between gap-2 rounded-lg bg-surface px-2.5 py-1.5 text-ui-xs">
+                        <span className="flex min-w-0 items-center gap-1.5 text-foreground-subtle">
+                          <Plug className="size-3.5 shrink-0" />
+                          <span className="truncate font-mono">{key}</span>
+                        </span>
+                        <span className="shrink-0 truncate font-medium text-foreground">{badge}</span>
+                      </div>
+                    ))}
+                  </div>
                 </section>
               )}
                   </>

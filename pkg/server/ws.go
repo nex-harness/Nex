@@ -274,6 +274,14 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 			}
 
 		case protocol.TypePTYClosed:
+			var closed struct {
+				PTYID string `json:"pty_id"`
+			}
+			if json.Unmarshal(env.Payload, &closed) == nil && closed.PTYID != "" {
+				s.mu.Lock()
+				delete(s.ptyToRunner, closed.PTYID)
+				s.mu.Unlock()
+			}
 			s.broadcastToAllClients(ctx, env)
 
 		case protocol.TypeBrowserState:

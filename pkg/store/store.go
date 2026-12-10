@@ -166,6 +166,7 @@ type ICEServerRecord struct {
 type UserPreferences struct {
 	Theme                        string                      `json:"theme"`                                   // "dark" | "light" | "system"
 	CodeTheme                    string                      `json:"code_theme"`                              // e.g. "github-dark"
+	TerminalTheme                string                      `json:"terminal_theme,omitempty"`                // e.g. "nex-dark" | "tokyo-night" | "dracula"
 	FontFamily                   string                      `json:"font_family"`                             // UI body font
 	MonoFontFamily               string                      `json:"mono_font_family"`                        // Code & terminal font
 	ExpandThinking               bool                        `json:"expand_thinking"`                         // Auto-expand thinking blocks
@@ -245,6 +246,7 @@ func DefaultUserPreferences() UserPreferences {
 	return UserPreferences{
 		Theme:                        "dark",
 		CodeTheme:                    "github-dark",
+		TerminalTheme:                "nex-dark",
 		FontFamily:                   "Inter, system-ui, sans-serif",
 		MonoFontFamily:               "JetBrains Mono, Menlo, monospace",
 		ExpandThinking:               false,

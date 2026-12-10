@@ -7996,4 +7996,127 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       openSpy.mockRestore();
     }
   });
+
+  it('closes exited PTYs on pty.closed, opens terminal on sidebar click, renders plugin badges, and saves terminal theme without jargon', async () => {
+    const origFetch = globalThis.fetch;
+    const origConnect = wsClient.connect;
+    const savedPrefsBodies: Array<Record<string, unknown>> = [];
+
+    wsClient.connect = vi.fn();
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/v1/preferences') && init?.method === 'PUT') {
+        savedPrefsBodies.push(JSON.parse(String(init.body || '{}')) as Record<string, unknown>);
+        return new Response(String(init.body || '{}'), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/auth/status')) {
+        return new Response(JSON.stringify({ enabled: false, authenticated: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/api/v1/preferences')) {
+        return new Response(JSON.stringify({ theme: 'dark', code_theme: 'github-dark', terminal_theme: 'nex-dark' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    try {
+      const listeners = (wsClient as unknown as { frameListeners: Set<(env: unknown) => void> }).frameListeners;
+      if (listeners.size === 0) {
+        await originalBootstrap?.();
+      }
+
+      // 1. Clicking a running terminal entry in ConversationStatusPanel opens & focuses it; pty.closed removes it cleanly
+      const sid = 'sess_term_plugin_1';
+      useNexStore.setState({
+        serverConnectRequired: false,
+        authEnabled: false,
+        authenticated: true,
+        locale: 'zh-CN',
+        mainView: 'workspace',
+        activeSessionId: sid,
+        selectedRunnerId: 'run_1',
+        showBottomPanel: false,
+        bottomTerminals: [
+          { id: 'bterm_1', title: 'Nex Shell 1', ptyId: 'pty_exit_1', createdAt: Date.now() },
+        ],
+        activeBottomTermId: '',
+        streams: {
+          [sid]: {
+            ...emptyStreamState(),
+            uiBadges: {
+              plugins: 'auto-continue',
+              'auto-continue': 'recovering 1/5',
+            },
+          },
+        },
+        sessions: [
+          {
+            id: sid,
+            runner_id: 'run_1',
+            depth: 0,
+            title: 'Terminal & Plugin Test',
+            workspace_path: '/tmp',
+            agent_profile_slug: 'main',
+            model_id: 'm1',
+            provider_id: 'p1',
+            thinking_effort: '',
+            permission_mode: 'interactive',
+            status: 'idle',
+            latest_context_tokens: 0,
+            context_window_limit: 200000,
+            created_at: Date.now(),
+            updated_at: Date.now(),
+            last_active_at: Date.now(),
+          },
+        ],
+      });
+
+      const { rerender } = render(<App />);
+
+      // Plugin observability badges visible both above composer and in status panel
+      const inlineBadges = screen.getByTestId('plugin-status-badges');
+      expect(inlineBadges.textContent).toContain('auto-continue');
+      expect(inlineBadges.textContent).toContain('recovering 1/5');
+      const panelPlugins = screen.getByTestId('status-panel-plugins');
+      expect(panelPlugins.textContent).toContain('auto-continue');
+
+      // Click running terminal card -> opens bottom panel & focuses bterm_1
+      const termCard = screen.getByTestId('open-terminal-bterm_1');
+      fireEvent.click(termCard);
+      expect(useNexStore.getState().showBottomPanel).toBe(true);
+      expect(useNexStore.getState().activeBottomTermId).toBe('bterm_1');
+
+      // Dispatch pty.closed frame -> removes bterm_1 and hides bottom panel
+      act(() => {
+        for (const fn of listeners) {
+          fn({ v: 1, id: 'e_pty_closed', type: 'pty.closed', ts: Date.now(), payload: { pty_id: 'pty_exit_1' } });
+        }
+      });
+      expect(useNexStore.getState().bottomTerminals).toHaveLength(0);
+      expect(useNexStore.getState().showBottomPanel).toBe(false);
+
+      // 2. Settings Appearance lets user pick terminal color scheme
+      act(() => {
+        useNexStore.setState({ mainView: 'settings', settingsSection: 'appearance' });
+      });
+      rerender(<App />);
+      const tokyoBtn = screen.getByTestId('terminal-theme-tokyo-night');
+      fireEvent.click(tokyoBtn);
+      await waitFor(() => {
+        expect(savedPrefsBodies.some((b) => b.terminal_theme === 'tokyo-night')).toBe(true);
+      });
+      expect(useNexStore.getState().preferences.terminal_theme).toBe('tokyo-night');
+
+      // 3. Settings Plugins renders without goja / esbuild technical jargon
+      act(() => {
+        useNexStore.setState({ settingsSection: 'plugins' });
+      });
+      rerender(<App />);
+      const settingsRoot = screen.getByTestId('settings-page');
+      expect(settingsRoot.textContent?.toLowerCase()).not.toContain('goja');
+      expect(settingsRoot.textContent?.toLowerCase()).not.toContain('esbuild');
+    } finally {
+      wsClient.connect = origConnect;
+      globalThis.fetch = origFetch;
+    }
+  });
 });

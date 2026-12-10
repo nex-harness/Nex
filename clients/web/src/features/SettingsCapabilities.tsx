@@ -729,7 +729,7 @@ export function SkillsAndPluginsSection({
       <SettingsGroupCard>
         <CardHeading
           title={formatMsg(locale, 'capabilities.typescriptPluginEditor')}
-          trailing={<MetaBadge mono>esbuild + goja</MetaBadge>}
+          trailing={<MetaBadge>{formatMsg(locale, 'capabilities.pluginRuntimeBadge')}</MetaBadge>}
         />
         <div className="space-y-3 border-t border-border px-5 py-4">
           <div className="flex flex-wrap items-center gap-2">
@@ -765,7 +765,10 @@ export function SkillsAndPluginsSection({
             onChange={setPlTS}
             placeholder="export default function (nex: any) { ... }"
           />
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="text-ui-xs text-foreground-subtle">
+              {formatMsg(locale, 'capabilities.pluginObservabilityHint')}
+            </span>
             <SaveButton
               label={formatMsg(locale, 'capabilities.compileDeploy')}
               onClick={() => void savePlugin()}

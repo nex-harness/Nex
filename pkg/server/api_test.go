@@ -218,6 +218,44 @@ func TestPreferencesGoalSettingsClampingAndSnapshot(t *testing.T) {
 	}
 }
 
+func TestPreferencesTerminalThemeRoundTrip(t *testing.T) {
+	_, ts, _ := newTestServer(t, http.DefaultClient)
+
+	req, err := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/preferences", strings.NewReader(`{"terminal_theme":" tokyo-night "}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/v1/preferences status=%d", resp.StatusCode)
+	}
+	var saved store.UserPreferences
+	if err := json.NewDecoder(resp.Body).Decode(&saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.TerminalTheme != "tokyo-night" {
+		t.Fatalf("expected trimmed terminal_theme=tokyo-night, got %q", saved.TerminalTheme)
+	}
+
+	getResp, err := http.Get(ts.URL + "/api/v1/preferences")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer getResp.Body.Close()
+	var loaded store.UserPreferences
+	if err := json.NewDecoder(getResp.Body).Decode(&loaded); err != nil {
+		t.Fatal(err)
+	}
+	if loaded.TerminalTheme != "tokyo-night" {
+		t.Fatalf("expected persisted terminal_theme=tokyo-night on GET, got %q", loaded.TerminalTheme)
+	}
+}
+
 func TestRunnerBrowseDirsEndpointAndCRUDRoutes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
