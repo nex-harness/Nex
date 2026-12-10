@@ -1874,6 +1874,14 @@ export const enUS = {
   "artifact.download": "Download",
   "artifact.title": "Artifact",
   "patch.remoteSummary": "Remote Patch ({id}) · {files} file(s) · +{add} / -{del}",
+  "sidebar.team.back": "Back",
+  "sidebar.team.agentsCount": "{count} agent(s)",
+  "sidebar.team.mainCoordinator": "# Main (Coordinator)",
+  "sidebar.team.boardAndMailbox": "Tasks & Mailbox",
+  "sidebar.team.tasksCount": "{done}/{total} tasks · {mail} msg",
+  "sidebar.team.tasksEmpty": "No shared team tasks yet.",
+  "sidebar.team.mailboxEmpty": "No peer mailbox messages yet.",
+  "sidebar.team.detach": "Detach as standalone session",
 } as const;
 
 export type MessageKey = keyof typeof enUS;

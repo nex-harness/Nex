@@ -1056,6 +1056,51 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 		}
 		writeJSON(w, http.StatusOK, tels)
 
+	case "teamwork":
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		children, err := s.store.ListChildSessions(r.Context(), sessID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		if children == nil {
+			children = []store.SessionRecord{}
+		}
+		tasks, err := s.store.ListTeamTasks(r.Context(), sessID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		msgs, err := s.store.ListTeamMail(r.Context(), sessID, "", "", false)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"children": children,
+			"tasks":    tasks,
+			"messages": msgs,
+		})
+
+	case "detach":
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		detached, err := s.store.DetachSession(r.Context(), sessID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				writeErr(w, http.StatusNotFound, errors.New("session not found"))
+				return
+			}
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": detached})
+
 	case "archive":
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)

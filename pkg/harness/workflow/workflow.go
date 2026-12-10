@@ -93,6 +93,23 @@ Task:
 Batch task:
 {{args}}`,
 		},
+		{
+			Name:        "teamwork",
+			Title:       "Cross-Runner Teamwork",
+			Description: "Coordinate multi-machine or specialist subagents using list_runners, shared task board, workspace sync, and peer mailbox.",
+			Kind:        KindPrompt,
+			Source:      SourceBuiltin,
+			Featured:    true,
+			Body: `You are running as the **Teamwork Coordinator (/teamwork)**.
+Follow this structured cross-runner orchestration workflow:
+1. Call ` + "`list_runners`" + ` to discover online runners, hardware/OS/GPU/GUI capabilities, toolchains, delegation policies, and matched repositories.
+2. Break the goal into clear, dependency-tracked work items on ` + "`team_task_board`" + ` (` + "`action: \"create\"`" + `) so specialists and remote runners have an auditable plan.
+3. Fan out heterogeneous ` + "`subagent`" + ` tasks (` + "`target_runner_id`" + ` for cross-machine execution with ` + "`sync_mode: \"auto\"`" + `; ` + "`isolation: \"worktree\"`" + ` for concurrent local edits). Ask remote workers to claim and update their tasks on ` + "`team_task_board`" + `, upload binaries/screenshots/logs via ` + "`publish_artifact`" + `, and coordinate blockers or findings through ` + "`team_mailbox`" + `.
+4. Review returned remote patches, artifacts, and ` + "`team_task_board`" + ` status; steer or follow up with ` + "`send_message`" + ` if fixes are needed, and present a clear unified summary with artifact links and next actions.
+
+Team objective:
+{{args}}`,
+		},
 	}
 }
 

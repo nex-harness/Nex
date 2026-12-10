@@ -643,6 +643,7 @@ export interface AppState {
   models: ModelMeta[];
   preferences: UserPreferences;
   sessions: SessionRecord[];
+  childSessionsByParent: Record<string, SessionRecord[]>;
   archivedSessions: SessionRecord[];
   agentProfiles: AgentProfile[];
   memories: MemoryRecord[];
@@ -766,6 +767,7 @@ export interface AppState {
   loadOlderEvents: (sessionId: string) => Promise<void>;
   startNewSession: (runnerId?: string, workspacePath?: string) => void;
   renameSession: (sessionId: string, newTitle: string) => Promise<void>;
+  detachSession: (sessionId: string) => Promise<SessionRecord | null>;
   renameRunner: (runnerId: string, name: string) => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
   forkSession: (
@@ -1039,6 +1041,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   models: [],
   preferences: DEFAULT_PREFS,
   sessions: [],
+  childSessionsByParent: {},
   archivedSessions: [],
   agentProfiles: [],
   memories: [],
@@ -2436,15 +2439,26 @@ export const useNexStore = create<AppState>((set, get) => ({
 
   refreshInitialData: async () => {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
-    const [runners, providers, models, prefs, sessions, archives, todaySummary] = await Promise.all([
+    const [runners, providers, models, prefs, allSessions, archives, todaySummary] = await Promise.all([
       apiFetch<RunnerRecord[]>('/api/v1/runners').catch(() => []),
       apiFetch<ProviderRecord[]>('/api/v1/providers').catch(() => []),
       apiFetch<ModelMeta[]>('/api/v1/models').catch(() => []),
       apiFetch<UserPreferences>('/api/v1/preferences').catch(() => DEFAULT_PREFS),
-      apiFetch<SessionRecord[]>('/api/v1/sessions').catch(() => []),
+      apiFetch<SessionRecord[]>('/api/v1/sessions?include_children=1').catch(() => []),
       apiFetch<SessionRecord[]>('/api/v1/archives').catch(() => []),
       apiFetch<UsageSummary>(`/api/v1/stats?window=today&tz=${encodeURIComponent(tz)}`).catch(() => null),
     ]);
+
+    const sessions = (allSessions || []).filter((s) => !s.parent_session_id);
+    const childSessionsByParent: Record<string, SessionRecord[]> = {};
+    for (const s of allSessions || []) {
+      if (s.parent_session_id) {
+        if (!childSessionsByParent[s.parent_session_id]) {
+          childSessionsByParent[s.parent_session_id] = [];
+        }
+        childSessionsByParent[s.parent_session_id].push(s);
+      }
+    }
 
     applyDocumentTheme(prefs.theme);
     if (typeof document !== 'undefined') {
@@ -2473,7 +2487,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       let nextPermissionMode = readDraftPermissionMode();
       if (state.activeSessionId) {
         const bound = state.sessionModels[state.activeSessionId];
-        const sessMeta = (sessions || []).find((s) => s.id === state.activeSessionId);
+        const sessMeta = (allSessions || []).find((s) => s.id === state.activeSessionId);
         const rawProv = sessMeta?.provider_id || bound?.providerId || state.selectedProviderId;
         const rawMod = sessMeta?.model_id || bound?.modelId || state.selectedModelId;
         const resolvedSess = resolveCatalogModel(loadedModels, rawProv, rawMod);
@@ -2506,6 +2520,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         models: loadedModels,
         preferences: prefs || DEFAULT_PREFS,
         sessions: mergedSessions,
+        childSessionsByParent,
         archivedSessions: archives || [],
         todaySummary,
         selectedRunnerId: nextRunner,
@@ -2559,7 +2574,11 @@ export const useNexStore = create<AppState>((set, get) => ({
     if (!preserveView) {
       persistViewState('workspace', get().settingsSection);
     }
-    const metaBefore = get().sessions.find((s) => s.id === sessionId);
+    const metaBefore =
+      get().sessions.find((s) => s.id === sessionId) ||
+      Object.values(get().childSessionsByParent)
+        .flat()
+        .find((s) => s.id === sessionId);
     const boundBefore = get().sessionModels[sessionId];
     const resolvedBefore = resolveCatalogModel(
       get().models,
@@ -2639,7 +2658,11 @@ export const useNexStore = create<AppState>((set, get) => ({
           ).catch(() => []),
           apiFetch<TurnTelemetry[]>(`/api/v1/sessions/${sessionId}/telemetry`).catch(() => []),
         ]);
-    const meta = get().sessions.find((s) => s.id === sessionId);
+    const meta =
+      get().sessions.find((s) => s.id === sessionId) ||
+      Object.values(get().childSessionsByParent)
+        .flat()
+        .find((s) => s.id === sessionId);
     const runnerId = meta?.runner_id || get().selectedRunnerId;
     const prevStream = get().streams[sessionId];
     let st = applySessionEvents(emptyStreamState(), runnerId, evs || []);
@@ -2769,7 +2792,11 @@ export const useNexStore = create<AppState>((set, get) => ({
     const olderEvs = await apiFetch<RawSessionEventRow[]>(
       `/api/v1/sessions/${sessionId}/events?before_seq=${beforeSeq}&limit=${OLDER_SESSION_EVENTS_LIMIT}`,
     ).catch(() => []);
-    const meta = get().sessions.find((s) => s.id === sessionId);
+    const meta =
+      get().sessions.find((s) => s.id === sessionId) ||
+      Object.values(get().childSessionsByParent)
+        .flat()
+        .find((s) => s.id === sessionId);
     const runnerId = meta?.runner_id || get().selectedRunnerId;
     const olderState = applySessionEvents(emptyStreamState(), runnerId, olderEvs || []);
     const sealedOlderItems = sealRunningItems(olderState.items);
@@ -2863,6 +2890,19 @@ export const useNexStore = create<AppState>((set, get) => ({
       body: JSON.stringify({ title: newTitle }),
     });
     await get().refreshInitialData();
+  },
+
+  detachSession: async (sessionId) => {
+    try {
+      const res = await apiFetch<{ ok?: boolean; session?: SessionRecord }>(
+        `/api/v1/sessions/${encodeURIComponent(sessionId)}/detach`,
+        { method: 'POST' },
+      );
+      await get().refreshInitialData();
+      return res?.session || null;
+    } catch {
+      return null;
+    }
   },
 
   renameRunner: async (runnerId, name) => {

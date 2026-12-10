@@ -676,13 +676,18 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 	})
 	extraTools = append(extraTools, subTools...)
 
-	// 3. Mount plugin-registered custom tools + publish_artifact + schedule_task automation tool
+	// 3. Mount plugin-registered custom tools + publish_artifact + teamwork tools + schedule_task
 	extraTools = append(extraTools, reg.Tools()...)
 	if node != nil && node.IsOnline() {
-		extraTools = append(extraTools, &publishArtifactTool{
-			wiring:    w,
-			sessionID: sess.ID,
-		})
+		rootSID := sess.ParentSessionID
+		if strings.TrimSpace(rootSID) == "" {
+			rootSID = sess.ID
+		}
+		extraTools = append(extraTools,
+			&publishArtifactTool{wiring: w, sessionID: sess.ID},
+			&teamTaskBoardTool{wiring: w, rootSessionID: rootSID, sessionID: sess.ID},
+			&teamMailboxTool{wiring: w, rootSessionID: rootSID, sessionID: sess.ID},
+		)
 	}
 	if sess.Depth == 0 {
 		extraTools = append(extraTools, &scheduleTaskTool{

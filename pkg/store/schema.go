@@ -380,6 +380,37 @@ CREATE TABLE IF NOT EXISTS paired_devices (
 );
 
 CREATE INDEX IF NOT EXISTS idx_paired_devices_token ON paired_devices(token_hash);
+
+CREATE TABLE IF NOT EXISTS team_tasks (
+    id                  TEXT PRIMARY KEY,
+    root_session_id     TEXT NOT NULL,
+    title               TEXT NOT NULL,
+    description         TEXT NOT NULL DEFAULT '',
+    status              TEXT NOT NULL DEFAULT 'pending',
+    assignee_runner_id  TEXT NOT NULL DEFAULT '',
+    assignee_session_id TEXT NOT NULL DEFAULT '',
+    depends_on_json     TEXT NOT NULL DEFAULT '[]',
+    result_summary      TEXT NOT NULL DEFAULT '',
+    created_at          INTEGER NOT NULL,
+    updated_at          INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_team_tasks_root ON team_tasks(root_session_id, created_at);
+
+CREATE TABLE IF NOT EXISTS team_mailbox (
+    id              TEXT PRIMARY KEY,
+    root_session_id TEXT NOT NULL,
+    from_session_id TEXT NOT NULL,
+    from_runner_id  TEXT NOT NULL DEFAULT '',
+    to_session_id   TEXT NOT NULL DEFAULT '',
+    to_role         TEXT NOT NULL DEFAULT '',
+    subject         TEXT NOT NULL DEFAULT '',
+    body            TEXT NOT NULL,
+    read_at         INTEGER NOT NULL DEFAULT 0,
+    created_at      INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_team_mailbox_root ON team_mailbox(root_session_id, created_at);
 `
 
 const archiveSchemaSQL = `

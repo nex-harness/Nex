@@ -1876,4 +1876,12 @@ export const zhCN = {
   "artifact.download": "下载",
   "artifact.title": "构建产物",
   "patch.remoteSummary": "远端补丁 ({id}) · {files} 个文件 · +{add} / -{del}",
+  "sidebar.team.back": "返回",
+  "sidebar.team.agentsCount": "{count} 个成员",
+  "sidebar.team.mainCoordinator": "# 主会话（协调者）",
+  "sidebar.team.boardAndMailbox": "任务板与信箱",
+  "sidebar.team.tasksCount": "{done}/{total} 任务 · {mail} 消息",
+  "sidebar.team.tasksEmpty": "暂无共享任务条目。",
+  "sidebar.team.mailboxEmpty": "暂无成员协作信件。",
+  "sidebar.team.detach": "转为独立会话",
 } satisfies Record<MessageKey, string>;

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nex-harness/nex/pkg/protocol"
+	"github.com/nex-harness/nex/pkg/store"
 )
 
 const defaultTeamDisconnectGrace = 60 * time.Second
@@ -449,4 +450,143 @@ func (s *Server) finalizeDisconnectedTeamTask(taskID, parentID, childID, targetR
 		resEnv.RunnerID = srcRunnerID
 		_ = srcRC.sendJSON(bgCtx, resEnv)
 	}
+}
+
+func (s *Server) handleTeamBoardOp(ctx context.Context, rc *runnerConn, env protocol.Envelope) {
+	var req protocol.TeamBoardOpPayload
+	var res protocol.TeamBoardResultPayload
+	if err := json.Unmarshal(env.Payload, &req); err != nil {
+		res.Error = "invalid team.board_op payload: " + err.Error()
+		reply, _ := protocol.NewEnvelope(protocol.TypeTeamBoardResult, res)
+		reply.ReplyTo = env.ID
+		_ = rc.sendJSON(ctx, reply)
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	case "create":
+		task, err := s.store.CreateTeamTask(ctx, store.TeamTaskRecord{
+			ID:                req.TaskID,
+			RootSessionID:     req.RootSessionID,
+			Title:             req.Title,
+			Description:       req.Description,
+			Status:            req.Status,
+			AssigneeRunnerID:  req.AssigneeRunnerID,
+			AssigneeSessionID: req.AssigneeSessionID,
+			DependsOn:         req.DependsOn,
+			ResultSummary:     req.ResultSummary,
+		})
+		if err != nil {
+			res.Error = err.Error()
+		} else {
+			res.OK = true
+			res.Task = task
+		}
+	case "claim":
+		inProgress := "in_progress"
+		runnerID := req.AssigneeRunnerID
+		if runnerID == "" {
+			runnerID = rc.id
+		}
+		task, err := s.store.UpdateTeamTask(ctx, req.TaskID, &inProgress, &runnerID, &req.AssigneeSessionID, nil)
+		if err != nil {
+			res.Error = err.Error()
+		} else {
+			res.OK = true
+			res.Task = task
+		}
+	case "update":
+		var stPtr, rPtr, sPtr, sumPtr *string
+		if strings.TrimSpace(req.Status) != "" {
+			v := req.Status
+			stPtr = &v
+		}
+		if req.AssigneeRunnerID != "" {
+			v := req.AssigneeRunnerID
+			rPtr = &v
+		}
+		if req.AssigneeSessionID != "" {
+			v := req.AssigneeSessionID
+			sPtr = &v
+		}
+		if req.ResultSummary != "" {
+			v := req.ResultSummary
+			sumPtr = &v
+		}
+		task, err := s.store.UpdateTeamTask(ctx, req.TaskID, stPtr, rPtr, sPtr, sumPtr)
+		if err != nil {
+			res.Error = err.Error()
+		} else {
+			res.OK = true
+			res.Task = task
+		}
+	case "list":
+		tasks, err := s.store.ListTeamTasks(ctx, req.RootSessionID)
+		if err != nil {
+			res.Error = err.Error()
+		} else {
+			res.OK = true
+			res.Tasks = tasks
+		}
+	default:
+		res.Error = fmt.Sprintf("unsupported team.board_op action %q", req.Action)
+	}
+
+	reply, _ := protocol.NewEnvelope(protocol.TypeTeamBoardResult, res)
+	reply.ReplyTo = env.ID
+	_ = rc.sendJSON(ctx, reply)
+}
+
+func (s *Server) handleTeamMailboxOp(ctx context.Context, rc *runnerConn, env protocol.Envelope) {
+	var req protocol.TeamMailboxOpPayload
+	var res protocol.TeamMailboxResultPayload
+	if err := json.Unmarshal(env.Payload, &req); err != nil {
+		res.Error = "invalid team.mailbox_op payload: " + err.Error()
+		reply, _ := protocol.NewEnvelope(protocol.TypeTeamMailboxResult, res)
+		reply.ReplyTo = env.ID
+		_ = rc.sendJSON(ctx, reply)
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	case "send":
+		fromRunner := req.FromRunnerID
+		if fromRunner == "" {
+			fromRunner = rc.id
+		}
+		msg, err := s.store.SendTeamMail(ctx, store.TeamMailRecord{
+			ID:            req.MailID,
+			RootSessionID: req.RootSessionID,
+			FromSessionID: req.FromSessionID,
+			FromRunnerID:  fromRunner,
+			ToSessionID:   req.ToSessionID,
+			ToRole:        req.ToRole,
+			Subject:       req.Subject,
+			Body:          req.Body,
+		})
+		if err != nil {
+			res.Error = err.Error()
+		} else {
+			res.OK = true
+			res.Message = msg
+		}
+	case "list":
+		msgs, err := s.store.ListTeamMail(ctx, req.RootSessionID, req.ToSessionID, req.ToRole, req.UnreadOnly)
+		if err != nil {
+			res.Error = err.Error()
+		} else {
+			res.OK = true
+			res.Messages = msgs
+		}
+	case "mark_read":
+		if err := s.store.MarkTeamMailRead(ctx, req.MailID); err != nil {
+			res.Error = err.Error()
+		} else {
+			res.OK = true
+		}
+	default:
+		res.Error = fmt.Sprintf("unsupported team.mailbox_op action %q", req.Action)
+	}
+
+	reply, _ := protocol.NewEnvelope(protocol.TypeTeamMailboxResult, res)
+	reply.ReplyTo = env.ID
+	_ = rc.sendJSON(ctx, reply)
 }

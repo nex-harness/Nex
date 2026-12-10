@@ -4,16 +4,20 @@ import {
   ArrowLeft,
   ArrowRight,
   Blocks,
+  Bot,
   CalendarClock,
   Check,
   ChevronRight,
   CirclePlus,
   CloudOff,
+  ExternalLink,
   Folder,
   Globe,
   Laptop,
   Layers,
+  ListTodo,
   LoaderCircle,
+  MessageSquare,
   PanelLeftClose,
   Pencil,
   Pin,
@@ -24,13 +28,14 @@ import {
   ShieldCheck,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { apiFetch } from '../core/protocol';
 import { getRunnerTint } from '../core/runnerColors';
 import { useNexStore } from '../core/store';
-import { SessionRecord } from '../core/types';
+import { SessionRecord, TeamMailRecord, TeamTaskRecord } from '../core/types';
 import { formatMsg, formatRelativeTimeShort } from '../i18n/messages';
 
 function projectLeaf(workspacePath: string, fallback: string): string {
@@ -175,6 +180,7 @@ export function ProjectSidebar() {
   const settingsSection = useNexStore((s) => s.settingsSection);
   const runners = useNexStore((s) => s.runners);
   const sessions = useNexStore((s) => s.sessions);
+  const childSessionsByParent = useNexStore((s) => s.childSessionsByParent);
   const streams = useNexStore((s) => s.streams);
   const unreadSessionIds = useNexStore((s) => s.unreadSessionIds);
   const activeSessionId = useNexStore((s) => s.activeSessionId);
@@ -182,6 +188,7 @@ export function ProjectSidebar() {
   const startNewSession = useNexStore((s) => s.startNewSession);
   const selectSession = useNexStore((s) => s.selectSession);
   const renameSession = useNexStore((s) => s.renameSession);
+  const detachSession = useNexStore((s) => s.detachSession);
   const archiveSession = useNexStore((s) => s.archiveSession);
   const togglePinSession = useNexStore((s) => s.togglePinSession);
   const toggleSidebar = useNexStore((s) => s.toggleSidebar);
@@ -253,6 +260,34 @@ export function ProjectSidebar() {
   const [groupOpenOverrides, setGroupOpenOverrides] = useState<Record<string, boolean>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
+  const [drillDownParentId, setDrillDownParentId] = useState<string | null>(null);
+  const [teamBoardOpen, setTeamBoardOpen] = useState(false);
+  const [teamDetail, setTeamDetail] = useState<{
+    tasks: TeamTaskRecord[];
+    messages: TeamMailRecord[];
+  }>({ tasks: [], messages: [] });
+
+  useEffect(() => {
+    if (!drillDownParentId) return;
+    let cancelled = false;
+    apiFetch<{ children?: SessionRecord[]; tasks?: TeamTaskRecord[]; messages?: TeamMailRecord[] }>(
+      `/api/v1/sessions/${encodeURIComponent(drillDownParentId)}/teamwork`,
+    )
+      .then((res) => {
+        if (!cancelled && res) {
+          setTeamDetail({
+            tasks: res.tasks || [],
+            messages: res.messages || [],
+          });
+        }
+      })
+      .catch(() => {
+        // fallback gracefully when mocked/offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [drillDownParentId, childSessionsByParent]);
 
   const switchGroupMode = (mode: 'project' | 'recent') => {
     setGroupMode(mode);
@@ -497,6 +532,11 @@ export function ProjectSidebar() {
 
     const active = mainView === 'workspace' && sess.id === activeSessionId;
     const pinned = Boolean(pinnedSessionIds[sess.id]);
+    const children = childSessionsByParent[sess.id] || [];
+    const activeChildrenCount = children.filter((ch) => {
+      const st = streams[ch.id];
+      return st ? st.running : ch.status === 'running';
+    }).length;
 
     return (
       <div
@@ -528,8 +568,30 @@ export function ProjectSidebar() {
           </span>
         </span>
 
-        <span className="flex shrink-0 items-center text-ui-xs tabular-nums text-foreground-subtlest group-hover:hidden">
-          {formatRelativeTimeShort(sess.last_active_at || sess.updated_at, locale)}
+        <span className="flex shrink-0 items-center gap-1.5 text-ui-xs tabular-nums text-foreground-subtlest">
+          {children.length > 0 && (
+            <button
+              type="button"
+              data-testid={`session-team-badge-${sess.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setDrillDownParentId(sess.id);
+              }}
+              className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                activeChildrenCount > 0
+                  ? 'bg-brand-blue/15 text-brand-blue hover:bg-brand-blue/25'
+                  : 'border border-border bg-surface text-foreground-subtle hover:bg-selected hover:text-foreground'
+              }`}
+            >
+              <Zap className="size-2.5 shrink-0" />
+              <span>
+                {activeChildrenCount > 0 ? `${activeChildrenCount}/${children.length}` : children.length}
+              </span>
+            </button>
+          )}
+          <span className="group-hover:hidden">
+            {formatRelativeTimeShort(sess.last_active_at || sess.updated_at, locale)}
+          </span>
         </span>
 
         <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
@@ -1086,6 +1148,159 @@ export function ProjectSidebar() {
         )}
 
         <div className="flex min-w-0 flex-1 flex-col">
+      {(() => {
+        const drillParent = drillDownParentId ? sessions.find((s) => s.id === drillDownParentId) || null : null;
+        const drillChildren = drillParent ? childSessionsByParent[drillParent.id] || [] : [];
+        if (drillParent) {
+          const doneTasks = teamDetail.tasks.filter((t) => t.status === 'completed').length;
+          return (
+            <div data-testid="sidebar-team-drilldown" className="flex min-h-0 flex-1 flex-col">
+              {/* Drill-down Header */}
+              <div className="mx-2.5 flex shrink-0 items-center justify-between gap-2 border-b border-border/70 pb-2 pt-1">
+                <button
+                  type="button"
+                  data-testid="team-drilldown-back-btn"
+                  onClick={() => {
+                    setDrillDownParentId(null);
+                    setTeamBoardOpen(false);
+                  }}
+                  className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-ui-xs font-medium text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+                >
+                  <ArrowLeft className="size-3.5" />
+                  <span>{formatMsg(locale, 'sidebar.team.back')}</span>
+                </button>
+                <span className="min-w-0 truncate text-ui-sm font-medium text-foreground">
+                  {drillParent.title}
+                </span>
+                <span className="shrink-0 text-[11px] tabular-nums text-foreground-subtlest">
+                  {formatMsg(locale, 'sidebar.team.agentsCount', { count: drillChildren.length })}
+                </span>
+              </div>
+
+              <div className="flex-1 space-y-1 overflow-y-auto px-2 py-2">
+                {/* Pinned Root Coordinator */}
+                <button
+                  type="button"
+                  data-testid="team-drilldown-main-btn"
+                  onClick={() => handleSelectSession(drillParent.id)}
+                  className={`flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-ui-sm transition-colors ${
+                    mainView === 'workspace' && activeSessionId === drillParent.id
+                      ? 'bg-selected font-medium text-foreground'
+                      : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
+                  }`}
+                >
+                  <SessionStatusDot sessionId={drillParent.id} status={drillParent.status} />
+                  <span className="truncate">{formatMsg(locale, 'sidebar.team.mainCoordinator')}</span>
+                </button>
+
+                {/* Shared Task Board & Peer Mailbox Summary */}
+                <button
+                  type="button"
+                  data-testid="team-drilldown-board-toggle"
+                  onClick={() => setTeamBoardOpen((v) => !v)}
+                  className="flex h-8 w-full items-center justify-between gap-2 rounded-lg px-2 text-left text-ui-xs text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <ListTodo className="size-3.5 shrink-0 text-brand-blue" />
+                    <span className="truncate font-medium">{formatMsg(locale, 'sidebar.team.boardAndMailbox')}</span>
+                  </span>
+                  <span className="shrink-0 font-mono text-[10px] tabular-nums text-foreground-subtlest">
+                    {formatMsg(locale, 'sidebar.team.tasksCount', {
+                      done: doneTasks,
+                      total: teamDetail.tasks.length,
+                      mail: teamDetail.messages.length,
+                    })}
+                  </span>
+                </button>
+
+                {teamBoardOpen && (
+                  <div
+                    data-testid="team-drilldown-board-panel"
+                    className="space-y-2 rounded-lg border border-border bg-surface/60 p-2 text-[11px]"
+                  >
+                    <div className="space-y-1">
+                      {teamDetail.tasks.length === 0 ? (
+                        <div className="text-foreground-subtlest">{formatMsg(locale, 'sidebar.team.tasksEmpty')}</div>
+                      ) : (
+                        teamDetail.tasks.map((task) => (
+                          <div key={task.id} className="flex items-start justify-between gap-1.5 rounded bg-card px-2 py-1">
+                            <span className="min-w-0 flex-1 truncate font-medium text-foreground">{task.title}</span>
+                            <span className="shrink-0 font-mono text-[10px] text-foreground-subtle">{task.status}</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    <div className="space-y-1 border-t border-border/60 pt-1.5">
+                      {teamDetail.messages.length === 0 ? (
+                        <div className="text-foreground-subtlest">{formatMsg(locale, 'sidebar.team.mailboxEmpty')}</div>
+                      ) : (
+                        teamDetail.messages.map((msg) => (
+                          <div key={msg.id} className="rounded bg-card px-2 py-1">
+                            <div className="flex items-center gap-1 font-medium text-foreground">
+                              <MessageSquare className="size-2.5 shrink-0 text-brand-blue" />
+                              <span className="truncate">{msg.subject || msg.to_role || msg.from_runner_id}</span>
+                            </div>
+                            <div className="truncate text-foreground-subtle">{msg.body}</div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Flat Subagent Member List */}
+                <div className="space-y-0.5 pt-1">
+                  {drillChildren.map((child) => {
+                    const childActive = mainView === 'workspace' && activeSessionId === child.id;
+                    const rObj = runnerById.get(child.runner_id);
+                    const rLabel = runnerShortLabel(rObj?.name || child.runner_id || 'local');
+                    const rTint = getRunnerTint(child.runner_id, rObj?.status, runnerBadgeStyle, rObj?.color);
+                    return (
+                      <div
+                        key={child.id}
+                        data-testid={`team-member-row-${child.id}`}
+                        onClick={() => handleSelectSession(child.id)}
+                        className={`group flex min-h-8 cursor-pointer items-center justify-between gap-1.5 rounded-lg px-2 py-1 transition-colors ${
+                          childActive
+                            ? 'bg-selected font-medium text-foreground'
+                            : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
+                        }`}
+                      >
+                        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                          <SessionStatusDot sessionId={child.id} status={child.status} />
+                          <Bot className="size-3 shrink-0 text-foreground-subtlest" />
+                          <span className="truncate text-ui-sm">{child.title || child.agent_profile_slug || child.id}</span>
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1">
+                          <span className={`rounded px-1 py-0.5 font-mono text-[10px] leading-none ${rTint.badge}`}>
+                            {rLabel}
+                          </span>
+                          <span className="text-[10px] tabular-nums text-foreground-subtlest group-hover:hidden">
+                            {formatRelativeTimeShort(child.last_active_at || child.updated_at, locale)}
+                          </span>
+                          <button
+                            type="button"
+                            data-testid={`detach-subagent-${child.id}`}
+                            title={formatMsg(locale, 'sidebar.team.detach')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void detachSession(child.id);
+                            }}
+                            className="hidden size-5 items-center justify-center rounded text-foreground-subtle transition-colors hover:bg-selected hover:text-foreground group-hover:flex"
+                          >
+                            <ExternalLink className="size-3" />
+                          </button>
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          );
+        }
+        return (
+          <>
 
       {/* Primary Navigation */}
       <div className="shrink-0 space-y-0.5 px-2 pb-2.5">
@@ -1340,6 +1555,9 @@ export function ProjectSidebar() {
           </button>
         </div>
       )}
+          </>
+        );
+      })()}
         </div>
       </div>
       {renderServerPopover()}

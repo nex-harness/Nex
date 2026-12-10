@@ -57,6 +57,33 @@ export interface RunnerRecord {
   latency_updated_at?: number;
 }
 
+export interface TeamTaskRecord {
+  id: string;
+  root_session_id: string;
+  title: string;
+  description?: string;
+  status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'blocked';
+  assignee_runner_id?: string;
+  assignee_session_id?: string;
+  depends_on?: string[];
+  result_summary?: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface TeamMailRecord {
+  id: string;
+  root_session_id: string;
+  from_session_id: string;
+  from_runner_id?: string;
+  to_session_id?: string;
+  to_role?: string;
+  subject?: string;
+  body: string;
+  read_at?: number;
+  created_at: number;
+}
+
 export interface ProviderRecord {
   id: string;
   name: string;

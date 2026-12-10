@@ -132,6 +132,10 @@ const (
 	TypeTeamResult          = "team.result"
 	TypeTeamCacheClear      = "team.cache_clear"
 	TypeTeamCacheClearReply = "team.cache_clear_result"
+	TypeTeamBoardOp         = "team.board_op"
+	TypeTeamBoardResult     = "team.board_result"
+	TypeTeamMailboxOp       = "team.mailbox_op"
+	TypeTeamMailboxResult   = "team.mailbox_result"
 
 	TypeError = "error"
 )
@@ -295,6 +299,50 @@ type TeamCacheClearResultPayload struct {
 	RemovedSlots int    `json:"removed_slots"`
 	RemovedBytes int64  `json:"removed_bytes"`
 	Error        string `json:"error,omitempty"`
+}
+
+// TeamBoardOpPayload queries or mutates the shared Teamwork task board on Server.
+type TeamBoardOpPayload struct {
+	Action            string   `json:"action"` // "create" | "claim" | "update" | "list"
+	RootSessionID     string   `json:"root_session_id"`
+	TaskID            string   `json:"task_id,omitempty"`
+	Title             string   `json:"title,omitempty"`
+	Description       string   `json:"description,omitempty"`
+	Status            string   `json:"status,omitempty"`
+	AssigneeRunnerID  string   `json:"assignee_runner_id,omitempty"`
+	AssigneeSessionID string   `json:"assignee_session_id,omitempty"`
+	ResultSummary     string   `json:"result_summary,omitempty"`
+	DependsOn         []string `json:"depends_on,omitempty"`
+}
+
+// TeamBoardResultPayload returns task board state from Server.
+type TeamBoardResultPayload struct {
+	OK    bool                   `json:"ok"`
+	Task  *store.TeamTaskRecord  `json:"task,omitempty"`
+	Tasks []store.TeamTaskRecord `json:"tasks,omitempty"`
+	Error string                 `json:"error,omitempty"`
+}
+
+// TeamMailboxOpPayload sends or reads peer messages in a Teamwork session mailbox.
+type TeamMailboxOpPayload struct {
+	Action        string `json:"action"` // "send" | "list" | "mark_read"
+	RootSessionID string `json:"root_session_id"`
+	MailID        string `json:"mail_id,omitempty"`
+	FromSessionID string `json:"from_session_id,omitempty"`
+	FromRunnerID  string `json:"from_runner_id,omitempty"`
+	ToSessionID   string `json:"to_session_id,omitempty"`
+	ToRole        string `json:"to_role,omitempty"`
+	Subject       string `json:"subject,omitempty"`
+	Body          string `json:"body,omitempty"`
+	UnreadOnly    bool   `json:"unread_only,omitempty"`
+}
+
+// TeamMailboxResultPayload returns mailbox entries from Server.
+type TeamMailboxResultPayload struct {
+	OK       bool                   `json:"ok"`
+	Message  *store.TeamMailRecord  `json:"message,omitempty"`
+	Messages []store.TeamMailRecord `json:"messages,omitempty"`
+	Error    string                 `json:"error,omitempty"`
 }
 
 // TeamSpawnPayload delegates a subagent task from a source Runner to a target Runner via Server.

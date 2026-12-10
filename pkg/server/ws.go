@@ -224,6 +224,12 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 		case protocol.TypeTeamSyncProbe:
 			go s.handleTeamSyncProbe(ctx, rc, env)
 
+		case protocol.TypeTeamBoardOp:
+			go s.handleTeamBoardOp(ctx, rc, env)
+
+		case protocol.TypeTeamMailboxOp:
+			go s.handleTeamMailboxOp(ctx, rc, env)
+
 		case protocol.TypeTeamSpawn:
 			go s.handleTeamSpawn(ctx, rc, env)
 
