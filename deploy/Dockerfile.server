@@ -11,6 +11,7 @@ COPY clients/web/package.json clients/web/package-lock.json ./clients/web/
 RUN --mount=type=cache,target=/root/.npm \
     npm --prefix clients/web ci
 
+COPY clients/shared ./clients/shared
 COPY clients/web ./clients/web
 RUN mkdir -p /src/pkg/webui/dist && \
     VERSION=${VERSION} COMMIT_SHA=${COMMIT_SHA} npm --prefix clients/web run build
