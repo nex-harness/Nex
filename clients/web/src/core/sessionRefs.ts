@@ -189,3 +189,41 @@ export function computeAtomicSessionRefDelete(
 
   return null;
 }
+
+/**
+ * Formats a provider/model pair into a human-friendly label using the model catalog when available.
+ */
+export function formatModelDisplayName(
+  models: Array<{ id: string; provider_id: string; display_name?: string }>,
+  modelId?: string,
+  providerId?: string,
+): string {
+  const cleanId = (modelId || '').trim();
+  if (!cleanId) return '';
+  const match = models.find((m) => m.id === cleanId && (!providerId || m.provider_id === providerId));
+  return match?.display_name || cleanId;
+}
+
+/**
+ * Resolves the model label for a subagent tool call from its persisted child session or tool arguments.
+ */
+export function resolveSubagentModelLabel(params: {
+  models: Array<{ id: string; provider_id: string; display_name?: string }>;
+  childSessions?: Array<{ parent_tool_call_id?: string; model_id?: string; provider_id?: string }>;
+  toolCallId?: string;
+  explicitModel?: unknown;
+}): string {
+  const { models, childSessions, toolCallId, explicitModel } = params;
+  const child = toolCallId && childSessions
+    ? childSessions.find((c) => c.parent_tool_call_id === toolCallId)
+    : undefined;
+  const rawModel = (child?.model_id || (typeof explicitModel === 'string' ? explicitModel : '') || '').trim();
+  return formatModelDisplayName(models, rawModel, child?.provider_id);
+}
+
+/**
+ * Filters active plugin status badges, suppressing legacy non-plugin `context` entries.
+ */
+export function filterPluginStatusEntries(uiBadges?: Record<string, string>): Array<[string, string]> {
+  return Object.entries(uiBadges || {}).filter(([key, val]) => Boolean(val) && key !== 'context');
+}

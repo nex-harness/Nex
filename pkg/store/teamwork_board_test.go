@@ -87,7 +87,25 @@ func TestTeamworkTaskBoardMailboxAndDetach(t *testing.T) {
 
 	// 3. Detach child session into standalone root session
 	_, _ = st.CreateOrUpdateSession(ctx, SessionRecord{ID: "sess_root_tw", RunnerID: "run_a", Depth: 0, Title: "Root"})
+	_, _ = st.CreateOrUpdateSession(ctx, SessionRecord{ID: "sess_plain", RunnerID: "run_a", Depth: 0, Title: "Plain"})
 	_, _ = st.CreateOrUpdateSession(ctx, SessionRecord{ID: childID, RunnerID: runnerID, ParentSessionID: "sess_root_tw", ParentToolCallID: "tc_1", Depth: 1, Title: "Worker"})
+
+	listed, err := st.ListSessions(ctx, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var twFlag, plainFlag bool
+	for _, s := range listed {
+		if s.ID == "sess_root_tw" {
+			twFlag = s.HasTeamwork
+		}
+		if s.ID == "sess_plain" {
+			plainFlag = s.HasTeamwork
+		}
+	}
+	if !twFlag || plainFlag {
+		t.Fatalf("expected HasTeamwork=true for sess_root_tw (%v) and false for sess_plain (%v)", twFlag, plainFlag)
+	}
 
 	detached, err := st.DetachSession(ctx, childID)
 	if err != nil {

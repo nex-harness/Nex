@@ -533,6 +533,10 @@ export function ProjectSidebar() {
     const active = mainView === 'workspace' && sess.id === activeSessionId;
     const pinned = Boolean(pinnedSessionIds[sess.id]);
     const children = childSessionsByParent[sess.id] || [];
+    const hasCrossRunnerChild = children.some(
+      (ch) => Boolean(ch.runner_id && sess.runner_id && ch.runner_id !== sess.runner_id),
+    );
+    const showTeamBadge = children.length > 0 && (Boolean(sess.has_teamwork) || hasCrossRunnerChild);
     const activeChildrenCount = children.filter((ch) => {
       const st = streams[ch.id];
       return st ? st.running : ch.status === 'running';
@@ -569,7 +573,7 @@ export function ProjectSidebar() {
         </span>
 
         <span className="flex shrink-0 items-center gap-1.5 text-ui-xs tabular-nums text-foreground-subtlest">
-          {children.length > 0 && (
+          {showTeamBadge && (
             <button
               type="button"
               data-testid={`session-team-badge-${sess.id}`}

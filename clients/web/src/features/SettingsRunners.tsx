@@ -1591,37 +1591,6 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
                       ))}
                     </div>
                   )}
-                  {r.environment && (
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-foreground-subtlest">
-                      {r.environment.cpu_cores > 0 && (
-                        <span className="rounded bg-surface px-1.5 py-0.5 font-mono">
-                          {r.environment.memory_gb && r.environment.memory_gb > 0
-                            ? formatMsg(locale, 'runners.env.cpuRam', { cores: r.environment.cpu_cores, gb: r.environment.memory_gb })
-                            : formatMsg(locale, 'runners.env.cpuOnly', { cores: r.environment.cpu_cores })}
-                        </span>
-                      )}
-                      {r.environment.gpu && (
-                        <span className="rounded bg-surface px-1.5 py-0.5 font-mono">{r.environment.gpu}</span>
-                      )}
-                      {r.environment.has_gui && (
-                        <span className="rounded bg-surface px-1.5 py-0.5">{formatMsg(locale, 'runners.env.gui')}</span>
-                      )}
-                      {r.environment.browser_ready && (
-                        <span className="rounded bg-surface px-1.5 py-0.5">{formatMsg(locale, 'runners.env.browser')}</span>
-                      )}
-                      {r.environment.toolchains &&
-                        Object.entries(r.environment.toolchains).slice(0, 5).map(([toolName, ver]) => (
-                          <span key={toolName} className="rounded bg-surface px-1.5 py-0.5 font-mono">
-                            {toolName} {ver}
-                          </span>
-                        ))}
-                      {r.environment.local_mcps && r.environment.local_mcps.length > 0 && (
-                        <span className="rounded bg-surface px-1.5 py-0.5 font-mono">
-                          {formatMsg(locale, 'runners.env.localMcps', { names: r.environment.local_mcps.join(', ') })}
-                        </span>
-                      )}
-                    </div>
-                  )}
                   {matchedSsh?.last_error && (
                     <p className="mt-1 truncate text-ui-xs text-destructive">{matchedSsh.last_error}</p>
                   )}

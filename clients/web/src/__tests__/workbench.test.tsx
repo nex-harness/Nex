@@ -8119,4 +8119,201 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it('scopes sidebar team drill-down to Teamwork/cross-runner sessions, displays subagent model, and suppresses legacy context plugin badge', () => {
+    const now = Date.now();
+    useNexStore.setState({
+      mainView: 'workspace',
+      sidebarVisible: true,
+      activeSessionId: 'sess_local',
+      selectedRunnerId: 'run_local',
+      runners: [
+        {
+          id: 'run_local',
+          name: 'Local',
+          hostname: 'local',
+          os: 'darwin',
+          arch: 'arm64',
+          shell: '/bin/zsh',
+          version: '0.9.0',
+          tags: [],
+          status: 'online',
+          last_seen_at: now,
+          synced_config_rev: 1,
+          workspace_default: '/repo',
+        },
+        {
+          id: 'run_remote',
+          name: 'Remote',
+          hostname: 'remote',
+          os: 'linux',
+          arch: 'amd64',
+          shell: '/bin/bash',
+          version: '0.9.0',
+          tags: [],
+          status: 'online',
+          last_seen_at: now,
+          synced_config_rev: 1,
+          workspace_default: '/repo',
+        },
+      ],
+      models: [
+        {
+          id: 'claude-haiku-4-5',
+          provider_id: 'p1',
+          display_name: 'Claude 4.5 Haiku',
+          source: 'models.dev',
+          context_window: 200000,
+          max_output_tokens: 8192,
+          supports_vision: false,
+          supports_pdf: false,
+          supports_tools: true,
+          supports_reasoning: false,
+          supports_caching: true,
+          pricing: { input_per_1m: 1, output_per_1m: 5, cache_read_per_1m: 0.1, cache_write_per_1m: 1.25 },
+        },
+      ],
+      sessions: [
+        {
+          id: 'sess_local',
+          runner_id: 'run_local',
+          depth: 0,
+          title: 'Normal Local Chat',
+          workspace_path: '/repo',
+          agent_profile_slug: 'main',
+          model_id: 'claude-sonnet-4-5',
+          provider_id: 'p1',
+          permission_mode: 'interactive',
+          status: 'idle',
+          latest_context_tokens: 0,
+          context_window_limit: 200000,
+          created_at: now,
+          updated_at: now,
+          last_active_at: now,
+        },
+        {
+          id: 'sess_team',
+          runner_id: 'run_local',
+          depth: 0,
+          title: 'Cross-Runner Build',
+          workspace_path: '/repo',
+          agent_profile_slug: 'main',
+          model_id: 'claude-sonnet-4-5',
+          provider_id: 'p1',
+          permission_mode: 'interactive',
+          status: 'idle',
+          latest_context_tokens: 0,
+          context_window_limit: 200000,
+          has_teamwork: true,
+          created_at: now,
+          updated_at: now,
+          last_active_at: now,
+        },
+      ],
+      childSessionsByParent: {
+        sess_local: [
+          {
+            id: 'child_local_1',
+            runner_id: 'run_local',
+            parent_session_id: 'sess_local',
+            parent_tool_call_id: 'tc_sub_1',
+            depth: 1,
+            title: '[explore] Inspect repo',
+            workspace_path: '/repo',
+            agent_profile_slug: 'explore',
+            model_id: 'claude-haiku-4-5',
+            provider_id: 'p1',
+            permission_mode: 'read_only',
+            status: 'idle',
+            latest_context_tokens: 0,
+            context_window_limit: 200000,
+            created_at: now,
+            updated_at: now,
+            last_active_at: now,
+          },
+        ],
+        sess_team: [
+          {
+            id: 'child_remote_1',
+            runner_id: 'run_remote',
+            parent_session_id: 'sess_team',
+            parent_tool_call_id: 'tc_sub_2',
+            depth: 1,
+            title: '[remote:coder] Fix linux build',
+            workspace_path: '/repo',
+            agent_profile_slug: 'coder',
+            model_id: 'claude-haiku-4-5',
+            provider_id: 'p1',
+            permission_mode: 'full_access',
+            status: 'idle',
+            latest_context_tokens: 0,
+            context_window_limit: 200000,
+            created_at: now,
+            updated_at: now,
+            last_active_at: now,
+          },
+        ],
+      },
+      streams: {
+        sess_local: {
+          ...emptyStreamState(),
+          uiBadges: {
+            context: 'compacted',
+          },
+          items: [
+            {
+              id: 'turn_1',
+              seq: 1,
+              role: 'assistant',
+              text: 'Done exploring.',
+              thinking: '',
+              toolCalls: [
+                {
+                  id: 'tc_sub_1',
+                  name: 'subagent',
+                  argsText: JSON.stringify({ agent: 'explore', prompt: 'Inspect repo' }),
+                  status: 'completed',
+                  streamOutput: '',
+                  finalOutput: 'Found 3 files.',
+                },
+              ],
+            },
+          ],
+        },
+        child_local_1: {
+          ...emptyStreamState(),
+          items: [
+            {
+              id: 'child_turn_1',
+              seq: 1,
+              role: 'assistant',
+              text: 'Subagent findings.',
+              thinking: '',
+              toolCalls: [],
+            },
+          ],
+        },
+      },
+    });
+
+    const { rerender } = render(<App />);
+
+    // 1. Local single-runner subagent must NOT show [⚡] in left sidebar, whereas Teamwork session MUST.
+    expect(screen.queryByTestId('session-team-badge-sess_local')).toBeNull();
+    expect(screen.getByTestId('session-team-badge-sess_team')).toBeTruthy();
+
+    // 2. Legacy `context: compacted` badge must NOT appear under plugin status.
+    expect(screen.queryByTestId('plugin-status-badges')).toBeNull();
+    expect(screen.queryByTestId('status-panel-plugins')).toBeNull();
+
+    // 3. Inline subagent tool call displays the subagent's resolved model name.
+    expect(screen.getByTestId('subagent-tool-model-tc_sub_1').textContent).toBe('Claude 4.5 Haiku');
+
+    // 4. Directly opening the subagent child conversation displays its metadata banner with model.
+    act(() => {
+      useNexStore.setState({ activeSessionId: 'child_local_1' });
+    });
+    rerender(<App />);
+    expect(screen.getByTestId('subagent-session-model').textContent).toContain('Claude 4.5 Haiku');
+  });
 });

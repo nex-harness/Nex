@@ -59,7 +59,10 @@ import { getRunnerTint } from '../core/runnerColors';
 import {
   buildSessionDisplayToken,
   computeAtomicSessionRefDelete,
+  filterPluginStatusEntries,
+  formatModelDisplayName,
   formatSessionRefLabel,
+  resolveSubagentModelLabel,
   SESSION_REF_BOUNDARY,
 } from '../core/sessionRefs';
 import { useNexStore } from '../core/store';
@@ -259,6 +262,9 @@ function ToolIndeterminateBar({ active }: { active: boolean }) {
 function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boolean }) {
   const locale = useNexStore((s) => s.locale);
   const openFileInPreviewTab = useNexStore((s) => s.openFileInPreviewTab);
+  const activeSessionId = useNexStore((s) => s.activeSessionId);
+  const childSessionsByParent = useNexStore((s) => s.childSessionsByParent);
+  const models = useNexStore((s) => s.models);
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const open = manualOpen ?? tc.status === 'error';
   const setOpen = (updater: boolean | ((v: boolean) => boolean)) => {
@@ -658,6 +664,13 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
 
   if (tc.name === 'subagent') {
     const summary = truncateText(String(args.prompt || args.description || args.title || ''), 60);
+    const agentName = String(args.agent || args.name || '').trim();
+    const modelLabel = resolveSubagentModelLabel({
+      models,
+      childSessions: activeSessionId ? childSessionsByParent[activeSessionId] : undefined,
+      toolCallId: tc.id,
+      explicitModel: args.model,
+    });
     const extras = !running && output ? parseRemoteSubagentExtras(output) : { artifacts: [] };
     return (
       <div className="flex max-w-full flex-col">
@@ -670,6 +683,17 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
           <span className={`shrink-0 font-medium ${running ? 'animated-gradient-text' : 'text-foreground-subtle'}`}>
             {formatMsg(locale, 'tool.subagent')}
           </span>
+          {agentName && (
+            <span className="shrink-0 font-mono text-ui-xs text-foreground-subtle">{agentName}</span>
+          )}
+          {modelLabel && (
+            <span
+              data-testid={`subagent-tool-model-${tc.id}`}
+              className="shrink-0 rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] leading-none text-foreground-subtle"
+            >
+              {modelLabel}
+            </span>
+          )}
           {summary && <span className="min-w-0 truncate text-foreground-subtle">{summary}</span>}
           {chevron()}
         </button>
@@ -4100,6 +4124,7 @@ export function ConversationPane() {
   const runners = useNexStore((s) => s.runners);
   const models = useNexStore((s) => s.models);
   const sessions = useNexStore((s) => s.sessions);
+  const childSessionsByParent = useNexStore((s) => s.childSessionsByParent);
   const selectedRunnerId = useNexStore((s) => s.selectedRunnerId);
   const selectedWorkspacePath = useNexStore((s) => s.selectedWorkspacePath);
   const selectedProviderId = useNexStore((s) => s.selectedProviderId);
@@ -4149,7 +4174,16 @@ export function ConversationPane() {
   const helpMenuRef = useRef<HTMLDivElement | null>(null);
   const turnRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
-  const activeSession = sessions.find((s) => s.id === activeSessionId);
+  const activeSession =
+    sessions.find((s) => s.id === activeSessionId) ||
+    Object.values(childSessionsByParent).flat().find((s) => s.id === activeSessionId);
+  const activeSessionModelLabel = activeSession?.parent_session_id
+    ? formatModelDisplayName(models, activeSession.model_id, activeSession.provider_id)
+    : '';
+  const activeSessionRunnerName = activeSession?.parent_session_id
+    ? runners.find((r) => r.id === activeSession.runner_id)?.name || activeSession.runner_id
+    : '';
+  const visiblePluginBadges = filterPluginStatusEntries(currentStream.uiBadges);
   const activeModelMeta = models.find((m) => m.provider_id === selectedProviderId && m.id === selectedModelId);
 
   const isDraft = currentStream.items.length === 0 && !activeSessionId;
@@ -4815,6 +4849,31 @@ export function ConversationPane() {
             </div>
           ) : (
             <div ref={contentRef} className="mx-auto max-w-4xl space-y-5">
+              {activeSession?.parent_session_id && (
+                <div
+                  data-testid="subagent-session-meta"
+                  className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface/70 px-3 py-2 text-ui-xs text-foreground-subtle"
+                >
+                  <Bot className="size-3.5 shrink-0 text-success" />
+                  <span className="font-medium text-foreground">
+                    {activeSession.agent_profile_slug || formatMsg(locale, 'tool.subagent')}
+                  </span>
+                  {activeSessionModelLabel && (
+                    <span
+                      data-testid="subagent-session-model"
+                      className="rounded bg-card px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+                    >
+                      {activeSessionModelLabel}
+                      {activeSession.thinking_effort ? ` · ${activeSession.thinking_effort}` : ''}
+                    </span>
+                  )}
+                  {activeSessionRunnerName && (
+                    <span className="rounded bg-card px-1.5 py-0.5 font-mono text-[11px] text-foreground-subtle">
+                      {activeSessionRunnerName}
+                    </span>
+                  )}
+                </div>
+              )}
               {hiddenTurnCount === 0 && currentStream.hasMoreHistory && activeSessionId && (
                 <div
                   data-testid="load-older-history-bar"
@@ -5014,14 +5073,12 @@ export function ConversationPane() {
       {/* Sticky bottom Question Card or Composer (draft mode renders its own centered tray inside the canvas) */}
       {!isDraft && (
         <div className={`shrink-0 px-4 pb-3.5 pt-2 sm:px-8 transition-[padding] duration-200 ease-out ${statusRightReserveClass}`}>
-          {Object.keys(currentStream.uiBadges || {}).length > 0 && (
+          {visiblePluginBadges.length > 0 && (
             <div
               data-testid="plugin-status-badges"
               className="mx-auto mb-2 flex max-w-3xl flex-wrap items-center gap-1.5"
             >
-              {Object.entries(currentStream.uiBadges)
-                .filter(([, val]) => Boolean(val))
-                .map(([key, badge]) => (
+              {visiblePluginBadges.map(([key, badge]) => (
                   <span
                     key={key}
                     className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-ui-xs text-foreground-subtle"

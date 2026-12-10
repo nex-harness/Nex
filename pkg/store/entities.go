@@ -357,6 +357,7 @@ type SessionRecord struct {
 	Status              string `json:"status"`
 	LatestContextTokens int    `json:"latest_context_tokens"`
 	ContextWindowLimit  int    `json:"context_window_limit"`
+	HasTeamwork         bool   `json:"has_teamwork,omitempty"`
 	CreatedAt           int64  `json:"created_at"`
 	UpdatedAt           int64  `json:"updated_at"`
 	LastActiveAt        int64  `json:"last_active_at"`
@@ -563,7 +564,31 @@ func (s *Store) ListSessions(ctx context.Context, runnerID string, includeChildr
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) > 0 {
+		if twRows, twErr := s.mainDB.QueryContext(ctx, `
+			SELECT DISTINCT root_session_id FROM team_tasks
+			UNION
+			SELECT DISTINCT root_session_id FROM team_mailbox
+		`); twErr == nil {
+			defer twRows.Close()
+			teamRoots := make(map[string]struct{})
+			for twRows.Next() {
+				var rootID string
+				if err := twRows.Scan(&rootID); err == nil && rootID != "" {
+					teamRoots[rootID] = struct{}{}
+				}
+			}
+			for i := range out {
+				if _, ok := teamRoots[out[i].ID]; ok {
+					out[i].HasTeamwork = true
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 // ListChildSessions returns all direct child sessions belonging to parentSessionID.

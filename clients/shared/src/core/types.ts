@@ -428,6 +428,7 @@ export interface SessionRecord {
   id: string;
   runner_id: string;
   parent_session_id?: string;
+  parent_tool_call_id?: string;
   depth: number;
   title: string;
   workspace_path: string;
@@ -439,6 +440,7 @@ export interface SessionRecord {
   status: string;
   latest_context_tokens: number;
   context_window_limit: number;
+  has_teamwork?: boolean;
   created_at: number;
   updated_at: number;
   last_active_at: number;
@@ -836,6 +838,7 @@ export interface SubagentInspectorData {
   toolCallId: string;
   title: string;
   agentName?: string;
+  model?: string;
   status: 'running' | 'done' | 'error';
   prompt: string;
   resultText: string;

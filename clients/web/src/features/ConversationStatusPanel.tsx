@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatMsg } from '../i18n/messages';
+import { filterPluginStatusEntries, resolveSubagentModelLabel } from '../core/sessionRefs';
 import { useNexStore } from '../core/store';
 import { ChatTurnItem, GitSummary, GoalEntry, ToolCallCard, TodoItem } from '../core/types';
 
@@ -87,6 +88,8 @@ function extractBackgroundBashEntries(items: ChatTurnItem[], sessionRunning: boo
 export function useConversationStatusPanelHasContent(): boolean {
   const activeSessionId = useNexStore((s) => s.activeSessionId);
   const stream = useNexStore((s) => (s.activeSessionId ? s.streams[s.activeSessionId] : undefined));
+  const childSessionsByParent = useNexStore((s) => s.childSessionsByParent);
+  const models = useNexStore((s) => s.models);
   const gitSummary = useNexStore((s) => s.gitSummary);
   const bottomTerminals = useNexStore((s) => s.bottomTerminals);
   const rightTabs = useNexStore((s) => s.rightTabs);
@@ -96,7 +99,7 @@ export function useConversationStatusPanelHasContent(): boolean {
   if ((stream?.goals || []).length > 0) return true;
   if ((stream?.todos || []).length > 0) return true;
   if (bottomTerminals.length > 0 || rightTabs.some((t) => t.kind === 'terminal')) return true;
-  if (Object.keys(stream?.uiBadges || {}).length > 0) return true;
+  if (filterPluginStatusEntries(stream?.uiBadges).length > 0) return true;
   if ((stream?.backgroundTasks || []).length > 0) return true;
   if (extractBackgroundBashEntries(stream?.items || [], Boolean(stream?.running)).length > 0) return true;
   for (const item of stream?.items || []) {
@@ -153,6 +156,8 @@ export function ConversationStatusPanel({
   const locale = useNexStore((s) => s.locale);
   const activeSessionId = useNexStore((s) => s.activeSessionId);
   const stream = useNexStore((s) => (s.activeSessionId ? s.streams[s.activeSessionId] : undefined));
+  const childSessionsByParent = useNexStore((s) => s.childSessionsByParent);
+  const models = useNexStore((s) => s.models);
   const gitSummary = useNexStore((s) => s.gitSummary);
   const bottomTerminals = useNexStore((s) => s.bottomTerminals);
   const rightTabs = useNexStore((s) => s.rightTabs);
@@ -291,7 +296,7 @@ export function ConversationStatusPanel({
   ]);
 
   const uiBadgeEntries = useMemo(
-    () => Object.entries(stream?.uiBadges || {}).filter(([, val]) => Boolean(val)),
+    () => filterPluginStatusEntries(stream?.uiBadges),
     [stream?.uiBadges],
   );
   const hasGit = hasGitChanges(gitSummary);
@@ -343,7 +348,7 @@ export function ConversationStatusPanel({
     }
   }, [gitSummary?.additions, gitSummary?.deletions, autoExpand, mode, setMode]);
 
-  if (!activeSessionId || !(hasGit || hasGoal || hasProgress || hasTerminals || hasAgents)) return null;
+  if (!activeSessionId || !(hasGit || hasGoal || hasProgress || hasTerminals || hasAgents || hasPlugins)) return null;
 
   const startCommit = () => {
     setCommitPrompt(defaultCommitPrompt);
@@ -855,6 +860,12 @@ export function ConversationStatusPanel({
                       {runningSubagents.map(({ tc, summary }) => {
                         const args = parseToolArgs(tc);
                         const agentName = String(args.agent || args.name || 'Subagent');
+                        const modelLabel = resolveSubagentModelLabel({
+                          models,
+                          childSessions: activeSessionId ? childSessionsByParent[activeSessionId] : undefined,
+                          toolCallId: tc.id,
+                          explicitModel: args.model,
+                        });
                         const title = summary || agentName;
                         return (
                           <button
@@ -865,6 +876,7 @@ export function ConversationStatusPanel({
                                 toolCallId: tc.id,
                                 title,
                                 agentName,
+                                model: modelLabel || undefined,
                                 status: 'running',
                                 prompt: String(args.prompt || args.description || ''),
                                 resultText: tc.finalOutput || tc.streamOutput || '',
@@ -874,8 +886,13 @@ export function ConversationStatusPanel({
                           >
                             <Bot className="mt-0.5 size-4 shrink-0 animate-pulse text-success" />
                             <div className="min-w-0 flex-1">
-                              <div className="truncate text-ui-xs font-medium text-foreground-subtle">
-                                {agentName}
+                              <div className="flex items-center gap-1.5 truncate text-ui-xs font-medium text-foreground-subtle">
+                                <span className="truncate">{agentName}</span>
+                                {modelLabel && (
+                                  <span className="shrink-0 rounded bg-surface px-1 py-0.5 font-mono text-[10px] leading-none text-foreground-subtlest">
+                                    {modelLabel}
+                                  </span>
+                                )}
                               </div>
                               <div className="line-clamp-2 text-ui-base leading-snug text-foreground">
                                 {title}
@@ -910,6 +927,12 @@ export function ConversationStatusPanel({
                             {endedSubagents.map(({ tc, summary }) => {
                               const args = parseToolArgs(tc);
                               const agentName = String(args.agent || args.name || 'Subagent');
+                              const modelLabel = resolveSubagentModelLabel({
+                                models,
+                                childSessions: activeSessionId ? childSessionsByParent[activeSessionId] : undefined,
+                                toolCallId: tc.id,
+                                explicitModel: args.model,
+                              });
                               const title = summary || agentName;
                               return (
                                 <button
@@ -920,6 +943,7 @@ export function ConversationStatusPanel({
                                       toolCallId: tc.id,
                                       title,
                                       agentName,
+                                      model: modelLabel || undefined,
                                       status: tc.status === 'error' ? 'error' : 'done',
                                       prompt: String(args.prompt || args.description || ''),
                                       resultText: tc.finalOutput || tc.streamOutput || '',
@@ -927,8 +951,13 @@ export function ConversationStatusPanel({
                                   }
                                   className="flex w-full flex-col rounded-md px-2 py-1 text-left transition-colors hover:bg-hover"
                                 >
-                                  <span className="truncate text-ui-xs font-medium text-foreground-subtle">
-                                    {agentName}
+                                  <span className="flex w-full items-center gap-1.5 truncate text-ui-xs font-medium text-foreground-subtle">
+                                    <span className="truncate">{agentName}</span>
+                                    {modelLabel && (
+                                      <span className="shrink-0 rounded bg-surface px-1 py-0.5 font-mono text-[10px] leading-none text-foreground-subtlest">
+                                        {modelLabel}
+                                      </span>
+                                    )}
                                   </span>
                                   <span className="line-clamp-2 text-ui-sm leading-snug text-foreground">
                                     {title}

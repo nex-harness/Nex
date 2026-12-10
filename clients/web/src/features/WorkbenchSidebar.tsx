@@ -301,8 +301,18 @@ export function WorkbenchSidebar() {
               <Bot className={`size-4 shrink-0 ${activeTab.subagent.status === 'running' ? 'animate-pulse text-success' : 'text-foreground-subtle'}`} />
               <div className="min-w-0 flex-1">
                 <div className="truncate font-semibold text-foreground">{activeTab.subagent.title}</div>
-                <div className="text-ui-xs text-foreground-subtle">
-                  {activeTab.subagent.agentName || formatMsg(locale, 'tool.subagent')} · {activeTab.subagent.status}
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-ui-xs text-foreground-subtle">
+                  <span>
+                    {activeTab.subagent.agentName || formatMsg(locale, 'tool.subagent')} · {activeTab.subagent.status}
+                  </span>
+                  {activeTab.subagent.model && (
+                    <span
+                      data-testid="workbench-subagent-model"
+                      className="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] leading-none text-foreground-subtle"
+                    >
+                      {activeTab.subagent.model}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
