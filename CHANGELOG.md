@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-10
+
+### Added
+- **Remote Desktop Control (Computer Use & WebRTC Display Streaming, Spec 19)**:
+  - End-to-end Computer Use harness (`pkg/harness/computer`, `pkg/harness/display`) with `pion/webrtc` display streaming, WebRTC→MJPEG automatic fallback, HiDPI physical resolution normalization, live display/resolution/FPS switching, on-demand `nex-display` auto-provisioning & GitHub Release install/reinstall, plus standalone fullscreen Remote Control tab (`Open Remote Control`) and macOS `NexCompanion` app.
+- **Cross-Runner Delegation & Teamwork (Spec 20)**:
+  - Phase 1–3 complete: runner capability/environment probing (`pkg/runner/env_probe.go`), cross-runner subagent delegation, workspace sync (Git snapshot & content-addressable file pool with sensitive-file filtering) and patch return, shared artifact bus, persisted task board & mailbox (`pkg/store/teamwork.go`, `pkg/runner/team_tools.go`), built-in `/teamwork` workflow, and Sidebar drill-down UI (`ProjectSidebar.tsx`).
+- **Server → Runner Reverse-Dial Tunnel (Spec 21)**:
+  - Implemented `pkg/remote/reverse_dial.go`, `pkg/server/reverse_dial.go`, and `cmd/nex-runner/remote_tunnel.go` enabling Server-initiated outbound reverse-dial connections to NAT/firewalled runners, complete with Settings → Runners configuration UI.
+- **Lossless Storage Optimizer & Trace Blob Deduplication**:
+  - Deduplicated and sanitized LLM trace payloads, fixed blob reference leaks across checkpoints/archives, and added `OptimizeStorage` (`pkg/store/storage_optimize.go`) exposed in Settings → Storage & backup.
+- **Mobile Autocomplete & Remote Sync**:
+  - Added `@file`, `#session`, and `/command` composer autocomplete (`clients/shared/src/core/composerAutocomplete.ts`), remote `thinking_effort` / `permission_mode` sync, and compact status badge in `clients/mobile`.
+- **Workspace Default & Plugin Observability**:
+  - Defaulted workspace path to `$HOME/NexWorkspace` (auto-created if missing), added plugin execution observability in status panels, and added snapshot pruning.
+
+### Changed & Fixed
+- **Performance & Correctness Audit (`exp/extreme-audit`)**:
+  - Sped up batch event reducer and store ingestion (100x+), pruned dead code, and added Go & TypeScript property-based tests and benchmarks (`pkg/store/store_prop_test.go`, `clients/web/src/__tests__/bug_properties.test.ts`).
+- **PTY Terminal & Session UX**:
+  - Fixed PTY terminal exit, freeze, and focus bugs, added custom Ghostty terminal themes (`clients/web/src/core/terminalThemes.ts`), rendered inline link-style `#session` references with atomic deletion, and added full multi-runner picker scrolling.
+- **Context Compaction, Prompts & Background Tasks**:
+  - Preserved observed token counts across microcompact cycles, fixed per-model auto-compact threshold propagation, preserved conversation history on microcompact batch replay with an explicit load-older-history control, persisted user prompts on network/dispatch errors with steer wake backoff, and suppressed duplicate background task wake-up notices after `task_output`.
+
 ## [0.8.0] - 2026-12-08
 
 ### Added
