@@ -1189,11 +1189,6 @@ export function applySessionEvent(
         items = nextItems;
       }
 
-      uiBadges = {
-        ...uiBadges,
-        context: reason === 'manual' ? 'compacted' : 'auto-compacted',
-      };
-
       if (status === 'completed' && reason !== 'microcompact') {
         const compactedAtSec = Math.floor(eventTimestamp() / 1000);
         if (!lastCompactedAt || compactedAtSec > lastCompactedAt) {
