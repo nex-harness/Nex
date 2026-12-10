@@ -660,17 +660,21 @@ func (s *Server) handleRunnerSubroutes(w http.ResponseWriter, r *http.Request) {
 	}
 	if action == "" && (r.Method == http.MethodPatch || r.Method == http.MethodPut) {
 		var body struct {
-			Name       *string `json:"name"`
-			AutoUpdate *bool   `json:"auto_update"`
-			UpdateMode *string `json:"update_mode"`
-			Color      *string `json:"color"`
+			Name             *string   `json:"name"`
+			AutoUpdate       *bool     `json:"auto_update"`
+			UpdateMode       *string   `json:"update_mode"`
+			Color            *string   `json:"color"`
+			Description      *string   `json:"description"`
+			Tags             *[]string `json:"tags"`
+			DelegationPolicy *string   `json:"delegation_policy"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		if body.Name == nil && body.AutoUpdate == nil && body.UpdateMode == nil && body.Color == nil {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("at least one field (name, auto_update, update_mode, color) is required"))
+		if body.Name == nil && body.AutoUpdate == nil && body.UpdateMode == nil && body.Color == nil &&
+			body.Description == nil && body.Tags == nil && body.DelegationPolicy == nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("at least one field (name, auto_update, update_mode, color, description, tags, delegation_policy) is required"))
 			return
 		}
 		if body.Name != nil {
@@ -728,6 +732,22 @@ func (s *Server) handleRunnerSubroutes(w http.ResponseWriter, r *http.Request) {
 		if body.Color != nil {
 			color := strings.TrimSpace(*body.Color)
 			if err := s.store.UpdateRunnerColor(r.Context(), runnerID, color); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					writeErr(w, http.StatusNotFound, fmt.Errorf("runner not found"))
+					return
+				}
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+		}
+		if body.Description != nil || body.Tags != nil || body.DelegationPolicy != nil {
+			if body.DelegationPolicy != nil {
+				if _, err := store.NormalizeDelegationPolicy(*body.DelegationPolicy); err != nil {
+					writeErr(w, http.StatusBadRequest, err)
+					return
+				}
+			}
+			if err := s.store.UpdateRunnerDelegation(r.Context(), runnerID, body.Description, body.Tags, body.DelegationPolicy); err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					writeErr(w, http.StatusNotFound, fmt.Errorf("runner not found"))
 					return

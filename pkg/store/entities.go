@@ -28,6 +28,8 @@ type RunnerRecord struct {
 	AutoUpdate       bool     `json:"auto_update"`
 	UpdateMode       string   `json:"update_mode,omitempty"` // "self_update" | "scp"
 	Color            string   `json:"color,omitempty"`       // optional preset key: sky|emerald|violet|amber|rose|cyan|indigo|orange|teal|slate
+	Description      string   `json:"description,omitempty"`
+	DelegationPolicy string   `json:"delegation_policy,omitempty"` // "allow" | "read_only" | "deny"
 	CreatedAt        int64    `json:"created_at"`
 
 	// Live runtime / update metadata (enriched in-memory by Server from runner.hello & manifest)
@@ -46,10 +48,24 @@ type RunnerRecord struct {
 	UpdatePhase     string   `json:"update_phase,omitempty"`
 	UpdateProgress  int      `json:"update_progress,omitempty"`
 	UpdateMessage   string   `json:"update_message,omitempty"`
-	UpdateError     string   `json:"update_error,omitempty"`
-	Incompatible    bool     `json:"incompatible,omitempty"`
-	LatencyMS       *int64   `json:"latency_ms,omitempty"`
-	LatencyUpdated  int64    `json:"latency_updated_at,omitempty"`
+	UpdateError     string          `json:"update_error,omitempty"`
+	Incompatible    bool            `json:"incompatible,omitempty"`
+	LatencyMS       *int64          `json:"latency_ms,omitempty"`
+	LatencyUpdated  int64           `json:"latency_updated_at,omitempty"`
+	Environment     json.RawMessage `json:"environment,omitempty"`
+}
+
+func NormalizeDelegationPolicy(policy string) (string, error) {
+	p := strings.ToLower(strings.TrimSpace(policy))
+	if p == "" {
+		return "allow", nil
+	}
+	switch p {
+	case "allow", "read_only", "deny":
+		return p, nil
+	default:
+		return "", fmt.Errorf("invalid delegation_policy %q (expected allow, read_only, or deny)", policy)
+	}
 }
 
 func (s *Store) UpsertRunner(ctx context.Context, r RunnerRecord) error {
@@ -60,22 +76,27 @@ func (s *Store) UpsertRunner(ctx context.Context, r RunnerRecord) error {
 	if r.Status == "" {
 		r.Status = "offline"
 	}
+	pol, err := NormalizeDelegationPolicy(r.DelegationPolicy)
+	if err != nil {
+		pol = "allow"
+	}
 	tagsJSON, _ := json.Marshal(r.Tags)
 	if len(tagsJSON) == 0 || string(tagsJSON) == "null" {
 		tagsJSON = []byte("[]")
 	}
-	_, err := s.mainDB.ExecContext(ctx, `
-		INSERT INTO runners (id, name, hostname, os, arch, shell, version, tags_json, status, last_seen_at, synced_config_rev, auth_token, workspace_default, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err = s.mainDB.ExecContext(ctx, `
+		INSERT INTO runners (id, name, hostname, os, arch, shell, version, tags_json, status, last_seen_at, synced_config_rev, auth_token, workspace_default, description, delegation_policy, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name=CASE WHEN runners.name_customized = 1 AND runners.name != '' THEN runners.name ELSE excluded.name END,
 			hostname=excluded.hostname, os=excluded.os, arch=excluded.arch,
-			shell=excluded.shell, version=excluded.version, tags_json=excluded.tags_json,
+			shell=excluded.shell, version=excluded.version,
+			tags_json=CASE WHEN runners.tags_json IN ('', '[]', 'null') THEN excluded.tags_json ELSE runners.tags_json END,
 			status=excluded.status, last_seen_at=excluded.last_seen_at,
 			synced_config_rev=excluded.synced_config_rev,
 			auth_token=CASE WHEN excluded.auth_token != '' THEN excluded.auth_token ELSE runners.auth_token END,
 			workspace_default=CASE WHEN excluded.workspace_default != '' THEN excluded.workspace_default ELSE runners.workspace_default END
-	`, r.ID, r.Name, r.Hostname, r.OS, r.Arch, r.Shell, r.Version, string(tagsJSON), r.Status, r.LastSeenAt, r.SyncedConfigRev, r.AuthToken, r.WorkspaceDefault, r.CreatedAt)
+	`, r.ID, r.Name, r.Hostname, r.OS, r.Arch, r.Shell, r.Version, string(tagsJSON), r.Status, r.LastSeenAt, r.SyncedConfigRev, r.AuthToken, r.WorkspaceDefault, strings.TrimSpace(r.Description), pol, r.CreatedAt)
 	return err
 }
 
@@ -144,14 +165,63 @@ func (s *Store) UpdateRunnerColor(ctx context.Context, id, color string) error {
 	return err
 }
 
+// UpdateRunnerDelegation updates a runner's description, tags, and/or delegation policy.
+func (s *Store) UpdateRunnerDelegation(ctx context.Context, id string, description *string, tags *[]string, delegationPolicy *string) error {
+	var sets []string
+	var args []any
+	if description != nil {
+		sets = append(sets, "description = ?")
+		args = append(args, strings.TrimSpace(*description))
+	}
+	if tags != nil {
+		cleaned := make([]string, 0, len(*tags))
+		seen := make(map[string]bool, len(*tags))
+		for _, t := range *tags {
+			trimmed := strings.TrimSpace(t)
+			if trimmed == "" || seen[trimmed] {
+				continue
+			}
+			seen[trimmed] = true
+			cleaned = append(cleaned, trimmed)
+		}
+		tagsJSON, _ := json.Marshal(cleaned)
+		if len(tagsJSON) == 0 || string(tagsJSON) == "null" {
+			tagsJSON = []byte("[]")
+		}
+		sets = append(sets, "tags_json = ?")
+		args = append(args, string(tagsJSON))
+	}
+	if delegationPolicy != nil {
+		pol, err := NormalizeDelegationPolicy(*delegationPolicy)
+		if err != nil {
+			return err
+		}
+		sets = append(sets, "delegation_policy = ?")
+		args = append(args, pol)
+	}
+	if len(sets) == 0 {
+		return nil
+	}
+	args = append(args, id)
+	res, err := s.mainDB.ExecContext(ctx, `UPDATE runners SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err == nil && affected == 0 {
+		return sql.ErrNoRows
+	}
+	return err
+}
+
 func (s *Store) GetRunner(ctx context.Context, id string) (*RunnerRecord, error) {
 	var r RunnerRecord
 	var tagsStr string
 	var autoUpdateInt int
 	err := s.mainDB.QueryRowContext(ctx, `
-		SELECT id, name, hostname, os, arch, shell, version, tags_json, status, last_seen_at, synced_config_rev, auth_token, workspace_default, auto_update, update_mode, color, created_at
+		SELECT id, name, hostname, os, arch, shell, version, tags_json, status, last_seen_at, synced_config_rev, auth_token, workspace_default, auto_update, update_mode, color, description, delegation_policy, created_at
 		FROM runners WHERE id = ?
-	`, id).Scan(&r.ID, &r.Name, &r.Hostname, &r.OS, &r.Arch, &r.Shell, &r.Version, &tagsStr, &r.Status, &r.LastSeenAt, &r.SyncedConfigRev, &r.AuthToken, &r.WorkspaceDefault, &autoUpdateInt, &r.UpdateMode, &r.Color, &r.CreatedAt)
+	`, id).Scan(&r.ID, &r.Name, &r.Hostname, &r.OS, &r.Arch, &r.Shell, &r.Version, &tagsStr, &r.Status, &r.LastSeenAt, &r.SyncedConfigRev, &r.AuthToken, &r.WorkspaceDefault, &autoUpdateInt, &r.UpdateMode, &r.Color, &r.Description, &r.DelegationPolicy, &r.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -159,13 +229,18 @@ func (s *Store) GetRunner(ctx context.Context, id string) (*RunnerRecord, error)
 	if strings.TrimSpace(r.UpdateMode) == "" {
 		r.UpdateMode = "self_update"
 	}
+	if pol, err := NormalizeDelegationPolicy(r.DelegationPolicy); err == nil {
+		r.DelegationPolicy = pol
+	} else {
+		r.DelegationPolicy = "allow"
+	}
 	_ = json.Unmarshal([]byte(tagsStr), &r.Tags)
 	return &r, nil
 }
 
 func (s *Store) ListRunners(ctx context.Context) ([]RunnerRecord, error) {
 	rows, err := s.mainDB.QueryContext(ctx, `
-		SELECT id, name, hostname, os, arch, shell, version, tags_json, status, last_seen_at, synced_config_rev, auth_token, workspace_default, auto_update, update_mode, color, created_at
+		SELECT id, name, hostname, os, arch, shell, version, tags_json, status, last_seen_at, synced_config_rev, auth_token, workspace_default, auto_update, update_mode, color, description, delegation_policy, created_at
 		FROM runners ORDER BY created_at ASC
 	`)
 	if err != nil {
@@ -177,12 +252,17 @@ func (s *Store) ListRunners(ctx context.Context) ([]RunnerRecord, error) {
 		var r RunnerRecord
 		var tagsStr string
 		var autoUpdateInt int
-		if err := rows.Scan(&r.ID, &r.Name, &r.Hostname, &r.OS, &r.Arch, &r.Shell, &r.Version, &tagsStr, &r.Status, &r.LastSeenAt, &r.SyncedConfigRev, &r.AuthToken, &r.WorkspaceDefault, &autoUpdateInt, &r.UpdateMode, &r.Color, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &r.Hostname, &r.OS, &r.Arch, &r.Shell, &r.Version, &tagsStr, &r.Status, &r.LastSeenAt, &r.SyncedConfigRev, &r.AuthToken, &r.WorkspaceDefault, &autoUpdateInt, &r.UpdateMode, &r.Color, &r.Description, &r.DelegationPolicy, &r.CreatedAt); err != nil {
 			return nil, err
 		}
 		r.AutoUpdate = autoUpdateInt != 0
 		if strings.TrimSpace(r.UpdateMode) == "" {
 			r.UpdateMode = "self_update"
+		}
+		if pol, err := NormalizeDelegationPolicy(r.DelegationPolicy); err == nil {
+			r.DelegationPolicy = pol
+		} else {
+			r.DelegationPolicy = "allow"
 		}
 		_ = json.Unmarshal([]byte(tagsStr), &r.Tags)
 		out = append(out, r)
@@ -469,6 +549,31 @@ func (s *Store) ListSessions(ctx context.Context, runnerID string, includeChildr
 	}
 	q += ` ORDER BY last_active_at DESC`
 	rows, err := s.mainDB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SessionRecord
+	for rows.Next() {
+		var r SessionRecord
+		if err := rows.Scan(&r.ID, &r.RunnerID, &r.ParentSessionID, &r.ParentToolCallID, &r.Depth, &r.Title, &r.WorkspacePath,
+			&r.AgentProfileSlug, &r.ModelID, &r.ProviderID, &r.ThinkingEffort, &r.PermissionMode, &r.Status,
+			&r.LatestContextTokens, &r.ContextWindowLimit, &r.CreatedAt, &r.UpdatedAt, &r.LastActiveAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ListChildSessions returns all direct child sessions belonging to parentSessionID.
+func (s *Store) ListChildSessions(ctx context.Context, parentSessionID string) ([]SessionRecord, error) {
+	rows, err := s.mainDB.QueryContext(ctx, `
+		SELECT id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path,
+		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, status,
+		       latest_context_tokens, context_window_limit, created_at, updated_at, last_active_at
+		FROM sessions WHERE parent_session_id = ? ORDER BY created_at ASC
+	`, parentSessionID)
 	if err != nil {
 		return nil, err
 	}

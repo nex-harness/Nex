@@ -20,8 +20,11 @@ const (
 // on behalf of other runners (cross-runner MCP sharing).
 const CapabilityMCPRelay = "mcp_relay_v1"
 
+// CapabilityTeamworkV1 means the runner supports cross-runner subagent delegation and environment discovery.
+const CapabilityTeamworkV1 = "teamwork_v1"
+
 // DefaultRunnerCapabilities advertises core runner capabilities for server-side compatibility gating.
-var DefaultRunnerCapabilities = []string{"self_update_v1", "ask_user_v2", "browser_v1", CapabilityMCPRelay}
+var DefaultRunnerCapabilities = []string{"self_update_v1", "ask_user_v2", "browser_v1", CapabilityMCPRelay, CapabilityTeamworkV1}
 
 // IsDevVersion reports whether a runner or server build string represents a development build.
 func IsDevVersion(version string) bool {
@@ -117,6 +120,15 @@ const (
 	TypeComputerHandoff = "computer.handoff"
 	TypeComputerProbe   = "computer.probe"
 
+	// Cross-Runner Delegation & Teamwork (Spec 20)
+	TypeTeamRunnersList   = "team.runners_list"
+	TypeTeamRunnersResult = "team.runners_result"
+	TypeTeamSpawn         = "team.spawn"
+	TypeTeamSpawnAck      = "team.spawn_ack"
+	TypeTeamSteer         = "team.steer"
+	TypeTeamProgress      = "team.progress"
+	TypeTeamResult        = "team.result"
+
 	TypeError = "error"
 )
 
@@ -172,11 +184,115 @@ type RunnerHelloPayload struct {
 	AppPath              string   `json:"app_path,omitempty"`
 	UpdateState          string   `json:"update_state,omitempty"`
 	UpdateError          string   `json:"update_error,omitempty"`
-	Tags                 []string `json:"tags,omitempty"`
-	WorkspaceDefault     string   `json:"workspace_default"`
-	SyncedConfigRev      int64    `json:"synced_config_rev"`
-	ActiveSessionsSynced bool     `json:"active_sessions_synced,omitempty"`
-	ActiveSessionIDs     []string `json:"active_session_ids,omitempty"`
+	Tags                 []string                  `json:"tags,omitempty"`
+	WorkspaceDefault     string                    `json:"workspace_default"`
+	Environment          *RunnerEnvironmentProfile `json:"environment,omitempty"`
+	SyncedConfigRev      int64                     `json:"synced_config_rev"`
+	ActiveSessionsSynced bool                      `json:"active_sessions_synced,omitempty"`
+	ActiveSessionIDs     []string                  `json:"active_session_ids,omitempty"`
+}
+
+// KnownRepoHint describes a git repository under a Runner's workspace with credentials stripped.
+type KnownRepoHint struct {
+	Path      string `json:"path"`
+	RemoteURL string `json:"remote_url"`
+	Branch    string `json:"branch,omitempty"`
+}
+
+// RunnerEnvironmentProfile captures a Runner's hardware, toolchains, MCPs, and git repositories.
+type RunnerEnvironmentProfile struct {
+	OS           string            `json:"os"`
+	Arch         string            `json:"arch"`
+	CPUCores     int               `json:"cpu_cores"`
+	MemoryGB     int               `json:"memory_gb,omitempty"`
+	GPU          string            `json:"gpu,omitempty"`
+	HasGUI       bool              `json:"has_gui"`
+	BrowserReady bool              `json:"browser_ready"`
+	Toolchains   map[string]string `json:"toolchains,omitempty"`
+	LocalMCPs    []string          `json:"local_mcps,omitempty"`
+	KnownRepos   []KnownRepoHint   `json:"known_repos,omitempty"`
+}
+
+// TeamRunnersListPayload queries the Server for available runners and optional repo match hints.
+type TeamRunnersListPayload struct {
+	RepoRemoteURL string `json:"repo_remote_url,omitempty"`
+}
+
+// TeamRunnerInfo describes a candidate runner returned by team.runners_list.
+type TeamRunnerInfo struct {
+	RunnerID         string                    `json:"runner_id"`
+	Name             string                    `json:"name"`
+	Description      string                    `json:"description,omitempty"`
+	Tags             []string                  `json:"tags,omitempty"`
+	Status           string                    `json:"status"`
+	LatencyMS        int64                     `json:"latency_ms,omitempty"`
+	DelegationPolicy string                    `json:"delegation_policy"`
+	WorkspaceDefault string                    `json:"workspace_default,omitempty"`
+	MatchedRepoPath  string                    `json:"matched_repo_path,omitempty"`
+	Environment      *RunnerEnvironmentProfile `json:"environment,omitempty"`
+}
+
+// TeamRunnersResultPayload returns all registered runners with live status and environment info.
+type TeamRunnersResultPayload struct {
+	Runners []TeamRunnerInfo `json:"runners"`
+	Error   string           `json:"error,omitempty"`
+}
+
+// TeamSpawnPayload delegates a subagent task from a source Runner to a target Runner via Server.
+type TeamSpawnPayload struct {
+	TaskID           string `json:"task_id"`
+	ParentSessionID  string `json:"parent_session_id"`
+	ParentToolCallID string `json:"parent_tool_call_id,omitempty"`
+	ParentDepth      int    `json:"parent_depth"`
+	SourceRunnerID   string `json:"source_runner_id"`
+	TargetRunnerID   string `json:"target_runner_id"`
+	AgentType        string `json:"agent_type"`
+	Prompt           string `json:"prompt"`
+	Model            string `json:"model,omitempty"`
+	SyncMode         string `json:"sync_mode,omitempty"` // Phase 1: "none"
+	TargetWorkDir    string `json:"target_work_dir,omitempty"`
+	PermissionMode   string `json:"permission_mode,omitempty"`
+	RunInBackground  bool   `json:"run_in_background"`
+	RepoRemoteURL    string `json:"repo_remote_url,omitempty"`
+}
+
+// TeamSpawnAckPayload acknowledges acceptance or rejection of a cross-runner spawn request.
+type TeamSpawnAckPayload struct {
+	TaskID           string `json:"task_id"`
+	ChildSessionID   string `json:"child_session_id,omitempty"`
+	EffectiveWorkDir string `json:"effective_work_dir,omitempty"`
+	Status           string `json:"status"` // "accepted" | "rejected"
+	Error            string `json:"error,omitempty"`
+}
+
+// TeamSteerPayload delivers a follow-up or steering message to an active or finished remote subagent.
+type TeamSteerPayload struct {
+	TaskID         string `json:"task_id"`
+	ChildSessionID string `json:"child_session_id,omitempty"`
+	TargetRunnerID string `json:"target_runner_id"`
+	Message        string `json:"message"`
+}
+
+// TeamProgressPayload relays lightweight remote subagent progress back to the source Runner.
+type TeamProgressPayload struct {
+	TaskID          string `json:"task_id"`
+	ParentSessionID string `json:"parent_session_id"`
+	ChildSessionID  string `json:"child_session_id,omitempty"`
+	TargetRunnerID  string `json:"target_runner_id"`
+	Status          string `json:"status"`
+	Message         string `json:"message,omitempty"`
+}
+
+// TeamResultPayload returns the final result or failure of a cross-runner subagent task.
+type TeamResultPayload struct {
+	TaskID          string `json:"task_id"`
+	ParentSessionID string `json:"parent_session_id"`
+	ChildSessionID  string `json:"child_session_id,omitempty"`
+	TargetRunnerID  string `json:"target_runner_id"`
+	Status          string `json:"status"` // "completed" | "failed" | "aborted"
+	Output          string `json:"output,omitempty"`
+	Error           string `json:"error,omitempty"`
+	DurationMS      int64  `json:"duration_ms,omitempty"`
 }
 
 // RunnerUpdatePayload instructs a connected Runner to download and install an update.
@@ -441,9 +557,11 @@ type SessionForkSyncPayload struct {
 
 // ApprovalResolvePayload resolves a pending interactive tool approval request.
 type ApprovalResolvePayload struct {
-	ApprovalID string `json:"approval_id"`
-	Approved   bool   `json:"approved"`
-	Reason     string `json:"reason,omitempty"`
+	ApprovalID     string `json:"approval_id"`
+	Approved       bool   `json:"approved"`
+	Reason         string `json:"reason,omitempty"`
+	ChildSessionID string `json:"child_session_id,omitempty"`
+	TargetRunnerID string `json:"target_runner_id,omitempty"`
 }
 
 // UIPromptOption represents a structured selectable option with bold label and muted description.
@@ -485,10 +603,12 @@ type UIPromptRequestPayload struct {
 
 // UIResolvePayload returns the user's response to a remote ctx.ui prompt.
 type UIResolvePayload struct {
-	RequestID string `json:"request_id"`
-	Canceled  bool   `json:"canceled,omitempty"`
-	Confirmed bool   `json:"confirmed,omitempty"`
-	Value     string `json:"value,omitempty"`
+	RequestID      string `json:"request_id"`
+	Canceled       bool   `json:"canceled,omitempty"`
+	Confirmed      bool   `json:"confirmed,omitempty"`
+	Value          string `json:"value,omitempty"`
+	ChildSessionID string `json:"child_session_id,omitempty"`
+	TargetRunnerID string `json:"target_runner_id,omitempty"`
 }
 
 // ClientNotificationPayload broadcasts user-facing alert triggers (task completion,

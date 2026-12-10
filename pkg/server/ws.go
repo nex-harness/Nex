@@ -85,6 +85,7 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 		UpdatePhase:     hello.UpdateState,
 		UpdateError:     hello.UpdateError,
 		Online:          true,
+		Environment:     hello.Environment,
 	}
 	s.evaluateRunnerUpdate(ctx, meta)
 	s.setRunnerRuntimeMeta(meta)
@@ -93,6 +94,7 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.runners[hello.RunnerID] = rc
 	s.mu.Unlock()
+	s.onRunnerConnectedTeamTasks(hello.RunnerID)
 
 	s.broadcastRunnerStatus(ctx, hello.RunnerID, "online")
 
@@ -106,6 +108,7 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 		if evicted {
 			return
 		}
+		s.onRunnerDisconnectedTeamTasks(hello.RunnerID)
 		if rec, err := s.store.GetRunner(context.Background(), hello.RunnerID); err == nil {
 			rec.Status = "offline"
 			rec.LastSeenAt = time.Now().UnixMilli()
@@ -214,6 +217,45 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 
 		case protocol.TypeCronManage:
 			go s.handleRunnerCronManage(ctx, rc, env)
+
+		case protocol.TypeTeamRunnersList:
+			go s.handleTeamRunnersList(ctx, rc, env)
+
+		case protocol.TypeTeamSpawn:
+			go s.handleTeamSpawn(ctx, rc, env)
+
+		case protocol.TypeTeamSpawnAck:
+			s.handleTeamSpawnAck(ctx, rc, env)
+
+		case protocol.TypeTeamSteer:
+			s.handleTeamSteer(ctx, rc, env)
+
+		case protocol.TypeTeamProgress:
+			s.handleTeamProgress(ctx, rc, env)
+
+		case protocol.TypeTeamResult:
+			s.handleTeamResult(ctx, rc, env)
+
+		case protocol.TypeSessionAbort:
+			if strings.TrimSpace(env.SessionID) != "" {
+				// Allow source runner of a cross-runner delegated task (or session owner) to abort remotely.
+				allowed := false
+				if sess, err := s.store.GetSession(ctx, env.SessionID); err == nil && sess != nil && sess.RunnerID == hello.RunnerID {
+					allowed = true
+				}
+				if !allowed {
+					s.mu.RLock()
+					if tid := s.teamChildIndex[env.SessionID]; tid != "" {
+						if route := s.teamTasks[tid]; route != nil && route.SourceRunnerID == hello.RunnerID {
+							allowed = true
+						}
+					}
+					s.mu.RUnlock()
+				}
+				if allowed {
+					_ = s.abortSession(ctx, env.SessionID, env.RunnerID, &env)
+				}
+			}
 
 		case protocol.TypeRunnerPermissionResult:
 			var res protocol.RunnerPermissionResultPayload
@@ -489,7 +531,105 @@ func (s *Server) ingestRunnerSessionEvent(ctx context.Context, rc *runnerConn, e
 	outEnv.RunnerID = rc.id
 	outEnv.Seq = savedEv.Seq
 	s.broadcastSessionEvent(ctx, savedEv.SessionID, outEnv)
+	if savedEv.EventType == "approval_requested" || savedEv.EventType == "ui_prompt_requested" {
+		s.maybeBubbleChildInteraction(ctx, rc.id, savedEv)
+	}
 	s.maybeEmitSessionNotification(ctx, rc.id, savedEv)
+}
+
+func (s *Server) maybeBubbleChildInteraction(ctx context.Context, targetRunnerID string, savedEv store.SessionEvent) {
+	sess, err := s.store.GetSession(ctx, savedEv.SessionID)
+	if err != nil || sess == nil || sess.ParentSessionID == "" {
+		return
+	}
+
+	var parsed struct {
+		ApprovalID string `json:"approval_id,omitempty"`
+		ToolName   string `json:"tool_name,omitempty"`
+		UIPrompt   *struct {
+			RequestID string   `json:"request_id"`
+			Title     string   `json:"title,omitempty"`
+			Message   string   `json:"message,omitempty"`
+			Options   []string `json:"options,omitempty"`
+		} `json:"ui_prompt,omitempty"`
+	}
+	_ = json.Unmarshal(savedEv.Payload, &parsed)
+
+	route := interactionRoute{
+		ChildSessionID:  savedEv.SessionID,
+		ParentSessionID: sess.ParentSessionID,
+		TargetRunnerID:  targetRunnerID,
+	}
+	s.mu.Lock()
+	if savedEv.EventType == "approval_requested" && parsed.ApprovalID != "" {
+		s.approvalRoutes[parsed.ApprovalID] = route
+	} else if savedEv.EventType == "ui_prompt_requested" && parsed.UIPrompt != nil && parsed.UIPrompt.RequestID != "" {
+		s.uiPromptRoutes[parsed.UIPrompt.RequestID] = route
+	}
+	s.mu.Unlock()
+
+	parentSess, pErr := s.store.GetSession(ctx, sess.ParentSessionID)
+	if pErr != nil || parentSess == nil || parentSess.RunnerID == targetRunnerID {
+		return
+	}
+
+	targetRunnerName := targetRunnerID
+	if rRec, err := s.store.GetRunner(ctx, targetRunnerID); err == nil && rRec != nil && strings.TrimSpace(rRec.Name) != "" {
+		targetRunnerName = rRec.Name
+	}
+
+	// Inject cross-runner metadata into the bubbled event payload for parent subscribers.
+	var payloadMap map[string]any
+	if json.Unmarshal(savedEv.Payload, &payloadMap) != nil || payloadMap == nil {
+		return
+	}
+	payloadMap["child_session_id"] = savedEv.SessionID
+	payloadMap["parent_session_id"] = sess.ParentSessionID
+	payloadMap["target_runner_id"] = targetRunnerID
+	payloadMap["target_runner_name"] = targetRunnerName
+	bubbledPayload, err := json.Marshal(payloadMap)
+	if err != nil {
+		return
+	}
+
+	bubbledEv := savedEv
+	bubbledEv.SessionID = sess.ParentSessionID
+	bubbledEv.Payload = bubbledPayload
+	bubbleEnv, _ := protocol.NewEnvelope(protocol.TypeSessionEvent, bubbledEv)
+	bubbleEnv.SessionID = sess.ParentSessionID
+	bubbleEnv.RunnerID = targetRunnerID
+	bubbleEnv.Seq = savedEv.Seq
+	s.broadcastSessionEvent(ctx, sess.ParentSessionID, bubbleEnv)
+
+	parentTitle := strings.TrimSpace(parentSess.Title)
+	if savedEv.EventType == "approval_requested" {
+		s.emitClientNotification(ctx, protocol.ClientNotificationPayload{
+			SessionID:    sess.ParentSessionID,
+			RunnerID:     targetRunnerID,
+			Kind:         "approval",
+			SessionTitle: parentTitle,
+			ToolName:     parsed.ToolName,
+			RequestID:    parsed.ApprovalID,
+		})
+	} else if savedEv.EventType == "ui_prompt_requested" && parsed.UIPrompt != nil {
+		body := strings.TrimSpace(parsed.UIPrompt.Message)
+		if body == "" && len(parsed.UIPrompt.Options) > 0 {
+			limit := len(parsed.UIPrompt.Options)
+			if limit > 3 {
+				limit = 3
+			}
+			body = strings.Join(parsed.UIPrompt.Options[:limit], " / ")
+		}
+		s.emitClientNotification(ctx, protocol.ClientNotificationPayload{
+			SessionID:    sess.ParentSessionID,
+			RunnerID:     targetRunnerID,
+			Kind:         "question",
+			SessionTitle: parentTitle,
+			Title:        strings.TrimSpace(parsed.UIPrompt.Title),
+			Body:         body,
+			RequestID:    parsed.UIPrompt.RequestID,
+		})
+	}
 }
 
 func (s *Server) handleRunnerRemoteMCPCall(ctx context.Context, rc *runnerConn, env protocol.Envelope) {
@@ -976,14 +1116,54 @@ func (s *Server) reconcileRunnerSessionsOnConnect(runnerID string, rc *runnerCon
 }
 
 func (s *Server) abortSession(ctx context.Context, sessionID, hintRunnerID string, rawEnv *protocol.Envelope) bool {
+	return s.abortSessionVisited(ctx, sessionID, hintRunnerID, rawEnv, map[string]bool{})
+}
+
+func (s *Server) abortSessionVisited(ctx context.Context, sessionID, hintRunnerID string, rawEnv *protocol.Envelope, visited map[string]bool) bool {
+	if strings.TrimSpace(sessionID) == "" || visited[sessionID] {
+		return false
+	}
+	visited[sessionID] = true
+
 	runnerID := hintRunnerID
 	if sess, err := s.store.GetSession(ctx, sessionID); err == nil && sess != nil && sess.RunnerID != "" {
 		runnerID = sess.RunnerID
 	}
 
+	// Collect active cross-runner child sessions (from store and active teamTasks) before forwarding abort.
+	type childTarget struct {
+		sessionID string
+		runnerID  string
+	}
+	var remoteChildren []childTarget
+	seenChild := map[string]bool{}
+	if children, err := s.store.ListChildSessions(ctx, sessionID); err == nil {
+		for _, ch := range children {
+			if ch.ID == "" || ch.ID == sessionID || seenChild[ch.ID] {
+				continue
+			}
+			if ch.Status == "running" && ch.RunnerID != "" && ch.RunnerID != runnerID {
+				seenChild[ch.ID] = true
+				remoteChildren = append(remoteChildren, childTarget{sessionID: ch.ID, runnerID: ch.RunnerID})
+			}
+		}
+	}
 	s.mu.RLock()
+	for _, route := range s.teamTasks {
+		if route.ParentSessionID == sessionID && route.ChildSessionID != "" && !seenChild[route.ChildSessionID] {
+			if route.TargetRunnerID != "" && route.TargetRunnerID != runnerID {
+				seenChild[route.ChildSessionID] = true
+				remoteChildren = append(remoteChildren, childTarget{sessionID: route.ChildSessionID, runnerID: route.TargetRunnerID})
+			}
+		}
+	}
 	rc := s.runners[runnerID]
 	s.mu.RUnlock()
+
+	for _, ch := range remoteChildren {
+		s.abortSessionVisited(ctx, ch.sessionID, ch.runnerID, nil, visited)
+	}
+
 	if rc == nil {
 		return s.finalizeSessionInterrupted(ctx, sessionID, runnerID, "aborted_offline")
 	}
@@ -1028,6 +1208,60 @@ func (s *Server) handleClientAbort(ctx context.Context, cc *clientConn, env prot
 
 func (s *Server) forwardControlToRunner(ctx context.Context, cc *clientConn, env protocol.Envelope) {
 	runnerID := env.RunnerID
+	if env.Type == protocol.TypeApprovalResolve {
+		var p protocol.ApprovalResolvePayload
+		if json.Unmarshal(env.Payload, &p) == nil {
+			if p.ApprovalID != "" {
+				s.mu.Lock()
+				route, ok := s.approvalRoutes[p.ApprovalID]
+				if ok {
+					delete(s.approvalRoutes, p.ApprovalID)
+				}
+				s.mu.Unlock()
+				if ok {
+					runnerID = route.TargetRunnerID
+					env.RunnerID = route.TargetRunnerID
+					if route.ChildSessionID != "" {
+						env.SessionID = route.ChildSessionID
+					}
+				}
+			}
+			if p.TargetRunnerID != "" {
+				runnerID = p.TargetRunnerID
+				env.RunnerID = p.TargetRunnerID
+			}
+			if p.ChildSessionID != "" {
+				env.SessionID = p.ChildSessionID
+			}
+		}
+	} else if env.Type == protocol.TypeUIResolve {
+		var p protocol.UIResolvePayload
+		if json.Unmarshal(env.Payload, &p) == nil {
+			if p.RequestID != "" {
+				s.mu.Lock()
+				route, ok := s.uiPromptRoutes[p.RequestID]
+				if ok {
+					delete(s.uiPromptRoutes, p.RequestID)
+				}
+				s.mu.Unlock()
+				if ok {
+					runnerID = route.TargetRunnerID
+					env.RunnerID = route.TargetRunnerID
+					if route.ChildSessionID != "" {
+						env.SessionID = route.ChildSessionID
+					}
+				}
+			}
+			if p.TargetRunnerID != "" {
+				runnerID = p.TargetRunnerID
+				env.RunnerID = p.TargetRunnerID
+			}
+			if p.ChildSessionID != "" {
+				env.SessionID = p.ChildSessionID
+			}
+		}
+	}
+
 	if env.SessionID != "" {
 		if sess, err := s.store.GetSession(ctx, env.SessionID); err == nil && sess != nil && sess.RunnerID != "" {
 			runnerID = sess.RunnerID

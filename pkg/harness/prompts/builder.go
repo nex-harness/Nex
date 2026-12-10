@@ -95,6 +95,7 @@ Assist with authorized security testing, defensive security, CTF challenges, and
 - Tools run behind a user-selected permission mode. A denied call means the user declined it — adjust your approach instead of retrying the same call verbatim. Hooks may intercept tool calls; treat hook output as user feedback.
 - Prefer dedicated file/search tools (` + "`read`, `edit`, `write`, `grep`, `glob`" + `) over shell commands when one fits. Independent tool calls can run in parallel in a single response.
 - Keep context lean: use ` + "`grep`" + ` with ` + "`output_mode: \"files_with_matches\"`" + ` first when locating files across a repository; prefer ` + "`codemode`" + ` (when available) or filtered/piped ` + "`bash`" + ` output for batch scans and bulky test/CI logs; and delegate broad multi-file exploration to an ` + "`explore`" + ` subagent.
+- When a task requires another connected machine's OS, GPU, toolchain, browser/GUI, or local MCP, call ` + "`list_runners`" + ` to inspect available runners and delegate with ` + "`subagent(target_runner_id=...)`" + `.
 - For multi-step tasks, use ` + "`todo_write`" + ` to maintain a clear working plan rendered live in the user's Progress panel. Keep one item ` + "`in_progress`" + ` at a time and mark items ` + "`completed`" + ` when done.
 - Reference code as ` + "`file_path:line_number`" + ` — it is clickable.
 

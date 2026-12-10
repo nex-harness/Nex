@@ -817,6 +817,23 @@ func (p *Pool) IsLocallyInstalled(namespace string) bool {
 	return ok && (rec.HostMode == "" || rec.HostMode == "runner_local")
 }
 
+// LocalNamespaces returns sorted namespace names of locally-installed MCP servers on this runner.
+func (p *Pool) LocalNamespaces() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []string
+	for ns, rec := range p.servers {
+		if _, inProc := p.customLocal[ns]; inProc {
+			continue
+		}
+		if rec.Enabled && (rec.HostMode == "" || rec.HostMode == "runner_local") {
+			out = append(out, ns)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // Call invokes either a runner-local MCP tool (lazily spawning stdio if needed) or a server-hosted remote MCP tool.
 func (p *Pool) Call(ctx context.Context, namespace, toolName string, args json.RawMessage) (any, error) {
 	p.mu.Lock()

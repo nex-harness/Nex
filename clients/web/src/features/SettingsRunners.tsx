@@ -222,7 +222,14 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
 
   const updateRunnerPolicy = async (
     runnerId: string,
-    patch: { auto_update?: boolean; update_mode?: 'self_update' | 'scp'; color?: string },
+    patch: {
+      auto_update?: boolean;
+      update_mode?: 'self_update' | 'scp';
+      color?: string;
+      description?: string;
+      tags?: string[];
+      delegation_policy?: 'allow' | 'read_only' | 'deny';
+    },
   ) => {
     const updated = await apiFetch<RunnerRecord>(`/api/v1/runners/${encodeURIComponent(runnerId)}`, {
       method: 'PATCH',
@@ -240,6 +247,9 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
   const [editingRunner, setEditingRunner] = useState<RunnerRecord | null>(null);
   const [autoUpdateDraft, setAutoUpdateDraft] = useState(true);
   const [colorDraft, setColorDraft] = useState('');
+  const [descriptionDraft, setDescriptionDraft] = useState('');
+  const [tagsDraft, setTagsDraft] = useState('');
+  const [delegationPolicyDraft, setDelegationPolicyDraft] = useState<'allow' | 'read_only' | 'deny'>('allow');
   const [form, setForm] = useState<SSHFormState>(EMPTY_FORM);
   const [showPwd, setShowPwd] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -695,6 +705,10 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
     setSshModalMode('ssh');
     setEditingRunner(null);
     setAutoUpdateDraft(true);
+    setColorDraft('');
+    setDescriptionDraft('');
+    setTagsDraft('');
+    setDelegationPolicyDraft('allow');
     setForm(EMPTY_FORM);
     setFormError('');
     setDeployLog('');
@@ -721,6 +735,9 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
     setEditingRunner(matched);
     setAutoUpdateDraft(matched ? matched.auto_update !== false : true);
     setColorDraft(matched?.color || '');
+    setDescriptionDraft(matched?.description || '');
+    setTagsDraft((matched?.tags || []).join(', '));
+    setDelegationPolicyDraft(matched?.delegation_policy || 'allow');
     const resolvedMode: SSHConnectionMode =
       t.connection_mode === 'server_to_runner'
         ? 'server_to_runner'
@@ -771,6 +788,9 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
     setEditingRunner(r);
     setAutoUpdateDraft(r.auto_update !== false);
     setColorDraft(r.color || '');
+    setDescriptionDraft(r.description || '');
+    setTagsDraft((r.tags || []).join(', '));
+    setDelegationPolicyDraft(r.delegation_policy || 'allow');
     setForm({ ...EMPTY_FORM, name: r.name || r.id });
     setFormError('');
     setDeployLog('');
@@ -821,7 +841,13 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
       setSaving(true);
       setFormError('');
       try {
-        await updateRunnerPolicy(editingRunner.id, { auto_update: autoUpdateDraft, color: colorDraft });
+        await updateRunnerPolicy(editingRunner.id, {
+          auto_update: autoUpdateDraft,
+          color: colorDraft,
+          description: descriptionDraft.trim(),
+          tags: tagsDraft.split(',').map((t) => t.trim()).filter(Boolean),
+          delegation_policy: delegationPolicyDraft,
+        });
         setModalOpen(false);
         onFlash(formatMsg(locale, 'runners.updatePolicySaved'));
       } catch (err) {
@@ -882,6 +908,9 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
             auto_update: autoUpdateDraft,
             update_mode: form.install_mode === 'scp' ? 'scp' : 'self_update',
             color: colorDraft,
+            description: descriptionDraft.trim(),
+            tags: tagsDraft.split(',').map((t) => t.trim()).filter(Boolean),
+            delegation_policy: delegationPolicyDraft,
           });
         } catch {
           // ignore if runner policy patch fails (SSH save succeeded)
@@ -1506,7 +1535,61 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
                     )}
                     {r.hostname ? <span className="font-mono">{r.hostname}</span> : null}
                     {r.workspace_default ? <span className="truncate font-mono">{r.workspace_default}</span> : null}
+                    {r.delegation_policy === 'read_only' && (
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                        {formatMsg(locale, 'runners.delegation.badgeReadOnly')}
+                      </span>
+                    )}
+                    {r.delegation_policy === 'deny' && (
+                      <span className="rounded bg-destructive-surface px-1.5 py-0.5 text-[11px] font-medium text-destructive-surface-fg">
+                        {formatMsg(locale, 'runners.delegation.badgeDeny')}
+                      </span>
+                    )}
                   </div>
+                  {(r.description || (r.tags && r.tags.length > 0)) && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-ui-xs text-foreground-subtle">
+                      {r.description && <span className="text-foreground-subtle">{r.description}</span>}
+                      {(r.tags || []).map((tag) => (
+                        <span
+                          key={tag}
+                          className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground-subtle"
+                        >
+                          #{tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {r.environment && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-foreground-subtlest">
+                      {r.environment.cpu_cores > 0 && (
+                        <span className="rounded bg-surface px-1.5 py-0.5 font-mono">
+                          {r.environment.memory_gb && r.environment.memory_gb > 0
+                            ? formatMsg(locale, 'runners.env.cpuRam', { cores: r.environment.cpu_cores, gb: r.environment.memory_gb })
+                            : formatMsg(locale, 'runners.env.cpuOnly', { cores: r.environment.cpu_cores })}
+                        </span>
+                      )}
+                      {r.environment.gpu && (
+                        <span className="rounded bg-surface px-1.5 py-0.5 font-mono">{r.environment.gpu}</span>
+                      )}
+                      {r.environment.has_gui && (
+                        <span className="rounded bg-surface px-1.5 py-0.5">{formatMsg(locale, 'runners.env.gui')}</span>
+                      )}
+                      {r.environment.browser_ready && (
+                        <span className="rounded bg-surface px-1.5 py-0.5">{formatMsg(locale, 'runners.env.browser')}</span>
+                      )}
+                      {r.environment.toolchains &&
+                        Object.entries(r.environment.toolchains).slice(0, 5).map(([toolName, ver]) => (
+                          <span key={toolName} className="rounded bg-surface px-1.5 py-0.5 font-mono">
+                            {toolName} {ver}
+                          </span>
+                        ))}
+                      {r.environment.local_mcps && r.environment.local_mcps.length > 0 && (
+                        <span className="rounded bg-surface px-1.5 py-0.5 font-mono">
+                          {formatMsg(locale, 'runners.env.localMcps', { names: r.environment.local_mcps.join(', ') })}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   {matchedSsh?.last_error && (
                     <p className="mt-1 truncate text-ui-xs text-destructive">{matchedSsh.last_error}</p>
                   )}
@@ -2499,6 +2582,51 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
                     ))}
                   </div>
                 </div>
+                {editingRunner && (
+                  <div className="space-y-2.5 border-t border-border/70 pt-2.5">
+                    <label className="block space-y-1">
+                      <span className="text-ui-xs font-medium text-foreground">
+                        {formatMsg(locale, 'runners.delegation.descriptionLabel')}
+                      </span>
+                      <input
+                        data-testid="modal-runner-description-input"
+                        value={descriptionDraft}
+                        onChange={(e) => setDescriptionDraft(e.target.value)}
+                        placeholder={formatMsg(locale, 'runners.delegation.descriptionPlaceholder')}
+                        className={settingsInputClass}
+                      />
+                    </label>
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <label className="block space-y-1">
+                        <span className="text-ui-xs font-medium text-foreground">
+                          {formatMsg(locale, 'runners.delegation.tagsLabel')}
+                        </span>
+                        <input
+                          data-testid="modal-runner-tags-input"
+                          value={tagsDraft}
+                          onChange={(e) => setTagsDraft(e.target.value)}
+                          placeholder={formatMsg(locale, 'runners.delegation.tagsPlaceholder')}
+                          className={settingsMonoInputClass}
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-ui-xs font-medium text-foreground">
+                          {formatMsg(locale, 'runners.delegation.policyLabel')}
+                        </span>
+                        <select
+                          data-testid="modal-runner-delegation-policy-select"
+                          value={delegationPolicyDraft}
+                          onChange={(e) => setDelegationPolicyDraft(e.target.value as 'allow' | 'read_only' | 'deny')}
+                          className={settingsSelectClass}
+                        >
+                          <option value="allow">{formatMsg(locale, 'runners.delegation.policyAllow')}</option>
+                          <option value="read_only">{formatMsg(locale, 'runners.delegation.policyReadOnly')}</option>
+                          <option value="deny">{formatMsg(locale, 'runners.delegation.policyDeny')}</option>
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Collapsible Advanced Options */}
@@ -2706,6 +2834,47 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
                         </button>
                       ))}
                     </div>
+                  </div>
+                  <div className="space-y-3 rounded-xl border border-border bg-surface/50 p-3.5">
+                    <label className="block space-y-1">
+                      <span className="text-ui-sm font-medium text-foreground">
+                        {formatMsg(locale, 'runners.delegation.descriptionLabel')}
+                      </span>
+                      <input
+                        data-testid="modal-runner-description-input"
+                        value={descriptionDraft}
+                        onChange={(e) => setDescriptionDraft(e.target.value)}
+                        placeholder={formatMsg(locale, 'runners.delegation.descriptionPlaceholder')}
+                        className={settingsInputClass}
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-ui-sm font-medium text-foreground">
+                        {formatMsg(locale, 'runners.delegation.tagsLabel')}
+                      </span>
+                      <input
+                        data-testid="modal-runner-tags-input"
+                        value={tagsDraft}
+                        onChange={(e) => setTagsDraft(e.target.value)}
+                        placeholder={formatMsg(locale, 'runners.delegation.tagsPlaceholder')}
+                        className={settingsMonoInputClass}
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-ui-sm font-medium text-foreground">
+                        {formatMsg(locale, 'runners.delegation.policyLabel')}
+                      </span>
+                      <select
+                        data-testid="modal-runner-delegation-policy-select"
+                        value={delegationPolicyDraft}
+                        onChange={(e) => setDelegationPolicyDraft(e.target.value as 'allow' | 'read_only' | 'deny')}
+                        className={settingsSelectClass}
+                      >
+                        <option value="allow">{formatMsg(locale, 'runners.delegation.policyAllow')}</option>
+                        <option value="read_only">{formatMsg(locale, 'runners.delegation.policyReadOnly')}</option>
+                        <option value="deny">{formatMsg(locale, 'runners.delegation.policyDeny')}</option>
+                      </select>
+                    </label>
                   </div>
                 </>
               )}

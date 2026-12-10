@@ -27,9 +27,10 @@ import (
 
 // DefaultRuntimeWiring connects WorkspaceRPC, PTY, Browser, CodeMode MCP, TS/Go Extensions, Subagents, and Autonomous Cron onto a Node.
 type DefaultRuntimeWiring struct {
-	node       *Node
-	mcpPool    *codemode.Pool
-	subMgr     *subagent.Manager
+	node        *Node
+	mcpPool     *codemode.Pool
+	subMgr      *subagent.Manager
+	team        *teamCoordinator
 	cronEng     *scheduler.Engine
 	browserMgr  *browser.Manager
 	computerMgr *computer.Manager
@@ -130,9 +131,16 @@ func AttachDefaultSubsystems(n *Node) *DefaultRuntimeWiring {
 		n.cfg.DisplayManager = displayMgr
 	}
 
-	w := &DefaultRuntimeWiring{node: n, browserMgr: browserMgr, computerMgr: computerMgr, displayMgr: displayMgr}
+	w := &DefaultRuntimeWiring{
+		node:        n,
+		team:        newTeamCoordinator(),
+		browserMgr:  browserMgr,
+		computerMgr: computerMgr,
+		displayMgr:  displayMgr,
+	}
 	w.mcpPool = codemode.NewPool(w)
 	w.subMgr = subagent.NewManager(w, subagent.DefaultMaxDepth, subagent.DefaultMaxConcurrent)
+	w.subMgr.SetRemoteExecutor(w)
 	w.subMgr.SetOnStateChange(func(parentSessionID string) {
 		w.node.emitBackgroundTasksSnapshot(parentSessionID)
 	})
@@ -267,6 +275,14 @@ func (w *DefaultRuntimeWiring) CallRemoteMCP(ctx context.Context, namespace, too
 		return nil, fmt.Errorf("%s", out.Error)
 	}
 	return out.Result, nil
+}
+
+// LocalMCPNamespaces returns namespaces of MCP servers hosted locally on this runner.
+func (w *DefaultRuntimeWiring) LocalMCPNamespaces() []string {
+	if w == nil || w.mcpPool == nil {
+		return nil
+	}
+	return w.mcpPool.LocalNamespaces()
 }
 
 // ExecuteRelayedMCPCall runs an MCP tool installed on this runner for another runner (Server relay).

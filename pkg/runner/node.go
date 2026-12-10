@@ -147,6 +147,14 @@ type backgroundSubagentController interface {
 	CancelAllBackgroundSubagents()
 }
 
+type localMCPNamespaceLister interface {
+	LocalMCPNamespaces() []string
+}
+
+type teamFrameHandler interface {
+	HandleTeamFrame(ctx context.Context, env protocol.Envelope) bool
+}
+
 type activeSession struct {
 	record store.SessionRecord
 	loop   *agent.Loop
@@ -179,6 +187,9 @@ type Node struct {
 	memoryCfg       protocol.MemoryConfigSync
 	goalCfg         protocol.GoalConfigSync
 	turnLimitsCfg   *protocol.TurnLimitsConfigSync
+
+	envMu      sync.RWMutex
+	envProfile *protocol.RunnerEnvironmentProfile
 }
 
 // DefaultWorkspaceDirName is the default workspace folder name created under the user's home directory.
@@ -312,6 +323,64 @@ func (n *Node) Elevated() bool { return n.cfg.Elevated }
 
 // Updater exposes the self-update coordinator.
 func (n *Node) Updater() *Updater { return n.updater }
+
+func (n *Node) collectLocalMCPNames(ctx context.Context) []string {
+	seen := make(map[string]bool)
+	var out []string
+	if lister, ok := n.cfg.Extensions.(localMCPNamespaceLister); ok && lister != nil {
+		for _, ns := range lister.LocalMCPNamespaces() {
+			if ns != "" && !seen[ns] {
+				seen[ns] = true
+				out = append(out, ns)
+			}
+		}
+	}
+	if n.store != nil {
+		if mcps, err := n.store.ListMCPServers(ctx); err == nil {
+			for _, m := range mcps {
+				if m.Enabled && (m.HostMode == "" || m.HostMode == "runner_local") && m.Name != "" && !seen[m.Name] {
+					seen[m.Name] = true
+					out = append(out, m.Name)
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (n *Node) probeOrCachedEnvironment(ctx context.Context) *protocol.RunnerEnvironmentProfile {
+	n.envMu.RLock()
+	cached := n.envProfile
+	n.envMu.RUnlock()
+
+	browserReady := n.cfg.Browser != nil && n.cfg.Browser.Enabled()
+	localMCPs := n.collectLocalMCPNames(ctx)
+
+	if cached != nil {
+		// Copy cached profile and update fast dynamic fields; refresh asynchronously in background.
+		cp := *cached
+		cp.BrowserReady = browserReady
+		cp.LocalMCPs = localMCPs
+		go func() {
+			bgCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			fresh := ProbeRunnerEnvironment(bgCtx, n.cfg.WorkspaceDefault, n.collectLocalMCPNames(bgCtx), browserReady)
+			n.envMu.Lock()
+			n.envProfile = fresh
+			n.envMu.Unlock()
+		}()
+		return &cp
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	fresh := ProbeRunnerEnvironment(probeCtx, n.cfg.WorkspaceDefault, localMCPs, browserReady)
+	n.envMu.Lock()
+	n.envProfile = fresh
+	n.envMu.Unlock()
+	return fresh
+}
 
 // StartWatchdog starts pending update startup verification, if applicable.
 func (n *Node) StartWatchdog(ctx context.Context) {
@@ -801,6 +870,7 @@ func (n *Node) connectOnce(ctx context.Context) error {
 		UpdateError:      helloUpdateErr,
 		Tags:                 n.cfg.Tags,
 		WorkspaceDefault:     n.cfg.WorkspaceDefault,
+		Environment:          n.probeOrCachedEnvironment(ctx),
 		SyncedConfigRev:      rev,
 		ActiveSessionsSynced: true,
 		ActiveSessionIDs:     n.ActiveSessionIDs(),
@@ -1377,6 +1447,11 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 
 	case protocol.TypeSessionAbort:
 		n.AbortSession(ctx, env.SessionID)
+
+	case protocol.TypeTeamSpawn, protocol.TypeTeamSteer, protocol.TypeTeamProgress, protocol.TypeTeamResult:
+		if th, ok := n.cfg.Extensions.(teamFrameHandler); ok && th != nil {
+			th.HandleTeamFrame(ctx, env)
+		}
 
 	case protocol.TypeSessionBgTaskStop:
 		var req protocol.BgTaskStopPayload

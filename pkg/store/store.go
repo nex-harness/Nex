@@ -112,6 +112,8 @@ func applyMigrations(mainDB, archiveDB *sql.DB) {
 	_, _ = mainDB.Exec(`ALTER TABLE runners ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 1`)
 	_, _ = mainDB.Exec(`ALTER TABLE runners ADD COLUMN update_mode TEXT NOT NULL DEFAULT 'self_update'`)
 	_, _ = mainDB.Exec(`ALTER TABLE runners ADD COLUMN color TEXT NOT NULL DEFAULT ''`)
+	_, _ = mainDB.Exec(`ALTER TABLE runners ADD COLUMN description TEXT NOT NULL DEFAULT ''`)
+	_, _ = mainDB.Exec(`ALTER TABLE runners ADD COLUMN delegation_policy TEXT NOT NULL DEFAULT 'allow'`)
 }
 
 func openSQLite(path, ddl string) (*sql.DB, error) {

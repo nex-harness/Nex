@@ -1,3 +1,22 @@
+export interface KnownRepoHint {
+  path: string;
+  remote_url: string;
+  branch?: string;
+}
+
+export interface RunnerEnvironmentProfile {
+  os: string;
+  arch: string;
+  cpu_cores: number;
+  memory_gb?: number;
+  gpu?: string;
+  has_gui: boolean;
+  browser_ready: boolean;
+  toolchains?: Record<string, string>;
+  local_mcps?: string[];
+  known_repos?: KnownRepoHint[];
+}
+
 export interface RunnerRecord {
   id: string;
   name: string;
@@ -14,6 +33,9 @@ export interface RunnerRecord {
   auto_update?: boolean;
   update_mode?: 'self_update' | 'scp';
   color?: string;
+  description?: string;
+  delegation_policy?: 'allow' | 'read_only' | 'deny';
+  environment?: RunnerEnvironmentProfile;
   build_sha?: string;
   binary_sha256?: string;
   protocol_version?: number;
@@ -563,6 +585,9 @@ export interface PendingApproval {
   toolCallId: string;
   toolName: string;
   argsJson: string;
+  childSessionId?: string;
+  targetRunnerId?: string;
+  targetRunnerName?: string;
 }
 
 export interface UIPromptOption {

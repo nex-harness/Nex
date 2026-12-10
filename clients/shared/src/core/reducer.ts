@@ -1015,6 +1015,9 @@ export function applySessionEvent(
         toolCallId: String(p.tool_call_id || ''),
         toolName: String(p.tool_name || ''),
         argsJson: typeof p.tool_args === 'string' ? p.tool_args : JSON.stringify(p.tool_args || {}, null, 2),
+        childSessionId: p.child_session_id ? String(p.child_session_id) : undefined,
+        targetRunnerId: p.target_runner_id ? String(p.target_runner_id) : undefined,
+        targetRunnerName: p.target_runner_name ? String(p.target_runner_name) : undefined,
       };
       break;
 
@@ -2079,6 +2082,9 @@ export function applySessionEvents(
           toolCallId: String(p.tool_call_id || ''),
           toolName: String(p.tool_name || ''),
           argsJson: typeof p.tool_args === 'string' ? p.tool_args : JSON.stringify(p.tool_args || {}, null, 2),
+          childSessionId: p.child_session_id ? String(p.child_session_id) : undefined,
+          targetRunnerId: p.target_runner_id ? String(p.target_runner_id) : undefined,
+          targetRunnerName: p.target_runner_name ? String(p.target_runner_name) : undefined,
         };
         break;
 

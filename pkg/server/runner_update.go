@@ -129,6 +129,7 @@ type runnerRuntimeMeta struct {
 	Online               bool
 	LatencyMS            *int64
 	LatencyUpdatedAt     int64
+	Environment          *protocol.RunnerEnvironmentProfile
 }
 
 func normalizeRunnerVersionForCompare(v string) string {
@@ -517,6 +518,11 @@ func (s *Server) enrichRunnerRecord(ctx context.Context, rec *store.RunnerRecord
 		v := *meta.LatencyMS
 		rec.LatencyMS = &v
 		rec.LatencyUpdated = meta.LatencyUpdatedAt
+	}
+	if meta.Environment != nil {
+		if rawEnv, err := json.Marshal(meta.Environment); err == nil {
+			rec.Environment = rawEnv
+		}
 	}
 }
 

@@ -1851,6 +1851,23 @@ export const enUS = {
   "settings.storage.optimizeSummary": "Reclaimed {saved} ({before} → {after}) · {microcompacts} legacy snapshots compacted · {traces} traces sanitized · {orphans} orphaned blobs removed",
   "settings.storage.optimizeRunnerRow": "{runnerId}: reclaimed {saved} ({orphans} orphaned blobs removed)",
   "settings.storage.optimizeRunnerError": "{runnerId}: {error}",
+  "runners.delegation.descriptionLabel": "Delegation description",
+  "runners.delegation.descriptionPlaceholder": "e.g. Linux RTX4090 GPU box for CUDA builds & headless tests",
+  "runners.delegation.tagsLabel": "Capability tags",
+  "runners.delegation.tagsPlaceholder": "Comma-separated tags, e.g. gpu, cuda, ios, linux",
+  "runners.delegation.policyLabel": "Cross-runner delegation policy",
+  "runners.delegation.policyAllow": "Allow (read & write tasks)",
+  "runners.delegation.policyReadOnly": "Read-only (explore / plan only)",
+  "runners.delegation.policyDeny": "Deny incoming delegation",
+  "runners.delegation.badgeReadOnly": "Delegation: Read-only",
+  "runners.delegation.badgeDeny": "Delegation: Denied",
+  "runners.env.title": "Detected environment",
+  "runners.env.cpuRam": "{cores}C / {gb}GB",
+  "runners.env.cpuOnly": "{cores}C",
+  "runners.env.gui": "GUI",
+  "runners.env.browser": "Browser",
+  "runners.env.localMcps": "MCP: {names}",
+  "modal.remoteRunnerBadge": "Remote Runner: {runner}",
 } as const;
 
 export type MessageKey = keyof typeof enUS;

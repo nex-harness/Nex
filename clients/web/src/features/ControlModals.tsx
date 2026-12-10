@@ -34,8 +34,20 @@ export function ApprovalModal({ approval }: { approval: PendingApproval }) {
             <span className="shrink-0 rounded-md border border-warning/30 bg-warning-surface px-1.5 py-0.5 text-ui-xs font-medium text-warning-surface-fg">
               {formatMsg(locale, 'chat.permission.awaiting')}
             </span>
+            {(approval.targetRunnerId || approval.childSessionId) && (
+              <span
+                data-testid="approval-remote-runner-badge"
+                className="shrink-0 rounded-md border border-brand-blue/30 bg-brand-blue/10 px-1.5 py-0.5 text-ui-xs font-medium text-brand-blue"
+              >
+                {formatMsg(locale, 'modal.remoteRunnerBadge', {
+                  runner: approval.targetRunnerName || approval.targetRunnerId || approval.runnerId,
+                })}
+              </span>
+            )}
           </div>
-          <span className="shrink-0 font-mono text-ui-xs text-foreground-subtlest">{approval.runnerId}</span>
+          <span className="shrink-0 font-mono text-ui-xs text-foreground-subtlest">
+            {approval.targetRunnerId || approval.runnerId}
+          </span>
         </div>
 
         <div className="mt-3 flex items-start gap-2 rounded-xl border border-border bg-surface px-3 py-2.5">

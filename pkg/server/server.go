@@ -132,6 +132,11 @@ type Server struct {
 	computerToRunner map[string]string
 	planNotifiedSess map[string]bool
 	pendingRPC       map[string]chan protocol.Envelope
+	teamTasks        map[string]*teamTaskRoute
+	teamChildIndex   map[string]string
+	approvalRoutes   map[string]interactionRoute
+	uiPromptRoutes   map[string]interactionRoute
+	teamDisconnectGrace time.Duration
 	modelsCache      modelsDevCache
 	releaseCache     releaseManifestCache
 	appUpdateCache   appUpdateCache
@@ -199,6 +204,10 @@ func New(cfg Config) (*Server, error) {
 		computerToRunner: make(map[string]string),
 		planNotifiedSess: make(map[string]bool),
 		pendingRPC:       make(map[string]chan protocol.Envelope),
+		teamTasks:        make(map[string]*teamTaskRoute),
+		teamChildIndex:   make(map[string]string),
+		approvalRoutes:   make(map[string]interactionRoute),
+		uiPromptRoutes:   make(map[string]interactionRoute),
 	}
 	if cfg.EnableRelay {
 		s.relay = relay.New(relay.Config{AuthToken: cfg.RelayToken})

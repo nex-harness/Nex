@@ -22,18 +22,33 @@ const (
 	DefaultMaxConcurrent = 6
 )
 
-// SpawnRequest models a Subagent invocation (preserving TargetRunnerID for future cross-runner delegation).
+// SpawnRequest models a Subagent invocation (local or cross-runner).
 type SpawnRequest struct {
 	ParentSessionID  string `json:"parent_session_id"`
 	ParentDepth      int    `json:"parent_depth"`
 	ParentToolCallID string `json:"parent_tool_call_id,omitempty"`
-	TargetRunnerID   string `json:"target_runner_id,omitempty"` // Phase 1: empty / local Runner; reserved for RemoteSpawner
-	AgentType        string `json:"agent_type"`                 // "explore" (read-only) | "worker" (read-write) | custom slug
-	Model            string `json:"model,omitempty"`            // Optional model override ("provider::model" or model_id); empty inherits main session model
+	TargetRunnerID   string `json:"target_runner_id,omitempty"`
+	SyncMode         string `json:"sync_mode,omitempty"`
+	TargetWorkDir    string `json:"target_work_dir,omitempty"`
+	PermissionMode   string `json:"permission_mode,omitempty"`
+	AgentType        string `json:"agent_type"`      // "explore" (read-only) | "worker" (read-write) | custom slug
+	Model            string `json:"model,omitempty"` // Optional model override ("provider::model" or model_id); empty inherits main session model
 	Prompt           string `json:"prompt"`
 	Isolation        string `json:"isolation,omitempty"` // "shared" (default) | "worktree"
 	RunInBackground  bool   `json:"run_in_background,omitempty"`
 	WorkDir          string `json:"work_dir"`
+}
+
+// RemoteExecutor dispatches subagent discovery, spawn, steering, and cancellation across Runners via Server.
+type RemoteExecutor interface {
+	LocalRunnerID() string
+	ListRunners(ctx context.Context, workDir string) (string, error)
+	SpawnRemote(
+		ctx context.Context,
+		req SpawnRequest,
+		onProgress func(msg string),
+		onDone func(output string, err error),
+	) (childSessionID string, steer func(msg string) error, cancel func(), err error)
 }
 
 // LocalExecutor runs a child Agent Loop session on the current Runner.
@@ -56,6 +71,7 @@ type runningEntry struct {
 	subagentID      string
 	parentSessionID string
 	sessionID       string
+	targetRunnerID  string
 	agentType       string
 	prompt          string
 	workDir         string
@@ -67,6 +83,7 @@ type runningEntry struct {
 	done            bool
 	summary         string
 	steer           func(msg string)
+	remoteSteer     func(msg string) error
 	cancel          context.CancelFunc
 }
 
@@ -75,10 +92,18 @@ type Manager struct {
 	maxDepth int
 	sem      chan struct{}
 	exec     LocalExecutor
+	remote   RemoteExecutor
 
 	mu            sync.Mutex
 	entries       map[string]*runningEntry
 	onStateChange func(parentSessionID string)
+}
+
+// SetRemoteExecutor registers an optional cross-runner delegation backend.
+func (m *Manager) SetRemoteExecutor(r RemoteExecutor) {
+	m.mu.Lock()
+	m.remote = r
+	m.mu.Unlock()
 }
 
 // SetOnStateChange registers a callback invoked outside m.mu whenever a background subagent starts or ends.
@@ -104,16 +129,23 @@ func NewManager(exec LocalExecutor, maxDepth, maxConcurrent int) *Manager {
 	}
 }
 
-// ToolsForDepth returns [subagent, send_message] tools ONLY when currentDepth < maxDepth!
-// When depth >= 1 (default max_depth=1), subagent tools are physically omitted from the LLM's visible toolset.
+// ToolsForDepth returns [subagent, send_message] (and list_runners at depth 0 when RemoteExecutor is attached)
+// ONLY when currentDepth < maxDepth! When depth >= 1 (default max_depth=1), subagent tools are physically omitted.
 func (m *Manager) ToolsForDepth(parentSessionID string, currentDepth int, notifyProgress func(status string)) []tools.Tool {
 	if currentDepth >= m.maxDepth {
 		return nil
 	}
-	return []tools.Tool{
+	out := []tools.Tool{
 		&subagentTool{mgr: m, parentSessionID: parentSessionID, parentDepth: currentDepth, onProgress: notifyProgress},
 		&sendMessageTool{mgr: m, parentSessionID: parentSessionID},
 	}
+	m.mu.Lock()
+	rem := m.remote
+	m.mu.Unlock()
+	if currentDepth == 0 && rem != nil {
+		out = append(out, &listRunnersTool{mgr: m})
+	}
+	return out
 }
 
 // Spawn validates depth/target constraints, prepares optional git worktree isolation, and runs synchronously or in background.
@@ -121,11 +153,20 @@ func (m *Manager) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 	if req.ParentDepth+1 > m.maxDepth {
 		return "", fmt.Errorf("subagent depth %d exceeds max_depth=%d (nested subagents are disabled)", req.ParentDepth+1, m.maxDepth)
 	}
-	if req.TargetRunnerID != "" {
-		return "", fmt.Errorf("cross-runner delegation to %q is reserved for future phase; omit target_runner_id for local concurrency", req.TargetRunnerID)
-	}
 	if strings.TrimSpace(req.Prompt) == "" {
 		return "", errors.New("prompt is required")
+	}
+
+	m.mu.Lock()
+	rem := m.remote
+	m.mu.Unlock()
+
+	targetID := strings.TrimSpace(req.TargetRunnerID)
+	if targetID != "" && (rem == nil || targetID != rem.LocalRunnerID()) {
+		if rem == nil {
+			return "", fmt.Errorf("cross-runner delegation to %q is not available on this runner", targetID)
+		}
+		return m.spawnRemote(ctx, rem, req)
 	}
 
 	agentType := strings.ToLower(strings.TrimSpace(req.AgentType))
@@ -237,6 +278,144 @@ func (m *Manager) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 
 	defer cancel()
 	return runFn(childCtx)
+}
+
+func (m *Manager) spawnRemote(ctx context.Context, rem RemoteExecutor, req SpawnRequest) (string, error) {
+	syncMode := strings.ToLower(strings.TrimSpace(req.SyncMode))
+	if syncMode == "" {
+		syncMode = "none"
+	}
+	if syncMode != "none" {
+		return "", fmt.Errorf("sync_mode %q is not supported yet (only \"none\" is supported in Phase 1)", req.SyncMode)
+	}
+	req.SyncMode = syncMode
+
+	agentType := strings.ToLower(strings.TrimSpace(req.AgentType))
+	if agentType == "" {
+		agentType = "worker"
+	}
+	req.AgentType = agentType
+
+	subID := "sub_" + uuid.NewString()[:8]
+	doneCh := make(chan struct{})
+	var (
+		muOnce sync.Mutex
+		outRes string
+		errRes error
+		closed bool
+	)
+
+	entry := &runningEntry{
+		subagentID:      subID,
+		parentSessionID: req.ParentSessionID,
+		targetRunnerID:  req.TargetRunnerID,
+		agentType:       agentType,
+		prompt:          req.Prompt,
+		workDir:         req.TargetWorkDir,
+		isBackground:    req.RunInBackground,
+		startedAt:       time.Now().UnixMilli(),
+	}
+
+	var remoteCancel func()
+	var remoteCtx context.Context
+	var remoteCtxCancel context.CancelFunc
+	if req.RunInBackground {
+		remoteCtx, remoteCtxCancel = context.WithCancel(context.Background())
+	} else {
+		remoteCtx, remoteCtxCancel = context.WithCancel(ctx)
+	}
+	entry.cancel = func() {
+		remoteCtxCancel()
+		m.mu.Lock()
+		fn := remoteCancel
+		m.mu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	}
+
+	m.mu.Lock()
+	m.entries[subID] = entry
+	m.mu.Unlock()
+
+	initDone := make(chan struct{})
+	childSessID, steerFn, cancelFn, err := rem.SpawnRemote(
+		ctx,
+		req,
+		func(_ string) {},
+		func(output string, rErr error) {
+			<-initDone
+			muOnce.Lock()
+			if !closed {
+				outRes = output
+				errRes = rErr
+				closed = true
+				close(doneCh)
+			}
+			muOnce.Unlock()
+
+			m.mu.Lock()
+			wasCancelled := remoteCtx.Err() != nil || (entry.done && entry.stoppedBy != "")
+			entry.done = true
+			entry.summary = output
+			onChangeDone := m.onStateChange
+			isBg := entry.isBackground
+			parentID := entry.parentSessionID
+			m.mu.Unlock()
+
+			if isBg && onChangeDone != nil {
+				onChangeDone(parentID)
+			}
+			if isBg && !wasCancelled && m.exec != nil {
+				note := output
+				if rErr != nil && note == "" {
+					note = "Remote background subagent error: " + rErr.Error()
+				} else if rErr != nil {
+					note = note + "\n\nError: " + rErr.Error()
+				}
+				m.exec.NotifyParentBackgroundDone(parentID, subID, note)
+			}
+		},
+	)
+	if err != nil {
+		close(initDone)
+		remoteCtxCancel()
+		m.mu.Lock()
+		delete(m.entries, subID)
+		m.mu.Unlock()
+		return "", err
+	}
+
+	m.mu.Lock()
+	entry.sessionID = childSessID
+	entry.remoteSteer = steerFn
+	remoteCancel = cancelFn
+	onChangeStart := m.onStateChange
+	m.mu.Unlock()
+	close(initDone)
+
+	if req.RunInBackground {
+		if onChangeStart != nil {
+			onChangeStart(req.ParentSessionID)
+		}
+		b, _ := json.Marshal(map[string]any{
+			"agent_id":         subID,
+			"session_id":       childSessID,
+			"target_runner_id": req.TargetRunnerID,
+			"status":           "running",
+			"sync_mode":        syncMode,
+		})
+		return string(b), nil
+	}
+
+	defer remoteCtxCancel()
+	select {
+	case <-doneCh:
+		return outRes, errRes
+	case <-ctx.Done():
+		entry.cancel()
+		return "", ctx.Err()
+	}
 }
 
 // CancelByParent cancels all non-completed subagents spawned by parentSessionID and returns how many were cancelled.
@@ -360,6 +539,13 @@ func (m *Manager) SendMessage(ctx context.Context, subagentID, message string) (
 		return "", fmt.Errorf("subagent %q not found", subagentID)
 	}
 
+	if entry.remoteSteer != nil {
+		if err := entry.remoteSteer(message); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Delivered steering message to remote subagent %s on %s", subagentID, entry.targetRunnerID), nil
+	}
+
 	if !entry.done && entry.steer != nil {
 		entry.steer(message)
 		return fmt.Sprintf("Delivered steering message to running subagent %s", subagentID), nil
@@ -428,8 +614,10 @@ func (t *subagentTool) Definition() ai.ToolDefinition {
 				"agent_type": {"type": "string", "description": "'explore' (read-only), 'worker' (read-write), 'browser' (web UI & visual inspection), or 'computer' (desktop automation)"},
 				"prompt": {"type": "string", "description": "Self-contained task instructions for the subagent"},
 				"isolation": {"type": "string", "enum": ["shared", "worktree"], "description": "Use 'worktree' for parallel code edits without file conflicts"},
-				"run_in_background": {"type": "boolean", "description": "Run asynchronously in background and return agent_id immediately"},
-				"target_runner_id": {"type": "string", "description": "Reserved for future cross-runner delegation (leave empty for local)"}
+				"run_in_background": {"type": "boolean", "description": "Run asynchronously in background and return agent_id immediately (defaults to true for remote runners)"},
+				"target_runner_id": {"type": "string", "description": "Optional remote runner_id from list_runners to execute this subagent on another connected machine"},
+				"sync_mode": {"type": "string", "enum": ["none"], "description": "Workspace sync mode for cross-runner delegation (Phase 1 supports 'none')"},
+				"target_work_dir": {"type": "string", "description": "Optional workspace path on the target runner"}
 			},
 			"required": ["prompt"]
 		}`),
@@ -437,13 +625,23 @@ func (t *subagentTool) Definition() ai.ToolDefinition {
 }
 
 func (t *subagentTool) Execute(ctx context.Context, workDir string, rawArgs json.RawMessage, onUpdate tools.UpdateFunc) (tools.Result, error) {
-	var req SpawnRequest
-	if err := json.Unmarshal(rawArgs, &req); err != nil {
+	var raw struct {
+		SpawnRequest
+		RunInBackgroundPtr *bool `json:"run_in_background"`
+	}
+	if err := json.Unmarshal(rawArgs, &raw); err != nil {
 		return tools.Result{Output: "invalid subagent arguments: " + err.Error(), IsError: true}, nil
 	}
+	req := raw.SpawnRequest
 	req.ParentSessionID = t.parentSessionID
 	req.ParentDepth = t.parentDepth
 	req.WorkDir = workDir
+	if raw.RunInBackgroundPtr != nil {
+		req.RunInBackground = *raw.RunInBackgroundPtr
+	} else if strings.TrimSpace(req.TargetRunnerID) != "" {
+		// Default cross-runner delegation to background execution so long remote turns don't block foreground.
+		req.RunInBackground = true
+	}
 
 	if t.onProgress != nil {
 		t.onProgress(fmt.Sprintf("subagent (%s) started", req.AgentType))
@@ -493,6 +691,37 @@ func (t *sendMessageTool) Execute(ctx context.Context, _ string, rawArgs json.Ra
 		return tools.Result{Output: err.Error(), IsError: true}, nil
 	}
 	out, err := t.mgr.SendMessage(ctx, args.To, args.Message)
+	if err != nil {
+		return tools.Result{Output: err.Error(), IsError: true}, nil
+	}
+	return tools.Result{Output: out}, nil
+}
+
+type listRunnersTool struct {
+	mgr *Manager
+}
+
+func (t *listRunnersTool) Name() string                      { return "list_runners" }
+func (t *listRunnersTool) Category() string                  { return "system" }
+func (t *listRunnersTool) IsReadOnly(_ json.RawMessage) bool { return true }
+
+func (t *listRunnersTool) Definition() ai.ToolDefinition {
+	return ai.ToolDefinition{
+		Name:        "list_runners",
+		Category:    "system",
+		Description: "Discover connected Nex Runners, their capabilities (OS, CPU/RAM/GPU, toolchains, browser/GUI, local MCPs), delegation policy, and matched git repo paths so you can delegate cross-machine subagent tasks with `subagent(target_runner_id=...)`.",
+		InputSchema: json.RawMessage(`{"type": "object", "properties": {}}`),
+	}
+}
+
+func (t *listRunnersTool) Execute(ctx context.Context, workDir string, _ json.RawMessage, _ tools.UpdateFunc) (tools.Result, error) {
+	t.mgr.mu.Lock()
+	rem := t.mgr.remote
+	t.mgr.mu.Unlock()
+	if rem == nil {
+		return tools.Result{Output: "cross-runner discovery is not available on this runner", IsError: true}, nil
+	}
+	out, err := rem.ListRunners(ctx, workDir)
 	if err != nil {
 		return tools.Result{Output: err.Error(), IsError: true}, nil
 	}

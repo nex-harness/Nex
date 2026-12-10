@@ -68,6 +68,8 @@ CREATE TABLE IF NOT EXISTS runners (
     auto_update         INTEGER NOT NULL DEFAULT 1,
     update_mode         TEXT NOT NULL DEFAULT 'self_update',
     color               TEXT NOT NULL DEFAULT '',
+    description         TEXT NOT NULL DEFAULT '',
+    delegation_policy   TEXT NOT NULL DEFAULT 'allow',
     created_at          INTEGER NOT NULL
 );
 

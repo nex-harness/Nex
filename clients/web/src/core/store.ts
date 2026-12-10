@@ -3293,12 +3293,23 @@ export const useNexStore = create<AppState>((set, get) => ({
   },
 
   resolveApproval: (approvalId, approved) => {
-    const { activeSessionId, selectedRunnerId } = get();
+    const { activeSessionId, selectedRunnerId, streams } = get();
+    const pendingApproval = activeSessionId ? streams[activeSessionId]?.pendingApproval || null : null;
+    const targetApproval =
+      pendingApproval && pendingApproval.approvalId === approvalId ? pendingApproval : null;
     hostBridge.haptic('light');
     wsClient.sendEnvelope(
       'approval.resolve',
-      { approval_id: approvalId, approved },
-      { session_id: activeSessionId, runner_id: selectedRunnerId },
+      {
+        approval_id: approvalId,
+        approved,
+        ...(targetApproval?.childSessionId ? { child_session_id: targetApproval.childSessionId } : {}),
+        ...(targetApproval?.targetRunnerId ? { target_runner_id: targetApproval.targetRunnerId } : {}),
+      },
+      {
+        session_id: targetApproval?.childSessionId || activeSessionId,
+        runner_id: targetApproval?.targetRunnerId || selectedRunnerId,
+      },
     );
   },
 
