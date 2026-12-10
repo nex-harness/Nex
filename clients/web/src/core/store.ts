@@ -40,6 +40,7 @@ import {
   ProviderRecord,
   QueuedFollowUp,
   RewindResult,
+  ReverseDialTargetRecord,
   RunnerRecord,
   SessionRecord,
   SessionSearchHit,
@@ -646,6 +647,7 @@ export interface AppState {
   agentProfiles: AgentProfile[];
   memories: MemoryRecord[];
   sshTargets: SSHTargetRecord[];
+  reverseDialTargets: ReverseDialTargetRecord[];
   skills: SkillRecord[];
   plugins: PluginRecord[];
   workflows: WorkflowRecord[];
@@ -1038,6 +1040,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   agentProfiles: [],
   memories: [],
   sshTargets: [],
+  reverseDialTargets: [],
   skills: [],
   plugins: [],
   workflows: [],
@@ -2482,10 +2485,11 @@ export const useNexStore = create<AppState>((set, get) => ({
   },
 
   refreshRegistries: async () => {
-    const [agentProfiles, memories, sshTargets, skills, plugins, workflows, mcpServers, cronJobs, credentials] = await Promise.all([
+    const [agentProfiles, memories, sshTargets, reverseDialTargets, skills, plugins, workflows, mcpServers, cronJobs, credentials] = await Promise.all([
       apiFetch<AgentProfile[]>('/api/v1/agents').catch(() => []),
       apiFetch<MemoryRecord[]>('/api/v1/memories').catch(() => []),
       apiFetch<SSHTargetRecord[]>('/api/v1/ssh/targets').catch(() => []),
+      apiFetch<ReverseDialTargetRecord[]>('/api/v1/runners/reverse-targets').catch(() => []),
       apiFetch<SkillRecord[]>('/api/v1/skills').catch(() => []),
       apiFetch<PluginRecord[]>('/api/v1/plugins').catch(() => []),
       apiFetch<WorkflowRecord[]>('/api/v1/workflows').catch(() => []),
@@ -2497,6 +2501,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       agentProfiles: agentProfiles || [],
       memories: memories || [],
       sshTargets: sshTargets || [],
+      reverseDialTargets: reverseDialTargets || [],
       skills: skills || [],
       plugins: plugins || [],
       workflows: workflows || [],

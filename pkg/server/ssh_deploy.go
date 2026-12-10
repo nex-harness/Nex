@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -25,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nex-harness/nex/pkg/remote"
 	"github.com/nex-harness/nex/pkg/store"
 )
 
@@ -295,6 +297,12 @@ func (s *Server) handleSSHTargetSubroutes(w http.ResponseWriter, r *http.Request
 
 	switch {
 	case action == "" && r.Method == http.MethodDelete:
+		if linked, err := s.store.GetReverseDialTargetBySSHTarget(r.Context(), id); err == nil && linked != nil {
+			if s.reverseDial != nil {
+				s.reverseDial.RemoveTarget(linked.ID)
+			}
+			_ = s.store.DeleteReverseDialTarget(r.Context(), linked.ID)
+		}
 		if err := s.store.DeleteSSHTarget(r.Context(), id); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
@@ -1002,13 +1010,18 @@ func buildDarwinAppInfoPlist() string {
 `
 }
 
-func buildDarwinLaunchAgentPlist(label, binPath, runnerID, name, wsURL, pairURI, workspace, dataDir, pairingToken, homeDir, logFile string) string {
+func buildDarwinLaunchAgentPlist(label, binPath, runnerID, name, wsURL, pairURI, listenAddr, serverFP, workspace, dataDir, pairingToken, homeDir, logFile string) string {
 	args := []string{
 		binPath,
 		"-id", runnerID,
 		"-name", name,
 	}
-	if pairURI != "" {
+	if listenAddr != "" {
+		args = append(args, "-listen", listenAddr)
+		if serverFP != "" {
+			args = append(args, "-server-fp", serverFP)
+		}
+	} else if pairURI != "" {
 		args = append(args, "-pair", pairURI)
 	} else {
 		args = append(args, "-server", wsURL)
@@ -1371,8 +1384,29 @@ func (s *Server) handleSSHTargetDeploy(w http.ResponseWriter, r *http.Request, i
 	pidFile := joinRemotePath(installDir, "runner.pid", info.OS)
 	logFile := joinRemotePath(installDir, "runner.log", info.OS)
 
+	isReverseDial := target.ConnectionMode == "server_to_runner"
+	listenPort := target.RunnerListenPort
+	if listenPort <= 0 || listenPort > 65535 {
+		listenPort = remote.DefaultReverseListenPort
+	}
+	listenAddr := ""
+	dialAddr := ""
+	serverFP := ""
+	if isReverseDial {
+		listenAddr = fmt.Sprintf("0.0.0.0:%d", listenPort)
+		dialHost := strings.TrimSpace(target.DialHostOverride)
+		if dialHost == "" {
+			dialHost = strings.TrimSpace(target.Host)
+		}
+		dialAddr = net.JoinHostPort(dialHost, strconv.Itoa(listenPort))
+		if s.remoteMgr != nil && s.remoteMgr.Identity() != nil {
+			serverFP = s.remoteMgr.Identity().Fingerprint
+		}
+		logf("Connection mode: Server -> Runner (runner listens on %s, server dials %s, pinned server_fp=%s)", listenAddr, dialAddr, remote.ShortFingerprint(serverFP))
+	}
+
 	pairURI := ""
-	if (target.UseRelay || target.RelayURL != "") && s.remoteMgr != nil {
+	if !isReverseDial && (target.ConnectionMode == "relay" || target.UseRelay || target.RelayURL != "") && s.remoteMgr != nil {
 		if ps, err := s.remoteMgr.StartPairingForRelay(10*time.Minute, target.RelayURL); err == nil && strings.TrimSpace(ps.PairURI) != "" {
 			pairURI = strings.TrimSpace(ps.PairURI)
 			logf("Using Relay E2EE tunnel pairing URI (%s) for %s", ps.RelayURL, target.Name)
@@ -1381,30 +1415,14 @@ func (s *Server) handleSSHTargetDeploy(w http.ResponseWriter, r *http.Request, i
 		}
 	}
 
+	effectiveSecret, _ := s.effectiveRunnerPairingSecret(ctx)
+
 	var startCmd string
 	switch info.OS {
 	case "windows":
-		var psArgs string
-		if pairURI != "" {
-			psArgs = fmt.Sprintf(`'-id','%s','-name','%s','-pair','%s','-workspace','%s','-data-dir','%s'`,
-				strings.ReplaceAll(runnerID, "'", "''"),
-				strings.ReplaceAll(target.Name, "'", "''"),
-				strings.ReplaceAll(pairURI, "'", "''"),
-				strings.ReplaceAll(workspace, "'", "''"),
-				strings.ReplaceAll(remoteDataDir, "'", "''"),
-			)
-		} else {
-			psArgs = fmt.Sprintf(`'-id','%s','-name','%s','-server','%s','-workspace','%s','-data-dir','%s'`,
-				strings.ReplaceAll(runnerID, "'", "''"),
-				strings.ReplaceAll(target.Name, "'", "''"),
-				strings.ReplaceAll(wsURL, "'", "''"),
-				strings.ReplaceAll(workspace, "'", "''"),
-				strings.ReplaceAll(remoteDataDir, "'", "''"),
-			)
-			effectiveSecret, _ := s.effectiveRunnerPairingSecret(ctx)
-			if effectiveSecret != "" {
-				psArgs += fmt.Sprintf(`','-token','%s`, strings.ReplaceAll(effectiveSecret, "'", "''"))
-			}
+		psArgs := buildWindowsRunnerPSArgs(runnerID, target.Name, wsURL, pairURI, listenAddr, serverFP, workspace, remoteDataDir, effectiveSecret)
+		if isReverseDial {
+			logf("Note: ensure Windows Firewall allows inbound TCP port %d for nex-runner.exe", listenPort)
 		}
 		startCmd = fmt.Sprintf(
 			`powershell -NoProfile -NonInteractive -Command "$pidFile='%s'; $logFile='%s'; $wsDir='%s'; if ($wsDir) { New-Item -ItemType Directory -Force -Path $wsDir | Out-Null }; if (Test-Path $pidFile) { $old=Get-Content $pidFile -ErrorAction SilentlyContinue; if ($old) { Stop-Process -Id ([int]$old) -Force -ErrorAction SilentlyContinue }; Start-Sleep -Milliseconds 500 }; $p = Start-Process -FilePath '%s' -ArgumentList @(%s) -RedirectStandardOutput $logFile -RedirectStandardError ($logFile + '.err') -WindowStyle Hidden -PassThru; Set-Content -Path $pidFile -Value $p.Id; Start-Sleep -Seconds 1; if (Get-Process -Id $p.Id -ErrorAction SilentlyContinue) { Write-Output ('STARTED_PID=' + $p.Id) } else { Write-Error 'Runner exited immediately'; exit 1 }"`,
@@ -1430,13 +1448,20 @@ func (s *Server) handleSSHTargetDeploy(w http.ResponseWriter, r *http.Request, i
 		label := darwinLaunchAgentLabel(runnerID)
 		launchAgentsDir := joinRemotePath(remoteHome, "Library/LaunchAgents", "darwin")
 		plistPath := joinRemotePath(launchAgentsDir, label+".plist", "darwin")
-		effectiveSecret, _ := s.effectiveRunnerPairingSecret(ctx)
 		plistContent := buildDarwinLaunchAgentPlist(
-			label, appBin, runnerID, target.Name, wsURL, pairURI, workspace, remoteDataDir, effectiveSecret, remoteHome, logFile,
+			label, appBin, runnerID, target.Name, wsURL, pairURI, listenAddr, serverFP, workspace, remoteDataDir, effectiveSecret, remoteHome, logFile,
 		)
 		plistB64 := base64.StdEncoding.EncodeToString([]byte(plistContent))
 		connectFlag := "-server " + shellQuote(wsURL)
-		if pairURI != "" {
+		if isReverseDial {
+			connectFlag = "-listen " + shellQuote(listenAddr)
+			if serverFP != "" {
+				connectFlag += " -server-fp " + shellQuote(serverFP)
+			}
+			if effectiveSecret != "" {
+				connectFlag += " -token " + shellQuote(effectiveSecret)
+			}
+		} else if pairURI != "" {
 			connectFlag = "-pair " + shellQuote(pairURI)
 		} else if effectiveSecret != "" {
 			connectFlag += " -token " + shellQuote(effectiveSecret)
@@ -1493,7 +1518,6 @@ func (s *Server) handleSSHTargetDeploy(w http.ResponseWriter, r *http.Request, i
 	default:
 		// Linux/BSD: supervised systemd user service + linger (fallback nohup + @reboot) so the runner
 		// restarts on crash/self-restart and comes back after a host reboot.
-		effectiveSecret, _ := s.effectiveRunnerPairingSecret(ctx)
 		logf("Installing autostart (systemd user service + linger, fallback crontab @reboot)...")
 		startCmd = remotePOSIXScriptCommand(buildLinuxRunnerServiceScript(linuxRunnerServiceVars{
 			RunnerID:   runnerID,
@@ -1507,6 +1531,8 @@ func (s *Server) handleSSHTargetDeploy(w http.ResponseWriter, r *http.Request, i
 			ServerWS:   wsURL,
 			Token:      effectiveSecret,
 			PairURI:    pairURI,
+			ListenAddr: listenAddr,
+			ServerFP:   serverFP,
 		}))
 	}
 
@@ -1525,8 +1551,44 @@ func (s *Server) handleSSHTargetDeploy(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 
-	// Step 5: Verify the remote runner actually registers online with this Server
-	logf("Waiting for runner %q to register online...", runnerID)
+	// Step 5: For server_to_runner, register/update the reverse_dial_targets entry & initiate active dial;
+	// for other modes, remove any stale linked reverse dial target.
+	var reverseTargetID string
+	if isReverseDial {
+		existing, _ := s.store.GetReverseDialTargetBySSHTarget(r.Context(), id)
+		rec := store.ReverseDialTargetRecord{
+			Name:        target.Name,
+			RunnerID:    runnerID,
+			SSHTargetID: id,
+			DialAddr:    dialAddr,
+			Enabled:     true,
+		}
+		if existing != nil {
+			rec.ID = existing.ID
+			rec.ExpectedFP = existing.ExpectedFP
+		}
+		savedRDT, rErr := s.store.UpsertReverseDialTarget(r.Context(), rec)
+		if rErr != nil {
+			logf("Failed to register reverse dial target: %v", rErr)
+			_ = s.store.UpdateSSHTargetStatus(r.Context(), id, "error", rErr.Error(), logBuf.String(), 0)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": rErr.Error(), "log": logBuf.String()})
+			return
+		}
+		reverseTargetID = savedRDT.ID
+		if s.reverseDial != nil {
+			_ = s.reverseDial.ReconnectNow(r.Context(), savedRDT.ID)
+		}
+		logf("Initiated Server -> Runner active dial to %s (target=%s); waiting for runner %q to register online...", dialAddr, savedRDT.ID, runnerID)
+	} else {
+		if linked, _ := s.store.GetReverseDialTargetBySSHTarget(r.Context(), id); linked != nil {
+			if s.reverseDial != nil {
+				s.reverseDial.RemoveTarget(linked.ID)
+			}
+			_ = s.store.DeleteReverseDialTarget(r.Context(), linked.ID)
+		}
+		logf("Waiting for runner %q to register online...", runnerID)
+	}
+
 	deadline := time.Now().Add(6 * time.Second)
 	connected := false
 	for time.Now().Before(deadline) {
@@ -1552,9 +1614,24 @@ func (s *Server) handleSSHTargetDeploy(w http.ResponseWriter, r *http.Request, i
 		if strings.TrimSpace(remoteTail) != "" {
 			logf("Remote runner.log:\n%s", strings.TrimSpace(remoteTail))
 		}
-		errMsg := fmt.Sprintf("Runner started remotely, but did not connect to %s within 6s.", wsURL)
-		if info.OS == "darwin" && strings.Contains(remoteTail, "no route to host") {
-			errMsg += ` macOS Local Network privacy blocked outgoing LAN access to this server. Click Allow on the macOS prompt for "NexRunner" or enable NexRunner in System Settings -> Privacy & Security -> Local Network (nex-runner will auto-reconnect every 5s once allowed).`
+		var errMsg string
+		if isReverseDial {
+			dialErr := ""
+			if s.reverseDial != nil && reverseTargetID != "" {
+				if st, ok := s.reverseDial.runtimeState(reverseTargetID); ok && st.LastError != "" {
+					dialErr = st.LastError
+				}
+			}
+			errMsg = fmt.Sprintf("Runner started listening on %s, but Server failed to dial within 6s", dialAddr)
+			if dialErr != "" {
+				errMsg += fmt.Sprintf(" (%s)", dialErr)
+			}
+			errMsg += fmt.Sprintf(". Please verify that the runner host firewall (ufw/firewalld/Windows Firewall) or security group allows inbound TCP port %d.", listenPort)
+		} else {
+			errMsg = fmt.Sprintf("Runner started remotely, but did not connect to %s within 6s.", wsURL)
+			if info.OS == "darwin" && strings.Contains(remoteTail, "no route to host") {
+				errMsg += ` macOS Local Network privacy blocked outgoing LAN access to this server. Click Allow on the macOS prompt for "NexRunner" or enable NexRunner in System Settings -> Privacy & Security -> Local Network (nex-runner will auto-reconnect every 5s once allowed).`
+			}
 		}
 		logf("Verification failed: %s", errMsg)
 		_ = s.store.UpdateSSHTargetStatus(r.Context(), id, "error", errMsg, logBuf.String(), 0)
@@ -1567,15 +1644,51 @@ func (s *Server) handleSSHTargetDeploy(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 
-	logf("Deployment succeeded! Runner %q (%s) is online at %s.", target.Name, runnerID, wsURL)
+	if isReverseDial {
+		logf("Deployment succeeded! Runner %q (%s) is online via Server -> Runner active dial (%s).", target.Name, runnerID, dialAddr)
+	} else {
+		logf("Deployment succeeded! Runner %q (%s) is online at %s.", target.Name, runnerID, wsURL)
+	}
 	_ = s.store.UpdateSSHTargetStatus(r.Context(), id, "connected", "", logBuf.String(), time.Now().UnixMilli())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"runner_id": runnerID,
-		"os":        info.OS,
-		"arch":      info.Arch,
-		"log":       logBuf.String(),
+		"ok":                true,
+		"runner_id":         runnerID,
+		"reverse_target_id": reverseTargetID,
+		"os":                info.OS,
+		"arch":              info.Arch,
+		"log":               logBuf.String(),
 	})
+}
+
+func buildWindowsRunnerPSArgs(runnerID, name, wsURL, pairURI, listenAddr, serverFP, workspace, dataDir, pairingToken string) string {
+	psQuote := func(s string) string {
+		return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+	}
+	parts := []string{
+		"'-id'", psQuote(runnerID),
+		"'-name'", psQuote(name),
+	}
+	if listenAddr != "" {
+		parts = append(parts, "'-listen'", psQuote(listenAddr))
+		if serverFP != "" {
+			parts = append(parts, "'-server-fp'", psQuote(serverFP))
+		}
+		if pairingToken != "" {
+			parts = append(parts, "'-token'", psQuote(pairingToken))
+		}
+	} else if pairURI != "" {
+		parts = append(parts, "'-pair'", psQuote(pairURI))
+	} else {
+		parts = append(parts, "'-server'", psQuote(wsURL))
+		if pairingToken != "" {
+			parts = append(parts, "'-token'", psQuote(pairingToken))
+		}
+	}
+	parts = append(parts,
+		"'-workspace'", psQuote(workspace),
+		"'-data-dir'", psQuote(dataDir),
+	)
+	return strings.Join(parts, ",")
 }
 
 func (s *Server) handleSSHTargetStop(w http.ResponseWriter, r *http.Request, id string) {

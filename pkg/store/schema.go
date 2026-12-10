@@ -319,28 +319,50 @@ CREATE TABLE IF NOT EXISTS file_checkpoints (
 CREATE INDEX IF NOT EXISTS idx_file_checkpoints_sess ON file_checkpoints(session_id, event_seq);
 
 CREATE TABLE IF NOT EXISTS ssh_targets (
-    id               TEXT PRIMARY KEY,
-    name             TEXT NOT NULL,
-    ssh_alias        TEXT NOT NULL DEFAULT '',
-    host             TEXT NOT NULL,
-    port             INTEGER NOT NULL DEFAULT 22,
-    username         TEXT NOT NULL DEFAULT '',
-    auth_method      TEXT NOT NULL DEFAULT 'key',
-    key_path         TEXT NOT NULL DEFAULT '',
-    password         TEXT NOT NULL DEFAULT '',
-    workspace_path   TEXT NOT NULL DEFAULT '',
-    install_dir      TEXT NOT NULL DEFAULT '~/.nex-runner',
-    server_ws_url    TEXT NOT NULL DEFAULT '',
-    use_relay        INTEGER NOT NULL DEFAULT 0,
-    install_mode     TEXT NOT NULL DEFAULT 'scp',
-    download_url     TEXT NOT NULL DEFAULT '',
-    last_status      TEXT NOT NULL DEFAULT 'idle',
-    last_error       TEXT NOT NULL DEFAULT '',
-    last_log         TEXT NOT NULL DEFAULT '',
-    last_deployed_at INTEGER NOT NULL DEFAULT 0,
-    created_at       INTEGER NOT NULL,
-    updated_at       INTEGER NOT NULL
+    id                 TEXT PRIMARY KEY,
+    name               TEXT NOT NULL,
+    ssh_alias          TEXT NOT NULL DEFAULT '',
+    host               TEXT NOT NULL,
+    port               INTEGER NOT NULL DEFAULT 22,
+    username           TEXT NOT NULL DEFAULT '',
+    auth_method        TEXT NOT NULL DEFAULT 'key',
+    key_path           TEXT NOT NULL DEFAULT '',
+    password           TEXT NOT NULL DEFAULT '',
+    workspace_path     TEXT NOT NULL DEFAULT '',
+    install_dir        TEXT NOT NULL DEFAULT '~/.nex-runner',
+    server_ws_url      TEXT NOT NULL DEFAULT '',
+    use_relay          INTEGER NOT NULL DEFAULT 0,
+    relay_url          TEXT NOT NULL DEFAULT '',
+    connection_mode    TEXT NOT NULL DEFAULT 'runner_to_server',
+    runner_listen_port INTEGER NOT NULL DEFAULT 18090,
+    dial_host_override TEXT NOT NULL DEFAULT '',
+    install_mode       TEXT NOT NULL DEFAULT 'scp',
+    download_url       TEXT NOT NULL DEFAULT '',
+    last_status        TEXT NOT NULL DEFAULT 'idle',
+    last_error         TEXT NOT NULL DEFAULT '',
+    last_log           TEXT NOT NULL DEFAULT '',
+    last_deployed_at   INTEGER NOT NULL DEFAULT 0,
+    created_at         INTEGER NOT NULL,
+    updated_at         INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS reverse_dial_targets (
+    id                 TEXT PRIMARY KEY,
+    name               TEXT NOT NULL DEFAULT '',
+    runner_id          TEXT NOT NULL DEFAULT '',
+    ssh_target_id      TEXT NOT NULL DEFAULT '',
+    dial_addr          TEXT NOT NULL,
+    expected_fp        TEXT NOT NULL DEFAULT '',
+    enabled            INTEGER NOT NULL DEFAULT 1,
+    last_status        TEXT NOT NULL DEFAULT 'idle',
+    last_error         TEXT NOT NULL DEFAULT '',
+    last_connected_at  INTEGER NOT NULL DEFAULT 0,
+    created_at         INTEGER NOT NULL,
+    updated_at         INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reverse_dial_targets_ssh ON reverse_dial_targets(ssh_target_id);
+CREATE INDEX IF NOT EXISTS idx_reverse_dial_targets_runner ON reverse_dial_targets(runner_id);
 
 CREATE TABLE IF NOT EXISTS paired_devices (
     id              TEXT PRIMARY KEY,

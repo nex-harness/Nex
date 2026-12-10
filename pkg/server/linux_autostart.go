@@ -17,9 +17,11 @@ type linuxRunnerServiceVars struct {
 	InstallDir string // holds runner.env, start-runner.sh
 	LogFile    string
 	PidFile    string
-	ServerWS   string // ignored when PairURI is set
+	ServerWS   string // ignored when PairURI or ListenAddr is set
 	Token      string // ignored when PairURI is set
 	PairURI    string // single-use nex://pair URI; consumed once via `nex-runner pair`
+	ListenAddr string // Server -> Runner reverse-dial listen address (e.g. "0.0.0.0:18090")
+	ServerFP   string // Server Ed25519 SHA-256 fingerprint pinned in -listen mode
 }
 
 // linuxRunnerServiceBody keeps a Linux runner alive and starts it at boot.
@@ -93,8 +95,14 @@ old_umask="$(umask)"; umask 077
   echo "# nex-runner connection settings (managed by Nex deploy; chmod 600)"
   if [ -n "$RUNNER_ID" ]; then echo "NEX_RUNNER_ID=$(envq "$RUNNER_ID")"; fi
   if [ -n "$NAME" ]; then echo "NEX_RUNNER_NAME=$(envq "$NAME")"; fi
-  if [ -z "$PAIR_URI" ] && [ -n "$SERVER_WS" ]; then echo "NEX_SERVER_WS=$(envq "$SERVER_WS")"; fi
-  if [ -z "$PAIR_URI" ] && [ -n "$TOKEN" ]; then echo "NEX_PAIRING_TOKEN=$(envq "$TOKEN")"; fi
+  if [ -n "$LISTEN_ADDR" ]; then
+    echo "NEX_RUNNER_LISTEN=$(envq "$LISTEN_ADDR")"
+    if [ -n "$SERVER_FP" ]; then echo "NEX_SERVER_FP=$(envq "$SERVER_FP")"; fi
+    if [ -n "$TOKEN" ]; then echo "NEX_PAIRING_TOKEN=$(envq "$TOKEN")"; fi
+  else
+    if [ -z "$PAIR_URI" ] && [ -n "$SERVER_WS" ]; then echo "NEX_SERVER_WS=$(envq "$SERVER_WS")"; fi
+    if [ -z "$PAIR_URI" ] && [ -n "$TOKEN" ]; then echo "NEX_PAIRING_TOKEN=$(envq "$TOKEN")"; fi
+  fi
   echo "PATH=$(envq "$RUN_PATH")"
 } > "$ENV_FILE"
 chmod 600 "$ENV_FILE"
@@ -212,6 +220,7 @@ func linuxServiceAssignments(v linuxRunnerServiceVars) string {
 		{"RUNNER_ID", v.RunnerID}, {"NAME", v.Name}, {"BIN", v.Bin}, {"DATA_DIR", v.DataDir},
 		{"WORKSPACE", v.Workspace}, {"INSTALL_DIR", v.InstallDir}, {"LOG_FILE", v.LogFile},
 		{"PID_FILE", v.PidFile}, {"SERVER_WS", v.ServerWS}, {"TOKEN", v.Token}, {"PAIR_URI", v.PairURI},
+		{"LISTEN_ADDR", v.ListenAddr}, {"SERVER_FP", v.ServerFP},
 	} {
 		fmt.Fprintf(&sb, "%s=%s\n", kv[0], shellQuote(kv[1]))
 	}

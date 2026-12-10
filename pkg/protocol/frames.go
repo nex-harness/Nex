@@ -260,7 +260,7 @@ type DisplayConfigSync struct {
 	MaxFPS               int               `json:"max_fps,omitempty"`          // 30 | 60
 	MaxBitrateKbps       int               `json:"max_bitrate_kbps,omitempty"` // e.g. 6000
 	AutoScreenshot       bool              `json:"auto_screenshot"`
-	ICEServers           []ICEServerConfig `json:"ice_servers,omitempty"`
+	ICEServers           []ICEServerConfig `json:"ice_servers"`
 	DownloadMirror       string            `json:"download_mirror,omitempty"`
 }
 

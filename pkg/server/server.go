@@ -119,8 +119,9 @@ type Server struct {
 	mux          *http.ServeMux
 	client       *http.Client
 	streamClient *http.Client
-	relay        *relay.Server
-	remoteMgr *remote.HostManager
+	relay       *relay.Server
+	remoteMgr   *remote.HostManager
+	reverseDial *reverseDialManager
 
 	mu               sync.RWMutex
 	runners          map[string]*runnerConn
@@ -232,6 +233,8 @@ func New(cfg Config) (*Server, error) {
 	}
 	rm.ApplyConfig(rcfg)
 	s.remoteMgr = rm
+	s.reverseDial = newReverseDialManager(s)
+	s.reverseDial.Start()
 	s.restoreLANAccess(ctx)
 
 	return s, nil
@@ -245,6 +248,9 @@ func (s *Server) RemoteManager() *remote.HostManager {
 // Close releases background remote-access tunnels and relay links cleanly.
 func (s *Server) Close() error {
 	s.stopLANListener()
+	if s.reverseDial != nil {
+		s.reverseDial.Close()
+	}
 	if s.remoteMgr != nil {
 		return s.remoteMgr.Close()
 	}

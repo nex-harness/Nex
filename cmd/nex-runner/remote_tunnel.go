@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -113,4 +114,73 @@ func startPairedServerTunnel(ctx context.Context, dataDir string, st *pairedServ
 	}
 	localWS := "ws" + strings.TrimPrefix(lp.LocalURL(), "http") + "/ws/runner"
 	return localWS, st.DeviceToken, func() { _ = lp.Close() }, nil
+}
+
+// loadOrCreateRunnerIdentity ensures <dataDir>/remote_identity.json exists and returns its Ed25519 identity.
+func loadOrCreateRunnerIdentity(dataDir, runnerName string) (*remote.Identity, error) {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, err
+	}
+	cn := strings.TrimSpace(runnerName)
+	if cn == "" {
+		if h, err := os.Hostname(); err == nil && strings.TrimSpace(h) != "" {
+			cn = h
+		} else {
+			cn = "nex-runner"
+		}
+	}
+	return remote.LoadOrCreateIdentity(filepath.Join(dataDir, runnerIdentityFile), "nex-runner-"+cn)
+}
+
+// startReverseListenTunnel binds a TLS 1.3 reverse-dial listener on listenAddr and exposes a loopback
+// HTTP/WebSocket proxy that nex-runner's Node connects to once nex-server dials in.
+func startReverseListenTunnel(
+	ctx context.Context,
+	dataDir string,
+	listenAddr string,
+	runnerID string,
+	runnerName string,
+	expectedServerFP string,
+	expectedToken string,
+) (proxy *remote.ReverseLoopbackProxy, boundAddr string, runnerFP string, cleanup func(), err error) {
+	id, err := loadOrCreateRunnerIdentity(dataDir, runnerName)
+	if err != nil {
+		return nil, "", "", func() {}, fmt.Errorf("load runner identity: %w", err)
+	}
+	if strings.TrimSpace(expectedServerFP) == "" && strings.TrimSpace(expectedToken) == "" {
+		return nil, "", "", func() {}, errors.New("reverse listen mode requires -token / NEX_PAIRING_TOKEN or -server-fp / NEX_SERVER_FP")
+	}
+
+	proxy, err = remote.NewReverseLoopbackProxy(id, remote.ReverseLoopbackOptions{
+		RunnerID:         runnerID,
+		ExpectedServerFP: expectedServerFP,
+		ExpectedToken:    expectedToken,
+		OnSessionReady: func(meta remote.ReverseTunnelMeta) {
+			log.Printf("nex-runner: accepted reverse-dial tunnel from server fp=%s", remote.ShortFingerprint(meta.ServerFP))
+		},
+		OnSessionClosed: func() {
+			log.Printf("nex-runner: reverse-dial tunnel disconnected; waiting for server reconnect on %s", listenAddr)
+		},
+	})
+	if err != nil {
+		return nil, "", "", func() {}, fmt.Errorf("start reverse loopback proxy: %w", err)
+	}
+
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		_ = proxy.Close()
+		return nil, "", "", func() {}, fmt.Errorf("listen on %s: %w", listenAddr, err)
+	}
+
+	go func() {
+		_ = proxy.ServeListener(ctx, ln, func(remoteAddr string, aErr error) {
+			log.Printf("nex-runner: rejected reverse-dial connection from %s: %v", remoteAddr, aErr)
+		})
+	}()
+
+	cleanup = func() {
+		_ = ln.Close()
+		_ = proxy.Close()
+	}
+	return proxy, ln.Addr().String(), id.Fingerprint, cleanup, nil
 }

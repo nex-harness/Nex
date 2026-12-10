@@ -103,6 +103,11 @@ func applyMigrations(mainDB, archiveDB *sql.DB) {
 	_, _ = mainDB.Exec(`ALTER TABLE cron_jobs ADD COLUMN model_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = mainDB.Exec(`ALTER TABLE cron_jobs ADD COLUMN thinking_effort TEXT NOT NULL DEFAULT ''`)
 	_, _ = mainDB.Exec(`ALTER TABLE ssh_targets ADD COLUMN use_relay INTEGER NOT NULL DEFAULT 0`)
+	_, _ = mainDB.Exec(`ALTER TABLE ssh_targets ADD COLUMN relay_url TEXT NOT NULL DEFAULT ''`)
+	_, _ = mainDB.Exec(`ALTER TABLE ssh_targets ADD COLUMN connection_mode TEXT NOT NULL DEFAULT 'runner_to_server'`)
+	_, _ = mainDB.Exec(`ALTER TABLE ssh_targets ADD COLUMN runner_listen_port INTEGER NOT NULL DEFAULT 18090`)
+	_, _ = mainDB.Exec(`ALTER TABLE ssh_targets ADD COLUMN dial_host_override TEXT NOT NULL DEFAULT ''`)
+	_, _ = mainDB.Exec(`UPDATE ssh_targets SET connection_mode = 'relay' WHERE (connection_mode = '' OR connection_mode = 'runner_to_server') AND (use_relay != 0 OR relay_url != '')`)
 	_, _ = mainDB.Exec(`ALTER TABLE runners ADD COLUMN name_customized INTEGER NOT NULL DEFAULT 0`)
 	_, _ = mainDB.Exec(`ALTER TABLE runners ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 1`)
 	_, _ = mainDB.Exec(`ALTER TABLE runners ADD COLUMN update_mode TEXT NOT NULL DEFAULT 'self_update'`)
@@ -188,7 +193,7 @@ type UserPreferences struct {
 	DisplayCodec                 string                      `json:"display_codec"`                           // "auto" | "h264" | "h265" | "av1"
 	DisplayMaxFPS                int                         `json:"display_max_fps"`                         // 30 | 60
 	DisplayMaxBitrateKbps        int                         `json:"display_max_bitrate_kbps"`                // Target max video bitrate in kbps
-	DisplayICEServers            []ICEServerRecord           `json:"display_ice_servers,omitempty"`           // Custom STUN/TURN servers
+	DisplayICEServers            []ICEServerRecord           `json:"display_ice_servers"`                     // Custom STUN/TURN servers (explicit empty array => host candidates only, no external STUN)
 	DisplayDownloadMirror        string                      `json:"display_download_mirror,omitempty"`       // Optional nex-display download mirror URL
 	NotifyEnabled                bool                        `json:"notify_enabled"`                          // Master toggle for Web / Desktop / Mobile notifications
 	NotifyOnComplete             bool                        `json:"notify_on_complete"`                      // Notify when a session run finishes

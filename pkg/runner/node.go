@@ -113,6 +113,12 @@ type Config struct {
 	Tags             []string
 	HTTPClient       *http.Client
 
+	// TunnelReadyCheck & TunnelReadySignal (optional, used in Server -> Runner reverse-listen mode):
+	// when set, StartConnectLoop waits silently for TunnelReadySignal instead of polling & logging
+	// connection errors while no Server reverse-dial session is active.
+	TunnelReadyCheck  func() bool
+	TunnelReadySignal <-chan struct{}
+
 	// Modular capabilities (optional, wired across milestones)
 	ProviderOverride ai.Provider // Optional override for deterministic unit/e2e tests
 	WorkspaceRPC     WorkspaceRPCHandler
@@ -691,6 +697,26 @@ func (n *Node) StartConnectLoop(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if n.cfg.TunnelReadyCheck != nil && !n.cfg.TunnelReadyCheck() {
+			backoff = 200 * time.Millisecond
+			lastErrStr = ""
+			if n.cfg.TunnelReadySignal != nil {
+				select {
+				case <-n.cfg.TunnelReadySignal:
+					continue
+				case <-time.After(2 * time.Second):
+					continue
+				case <-ctx.Done():
+					return
+				}
+			}
+			select {
+			case <-time.After(500 * time.Millisecond):
+				continue
+			case <-ctx.Done():
+				return
+			}
+		}
 		connectedTS := time.Now()
 		err := n.connectOnce(ctx)
 		if ctx.Err() != nil {
@@ -701,6 +727,10 @@ func (n *Node) StartConnectLoop(ctx context.Context) {
 			lastErrStr = ""
 		}
 		if err != nil {
+			// If a reverse-listen tunnel dropped, wait cleanly for the next Server dial without noisy error loops.
+			if n.cfg.TunnelReadyCheck != nil && !n.cfg.TunnelReadyCheck() {
+				continue
+			}
 			msg := err.Error()
 			if msg != lastErrStr || time.Since(lastErrLog) >= 30*time.Second {
 				log.Printf("nex-runner (%s): connection to %s failed: %v (retrying in %s)", n.cfg.RunnerID, n.cfg.ServerWSURL, err, backoff)
@@ -713,10 +743,20 @@ func (n *Node) StartConnectLoop(ctx context.Context) {
 		} else {
 			lastErrStr = ""
 		}
-		select {
-		case <-time.After(backoff):
-		case <-ctx.Done():
-			return
+		if n.cfg.TunnelReadySignal != nil {
+			select {
+			case <-n.cfg.TunnelReadySignal:
+				backoff = 200 * time.Millisecond
+			case <-time.After(backoff):
+			case <-ctx.Done():
+				return
+			}
+		} else {
+			select {
+			case <-time.After(backoff):
+			case <-ctx.Done():
+				return
+			}
 		}
 	}
 }
@@ -1041,7 +1081,7 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 			cfg.MaxBitrateKbps = snap.DisplaySettings.MaxBitrateKbps
 		}
 		cfg.AutoScreenshot = snap.DisplaySettings.AutoScreenshot
-		if len(snap.DisplaySettings.ICEServers) > 0 {
+		if snap.DisplaySettings.ICEServers != nil {
 			cfg.ICEServers = snap.DisplaySettings.ICEServers
 		}
 		cfg.DownloadMirror = snap.DisplaySettings.DownloadMirror

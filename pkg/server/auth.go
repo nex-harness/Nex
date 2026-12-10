@@ -164,8 +164,30 @@ func sha256Hex(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func isReverseDialAllowedPath(method, p string) bool {
+	if p == "/ws/runner" ||
+		p == "/api/v1/health" ||
+		strings.HasPrefix(p, "/llm-proxy/") ||
+		strings.HasPrefix(p, "/api/v1/runners/binary/") {
+		return true
+	}
+	if method == http.MethodGet && (p == "/api/v1/sessions" || strings.HasPrefix(p, "/api/v1/sessions/")) {
+		return true
+	}
+	return false
+}
+
 func (s *Server) isRequestAuthenticated(ctx context.Context, r *http.Request) (enabled bool, ok bool) {
 	if peer, hasPeer := remote.PeerFromContext(ctx); hasPeer {
+		if peer.Transport == "reverse_dial" {
+			// Reverse-dial tunnels are initiated by nex-server to a trusted Runner node.
+			// Only permit runner-scoped endpoints so the tunnel never bypasses Web UI admin auth.
+			if isReverseDialAllowedPath(r.Method, r.URL.Path) {
+				cfg := s.loadWebAuthConfig(ctx)
+				return strings.TrimSpace(cfg.PasswordHash) != "", true
+			}
+			return true, false
+		}
 		if !peer.PairingOnly && peer.DeviceID != "" {
 			if dev, err := s.store.GetPairedDeviceByFP(ctx, peer.PubKeyFP); err == nil && dev != nil {
 				cfg := s.loadWebAuthConfig(ctx)

@@ -37,7 +37,13 @@ import { type ClipboardEvent, type FormEvent, useEffect, useRef, useState } from
 import { apiFetch } from '../core/protocol';
 import { RUNNER_TINT_PALETTE } from '../core/runnerColors';
 import { useNexStore } from '../core/store';
-import { type RunnerRecord, type SSHConfigHost, type SSHTargetRecord } from '../core/types';
+import {
+  type ReverseDialTargetRecord,
+  type RunnerRecord,
+  type SSHConfigHost,
+  type SSHConnectionMode,
+  type SSHTargetRecord,
+} from '../core/types';
 import {
   SectionHeading,
   SettingsGroupCard,
@@ -62,6 +68,9 @@ interface SSHFormState {
   server_ws_url: string;
   use_relay: boolean;
   relay_url: string;
+  connection_mode: SSHConnectionMode;
+  runner_listen_port: string;
+  dial_host_override: string;
   install_mode: 'scp' | 'remote_install';
   download_url: string;
 }
@@ -82,6 +91,9 @@ const EMPTY_FORM: SSHFormState = {
   server_ws_url: '',
   use_relay: false,
   relay_url: '',
+  connection_mode: 'runner_to_server',
+  runner_listen_port: '18090',
+  dial_host_override: '',
   install_mode: 'scp',
   download_url: '',
 };
@@ -206,7 +218,7 @@ function formatRunnerUpdatePhase(locale: LocaleCode, phase?: string, progress?: 
 }
 
 export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => void }) {
-  const { locale, runners, sshTargets, refreshInitialData, refreshRegistries, renameRunner, triggerRunnerUpdate, triggerAllRunnersUpdate } = useNexStore();
+  const { locale, runners, sshTargets, reverseDialTargets, refreshInitialData, refreshRegistries, renameRunner, triggerRunnerUpdate, triggerAllRunnersUpdate } = useNexStore();
 
   const updateRunnerPolicy = async (
     runnerId: string,
@@ -255,6 +267,19 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
   const [relayPairLoading, setRelayPairLoading] = useState(false);
   const [relayCopied, setRelayCopied] = useState(false);
   const [configuredRelays, setConfiguredRelays] = useState<Array<{ name?: string; url: string; connected?: boolean }>>([]);
+  const [serverIdentity, setServerIdentity] = useState<{
+    node_id: string;
+    fingerprint: string;
+    short_fingerprint: string;
+    default_listen_port: number;
+  } | null>(null);
+  const [reverseFormName, setReverseFormName] = useState('');
+  const [reverseFormAddr, setReverseFormAddr] = useState('');
+  const [reverseFormFP, setReverseFormFP] = useState('');
+  const [reverseFormBusy, setReverseFormBusy] = useState(false);
+  const [reverseFormErr, setReverseFormErr] = useState('');
+  const [reverseBusyById, setReverseBusyById] = useState<Record<string, 'reconnect' | 'delete'>>({});
+  const [reverseListenCopied, setReverseListenCopied] = useState(false);
   const [fdaRunnerId, setFdaRunnerId] = useState<string | null>(null);
   const [fdaBusyAction, setFdaBusyAction] = useState<string | null>(null);
   const fdaRunner = fdaRunnerId ? runners.find((item) => item.id === fdaRunnerId) || null : null;
@@ -499,10 +524,118 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
     }
   };
 
+  const loadServerIdentity = async () => {
+    try {
+      const id = await apiFetch<{
+        node_id: string;
+        fingerprint: string;
+        short_fingerprint: string;
+        default_listen_port: number;
+      }>('/api/v1/runners/identity');
+      if (mountedRef.current && id?.fingerprint) {
+        setServerIdentity(id);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const reverseListenCmd = (() => {
+    const port = serverIdentity?.default_listen_port || 18090;
+    const fpFlag = serverIdentity?.fingerprint ? ` -server-fp "${serverIdentity.fingerprint}"` : '';
+    const tokFlag = runnerAuth?.pairing_secret ? ` -token "${runnerAuth.pairing_secret}"` : '';
+    return `./nex-runner -name "My-Isolated-Box" -listen "0.0.0.0:${port}"${fpFlag}${tokFlag}`;
+  })();
+
+  const handleAddReverseDialTarget = async (e: FormEvent) => {
+    e.preventDefault();
+    const dialAddr = reverseFormAddr.trim();
+    if (!dialAddr) {
+      setReverseFormErr(formatMsg(locale, 'runners.reverseDialAddrRequired'));
+      return;
+    }
+    setReverseFormBusy(true);
+    setReverseFormErr('');
+    try {
+      const saved = await apiFetch<ReverseDialTargetRecord>('/api/v1/runners/reverse-targets', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: reverseFormName.trim() || dialAddr,
+          dial_addr: dialAddr,
+          expected_fp: reverseFormFP.trim(),
+          enabled: true,
+        }),
+      });
+      setReverseFormName('');
+      setReverseFormAddr('');
+      setReverseFormFP('');
+      await Promise.all([refreshRegistries(), refreshInitialData()]);
+      onFlash(formatMsg(locale, 'runners.reverseAddedToast', { name: saved.name || saved.dial_addr }));
+    } catch (err) {
+      setReverseFormErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (mountedRef.current) setReverseFormBusy(false);
+    }
+  };
+
+  const handleReconnectReverseTarget = async (t: ReverseDialTargetRecord) => {
+    setReverseBusyById((prev) => ({ ...prev, [t.id]: 'reconnect' }));
+    try {
+      await apiFetch(`/api/v1/runners/reverse-targets/${encodeURIComponent(t.id)}/reconnect`, { method: 'POST' });
+      onFlash(formatMsg(locale, 'runners.reverseReconnectedToast', { name: t.name || t.dial_addr }));
+      window.setTimeout(() => {
+        void Promise.all([refreshRegistries(), refreshInitialData()]);
+      }, 1000);
+    } catch (err) {
+      onFlash(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (mountedRef.current) {
+        setReverseBusyById((prev) => {
+          const next = { ...prev };
+          delete next[t.id];
+          return next;
+        });
+      }
+    }
+  };
+
+  const handleDeleteReverseTarget = async (t: ReverseDialTargetRecord) => {
+    setReverseBusyById((prev) => ({ ...prev, [t.id]: 'delete' }));
+    try {
+      await apiFetch(`/api/v1/runners/reverse-targets/${encodeURIComponent(t.id)}`, { method: 'DELETE' });
+      await Promise.all([refreshRegistries(), refreshInitialData()]);
+      onFlash(formatMsg(locale, 'runners.reverseDeletedToast', { name: t.name || t.dial_addr }));
+    } catch (err) {
+      onFlash(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (mountedRef.current) {
+        setReverseBusyById((prev) => {
+          const next = { ...prev };
+          delete next[t.id];
+          return next;
+        });
+      }
+    }
+  };
+
+  const formatReverseStatusLabel = (st?: string) => {
+    switch (st) {
+      case 'connected':
+        return formatMsg(locale, 'runners.reverseStatusConnected');
+      case 'connecting':
+        return formatMsg(locale, 'runners.reverseStatusConnecting');
+      case 'error':
+        return formatMsg(locale, 'runners.reverseStatusError');
+      default:
+        return formatMsg(locale, 'runners.reverseStatusIdle');
+    }
+  };
+
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
     void loadRunnerAuth();
+    void loadServerIdentity();
     return () => {
       mountedRef.current = false;
     };
@@ -588,6 +721,12 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
     setEditingRunner(matched);
     setAutoUpdateDraft(matched ? matched.auto_update !== false : true);
     setColorDraft(matched?.color || '');
+    const resolvedMode: SSHConnectionMode =
+      t.connection_mode === 'server_to_runner'
+        ? 'server_to_runner'
+        : t.connection_mode === 'relay' || t.use_relay || t.relay_url
+          ? 'relay'
+          : 'runner_to_server';
     setForm({
       id: t.id,
       name: t.name || '',
@@ -602,15 +741,24 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
       workspace_path: t.workspace_path || '',
       install_dir: t.install_dir || '~/.nex-runner',
       server_ws_url: t.server_ws_url || '',
-      use_relay: Boolean(t.use_relay || t.relay_url),
+      use_relay: resolvedMode === 'relay',
       relay_url: t.relay_url || '',
+      connection_mode: resolvedMode,
+      runner_listen_port: String(t.runner_listen_port || 18090),
+      dial_host_override: t.dial_host_override || '',
       install_mode: t.install_mode || 'scp',
       download_url: t.download_url || '',
     });
     setFormError('');
     setDeployLog('');
     setPasteNotice('');
-    setAdvancedOpen(Boolean(t.workspace_path || t.server_ws_url || (t.install_dir && t.install_dir !== '~/.nex-runner')));
+    setAdvancedOpen(Boolean(
+      t.workspace_path ||
+      t.server_ws_url ||
+      (t.install_dir && t.install_dir !== '~/.nex-runner') ||
+      resolvedMode !== 'runner_to_server' ||
+      t.dial_host_override,
+    ));
     setShowPwd(false);
     setConfigMenuOpen(false);
     setModalOpen(true);
@@ -712,8 +860,14 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
           workspace_path: form.workspace_path.trim(),
           install_dir: form.install_dir.trim() || '~/.nex-runner',
           server_ws_url: form.server_ws_url.trim(),
-          use_relay: Boolean(form.relay_url.trim() || form.use_relay),
-          relay_url: form.relay_url.trim(),
+          use_relay: form.connection_mode === 'relay',
+          relay_url: form.connection_mode === 'relay' ? form.relay_url.trim() : '',
+          connection_mode: form.connection_mode,
+          runner_listen_port: (() => {
+            const p = Number(form.runner_listen_port.trim() || '18090');
+            return Number.isInteger(p) && p >= 1 && p <= 65535 ? p : 18090;
+          })(),
+          dial_host_override: form.dial_host_override.trim(),
           install_mode: form.install_mode,
           download_url: form.download_url.trim(),
         }),
@@ -1298,6 +1452,16 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
                         {matchedSsh.ssh_alias}
                       </span>
                     )}
+                    {(matchedSsh?.connection_mode === 'server_to_runner' ||
+                      reverseDialTargets.some((rt) => rt.runner_id === r.id)) && (
+                      <span
+                        data-testid={`runner-reverse-dial-badge-${r.id}`}
+                        className="inline-flex items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 text-ui-xs font-medium text-indigo-600 dark:text-indigo-300"
+                      >
+                        <ArrowRight className="size-3" />
+                        <span>{formatMsg(locale, 'runners.reverseDialBadge')}</span>
+                      </span>
+                    )}
                     {r.status === 'online' && typeof r.latency_ms === 'number' && (
                       <span
                         data-testid={`runner-latency-${r.id}`}
@@ -1566,6 +1730,104 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
         )}
       </SettingsGroupCard>
 
+      {/* Server -> Runner Active Dial Targets */}
+      {reverseDialTargets.length > 0 && (
+        <div className="space-y-3" data-testid="reverse-dial-targets-section">
+          <SectionHeading
+            title={formatMsg(locale, 'runners.reverseTargetsTitle', { count: reverseDialTargets.length })}
+            description={formatMsg(locale, 'runners.reverseTargetsDesc')}
+          />
+          <SettingsGroupCard>
+            {reverseDialTargets.map((rt) => {
+              const busyAction = reverseBusyById[rt.id];
+              const statusTone =
+                rt.last_status === 'connected'
+                  ? 'bg-success-surface text-success-surface-fg'
+                  : rt.last_status === 'error'
+                    ? 'bg-destructive-surface text-destructive-surface-fg'
+                    : 'bg-tag text-foreground-subtle';
+              return (
+                <div
+                  key={rt.id}
+                  data-testid={`reverse-dial-target-${rt.id}`}
+                  className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`size-2 shrink-0 rounded-full ${
+                          rt.last_status === 'connected'
+                            ? 'bg-success'
+                            : rt.last_status === 'error'
+                              ? 'bg-destructive'
+                              : 'bg-amber-500'
+                        }`}
+                      />
+                      <span className="truncate text-ui-sm font-medium text-foreground">
+                        {rt.name || rt.dial_addr}
+                      </span>
+                      <span className={`rounded-md px-1.5 py-0.5 text-ui-xs font-medium ${statusTone}`}>
+                        {formatReverseStatusLabel(rt.last_status)}
+                      </span>
+                      <code className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground-subtle">
+                        {rt.dial_addr}
+                      </code>
+                      {rt.expected_fp && (
+                        <span
+                          title={rt.expected_fp}
+                          className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground-subtlest"
+                        >
+                          {formatMsg(locale, 'runners.reversePinnedFpLabel')}: {rt.expected_fp.slice(0, 12)}…
+                        </span>
+                      )}
+                    </div>
+                    {rt.last_error && (
+                      <div className="mt-1 truncate text-ui-xs text-destructive-surface-fg">
+                        {rt.last_error}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid={`reverse-reconnect-${rt.id}`}
+                      disabled={Boolean(busyAction)}
+                      onClick={() => void handleReconnectReverseTarget(rt)}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-card px-2.5 text-ui-xs font-medium text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground disabled:opacity-50"
+                    >
+                      {busyAction === 'reconnect' ? (
+                        <LoaderCircle className="size-3 animate-spin" />
+                      ) : (
+                        <RefreshCw className="size-3" />
+                      )}
+                      <span>
+                        {busyAction === 'reconnect'
+                          ? formatMsg(locale, 'runners.reverseReconnecting')
+                          : formatMsg(locale, 'runners.reverseReconnect')}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`reverse-delete-${rt.id}`}
+                      disabled={Boolean(busyAction)}
+                      onClick={() => void handleDeleteReverseTarget(rt)}
+                      aria-label={formatMsg(locale, 'runners.removeRunner')}
+                      className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-destructive-surface hover:text-destructive-surface-fg disabled:opacity-50"
+                    >
+                      {busyAction === 'delete' ? (
+                        <LoaderCircle className="size-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="size-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </SettingsGroupCard>
+        </div>
+      )}
+
       {/* Manual Join Steps Modal */}
       {manualModalOpen && (
         <div
@@ -1806,6 +2068,98 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
                     </button>
                   </div>
                 )}
+              </div>
+
+              {/* Server -> Runner Active Dial (One-Way Firewall / Air-Gapped) */}
+              <div
+                data-testid="manual-reverse-dial-section"
+                className="space-y-2.5 rounded-lg border border-border bg-surface/40 p-3.5"
+              >
+                <div>
+                  <div className="text-ui-xs font-medium text-foreground">
+                    {formatMsg(locale, 'runners.reverseSectionTitle')}
+                  </div>
+                  <div className="text-ui-xs text-foreground-subtlest">
+                    {formatMsg(locale, 'runners.reverseSectionDesc')}
+                  </div>
+                  {serverIdentity?.short_fingerprint && (
+                    <div className="mt-1 font-mono text-[11px] text-foreground-subtle">
+                      {formatMsg(locale, 'runners.reverseServerFpLabel')}: {serverIdentity.short_fingerprint}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1">
+                  <div className="text-ui-xs text-foreground-subtle">
+                    {formatMsg(locale, 'runners.reverseListenCmdLabel')}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-surface px-3 py-2">
+                    <code data-testid="runner-reverse-listen-cmd" className="truncate font-mono text-ui-xs text-foreground">
+                      {reverseListenCmd}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(reverseListenCmd);
+                        setReverseListenCopied(true);
+                        setTimeout(() => setReverseListenCopied(false), 1500);
+                      }}
+                      className="flex shrink-0 items-center gap-1 rounded-md border border-border bg-card px-2.5 py-1 text-ui-xs text-foreground transition-colors hover:bg-hover"
+                    >
+                      {reverseListenCopied ? <Check className="size-3 text-success" /> : <Copy className="size-3" />}
+                      <span>{reverseListenCopied ? formatMsg(locale, 'common.copied') : formatMsg(locale, 'runners.copyCommand')}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <form onSubmit={(e) => void handleAddReverseDialTarget(e)} className="space-y-2">
+                  <div className="text-ui-xs text-foreground-subtle">
+                    {formatMsg(locale, 'runners.reverseAddTargetLabel')}
+                  </div>
+                  {reverseFormErr && (
+                    <div className="rounded-md border border-destructive/30 bg-destructive-surface px-2.5 py-1.5 text-ui-xs text-destructive-surface-fg">
+                      {reverseFormErr}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <input
+                      data-testid="reverse-target-name-input"
+                      value={reverseFormName}
+                      onChange={(e) => setReverseFormName(e.target.value)}
+                      placeholder={formatMsg(locale, 'runners.reverseTargetNamePlaceholder')}
+                      className={settingsInputClass}
+                    />
+                    <input
+                      data-testid="reverse-target-addr-input"
+                      value={reverseFormAddr}
+                      onChange={(e) => setReverseFormAddr(e.target.value)}
+                      placeholder={formatMsg(locale, 'runners.reverseDialAddrPlaceholder')}
+                      className={settingsMonoInputClass}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      data-testid="reverse-target-fp-input"
+                      value={reverseFormFP}
+                      onChange={(e) => setReverseFormFP(e.target.value)}
+                      placeholder={formatMsg(locale, 'runners.reverseExpectedFpPlaceholder')}
+                      className={`${settingsMonoInputClass} flex-1`}
+                    />
+                    <button
+                      type="submit"
+                      data-testid="reverse-target-add-btn"
+                      disabled={reverseFormBusy}
+                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-foreground px-3 text-ui-xs font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50"
+                    >
+                      {reverseFormBusy ? <LoaderCircle className="size-3 animate-spin" /> : <Plus className="size-3.5" />}
+                      <span>
+                        {reverseFormBusy
+                          ? formatMsg(locale, 'runners.reverseAddingTarget')
+                          : formatMsg(locale, 'runners.reverseAddTargetBtn')}
+                      </span>
+                    </button>
+                  </div>
+                </form>
               </div>
             </div>
           </div>
@@ -2188,45 +2542,103 @@ export function RunnersSettingsSection({ onFlash }: { onFlash: (msg: string) => 
                     </label>
                     <label className="block space-y-1 sm:col-span-2">
                       <span className="text-ui-xs text-foreground-subtle">
-                        {formatMsg(locale, 'runners.serverWebsocketUrlOverride')}
-                      </span>
-                      <input
-                        value={form.server_ws_url}
-                        onChange={(e) => setForm((p) => ({ ...p, server_ws_url: e.target.value }))}
-                        placeholder={`${wsProto}://${wsHost}/ws/runner`}
-                        className={settingsMonoInputClass}
-                      />
-                    </label>
-                    <label className="block space-y-1 sm:col-span-2">
-                      <span className="text-ui-xs text-foreground-subtle">
-                        {formatMsg(locale, 'runners.relayServerLabel')}
+                        {formatMsg(locale, 'runners.connectionModeLabel')}
                       </span>
                       <select
-                        data-testid="ssh-target-relay-select"
-                        value={form.relay_url || (form.use_relay ? '__primary__' : '')}
+                        data-testid="ssh-target-connection-mode-select"
+                        value={form.connection_mode}
                         onChange={(e) => {
-                          const val = e.target.value;
-                          if (!val) {
-                            setForm((p) => ({ ...p, use_relay: false, relay_url: '' }));
-                          } else if (val === '__primary__') {
-                            setForm((p) => ({ ...p, use_relay: true, relay_url: '' }));
-                          } else {
-                            setForm((p) => ({ ...p, use_relay: true, relay_url: val }));
-                          }
+                          const mode = e.target.value as SSHConnectionMode;
+                          setForm((p) => ({
+                            ...p,
+                            connection_mode: mode,
+                            use_relay: mode === 'relay',
+                            relay_url: mode === 'relay' ? p.relay_url : '',
+                          }));
                         }}
                         className={settingsSelectClass}
                       >
-                        <option value="">{formatMsg(locale, 'runners.relayDirectOption')}</option>
-                        {configuredRelays.map((r) => (
-                          <option key={r.url} value={r.url}>
-                            {r.name ? `${r.name} (${r.url})` : r.url}
-                          </option>
-                        ))}
-                        {configuredRelays.length === 0 && (
-                          <option value="__primary__">{formatMsg(locale, 'runners.useRelayTunnel')}</option>
-                        )}
+                        <option value="runner_to_server">{formatMsg(locale, 'runners.connectionModeRunnerToServer')}</option>
+                        <option value="relay">{formatMsg(locale, 'runners.connectionModeRelay')}</option>
+                        <option value="server_to_runner">{formatMsg(locale, 'runners.connectionModeServerToRunner')}</option>
                       </select>
                     </label>
+                    {form.connection_mode === 'runner_to_server' && (
+                      <label className="block space-y-1 sm:col-span-2">
+                        <span className="text-ui-xs text-foreground-subtle">
+                          {formatMsg(locale, 'runners.serverWebsocketUrlOverride')}
+                        </span>
+                        <input
+                          value={form.server_ws_url}
+                          onChange={(e) => setForm((p) => ({ ...p, server_ws_url: e.target.value }))}
+                          placeholder={`${wsProto}://${wsHost}/ws/runner`}
+                          className={settingsMonoInputClass}
+                        />
+                      </label>
+                    )}
+                    {form.connection_mode === 'relay' && (
+                      <label className="block space-y-1 sm:col-span-2">
+                        <span className="text-ui-xs text-foreground-subtle">
+                          {formatMsg(locale, 'runners.relayServerLabel')}
+                        </span>
+                        <select
+                          data-testid="ssh-target-relay-select"
+                          value={form.relay_url || '__primary__'}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setForm((p) => ({
+                              ...p,
+                              use_relay: true,
+                              relay_url: val === '__primary__' ? '' : val,
+                            }));
+                          }}
+                          className={settingsSelectClass}
+                        >
+                          {configuredRelays.map((r) => (
+                            <option key={r.url} value={r.url}>
+                              {r.name ? `${r.name} (${r.url})` : r.url}
+                            </option>
+                          ))}
+                          {configuredRelays.length === 0 && (
+                            <option value="__primary__">{formatMsg(locale, 'runners.useRelayTunnel')}</option>
+                          )}
+                        </select>
+                      </label>
+                    )}
+                    {form.connection_mode === 'server_to_runner' && (
+                      <>
+                        <div className="rounded-lg border border-indigo-500/25 bg-indigo-500/5 px-3 py-2 text-ui-xs leading-relaxed text-foreground-subtle sm:col-span-2">
+                          {formatMsg(locale, 'runners.connectionModeServerToRunnerHint')}
+                        </div>
+                        <label className="block space-y-1">
+                          <span className="text-ui-xs text-foreground-subtle">
+                            {formatMsg(locale, 'runners.runnerListenPortLabel')}
+                          </span>
+                          <input
+                            data-testid="ssh-target-listen-port-input"
+                            type="number"
+                            min={1}
+                            max={65535}
+                            value={form.runner_listen_port}
+                            onChange={(e) => setForm((p) => ({ ...p, runner_listen_port: e.target.value }))}
+                            placeholder="18090"
+                            className={settingsMonoInputClass}
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-ui-xs text-foreground-subtle">
+                            {formatMsg(locale, 'runners.dialHostOverrideLabel')}
+                          </span>
+                          <input
+                            data-testid="ssh-target-dial-host-input"
+                            value={form.dial_host_override}
+                            onChange={(e) => setForm((p) => ({ ...p, dial_host_override: e.target.value }))}
+                            placeholder={formatMsg(locale, 'runners.dialHostOverridePlaceholder')}
+                            className={settingsMonoInputClass}
+                          />
+                        </label>
+                      </>
+                    )}
                   </div>
                 )}
               </div>

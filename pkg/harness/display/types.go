@@ -217,7 +217,7 @@ type SessionStatePayload struct {
 	LogicalHeight int                        `json:"logical_height,omitempty"`
 	ScaleFactor   float64                    `json:"scale_factor,omitempty"`
 	FPS           int                        `json:"fps,omitempty"`
-	ICEServers    []protocol.ICEServerConfig `json:"ice_servers,omitempty"`
+	ICEServers    []protocol.ICEServerConfig `json:"ice_servers"`
 	ActiveWindow  *WindowInfo                `json:"active_window,omitempty"`
 	Handoff       *HandoffState              `json:"handoff,omitempty"`
 }

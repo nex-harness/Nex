@@ -149,7 +149,7 @@ func NewWebRTCSession(
 		}
 		webrtcICE = append(webrtcICE, s)
 	}
-	if len(webrtcICE) == 0 {
+	if iceServers == nil {
 		webrtcICE = []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}}
 	}
 

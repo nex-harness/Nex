@@ -41,7 +41,9 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
     display_download_mirror: preferences?.display_download_mirror || '',
   }));
   const [iceURL, setIceURL] = useState(
-    preferences?.display_ice_servers?.[0]?.urls?.[0] || DEFAULT_ICE_URL,
+    preferences?.display_ice_servers !== undefined
+      ? (preferences.display_ice_servers[0]?.urls?.[0] || '')
+      : DEFAULT_ICE_URL,
   );
   const [probingRunners, setProbingRunners] = useState<Record<string, boolean>>({});
   const [installingRunners, setInstallingRunners] = useState<Record<string, boolean>>({});
@@ -60,7 +62,11 @@ export function SettingsComputerSection({ onFlash }: { onFlash?: (msg: string) =
       display_max_bitrate_kbps: preferences.display_max_bitrate_kbps || 6000,
       display_download_mirror: preferences.display_download_mirror || '',
     }));
-    setIceURL(preferences.display_ice_servers?.[0]?.urls?.[0] || DEFAULT_ICE_URL);
+    setIceURL(
+      preferences.display_ice_servers !== undefined
+        ? (preferences.display_ice_servers[0]?.urls?.[0] || '')
+        : DEFAULT_ICE_URL,
+    );
   }, [preferences]);
 
   const onlineRunners = runners.filter((r) => r.status === 'online');

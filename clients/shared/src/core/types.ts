@@ -880,6 +880,8 @@ export interface SSHConfigHost {
   identity_file?: string;
 }
 
+export type SSHConnectionMode = 'runner_to_server' | 'relay' | 'server_to_runner';
+
 export interface SSHTargetRecord {
   id: string;
   name: string;
@@ -896,12 +898,31 @@ export interface SSHTargetRecord {
   server_ws_url?: string;
   use_relay?: boolean;
   relay_url?: string;
+  connection_mode?: SSHConnectionMode;
+  runner_listen_port?: number;
+  dial_host_override?: string;
   install_mode: 'scp' | 'remote_install';
   download_url?: string;
   last_status: 'idle' | 'testing' | 'deploying' | 'connected' | 'error' | string;
   last_error?: string;
   last_log?: string;
   last_deployed_at?: number;
+  created_at?: number;
+  updated_at?: number;
+}
+
+export interface ReverseDialTargetRecord {
+  id: string;
+  name: string;
+  runner_id?: string;
+  ssh_target_id?: string;
+  dial_addr: string;
+  expected_fp?: string;
+  enabled: boolean;
+  last_status: 'idle' | 'connecting' | 'connected' | 'error' | string;
+  last_error?: string;
+  last_connected_at?: number;
+  latency_ms?: number;
   created_at?: number;
   updated_at?: number;
 }

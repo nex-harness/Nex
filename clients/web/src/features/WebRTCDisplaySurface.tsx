@@ -74,12 +74,21 @@ export function WebRTCDisplaySurface({
     let alive = true;
     let unsubICE: (() => void) | null = null;
     let statsTimer: number | null = null;
+    let connectTimer: number | null = null;
     let fellBack = false;
     const bootstrapSessionId = sessionIdRef.current;
+
+    const clearConnectTimer = () => {
+      if (connectTimer !== null) {
+        window.clearTimeout(connectTimer);
+        connectTimer = null;
+      }
+    };
 
     const triggerMJPEGFallback = () => {
       if (!alive || fellBack) return;
       fellBack = true;
+      clearConnectTimer();
       if (statsTimer !== null) {
         window.clearInterval(statsTimer);
         statsTimer = null;
@@ -147,11 +156,13 @@ export function WebRTCDisplaySurface({
       }
 
       try {
-        const iceServers: RTCIceServer[] = (st.ice_servers && st.ice_servers.length > 0)
-          ? st.ice_servers.map((s) => ({
-              urls: s.urls,
-              ...(s.username ? { username: s.username, credential: s.credential } : {}),
-            }))
+        const iceServers: RTCIceServer[] = Array.isArray(st.ice_servers)
+          ? st.ice_servers
+              .filter((s) => Array.isArray(s.urls) && s.urls.length > 0)
+              .map((s) => ({
+                urls: s.urls,
+                ...(s.username ? { username: s.username, credential: s.credential } : {}),
+              }))
           : [{ urls: ['stun:stun.l.google.com:19302'] }];
 
         const pc = new RTCPeerConnection({ iceServers });
@@ -195,7 +206,9 @@ export function WebRTCDisplaySurface({
 
         pc.onconnectionstatechange = () => {
           if (!alive) return;
-          if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+          if (pc.connectionState === 'connected') {
+            clearConnectTimer();
+          } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
             triggerMJPEGFallback();
           }
         };
@@ -227,6 +240,14 @@ export function WebRTCDisplaySurface({
         setTransport('webrtc');
         onStatsChangeRef.current?.({ transport: 'webrtc', codec: answer.codec || st.codec });
 
+        // Fast ICE connection timeout guard (5s) for isolated networks where UDP is blocked.
+        connectTimer = window.setTimeout(() => {
+          if (!alive || fellBack) return;
+          if (pc.connectionState !== 'connected') {
+            triggerMJPEGFallback();
+          }
+        }, 5000);
+
         statsTimer = window.setInterval(async () => {
           if (!alive || pc.connectionState !== 'connected') return;
           try {
@@ -253,6 +274,7 @@ export function WebRTCDisplaySurface({
       alive = false;
       offFrame();
       unsubICE?.();
+      clearConnectTimer();
       if (statsTimer !== null) window.clearInterval(statsTimer);
       dcRef.current?.close();
       dcRef.current = null;

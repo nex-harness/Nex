@@ -50,6 +50,19 @@ func main() {
 		}
 		return
 	}
+	// Support `nex-runner identity [-data-dir ...]` to print this runner's Ed25519 NodeID & Fingerprint
+	if len(os.Args) >= 2 && os.Args[1] == "identity" {
+		ifs := flag.NewFlagSet("identity", flag.ExitOnError)
+		iDataDir := ifs.String("data-dir", filepath.Join(userHomeOrDot(), ".nex-runner"), "Local autonomous state directory")
+		iName := ifs.String("name", os.Getenv("NEX_RUNNER_NAME"), "Human-readable runner name")
+		_ = ifs.Parse(os.Args[2:])
+		id, err := loadOrCreateRunnerIdentity(*iDataDir, *iName)
+		if err != nil {
+			log.Fatalf("load/create runner identity failed: %v", err)
+		}
+		fmt.Printf("NodeID:      %s\nFingerprint: %s\n", id.NodeID, id.Fingerprint)
+		return
+	}
 	// Support `nex-runner pair <nex://pair?...> [-data-dir ...] [-name ...]` for intranet/relay pairing
 	if len(os.Args) >= 3 && os.Args[1] == "pair" {
 		pfs := flag.NewFlagSet("pair", flag.ExitOnError)
@@ -86,6 +99,9 @@ func runDaemonWithCancel(ctx context.Context, cancel context.CancelFunc, rawArgs
 	runnerID := fs.String("id", os.Getenv("NEX_RUNNER_ID"), "Unique runner node ID")
 	name := fs.String("name", os.Getenv("NEX_RUNNER_NAME"), "Human-readable runner name")
 	serverWS := fs.String("server", os.Getenv("NEX_SERVER_WS"), "Central server WebSocket URL (e.g. ws://127.0.0.1:8080/ws/runner)")
+	listenAddr := fs.String("listen", os.Getenv("NEX_RUNNER_LISTEN"), "Listen address for Server -> Runner reverse-dial TLS 1.3 tunnel (e.g. 0.0.0.0:18090)")
+	serverFP := fs.String("server-fp", os.Getenv("NEX_SERVER_FP"), "Expected Server Ed25519 SHA-256 fingerprint for mTLS pinning in -listen mode")
+	identityOnly := fs.Bool("identity-only", false, "Print this runner's Ed25519 NodeID & Fingerprint and exit")
 	pairURI := fs.String("pair", os.Getenv("NEX_PAIR_URI"), "Optional nex://pair?... URI for intranet/nex-relay E2EE tunnel pairing")
 	token := fs.String("token", os.Getenv("NEX_PAIRING_TOKEN"), "Runner pairing/auth token")
 	dataDir := fs.String("data-dir", defaultDir, "Local autonomous state & snapshot directory")
@@ -100,6 +116,15 @@ func runDaemonWithCancel(ctx context.Context, cancel context.CancelFunc, rawArgs
 	trayEnabled := fs.Bool("tray", trayDefault, "Show Windows system tray icon and control menu")
 	_ = fs.Parse(rawArgs)
 
+	if *identityOnly {
+		id, err := loadOrCreateRunnerIdentity(*dataDir, *name)
+		if err != nil {
+			log.Fatalf("load/create runner identity failed: %v", err)
+		}
+		fmt.Printf("NodeID:      %s\nFingerprint: %s\n", id.NodeID, id.Fingerprint)
+		return
+	}
+
 	interactive := service.Interactive() && *oncePrompt == ""
 	if relaunched, err := maybeElevateWindows(rawArgs, *noUAC, *uacAttempted, interactive); relaunched {
 		return
@@ -110,7 +135,24 @@ func runDaemonWithCancel(ctx context.Context, cancel context.CancelFunc, rawArgs
 	effectiveServerWS := *serverWS
 	effectiveToken := *token
 	var tunnelCleanup func()
-	if *pairURI != "" {
+	var tunnelReadyCheck func() bool
+	var tunnelReadySignal <-chan struct{}
+	var reverseBoundAddr string
+	var reverseRunnerFP string
+
+	if *listenAddr != "" && *oncePrompt == "" {
+		proxy, bound, rfp, cleanup, err := startReverseListenTunnel(ctx, *dataDir, *listenAddr, *runnerID, *name, *serverFP, effectiveToken)
+		if err != nil {
+			log.Fatalf("failed to start reverse-dial listener on %s: %v", *listenAddr, err)
+		}
+		effectiveServerWS = proxy.LocalWSURL()
+		tunnelReadyCheck = proxy.HasActiveSession
+		tunnelReadySignal = proxy.ReadySignal()
+		reverseBoundAddr = bound
+		reverseRunnerFP = rfp
+		tunnelCleanup = cleanup
+		defer tunnelCleanup()
+	} else if *pairURI != "" {
 		st, transport, err := pairRunnerWithURI(ctx, *dataDir, *pairURI, *name)
 		if err != nil {
 			log.Fatalf("failed to pair with server: %v", err)
@@ -142,19 +184,24 @@ func runDaemonWithCancel(ctx context.Context, cancel context.CancelFunc, rawArgs
 
 	var trayCleanup func()
 	node, err := runner.NewNode(runner.Config{
-		RunnerID:         *runnerID,
-		Name:             *name,
-		AuthToken:        effectiveToken,
-		ServerWSURL:      effectiveServerWS,
-		DataDir:          *dataDir,
-		WorkspaceDefault: *workspace,
-		Version:          version,
-		BuildSHA:         buildSHA,
-		Elevated:         isProcessElevated(),
-		AutoUpdate:       autoUpdate,
+		RunnerID:          *runnerID,
+		Name:              *name,
+		AuthToken:         effectiveToken,
+		ServerWSURL:       effectiveServerWS,
+		DataDir:           *dataDir,
+		WorkspaceDefault:  *workspace,
+		Version:           version,
+		BuildSHA:          buildSHA,
+		Elevated:          isProcessElevated(),
+		AutoUpdate:        autoUpdate,
+		TunnelReadyCheck:  tunnelReadyCheck,
+		TunnelReadySignal: tunnelReadySignal,
 		OnBeforeRestart: func() {
 			if trayCleanup != nil {
 				trayCleanup()
+			}
+			if tunnelCleanup != nil {
+				tunnelCleanup()
 			}
 		},
 	})
@@ -183,7 +230,11 @@ func runDaemonWithCancel(ctx context.Context, cancel context.CancelFunc, rawArgs
 		return
 	}
 
-	fmt.Printf("nex-runner (%s) started; server=%q data=%s\n", node.RunnerID(), effectiveServerWS, *dataDir)
+	if reverseBoundAddr != "" {
+		fmt.Printf("nex-runner (%s) listening for server reverse-dial on %s (fp=%s) data=%s\n", node.RunnerID(), reverseBoundAddr, reverseRunnerFP, *dataDir)
+	} else {
+		fmt.Printf("nex-runner (%s) started; server=%q data=%s\n", node.RunnerID(), effectiveServerWS, *dataDir)
+	}
 	if effectiveServerWS != "" {
 		node.StartConnectLoop(ctx)
 	} else {
