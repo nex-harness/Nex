@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-10
+
+### Added
+- **Keychain + Touch ID Saved Password Login (`clients/app`, `clients/web`)**:
+  - Added macOS Keychain + Touch ID biometric credential storage and quick unlock in `AuthGate.tsx`, backed by `clients/app/biometrics_darwin.go` and Host bridge methods.
+
+### Fixed
+- **Reverse-Dial Keepalives**: Stabilized Server ↔ Runner reverse-dial tunnel keepalive handling (`pkg/remote/reverse_dial.go`, `cmd/nex-runner/remote_tunnel.go`).
+- **Cron Scheduler & Background Task Wakeups**: Embedded `tzdata` in cron scheduler for reliable timezone evaluation without host tzdb, synced cron deletions and run statistics from runner to server, and suppressed duplicate background task wakeups (`pkg/harness/scheduler/cron.go`, `pkg/harness/tools/bg_tasks.go`, `pkg/server/ws.go`).
+- **Sidebar, Teamwork & Status Panel UX**:
+  - Excluded hidden cron and stale sessions from sidebar unread/attention badges (`clients/web/src/core/store.ts`, `ProjectSidebar.tsx`).
+  - Scoped sidebar team drill-down to parent session, displayed subagent model names, cleaned up plugin status & runner UI (`ConversationStatusPanel.tsx`, `SettingsRunners.tsx`), and removed the sticky context auto-compacted badge above the composer (`clients/shared/src/core/reducer.ts`).
+
 ## [0.9.0] - 2026-12-10
 
 ### Added
