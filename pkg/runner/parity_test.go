@@ -379,3 +379,84 @@ func TestGoalModeMultiRoundEndToEndPersistence(t *testing.T) {
 		t.Fatalf("expected persisted goal_lifecycle ending in completed, got %v", phases)
 	}
 }
+
+func TestLatestRealContextTokensPreservesMicrocompactAfterTokens(t *testing.T) {
+	ctx := context.Background()
+	node, err := NewNode(Config{
+		RunnerID:         "run_latest_tok_test",
+		DataDir:          t.TempDir(),
+		WorkspaceDefault: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+
+	sessID := "sess_micro_tok_1"
+	_, err = node.Store().CreateOrUpdateSession(ctx, store.SessionRecord{
+		ID:       sessID,
+		RunnerID: "run_latest_tok_test",
+		Title:    "tok test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	turnPayload, _ := json.Marshal(map[string]any{
+		"telemetry": store.TurnTelemetry{
+			InputTokens:     500_000,
+			CacheReadTokens: 100_000,
+		},
+	})
+	if _, err := node.Store().AppendSessionEvent(ctx, store.SessionEvent{
+		SessionID: sessID,
+		TurnIdx:   1,
+		EventType: string(agent.EventTurnEnd),
+		Payload:   turnPayload,
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := node.latestRealContextTokens(ctx, sessID); got != 600_000 {
+		t.Fatalf("expected 600000 after turn_end, got %d", got)
+	}
+
+	microPayload, _ := json.Marshal(agent.Event{
+		Type:              agent.EventCompaction,
+		Reason:            "microcompact",
+		PrunedToolResults: map[string]string{"c1": "[Compacted tool output]"},
+		Compaction: &agent.CompactionInfo{
+			Status:       "completed",
+			Reason:       "microcompact",
+			BeforeTokens: 600_000,
+			AfterTokens:  585_000,
+		},
+	})
+	if _, err := node.Store().AppendSessionEvent(ctx, store.SessionEvent{
+		SessionID: sessID,
+		TurnIdx:   2,
+		EventType: string(agent.EventCompaction),
+		Payload:   microPayload,
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := node.latestRealContextTokens(ctx, sessID); got != 585_000 {
+		t.Fatalf("expected 585000 preserved after microcompact, got %d", got)
+	}
+
+	fullPayload, _ := json.Marshal(agent.Event{
+		Type:              agent.EventCompaction,
+		Reason:            "auto_compact",
+		CompactedMessages: []ai.Message{ai.NewUserTextMessage("<context-compaction-summary>ok</context-compaction-summary>")},
+	})
+	if _, err := node.Store().AppendSessionEvent(ctx, store.SessionEvent{
+		SessionID: sessID,
+		TurnIdx:   3,
+		EventType: string(agent.EventCompaction),
+		Payload:   fullPayload,
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := node.latestRealContextTokens(ctx, sessID); got != 0 {
+		t.Fatalf("expected 0 reset after full compaction checkpoint, got %d", got)
+	}
+}

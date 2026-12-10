@@ -363,8 +363,13 @@ func CompactMessages(
 	focusInstructions string,
 ) ([]ai.Message, string, error) {
 	splitIdx := findCompactionSplitIndex(msgs, compactKeepRecentMsgs)
+	if splitIdx == 0 && len(msgs) > 2 {
+		// Short histories (3–6 messages) can still exceed the threshold when individual turns
+		// are huge; fall back to keeping the most recent 2 messages while preserving tool pairs.
+		splitIdx = findCompactionSplitIndex(msgs, 2)
+	}
 	if splitIdx == 0 {
-		// Nothing safe to split; at least microcompact everything except the last message.
+		// Nothing safe to split; at least microcompact everything except the last 2 messages.
 		pruned, count := MicrocompactMessages(msgs, 2)
 		if count > 0 {
 			return pruned, fmt.Sprintf("Microcompacted %d historical tool outputs.", count), nil

@@ -770,3 +770,55 @@ func TestMCPTargetRunnersAndShareRemoteSnapshot(t *testing.T) {
 		t.Fatalf("relay entry must not leak install runner command/env/url/headers: %+v", relay)
 	}
 }
+
+func TestModelsAutoCompactThresholdClampingAndSnapshot(t *testing.T) {
+	srv, ts, _ := newTestServer(t, http.DefaultClient)
+
+	_ = postJSON(t, ts.URL+"/api/v1/providers", store.ProviderRecord{
+		ID: "p_compact", Name: "P Compact", Driver: ai.DriverOpenAIResponses, BaseURL: "https://example.com/v1", Enabled: true,
+	})
+
+	cases := []struct {
+		id   string
+		in   int
+		want int
+	}{
+		{id: "m_low", in: 10, want: 30},
+		{id: "m_high", in: 99, want: 95},
+		{id: "m_neg", in: -5, want: 0},
+		{id: "m_custom", in: 55, want: 55},
+	}
+
+	for _, tc := range cases {
+		raw := postJSON(t, ts.URL+"/api/v1/models", ai.ModelMeta{
+			ID:                      tc.id,
+			ProviderID:              "p_compact",
+			DisplayName:             tc.id,
+			ContextWindow:           200000,
+			AutoCompactThresholdPct: tc.in,
+		})
+		var saved ai.ModelMeta
+		if err := json.Unmarshal(raw, &saved); err != nil {
+			t.Fatalf("unmarshal saved model %s: %v", tc.id, err)
+		}
+		if saved.AutoCompactThresholdPct != tc.want {
+			t.Fatalf("model %s: expected response AutoCompactThresholdPct=%d, got %d", tc.id, tc.want, saved.AutoCompactThresholdPct)
+		}
+	}
+
+	snap, err := srv.buildConfigSnapshot(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotByID := map[string]int{}
+	for _, m := range snap.Models {
+		if m.ProviderID == "p_compact" {
+			gotByID[m.ID] = m.AutoCompactThresholdPct
+		}
+	}
+	for _, tc := range cases {
+		if gotByID[tc.id] != tc.want {
+			t.Fatalf("snapshot model %s: expected AutoCompactThresholdPct=%d, got %d", tc.id, tc.want, gotByID[tc.id])
+		}
+	}
+}

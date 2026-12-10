@@ -542,3 +542,232 @@ func TestAutoCompactUsesObservedProviderTokens(t *testing.T) {
 		t.Fatalf("expected compaction before_tokens to reflect observed provider tokens >= 850000, got %d", beforeTokens)
 	}
 }
+
+func TestAutoCompactTriggersAfterMicrocompactWithObservedTokens(t *testing.T) {
+	// History has a bulky old tool_result (>= 1200 bytes) that triggers Tier 1 microcompact,
+	// but the saved heuristic tokens (~450) are tiny compared to InitialObservedInputTokens (600k).
+	// With AutoCompactThresholdPct=50 on a 1M window (threshold 500k), Tier 2 auto_compact MUST still trigger!
+	history := []ai.Message{
+		ai.NewUserTextMessage("inspect file"),
+		{Role: ai.RoleAssistant, Content: []ai.ContentBlock{{Type: ai.BlockToolCall, ToolCallID: "c1", ToolName: "read", Arguments: json.RawMessage(`{}`)}}},
+		ai.NewToolResultMessage("c1", "read", strings.Repeat("a", 1800), false),
+		ai.NewUserTextMessage("follow up 1"),
+		{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("reply 1")}},
+		ai.NewUserTextMessage("follow up 2"),
+		{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("reply 2")}},
+		ai.NewUserTextMessage("follow up 3"),
+		{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("reply 3")}},
+		ai.NewUserTextMessage("follow up 4"),
+		{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("reply 4")}},
+	}
+
+	var sawMicro, sawAuto bool
+	var microAfter, autoBefore int
+	prov := &retryScriptedProvider{
+		fn: func(_ int, req *ai.StreamRequest) (<-chan ai.StreamEvent, error) {
+			if strings.Contains(req.SystemPrompt, "conversation compactor") {
+				return makeDoneStream(&ai.Message{
+					Role:    ai.RoleAssistant,
+					Content: []ai.ContentBlock{ai.TextBlock("## Summary\n- Compacted after microcompact.")},
+				}), nil
+			}
+			return makeDoneStream(&ai.Message{
+				Role:    ai.RoleAssistant,
+				Content: []ai.ContentBlock{ai.TextBlock("done")},
+			}), nil
+		},
+	}
+
+	loop := NewLoop(LoopConfig{
+		SessionID:                  "sess_micro_then_auto",
+		Model:                      "auto/gemini-4-neon",
+		Provider:                   prov,
+		ContextWindow:              1_000_000,
+		AutoCompactThresholdPct:    50,
+		InitialObservedInputTokens: 600_000,
+		OnEvent: func(ev Event) {
+			if ev.Type == EventCompaction && ev.Compaction != nil && ev.Compaction.Status == "completed" {
+				if ev.Reason == "microcompact" {
+					sawMicro = true
+					microAfter = ev.Compaction.AfterTokens
+				}
+				if ev.Reason == "auto_compact" {
+					sawAuto = true
+					autoBefore = ev.Compaction.BeforeTokens
+				}
+			}
+		},
+	}, history)
+
+	prompt := ai.NewUserTextMessage("continue")
+	if _, err := loop.Run(context.Background(), &prompt); err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if !sawMicro {
+		t.Fatalf("expected Tier 1 microcompact to trigger")
+	}
+	if microAfter < 595_000 || microAfter >= 600_000 {
+		t.Fatalf("expected microcompact AfterTokens to deduct saved tokens from observed 600k, got %d", microAfter)
+	}
+	if !sawAuto {
+		t.Fatalf("expected Tier 2 auto_compact to trigger after microcompact when adjusted tokens (%d) >= 500k", microAfter)
+	}
+	if autoBefore != microAfter {
+		t.Fatalf("expected auto_compact BeforeTokens (%d) to match microcompact AfterTokens (%d)", autoBefore, microAfter)
+	}
+}
+
+func TestAutoCompactSkippedWhenMicrocompactDropsBelowThreshold(t *testing.T) {
+	// Observed tokens = 510k on 1M window (50% threshold = 500k).
+	// Old bulky tool output (~105KB => ~30k tokens) drops adjusted tokens below 500k, so auto_compact must NOT fire.
+	history := []ai.Message{
+		ai.NewUserTextMessage("read huge log"),
+		{Role: ai.RoleAssistant, Content: []ai.ContentBlock{{Type: ai.BlockToolCall, ToolCallID: "c1", ToolName: "read", Arguments: json.RawMessage(`{}`)}}},
+		ai.NewToolResultMessage("c1", "read", strings.Repeat("x", 105_000), false),
+		ai.NewUserTextMessage("recent 1"),
+		{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("ok 1")}},
+		ai.NewUserTextMessage("recent 2"),
+		{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("ok 2")}},
+		ai.NewUserTextMessage("recent 3"),
+		{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("ok 3")}},
+		ai.NewUserTextMessage("recent 4"),
+		{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("ok 4")}},
+	}
+
+	var sawMicro, sawAuto bool
+	prov := &retryScriptedProvider{
+		fn: func(_ int, req *ai.StreamRequest) (<-chan ai.StreamEvent, error) {
+			if strings.Contains(req.SystemPrompt, "conversation compactor") {
+				t.Fatalf("did not expect LLM compactor call when microcompact drops below threshold")
+			}
+			return makeDoneStream(&ai.Message{
+				Role:    ai.RoleAssistant,
+				Content: []ai.ContentBlock{ai.TextBlock("done")},
+			}), nil
+		},
+	}
+
+	loop := NewLoop(LoopConfig{
+		SessionID:                  "sess_micro_enough",
+		Model:                      "auto/gemini-4-neon",
+		Provider:                   prov,
+		ContextWindow:              1_000_000,
+		AutoCompactThresholdPct:    50,
+		InitialObservedInputTokens: 510_000,
+		OnEvent: func(ev Event) {
+			if ev.Type == EventCompaction && ev.Compaction != nil && ev.Compaction.Status == "completed" {
+				if ev.Reason == "microcompact" {
+					sawMicro = true
+				}
+				if ev.Reason == "auto_compact" {
+					sawAuto = true
+				}
+			}
+		},
+	}, history)
+
+	prompt := ai.NewUserTextMessage("next")
+	if _, err := loop.Run(context.Background(), &prompt); err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if !sawMicro {
+		t.Fatalf("expected microcompact to trigger")
+	}
+	if sawAuto {
+		t.Fatalf("expected auto_compact NOT to trigger after microcompact dropped adjusted tokens below 500k")
+	}
+}
+
+func TestCompactMessagesCompactsShortHistoryOverThreshold(t *testing.T) {
+	msgs := []ai.Message{
+		ai.NewUserTextMessage("msg 1 " + strings.Repeat("alpha ", 200)),
+		{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("reply 1 " + strings.Repeat("beta ", 200))}},
+		ai.NewUserTextMessage("msg 2"),
+		{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("reply 2")}},
+	}
+	compacted, summary, err := CompactMessages(context.Background(), nil, "", msgs, "")
+	if err != nil {
+		t.Fatalf("CompactMessages failed: %v", err)
+	}
+	if summary == "" || len(compacted) >= len(msgs) {
+		t.Fatalf("expected short 4-message history to compact via keepRecent=2 fallback, got len=%d summary=%q", len(compacted), summary)
+	}
+	if !strings.Contains(compacted[0].PlainText(), "<context-compaction-summary") {
+		t.Fatalf("expected summary message first, got %+v", compacted[0])
+	}
+}
+
+type injectingContextHooks struct{}
+
+func (h *injectingContextHooks) OnContextBuild(_ context.Context, msgs []ai.Message) ([]ai.Message, error) {
+	out := make([]ai.Message, 0, len(msgs)+1)
+	out = append(out, msgs...)
+	out = append(out, ai.NewUserTextMessage("ephemeral injected reminder"))
+	return out, nil
+}
+func (h *injectingContextHooks) OnToolCall(_ context.Context, _ string, args json.RawMessage) (ToolCallDecision, error) {
+	return ToolCallDecision{UpdatedArgs: args}, nil
+}
+func (h *injectingContextHooks) OnToolResult(_ context.Context, _ string, _ json.RawMessage, _ tools.Result) (ToolResultMutation, error) {
+	return ToolResultMutation{}, nil
+}
+
+func TestObservedMsgCountIgnoresOnContextBuildInjection(t *testing.T) {
+	history := []ai.Message{
+		ai.NewUserTextMessage("first"),
+		{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("first reply")}},
+	}
+
+	var sawAutoCompact bool
+	prov := &retryScriptedProvider{
+		fn: func(_ int, req *ai.StreamRequest) (<-chan ai.StreamEvent, error) {
+			if strings.Contains(req.SystemPrompt, "conversation compactor") {
+				return makeDoneStream(&ai.Message{
+					Role:    ai.RoleAssistant,
+					Content: []ai.ContentBlock{ai.TextBlock("## Summary\n- Compacted.")},
+				}), nil
+			}
+			msg := &ai.Message{
+				Role:    ai.RoleAssistant,
+				Content: []ai.ContentBlock{ai.TextBlock("ok")},
+			}
+			ch := make(chan ai.StreamEvent, 2)
+			ch <- ai.StreamEvent{Type: ai.StreamEventTextDelta, TextDelta: "ok"}
+			ch <- ai.StreamEvent{
+				Type:       ai.StreamEventDone,
+				Message:    msg,
+				StopReason: ai.StopReasonEndTurn,
+				Usage:      ai.Usage{InputTokens: 600_000, OutputTokens: 20},
+			}
+			close(ch)
+			return ch, nil
+		},
+	}
+
+	loop := NewLoop(LoopConfig{
+		SessionID:               "sess_hook_msgcount",
+		Model:                   "auto/gemini-4-neon",
+		Provider:                prov,
+		ContextWindow:           1_000_000,
+		AutoCompactThresholdPct: 50,
+		Hooks:                   &injectingContextHooks{},
+		OnEvent: func(ev Event) {
+			if ev.Type == EventCompaction && ev.Reason == "auto_compact" && ev.Compaction != nil && ev.Compaction.Status == "completed" {
+				sawAutoCompact = true
+			}
+		},
+	}, history)
+
+	p1 := ai.NewUserTextMessage("turn 1")
+	if _, err := loop.Run(context.Background(), &p1); err != nil {
+		t.Fatalf("Run 1 failed: %v", err)
+	}
+	// Turn 2 should retain the 600k observed baseline even though OnContextBuild injected +1 ephemeral message on turn 1.
+	p2 := ai.NewUserTextMessage("turn 2")
+	if _, err := loop.Run(context.Background(), &p2); err != nil {
+		t.Fatalf("Run 2 failed: %v", err)
+	}
+	if !sawAutoCompact {
+		t.Fatalf("expected auto_compact on turn 2 using 600k observed tokens without OnContextBuild msg count drift")
+	}
+}

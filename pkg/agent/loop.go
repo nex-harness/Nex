@@ -367,6 +367,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 		var stopReason ai.StopReason
 		var startTS, firstTokenTS time.Time
 		var req *ai.StreamRequest
+		var reqBaseMsgCount int
 		gotDoneEvent := false
 		compactedOnOverflow := false
 		steeredMidStream := false
@@ -378,6 +379,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 			reqMsgs := make([]ai.Message, len(l.messages))
 			copy(reqMsgs, l.messages)
 			l.mu.Unlock()
+			reqBaseMsgCount = len(reqMsgs)
 
 			reqMsgs, _ = PruneOldToolImages(reqMsgs, 3)
 
@@ -646,7 +648,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 			if observedIn := turnUsage.TotalInputTokens(); observedIn > 0 {
 				l.mu.Lock()
 				l.lastObservedInputTokens = observedIn
-				l.lastObservedMsgCount = len(req.Messages)
+				l.lastObservedMsgCount = reqBaseMsgCount
 				l.mu.Unlock()
 			}
 			telemetryPtr = &tel
@@ -810,13 +812,18 @@ func (l *Loop) maybePreFlightCompact(ctx context.Context, turnNo int, activeSect
 	// prompt caching without duplicating the entire message history into session_events.
 	pruned, prunedMap := MicrocompactMessagesDetailed(snapshot, microcompactKeepRecent)
 	if len(prunedMap) > 0 {
+		beforeHeuristic := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.toolDefs, snapshot)
+		afterHeuristic := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.toolDefs, pruned)
+		savedTokens := max(0, beforeHeuristic-afterHeuristic)
+		adjustedAfter := max(afterHeuristic, estTokens-savedTokens)
+
 		l.mu.Lock()
 		l.messages = pruned
-		l.lastObservedInputTokens = 0
-		l.lastObservedMsgCount = 0
+		if l.lastObservedInputTokens > 0 {
+			l.lastObservedInputTokens = max(0, l.lastObservedInputTokens-savedTokens)
+		}
 		l.mu.Unlock()
 		snapshot = pruned
-		afterTokens := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.toolDefs, snapshot)
 		l.emit(Event{
 			Type:              EventCompaction,
 			TurnIdx:           turnNo,
@@ -828,10 +835,10 @@ func (l *Loop) maybePreFlightCompact(ctx context.Context, turnNo int, activeSect
 				BeforeMessages: len(snapshot),
 				AfterMessages:  len(snapshot),
 				BeforeTokens:   estTokens,
-				AfterTokens:    afterTokens,
+				AfterTokens:    adjustedAfter,
 			},
 		})
-		estTokens = afterTokens
+		estTokens = adjustedAfter
 	}
 
 	// Tier 2 (per-model threshold, default 80%): full LLM-backed compaction with deterministic fallback

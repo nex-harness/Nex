@@ -307,12 +307,23 @@ func (n *Node) latestRealContextTokens(ctx context.Context, sessionID string) in
 		switch ev.EventType {
 		case string(agent.EventCompaction):
 			var parsed struct {
-				CompactedMessages []ai.Message      `json:"compacted_messages"`
-				PrunedToolResults map[string]string `json:"pruned_tool_results"`
+				CompactedMessages []ai.Message          `json:"compacted_messages"`
+				PrunedToolResults map[string]string     `json:"pruned_tool_results"`
+				Compaction        *agent.CompactionInfo `json:"compaction"`
 			}
-			if json.Unmarshal(ev.Payload, &parsed) == nil && (len(parsed.CompactedMessages) > 0 || len(parsed.PrunedToolResults) > 0) {
-				// History was replaced or pruned by a compaction checkpoint; discard pre-compaction observations.
-				latest = 0
+			if json.Unmarshal(ev.Payload, &parsed) == nil {
+				if len(parsed.CompactedMessages) > 0 {
+					// History was replaced by a full compaction checkpoint; discard pre-compaction observations.
+					latest = 0
+				} else if len(parsed.PrunedToolResults) > 0 {
+					// Microcompaction pruned bulky tool outputs without resetting the entire history;
+					// preserve the adjusted token count when available.
+					if parsed.Compaction != nil && parsed.Compaction.AfterTokens > 0 {
+						latest = parsed.Compaction.AfterTokens
+					} else {
+						latest = 0
+					}
+				}
 			}
 		case string(agent.EventTurnEnd):
 			var parsed struct {
@@ -490,6 +501,9 @@ func (n *Node) ExecutePrompt(
 		sessRec.Status = "running"
 		sessRec.ProviderID = provID
 		sessRec.ModelID = modelID
+		if modelMeta.ContextWindow > 0 {
+			sessRec.ContextWindowLimit = modelMeta.ContextWindow
+		}
 		if p.ThinkingEffort != "" {
 			sessRec.ThinkingEffort = string(p.ThinkingEffort)
 		}

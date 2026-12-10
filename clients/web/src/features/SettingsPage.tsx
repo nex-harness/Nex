@@ -1670,13 +1670,15 @@ function ProvidersAndModelsSection({
       }
       const batchPayload = chosen.map((id) => {
         const meta: Partial<ModelMeta> = metaById[id] || {};
+        const existing = models.find((m) => m.provider_id === draft.id && m.id === id);
         return {
           id,
           provider_id: draft.id,
           display_name: meta.display_name || id,
-          source: meta.source || 'models.dev',
+          source: existing?.source === 'custom' ? 'custom' : meta.source || 'models.dev',
           context_window: meta.context_window || 128000,
           max_output_tokens: meta.max_output_tokens || 16384,
+          auto_compact_threshold_pct: existing?.auto_compact_threshold_pct || meta.auto_compact_threshold_pct || 0,
           supports_vision: meta.supports_vision ?? false,
           supports_pdf: meta.supports_pdf ?? false,
           supports_audio: meta.supports_audio ?? false,
@@ -1685,6 +1687,7 @@ function ProvidersAndModelsSection({
           supports_reasoning: meta.supports_reasoning ?? false,
           supports_caching: meta.supports_caching ?? false,
           reasoning_levels: meta.reasoning_levels,
+          reasoning_map: existing?.reasoning_map || meta.reasoning_map,
           pricing: meta.pricing,
         };
       });
@@ -1804,6 +1807,12 @@ function ProvidersAndModelsSection({
     const parsedLevels = parseReasoningLevelsInput(newReasoningLevels);
     const parsedMap = parseReasoningMapInput(newReasoningMap);
     const baseMeta = lookedUpMeta || editingModel;
+    const rawAutoCompactPct = newAutoCompactPct.trim();
+    const parsedAutoCompactPct = Number(rawAutoCompactPct);
+    const autoCompactThresholdPct =
+      rawAutoCompactPct && Number.isFinite(parsedAutoCompactPct) && parsedAutoCompactPct > 0
+        ? Math.min(95, Math.max(30, Math.round(parsedAutoCompactPct)))
+        : 0;
     await apiFetch('/api/v1/models', {
       method: 'POST',
       body: JSON.stringify({
@@ -1814,9 +1823,7 @@ function ProvidersAndModelsSection({
         source: 'custom',
         context_window: newCtxWin,
         max_output_tokens: newMaxOut,
-        auto_compact_threshold_pct: newAutoCompactPct.trim()
-          ? Math.min(95, Math.max(30, Math.round(Number(newAutoCompactPct))))
-          : 0,
+        auto_compact_threshold_pct: autoCompactThresholdPct,
         supports_vision: newSupportsVision,
         supports_pdf: newSupportsPDF,
         supports_tools: newSupportsTools,

@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/store"
@@ -367,6 +368,11 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		for i := range batch {
 			if batch[i].Source == "" {
 				batch[i].Source = "custom"
+			}
+			if batch[i].AutoCompactThresholdPct <= 0 {
+				batch[i].AutoCompactThresholdPct = 0
+			} else {
+				batch[i].AutoCompactThresholdPct = agent.EffectiveAutoCompactThresholdPct(batch[i].AutoCompactThresholdPct)
 			}
 		}
 		if err := s.store.UpsertModelsBatch(r.Context(), batch, true); err != nil {
