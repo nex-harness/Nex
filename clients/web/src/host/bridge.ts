@@ -50,6 +50,10 @@ export interface HostBridge {
   getAuthToken(serverUrl?: string): Promise<string | null>;
   setAuthToken(token: string, serverUrl?: string): Promise<void>;
   clearAuthToken(serverUrl?: string): Promise<void>;
+  hasSavedPassword(serverUrl?: string): Promise<boolean>;
+  setSavedPassword(password: string, serverUrl?: string): Promise<void>;
+  unlockSavedPassword(serverUrl?: string, reason?: string): Promise<string | null>;
+  clearSavedPassword(serverUrl?: string): Promise<void>;
   getNotificationPermission(): NotificationPermissionState;
   requestNotificationPermission(): Promise<NotificationPermissionState>;
   isWindowFocused(): boolean;
@@ -269,6 +273,35 @@ export function createHostBridge(): HostBridge {
         localStorage.removeItem(TOKEN_KEY);
       } catch {
         // ignore storage errors
+      }
+    },
+
+    async hasSavedPassword(serverUrl?: string): Promise<boolean> {
+      if (!hasNativeMyGo) return false;
+      try {
+        return Boolean(await NexHost.hasSavedPassword(serverUrl || ''));
+      } catch {
+        return false;
+      }
+    },
+
+    async setSavedPassword(password: string, serverUrl?: string): Promise<void> {
+      if (!hasNativeMyGo) return;
+      await NexHost.setSavedPassword(serverUrl || '', password);
+    },
+
+    async unlockSavedPassword(serverUrl?: string, reason = ''): Promise<string | null> {
+      if (!hasNativeMyGo) return null;
+      const pwd = await NexHost.unlockSavedPassword(serverUrl || '', reason);
+      return pwd || null;
+    },
+
+    async clearSavedPassword(serverUrl?: string): Promise<void> {
+      if (!hasNativeMyGo) return;
+      try {
+        await NexHost.clearSavedPassword(serverUrl || '');
+      } catch {
+        // ignore
       }
     },
 

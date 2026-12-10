@@ -48,6 +48,7 @@ type HostInfo struct {
 	PairedHosts            []remote.PairedHostProfile `json:"paired_hosts"`
 	SupportsLocalMode      bool                       `json:"supports_local_mode"`
 	NotificationsSupported bool                       `json:"notifications_supported"`
+	BiometricsAvailable    bool                       `json:"biometrics_available,omitempty"`
 	RecentServers          []string                   `json:"recent_servers"`
 }
 
@@ -64,10 +65,12 @@ type localInstance interface {
 
 // HostServiceOptions configures a HostService instance.
 type HostServiceOptions struct {
-	ConfigDir    string
-	WorkspaceDir string
-	LocalAddr    string
-	Secrets      SecretStore
+	ConfigDir             string
+	WorkspaceDir          string
+	LocalAddr             string
+	Secrets               SecretStore
+	BiometricsAvailableFn func() bool
+	BiometricsAuthFn      func(reason string) error
 }
 
 type persistedHostConfig struct {
@@ -83,17 +86,19 @@ const maxRecentServers = 8
 // HostService exposes typed IPC methods bound as "NexHost" via mygo.BindAs
 // across Linux, macOS, Windows, iOS, and Android.
 type HostService struct {
-	mu           sync.Mutex
-	configDir    string
-	workspaceDir string
-	localAddr    string
-	secrets      SecretStore
-	cfg          persistedHostConfig
-	localInst    localInstance
-	localURL     string
-	remoteProxy  *remote.LocalProxy
-	pushToken    string
-	appReady     bool
+	mu              sync.Mutex
+	configDir       string
+	workspaceDir    string
+	localAddr       string
+	secrets         SecretStore
+	biometricsAvail func() bool
+	biometricsAuth  func(reason string) error
+	cfg             persistedHostConfig
+	localInst       localInstance
+	localURL        string
+	remoteProxy     *remote.LocalProxy
+	pushToken       string
+	appReady        bool
 }
 
 // NewHostService loads persisted host configuration and initializes secret storage.
@@ -117,11 +122,22 @@ func NewHostService(opts HostServiceOptions) *HostService {
 		localAddr = "127.0.0.1:0"
 	}
 
+	bioAvail := opts.BiometricsAvailableFn
+	if bioAvail == nil {
+		bioAvail = biometricsAvailable
+	}
+	bioAuth := opts.BiometricsAuthFn
+	if bioAuth == nil {
+		bioAuth = authenticateWithBiometrics
+	}
+
 	h := &HostService{
-		configDir:    cfgDir,
-		workspaceDir: strings.TrimSpace(opts.WorkspaceDir),
-		localAddr:    localAddr,
-		secrets:      sec,
+		configDir:       cfgDir,
+		workspaceDir:    strings.TrimSpace(opts.WorkspaceDir),
+		localAddr:       localAddr,
+		secrets:         sec,
+		biometricsAvail: bioAvail,
+		biometricsAuth:  bioAuth,
 	}
 	h.loadConfigLocked()
 	return h
@@ -296,6 +312,7 @@ func (h *HostService) infoLocked() HostInfo {
 		PairedHosts:            paired,
 		SupportsLocalMode:      supportsLocalMode,
 		NotificationsSupported: notifSupported,
+		BiometricsAvailable:    h.biometricsAvail != nil && h.biometricsAvail(),
 		RecentServers:          recent,
 	}
 }
@@ -405,6 +422,43 @@ func (h *HostService) SetAuthToken(serverURL, token string) error {
 // ClearAuthToken deletes any stored bearer token for serverURL.
 func (h *HostService) ClearAuthToken(serverURL string) error {
 	return h.secrets.Delete(tokenSecretKey(serverURL))
+}
+
+// HasSavedPassword reports whether a saved login password exists in the secure store for serverURL.
+func (h *HostService) HasSavedPassword(serverURL string) (bool, error) {
+	raw, err := h.secrets.Get(passwordSecretKey(serverURL))
+	if err != nil {
+		return false, nil
+	}
+	return len(raw) > 0, nil
+}
+
+// SetSavedPassword persists the login password for serverURL in the OS keychain/secret store.
+func (h *HostService) SetSavedPassword(serverURL, password string) error {
+	key := passwordSecretKey(serverURL)
+	if password == "" {
+		return h.secrets.Delete(key)
+	}
+	return h.secrets.Set(key, []byte(password))
+}
+
+// UnlockSavedPassword verifies biometric/owner authentication when available, then returns the saved password for serverURL.
+func (h *HostService) UnlockSavedPassword(serverURL, reason string) (string, error) {
+	raw, err := h.secrets.Get(passwordSecretKey(serverURL))
+	if err != nil || len(raw) == 0 {
+		return "", errors.New("no saved password")
+	}
+	if h.biometricsAvail != nil && h.biometricsAvail() && h.biometricsAuth != nil {
+		if authErr := h.biometricsAuth(reason); authErr != nil {
+			return "", authErr
+		}
+	}
+	return string(raw), nil
+}
+
+// ClearSavedPassword deletes any saved login password for serverURL.
+func (h *HostService) ClearSavedPassword(serverURL string) error {
+	return h.secrets.Delete(passwordSecretKey(serverURL))
 }
 
 // parseNotificationSessionID extracts a session ID from a notification identifier,
@@ -1047,13 +1101,21 @@ func FormFactorName() string {
 	return "desktop"
 }
 
-func tokenSecretKey(serverURL string) string {
+func scopedSecretKey(prefix, serverURL string) string {
 	norm, err := NormalizeServerURL(serverURL)
 	if err != nil || norm == "" {
-		return "token:default"
+		return prefix + ":default"
 	}
 	sum := sha256.Sum256([]byte(norm))
-	return "token:" + hex.EncodeToString(sum[:16])
+	return prefix + ":" + hex.EncodeToString(sum[:16])
+}
+
+func tokenSecretKey(serverURL string) string {
+	return scopedSecretKey("token", serverURL)
+}
+
+func passwordSecretKey(serverURL string) string {
+	return scopedSecretKey("pwd", serverURL)
 }
 
 func prependRecentServer(existing []string, urlStr string) []string {

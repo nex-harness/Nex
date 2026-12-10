@@ -14,7 +14,7 @@ import {
   useNexStore,
 } from '../core/store';
 import { wsClient } from '../core/wsClient';
-import { createHostBridge } from '../host/bridge';
+import { createHostBridge, hostBridge } from '../host/bridge';
 import { formatRunnerVersion, parsePastedSSHTarget } from '../features/SettingsRunners';
 import { computeTurnTickLayout } from '../features/ConversationPane';
 import { ConversationStatusPanel } from '../features/ConversationStatusPanel';
@@ -1434,6 +1434,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
 
     // 3. AuthGate blocks workspace when authEnabled && !authenticated
     const origBootstrap = useNexStore.getState().bootstrap;
+    const origLogin = useNexStore.getState().loginWithPassword;
     const loginSpy = vi.fn().mockResolvedValue({ ok: true });
     useNexStore.setState({
       locale: 'zh-CN',
@@ -1487,7 +1488,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       fireEvent.click(screen.getByTestId('ssh-mode-remote_install'));
       expect(screen.queryByTestId('ssh-download-url-input')).toBeNull();
     } finally {
-      useNexStore.setState({ bootstrap: origBootstrap, authEnabled: false, authenticated: true });
+      useNexStore.setState({ bootstrap: origBootstrap, loginWithPassword: origLogin, authEnabled: false, authenticated: true });
     }
   });
 
@@ -8334,5 +8335,79 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     });
     rerender(<App />);
     expect(screen.getByTestId('subagent-session-model').textContent).toContain('Claude 4.5 Haiku');
+  });
+
+  it('supports Touch ID / Keychain saved-password unlock and remembers password on native desktop AuthGate', async () => {
+    const origHas = hostBridge.hasSavedPassword;
+    const origUnlock = hostBridge.unlockSavedPassword;
+    const origSet = hostBridge.setSavedPassword;
+    const origFetch = globalThis.fetch;
+    const loginBodies: string[] = [];
+    const savedCalls: Array<{ pwd: string; url?: string }> = [];
+
+    hostBridge.hasSavedPassword = vi.fn().mockResolvedValue(true);
+    hostBridge.unlockSavedPassword = vi.fn().mockResolvedValue('KeychainSecret!99');
+    hostBridge.setSavedPassword = vi.fn(async (pwd: string, url?: string) => {
+      savedCalls.push({ pwd, url });
+    });
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/v1/auth/login') && init?.method === 'POST') {
+        loginBodies.push(String(init.body || ''));
+        return new Response(JSON.stringify({ ok: true, enabled: true, token: 'tok_unlocked' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/v1/auth/status')) {
+        return new Response(JSON.stringify({ enabled: true, authenticated: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+
+    try {
+      useNexStore.setState({
+        locale: 'zh-CN',
+        authChecked: true,
+        authEnabled: true,
+        authenticated: false,
+        serverConnectRequired: false,
+        activeServerUrl: 'http://192.168.1.50:18080',
+        hostInfo: {
+          platform: 'darwin',
+          form_factor: 'desktop',
+          version: '0.9.0',
+          connection_mode: 'remote',
+          server_url: 'http://192.168.1.50:18080',
+          paired_hosts: [],
+          supports_local_mode: true,
+          notifications_supported: true,
+          biometrics_available: true,
+          recent_servers: ['http://192.168.1.50:18080'],
+        },
+      });
+
+      render(<App />);
+
+      const touchBtn = await screen.findByTestId('auth-unlock-saved-btn');
+      expect(touchBtn.textContent).toContain('Touch ID');
+      expect(screen.getByTestId('auth-remember-password')).toBeTruthy();
+
+      fireEvent.click(touchBtn);
+      await waitFor(() => {
+        expect(loginBodies).toHaveLength(1);
+      });
+      expect(loginBodies[0]).toContain('KeychainSecret!99');
+      expect(savedCalls.some((c) => c.pwd === 'KeychainSecret!99' && c.url === 'http://192.168.1.50:18080')).toBe(true);
+    } finally {
+      hostBridge.hasSavedPassword = origHas;
+      hostBridge.unlockSavedPassword = origUnlock;
+      hostBridge.setSavedPassword = origSet;
+      globalThis.fetch = origFetch;
+      useNexStore.setState({ authEnabled: false, authenticated: true, hostInfo: null, activeServerUrl: '' });
+    }
   });
 });

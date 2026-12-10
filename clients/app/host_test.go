@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -104,6 +105,50 @@ func TestHostServicePersistenceSecretsAndModeSwitch(t *testing.T) {
 	if got, _ := svc.GetAuthToken("https://a.example.com"); got != "" {
 		t.Fatalf("expected cleared token to be empty, got=%q", got)
 	}
+
+	// Verify per-server saved passwords + Touch ID/biometrics gate
+	bioAllowed := false
+	svcBio := NewHostService(HostServiceOptions{
+		ConfigDir:             cfgDir,
+		Secrets:               secrets,
+		BiometricsAvailableFn: func() bool { return true },
+		BiometricsAuthFn: func(reason string) error {
+			if !bioAllowed {
+				return errors.New("biometrics: cancelled")
+			}
+			return nil
+		},
+	})
+	if !svcBio.Info().BiometricsAvailable {
+		t.Fatalf("expected BiometricsAvailable=true when hook returns true")
+	}
+	if err := svcBio.SetSavedPassword("https://a.example.com/", "SecretA!123"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svcBio.SetSavedPassword("https://b.example.com", "SecretB!456"); err != nil {
+		t.Fatal(err)
+	}
+	if has, _ := svcBio.HasSavedPassword("https://a.example.com"); !has {
+		t.Fatalf("expected saved password for server A")
+	}
+	if _, err := svcBio.UnlockSavedPassword("https://a.example.com", "Unlock A"); err == nil {
+		t.Fatalf("expected UnlockSavedPassword to fail when biometrics rejected")
+	}
+	bioAllowed = true
+	if got, err := svcBio.UnlockSavedPassword("https://a.example.com", "Unlock A"); err != nil || got != "SecretA!123" {
+		t.Fatalf("expected UnlockSavedPassword to succeed for A: got=%q err=%v", got, err)
+	}
+	if got, err := svcBio.UnlockSavedPassword("https://b.example.com/", "Unlock B"); err != nil || got != "SecretB!456" {
+		t.Fatalf("expected UnlockSavedPassword to succeed for B: got=%q err=%v", got, err)
+	}
+	if err := svcBio.ClearSavedPassword("https://a.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if has, _ := svcBio.HasSavedPassword("https://a.example.com"); has {
+		t.Fatalf("expected cleared saved password for A")
+	}
+	// Also smoke-check real platform biometricsAvailable() does not panic.
+	_ = biometricsAvailable()
 
 	// Verify SetServerURL persistence and deduped/capped recent servers
 	info, err := svc.SetServerURL("https://s1.example.com/")

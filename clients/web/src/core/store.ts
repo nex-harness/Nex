@@ -766,7 +766,7 @@ export interface AppState {
   openServerConnect: () => void;
   cancelServerConnect: () => void;
   checkAuthStatus: () => Promise<{ enabled: boolean; authenticated: boolean }>;
-  loginWithPassword: (password: string) => Promise<{ ok: boolean; error?: string }>;
+  loginWithPassword: (password: string, opts?: { rememberPassword?: boolean }) => Promise<{ ok: boolean; error?: string }>;
   logoutWeb: () => Promise<void>;
   updateWebPassword: (currentPassword: string, newPassword: string) => Promise<{ ok: boolean; enabled?: boolean; error?: string }>;
   refreshInitialData: () => Promise<void>;
@@ -1881,8 +1881,9 @@ export const useNexStore = create<AppState>((set, get) => ({
     }
   },
 
-  loginWithPassword: async (password) => {
+  loginWithPassword: async (password, opts) => {
     try {
+      const serverUrl = get().activeServerUrl || undefined;
       const res = await apiFetch<{ ok?: boolean; enabled?: boolean; token?: string }>('/api/v1/auth/login', {
         method: 'POST',
         body: JSON.stringify({ password }),
@@ -1890,7 +1891,14 @@ export const useNexStore = create<AppState>((set, get) => ({
       if (res?.token) {
         setRuntimeAuthToken(res.token);
         safeStorageSet('nex.auth.token', res.token);
-        await hostBridge.setAuthToken(res.token, get().activeServerUrl || undefined);
+        await hostBridge.setAuthToken(res.token, serverUrl);
+      }
+      if (opts?.rememberPassword && (hostBridge.kind !== 'browser' || Boolean(get().hostInfo))) {
+        try {
+          await hostBridge.setSavedPassword(password, serverUrl);
+        } catch {
+          // non-fatal: login already succeeded
+        }
       }
       set({ authChecked: true, authEnabled: Boolean(res?.enabled ?? true), authenticated: true });
       await get().bootstrap();
@@ -1920,14 +1928,23 @@ export const useNexStore = create<AppState>((set, get) => ({
         method: 'PUT',
         body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
       });
+      const serverUrl = get().activeServerUrl || undefined;
       if (res?.token) {
         setRuntimeAuthToken(res.token);
         safeStorageSet('nex.auth.token', res.token);
-        await hostBridge.setAuthToken(res.token, get().activeServerUrl || undefined);
+        await hostBridge.setAuthToken(res.token, serverUrl);
+        if ((hostBridge.kind !== 'browser' || Boolean(get().hostInfo)) && newPassword.trim()) {
+          if (await hostBridge.hasSavedPassword(serverUrl)) {
+            await hostBridge.setSavedPassword(newPassword, serverUrl);
+          }
+        }
       } else if (!res?.enabled) {
         setRuntimeAuthToken('');
         safeStorageRemove('nex.auth.token');
-        await hostBridge.clearAuthToken(get().activeServerUrl || undefined);
+        await hostBridge.clearAuthToken(serverUrl);
+        if (hostBridge.kind !== 'browser' || Boolean(get().hostInfo)) {
+          await hostBridge.clearSavedPassword(serverUrl);
+        }
       }
       set({ authEnabled: Boolean(res?.enabled), authenticated: true });
       return { ok: true, enabled: Boolean(res?.enabled) };

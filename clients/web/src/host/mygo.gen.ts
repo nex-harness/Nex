@@ -18,6 +18,7 @@ export interface HostInfo {
   paired_hosts: PairedHostProfile[];
   supports_local_mode: boolean;
   notifications_supported: boolean;
+  biometrics_available?: boolean;
   recent_servers: string[];
 }
 
@@ -69,6 +70,8 @@ export interface UpdateDownloadProgress {
 export const NexHost = {
   /** ClearAuthToken deletes any stored bearer token for serverURL. */
   clearAuthToken: bind<[string], void>("NexHost.ClearAuthToken", (serverURL: string) => [serverURL]),
+  /** ClearSavedPassword deletes any saved login password for serverURL. */
+  clearSavedPassword: bind<[string], void>("NexHost.ClearSavedPassword", (serverURL: string) => [serverURL]),
   /** ConnectPairedHost starts the loopback E2EE proxy for nodeID and switches connection mode to "paired". */
   connectPairedHost: bind<[string], HostInfo>("NexHost.ConnectPairedHost", (nodeID: string) => [nodeID]),
   /** DownloadUpdate downloads a release installer/asset into temp managed cache and returns progress/local path. */
@@ -81,6 +84,8 @@ export const NexHost = {
   getServerURL: bind<[], string>("NexHost.GetServerURL", () => []),
   /** Haptic triggers tactile feedback on supported mobile hosts. */
   haptic: bind<[string], void>("NexHost.Haptic", (style: string) => [style]),
+  /** HasSavedPassword reports whether a saved login password exists in Keychain for serverURL. */
+  hasSavedPassword: bind<[string], boolean>("NexHost.HasSavedPassword", (serverURL: string) => [serverURL]),
   /** Info returns runtime host metadata and current connection state. */
   info: bind<[], HostInfo>("NexHost.Info", () => []),
   /** InstallUpdate launches/opens a downloaded update installer located inside the managed nex-updates folder. */
@@ -115,12 +120,16 @@ export const NexHost = {
   setAuthToken: bind<[string, string], void>("NexHost.SetAuthToken", (serverURL: string, token: string) => [serverURL, token]),
   /** SetMobilePushToken records the APNs/FCM token reported by the mobile host. */
   setMobilePushToken: bind<[string], void>("NexHost.SetMobilePushToken", (token: string) => [token]),
+  /** SetSavedPassword persists the login password for serverURL in Keychain. */
+  setSavedPassword: bind<[string, string], void>("NexHost.SetSavedPassword", (serverURL: string, password: string) => [serverURL, password]),
   /** SetServerURL validates rawURL, persists remote mode, stops any local embedded backend, and notifies windows. */
   setServerURL: bind<[string], HostInfo>("NexHost.SetServerURL", (rawURL: string) => [rawURL]),
   /** ShareText opens the native OS share sheet when supported (iOS/Android). */
   shareText: bind<[string, string], void>("NexHost.ShareText", (text: string, rawURL: string) => [text, rawURL]),
   /** SwitchMode switches between "local" (desktop embedded all-in-one) and "remote" (external nex-server). */
   switchMode: bind<[string, string], HostInfo>("NexHost.SwitchMode", (mode: string, serverURL: string) => [mode, serverURL]),
+  /** UnlockSavedPassword verifies biometric/owner auth when available and returns the saved password for serverURL. */
+  unlockSavedPassword: bind<[string, string], string>("NexHost.UnlockSavedPassword", (serverURL: string, reason: string) => [serverURL, reason]),
 } as const;
 
 // ---- Events ----

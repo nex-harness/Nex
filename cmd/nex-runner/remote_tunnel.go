@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/nex-harness/nex/pkg/remote"
 )
@@ -166,7 +167,8 @@ func startReverseListenTunnel(
 		return nil, "", "", func() {}, fmt.Errorf("start reverse loopback proxy: %w", err)
 	}
 
-	ln, err := net.Listen("tcp", listenAddr)
+	lc := net.ListenConfig{KeepAlive: 15 * time.Second}
+	ln, err := lc.Listen(ctx, "tcp", listenAddr)
 	if err != nil {
 		_ = proxy.Close()
 		return nil, "", "", func() {}, fmt.Errorf("listen on %s: %w", listenAddr, err)

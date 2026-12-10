@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -36,8 +37,8 @@ const (
 func reverseYamuxConfig() *yamux.Config {
 	cfg := yamuxConfig()
 	cfg.MaxStreamWindowSize = ReverseYamuxStreamWindow
-	cfg.KeepAliveInterval = 15 * time.Second
-	cfg.ConnectionWriteTimeout = 30 * time.Second
+	cfg.KeepAliveInterval = 30 * time.Second
+	cfg.ConnectionWriteTimeout = 60 * time.Second
 	return cfg
 }
 
@@ -217,6 +218,7 @@ func NewReverseLoopbackProxy(runnerIdentity *Identity, opts ReverseLoopbackOptio
 	}
 
 	rev := &httputil.ReverseProxy{
+		FlushInterval: -1,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = "http"
 			pr.Out.URL.Host = "nex.reverse"
@@ -611,6 +613,9 @@ func ServeReverseHTTP(ctx context.Context, sess *yamux.Session, handler http.Han
 	err := httpSrv.Serve(sess)
 	close(done)
 	closeAll()
+	if err != nil && ctx.Err() == nil {
+		log.Printf("nex-remote: reverse tunnel ended (target=%s fp=%s): %v", peerInfo.DeviceID, ShortFingerprint(peerInfo.PubKeyFP), err)
+	}
 	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, yamux.ErrSessionShutdown) || errors.Is(err, io.EOF) {
 		return nil
 	}
