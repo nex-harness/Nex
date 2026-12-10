@@ -435,3 +435,77 @@ func TestHealthExposesBuildMetadata(t *testing.T) {
 		t.Fatalf("unexpected release health payload: %+v", bodyRel)
 	}
 }
+
+func TestRouteClientPromptPersistsUserMessageWhenRunnerOffline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+	clientWS, _, err := websocket.Dial(ctx, wsURL+"/ws/client", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientWS.Close(websocket.StatusNormalClosure, "")
+
+	promptText := "offline runner prompt must persist"
+	promptEnv, _ := protocol.NewEnvelope(protocol.TypeSessionPrompt, protocol.PromptPayload{
+		SessionID: "sess_offline_persist",
+		RunnerID:  "run_missing",
+		Text:      promptText,
+	})
+	promptBytes, _ := json.Marshal(promptEnv)
+	if err := clientWS.Write(ctx, websocket.MessageText, promptBytes); err != nil {
+		t.Fatal(err)
+	}
+
+	var sawMsgEnd, sawAgentEnd, sawError bool
+	for !(sawMsgEnd && sawAgentEnd && sawError) {
+		_, raw, rErr := clientWS.Read(ctx)
+		if rErr != nil {
+			t.Fatalf("client read failed: %v (sawMsgEnd=%v sawAgentEnd=%v sawError=%v)", rErr, sawMsgEnd, sawAgentEnd, sawError)
+		}
+		var env protocol.Envelope
+		if json.Unmarshal(raw, &env) != nil {
+			continue
+		}
+		if env.Type == protocol.TypeError && env.SessionID == "sess_offline_persist" {
+			sawError = true
+		}
+		if env.Type == protocol.TypeSessionEvent && env.SessionID == "sess_offline_persist" {
+			var se store.SessionEvent
+			if json.Unmarshal(env.Payload, &se) == nil {
+				if se.EventType == "message_end" && strings.Contains(string(se.Payload), promptText) {
+					sawMsgEnd = true
+				}
+				if se.EventType == "agent_end" && strings.Contains(string(se.Payload), "offline") {
+					sawAgentEnd = true
+				}
+			}
+		}
+	}
+
+	evs, err := st.ListSessionEventsAfter(ctx, "sess_offline_persist", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 2 || evs[0].EventType != "message_end" || evs[1].EventType != "agent_end" {
+		t.Fatalf("expected persisted [message_end, agent_end] in server DB, got %+v", evs)
+	}
+	sess, err := st.GetSession(ctx, "sess_offline_persist")
+	if err != nil || sess.Status != "idle" {
+		t.Fatalf("expected session status reset to idle, got %+v err=%v", sess, err)
+	}
+}

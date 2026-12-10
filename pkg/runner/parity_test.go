@@ -460,3 +460,105 @@ func TestLatestRealContextTokensPreservesMicrocompactAfterTokens(t *testing.T) {
 		t.Fatalf("expected 0 reset after full compaction checkpoint, got %d", got)
 	}
 }
+
+type failingThenOKProvider struct {
+	mu       sync.Mutex
+	requests []*ai.StreamRequest
+	fn       func(idx int, req *ai.StreamRequest) (*ai.Message, error)
+}
+
+func (p *failingThenOKProvider) Driver() ai.Driver { return ai.DriverAnthropic }
+
+func (p *failingThenOKProvider) Stream(_ context.Context, req *ai.StreamRequest) (<-chan ai.StreamEvent, error) {
+	p.mu.Lock()
+	idx := len(p.requests)
+	p.requests = append(p.requests, req)
+	p.mu.Unlock()
+
+	msg, err := p.fn(idx, req)
+	if err != nil {
+		return nil, err
+	}
+	return (&parityScriptProvider{
+		handler: func(int, *ai.StreamRequest) *ai.Message { return msg },
+	}).Stream(context.Background(), req)
+}
+
+func TestExecutePromptPersistsUserMessageWhenProviderUnreachableAndContinueSeesIt(t *testing.T) {
+	ctx := context.Background()
+	var callCount int
+	prov := &failingThenOKProvider{
+		fn: func(idx int, req *ai.StreamRequest) (*ai.Message, error) {
+			callCount++
+			if idx == 0 {
+				return nil, &netErrStub{msg: "dial tcp 10.0.0.1:443: connection refused"}
+			}
+			return &ai.Message{
+				Role:    ai.RoleAssistant,
+				Content: []ai.ContentBlock{ai.TextBlock("understood, continuing from your previous prompt")},
+			}, nil
+		},
+	}
+
+	node, err := NewNode(Config{
+		RunnerID:         "run_net_fail_persist",
+		DataDir:          t.TempDir(),
+		WorkspaceDefault: t.TempDir(),
+		ProviderOverride: prov,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+
+	sessID := "sess_net_fail_1"
+	firstPrompt := "帮我重构 pkg/server/ws.go 里的断线重连逻辑"
+	_, runErr := node.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID: sessID,
+		Text:      firstPrompt,
+	}, "chat", false)
+	if runErr == nil {
+		t.Fatalf("expected first ExecutePrompt to fail when provider is unreachable")
+	}
+
+	hydrated := node.loadSessionMessages(ctx, sessID)
+	if len(hydrated) != 1 || hydrated[0].Role != ai.RoleUser || hydrated[0].PlainText() != firstPrompt {
+		t.Fatalf("expected first user prompt persisted in session_events despite provider error, got %+v", hydrated)
+	}
+
+	reply, err := node.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID: sessID,
+		Text:      "继续",
+	}, "chat", false)
+	if err != nil {
+		t.Fatalf("second ExecutePrompt failed: %v", err)
+	}
+	if reply == nil || !strings.Contains(reply.PlainText(), "continuing") {
+		t.Fatalf("unexpected reply: %+v", reply)
+	}
+
+	prov.mu.Lock()
+	defer prov.mu.Unlock()
+	if len(prov.requests) < 2 {
+		t.Fatalf("expected at least 2 provider requests, got %d", len(prov.requests))
+	}
+	lastReq := prov.requests[len(prov.requests)-1]
+	var sawFirst, sawContinue bool
+	for _, m := range lastReq.Messages {
+		if m.Role == ai.RoleUser {
+			if strings.Contains(m.PlainText(), firstPrompt) {
+				sawFirst = true
+			}
+			if m.PlainText() == "继续" {
+				sawContinue = true
+			}
+		}
+	}
+	if !sawFirst || !sawContinue {
+		t.Fatalf("expected recovered turn to see both original prompt (%v) and '继续' (%v), msgs=%+v", sawFirst, sawContinue, lastReq.Messages)
+	}
+}
+
+type netErrStub struct{ msg string }
+
+func (e *netErrStub) Error() string { return e.msg }

@@ -771,3 +771,93 @@ func TestObservedMsgCountIgnoresOnContextBuildInjection(t *testing.T) {
 		t.Fatalf("expected auto_compact on turn 2 using 600k observed tokens without OnContextBuild msg count drift")
 	}
 }
+
+func TestLoopPersistsSteerAndFollowUpOnProviderNetworkError(t *testing.T) {
+	// 1. Steer arriving during retry backoff must wake backoff immediately and be emitted via EventMessageEnd.
+	// 2. Any Steer/FollowUp remaining when all retries fail must still be drained and emitted via EventMessageEnd
+	//    before EventAgentEnd fires.
+	var loopRef *Loop
+	var steerInBackoffSent atomic.Bool
+	var sawSteerInReq2 atomic.Bool
+
+	prov := &retryScriptedProvider{
+		fn: func(callIdx int, req *ai.StreamRequest) (<-chan ai.StreamEvent, error) {
+			if callIdx == 0 {
+				return nil, errors.New("Post \"https://api.example.com\": dial tcp 127.0.0.1:443: i/o timeout")
+			}
+			if callIdx == 1 {
+				for _, m := range req.Messages {
+					if m.Role == ai.RoleUser && strings.Contains(m.PlainText(), "steer during backoff") {
+						sawSteerInReq2.Store(true)
+					}
+				}
+				// Queue a FollowUp right before failing non-retryably so it remains in queue at exit.
+				loopRef.FollowUp(ai.NewUserTextMessage("queued follow-up during error"))
+				return nil, errors.New("ai: network unreachable (permanent)")
+			}
+			return nil, errors.New("unexpected call")
+		},
+	}
+
+	var mu sync.Mutex
+	var events []Event
+	loopRef = NewLoop(LoopConfig{
+		Model:          "claude-sonnet-4-5",
+		Provider:       prov,
+		MaxRetries:     2,
+		RetryBaseDelay: 2 * time.Second, // long enough that waking on Steer is observable
+		OnEvent: func(ev Event) {
+			mu.Lock()
+			events = append(events, ev)
+			mu.Unlock()
+			if ev.Type == EventMessageEnd && ev.Message != nil && ev.Message.Role == ai.RoleUser &&
+				strings.Contains(ev.Message.PlainText(), "initial prompt") && steerInBackoffSent.CompareAndSwap(false, true) {
+				go func() {
+					time.Sleep(30 * time.Millisecond)
+					loopRef.Steer(ai.NewUserTextMessage("steer during backoff"))
+				}()
+			}
+		},
+	}, nil)
+
+	start := time.Now()
+	p := ai.NewUserTextMessage("initial prompt")
+	_, err := loopRef.Run(context.Background(), &p)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatalf("expected error after permanent failure, got nil")
+	}
+	if elapsed > 1200*time.Millisecond {
+		t.Fatalf("expected Steer to wake retry backoff immediately instead of sleeping 2s, took %v", elapsed)
+	}
+	if !sawSteerInReq2.Load() {
+		t.Fatalf("expected steer message to be included in retry/pivoted request")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	var userTexts []string
+	agentEndIdx := -1
+	lastUserIdx := -1
+	for idx, ev := range events {
+		if ev.Type == EventMessageEnd && ev.Message != nil && ev.Message.Role == ai.RoleUser {
+			userTexts = append(userTexts, ev.Message.PlainText())
+			lastUserIdx = idx
+			if ev.Message.Timestamp == 0 {
+				t.Fatalf("expected non-zero Timestamp on emitted user EventMessageEnd for %q", ev.Message.PlainText())
+			}
+		}
+		if ev.Type == EventAgentEnd {
+			agentEndIdx = idx
+		}
+	}
+	joined := strings.Join(userTexts, "\n")
+	for _, want := range []string{"initial prompt", "steer during backoff", "queued follow-up during error"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected user message %q emitted via EventMessageEnd, got %v", want, userTexts)
+		}
+	}
+	if agentEndIdx < 0 || lastUserIdx > agentEndIdx {
+		t.Fatalf("expected all user EventMessageEnd events before EventAgentEnd (lastUserIdx=%d agentEndIdx=%d)", lastUserIdx, agentEndIdx)
+	}
+}

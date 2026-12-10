@@ -229,6 +229,15 @@ func (l *Loop) appendMessage(m ai.Message) {
 	l.mu.Unlock()
 }
 
+func (l *Loop) appendAndEmitMessage(m ai.Message) {
+	if m.Timestamp == 0 {
+		m.Timestamp = time.Now().UnixMilli()
+	}
+	l.appendMessage(m)
+	cp := m
+	l.emit(Event{Type: EventMessageEnd, Message: &cp})
+}
+
 // UpsertSystemSection inserts or replaces a dynamic SystemSection matched by Name.
 // Callers use this to update volatile meta_context sections (such as active_goal)
 // across outer rounds without mutating the cached core system prompt.
@@ -287,6 +296,17 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 		defer l.emit(Event{Type: EventAgentEnd})
 	}
 
+	// Guarantee any queued Steer or FollowUp user messages are appended and persisted
+	// before Run exits (and before EventAgentEnd fires), even if the provider failed or ctx canceled.
+	defer func() {
+		for _, sm := range l.popSteer() {
+			l.appendAndEmitMessage(sm)
+		}
+		for _, fm := range l.popFollowUp() {
+			l.appendAndEmitMessage(fm)
+		}
+	}()
+
 	turnsThisRun := 0
 	autoContinueCount := 0
 	var lastStopReason ai.StopReason
@@ -313,9 +333,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 	}()
 
 	if promptMsg != nil {
-		m := *promptMsg
-		l.appendMessage(m)
-		l.emit(Event{Type: EventMessageEnd, Message: &m})
+		l.appendAndEmitMessage(*promptMsg)
 	}
 
 	maxRetries := l.cfg.MaxRetries
@@ -332,9 +350,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 
 		// Drain any pending Steer messages before starting next LLM turn
 		for _, sm := range l.popSteer() {
-			l.appendMessage(sm)
-			smCopy := sm
-			l.emit(Event{Type: EventMessageEnd, Message: &smCopy})
+			l.appendAndEmitMessage(sm)
 		}
 
 		turnsThisRun++
@@ -548,7 +564,21 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 			if !emittedAnyDelta && retryAttempt < maxRetries && IsRetryableProviderError(streamErr) {
 				delay := RetryDelay(retryAttempt, l.cfg.RetryBaseDelay)
 				retryAttempt++
-				if sleepErr := sleepWithContext(ctx, delay); sleepErr != nil {
+				backoffCtx, backoffCancel := context.WithCancel(ctx)
+				l.mu.Lock()
+				l.cancelActiveTurn = backoffCancel
+				l.mu.Unlock()
+				sleepErr := sleepWithContext(backoffCtx, delay)
+				l.mu.Lock()
+				l.cancelActiveTurn = nil
+				l.mu.Unlock()
+				backoffCancel()
+				if sleepErr != nil {
+					if ctx.Err() == nil && l.hasPendingSteer() {
+						l.emit(Event{Type: EventTurnEnd, TurnIdx: turnNo})
+						steeredMidStream = true
+						break attemptTurn
+					}
 					l.emit(Event{Type: EventTurnEnd, TurnIdx: turnNo, Error: sleepErr.Error()})
 					return lastAssistant, sleepErr
 				}
@@ -706,9 +736,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 		// Check Steer queue first, then pending background notifications, then FollowUp queue before ending the run
 		if steers := l.popSteer(); len(steers) > 0 {
 			for _, sm := range steers {
-				l.appendMessage(sm)
-				smCopy := sm
-				l.emit(Event{Type: EventMessageEnd, Message: &smCopy})
+				l.appendAndEmitMessage(sm)
 			}
 			continue
 		}
@@ -722,9 +750,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 		}
 		if followUps := l.popFollowUp(); len(followUps) > 0 {
 			for _, fm := range followUps {
-				l.appendMessage(fm)
-				fmCopy := fm
-				l.emit(Event{Type: EventMessageEnd, Message: &fmCopy})
+				l.appendAndEmitMessage(fm)
 			}
 			continue
 		}

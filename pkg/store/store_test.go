@@ -566,3 +566,45 @@ func TestTruncateSessionEventsAlsoTruncatesTelemetry(t *testing.T) {
 		t.Fatalf("expected session LatestContextTokens restored to 12000, got %+v err=%v", sess, err)
 	}
 }
+
+func TestEnqueueOutboxEventDoesNotDuplicateSessionEvent(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	_, _ = st.CreateOrUpdateSession(ctx, SessionRecord{
+		ID:       "sess_outbox_nodup",
+		RunnerID: "run_1",
+		Title:    "Outbox Test",
+	})
+	saved, err := st.AppendSessionEvent(ctx, SessionEvent{
+		SessionID: "sess_outbox_nodup",
+		TurnIdx:   1,
+		EventType: "message_end",
+		Payload:   json.RawMessage(`{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"hello"}]}}`),
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EnqueueOutboxEvent(ctx, saved); err != nil {
+		t.Fatalf("EnqueueOutboxEvent failed: %v", err)
+	}
+
+	evs, err := st.ListSessionEventsAfter(ctx, "sess_outbox_nodup", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 || evs[0].Seq != saved.Seq {
+		t.Fatalf("expected exactly 1 session_events row (seq=%d), got %+v", saved.Seq, evs)
+	}
+	outbox, err := st.ListUnackedOutbox(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(outbox) != 1 || outbox[0].SessionID != "sess_outbox_nodup" || outbox[0].Seq != saved.Seq {
+		t.Fatalf("expected 1 unacked outbox row for seq=%d, got %+v", saved.Seq, outbox)
+	}
+}

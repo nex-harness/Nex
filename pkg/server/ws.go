@@ -10,6 +10,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
+	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/store"
 )
@@ -812,25 +813,71 @@ func (s *Server) routeClientPrompt(ctx context.Context, cc *clientConn, env prot
 	cc.subscribed[p.SessionID] = true
 	cc.subMu.Unlock()
 
+	failPromptDispatch := func(errMsg string) {
+		persistAndBroadcast := func(eventType string, payload map[string]any) {
+			raw, mErr := json.Marshal(payload)
+			if mErr != nil {
+				return
+			}
+			savedEv, sErr := s.store.AppendSessionEvent(ctx, store.SessionEvent{
+				SessionID: p.SessionID,
+				TurnIdx:   0,
+				EventType: eventType,
+				Payload:   raw,
+			}, false)
+			if sErr != nil {
+				return
+			}
+			outEnv, _ := protocol.NewEnvelope(protocol.TypeSessionEvent, savedEv)
+			outEnv.SessionID = savedEv.SessionID
+			outEnv.RunnerID = p.RunnerID
+			outEnv.Seq = savedEv.Seq
+			s.broadcastSessionEvent(ctx, savedEv.SessionID, outEnv)
+		}
+
+		var blocks []ai.ContentBlock
+		if strings.TrimSpace(p.Text) != "" {
+			blocks = append(blocks, ai.TextBlock(p.Text))
+		}
+		blocks = append(blocks, p.Images...)
+		if len(blocks) > 0 {
+			persistAndBroadcast("message_end", map[string]any{
+				"type": "message_end",
+				"message": ai.Message{
+					Role:      ai.RoleUser,
+					Content:   blocks,
+					Timestamp: time.Now().UnixMilli(),
+				},
+			})
+		}
+
+		if sess, gErr := s.store.GetSession(ctx, p.SessionID); gErr == nil && sess != nil {
+			sess.Status = "idle"
+			_, _ = s.store.CreateOrUpdateSession(ctx, *sess)
+		}
+		persistAndBroadcast("agent_end", map[string]any{
+			"type":   "agent_end",
+			"reason": "error",
+			"error":  errMsg,
+		})
+
+		errEnv, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{
+			"error": errMsg,
+		})
+		errEnv.ReplyTo = env.ID
+		errEnv.SessionID = p.SessionID
+		_ = cc.sendJSON(ctx, errEnv)
+	}
+
 	s.mu.RLock()
 	rc := s.runners[p.RunnerID]
 	s.mu.RUnlock()
 	if rc == nil {
-		errEnv, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{
-			"error": "target runner is offline: " + p.RunnerID,
-		})
-		errEnv.ReplyTo = env.ID
-		errEnv.SessionID = p.SessionID
-		_ = cc.sendJSON(ctx, errEnv)
+		failPromptDispatch("target runner is offline: " + p.RunnerID)
 		return
 	}
 	if err := s.checkRunnerCompatible(ctx, p.RunnerID); err != nil {
-		errEnv, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{
-			"error": err.Error(),
-		})
-		errEnv.ReplyTo = env.ID
-		errEnv.SessionID = p.SessionID
-		_ = cc.sendJSON(ctx, errEnv)
+		failPromptDispatch(err.Error())
 		return
 	}
 
@@ -838,7 +885,10 @@ func (s *Server) routeClientPrompt(ctx context.Context, cc *clientConn, env prot
 	fwdEnv.ID = env.ID
 	fwdEnv.SessionID = p.SessionID
 	fwdEnv.RunnerID = p.RunnerID
-	_ = rc.sendJSON(ctx, fwdEnv)
+	if sendErr := rc.sendJSON(ctx, fwdEnv); sendErr != nil {
+		failPromptDispatch("failed to deliver prompt to runner: " + sendErr.Error())
+		return
+	}
 }
 
 func (s *Server) finalizeSessionInterrupted(ctx context.Context, sessionID, runnerID, reason string) bool {

@@ -149,8 +149,9 @@ func (n *Node) recordAndEmitSessionEvent(ctx context.Context, sessionID string, 
 		env.RunnerID = n.cfg.RunnerID
 		env.Seq = saved.Seq
 		if sendErr := n.sendEnvelope(ctx, env); sendErr != nil {
-			// Connection dropped right before write: store into Outbox for later replay!
-			_, _ = n.store.AppendSessionEvent(ctx, saved, true)
+			// Connection dropped right before write: store into Outbox for later replay
+			// without duplicating the already-persisted session_events row.
+			_ = n.store.EnqueueOutboxEvent(ctx, saved)
 		}
 	}
 }
@@ -449,8 +450,17 @@ func (n *Node) ExecutePrompt(
 	prov, provID, modelID, modelMeta, err := n.resolveProviderAndModel(parentCtx, p.ProviderID, p.ModelID)
 	if err != nil {
 		if p.SessionID != "" {
+			var blocks []ai.ContentBlock
 			if strings.TrimSpace(p.Text) != "" {
-				userMsg := ai.NewUserTextMessage(p.Text)
+				blocks = append(blocks, ai.TextBlock(p.Text))
+			}
+			blocks = append(blocks, p.Images...)
+			if len(blocks) > 0 {
+				userMsg := ai.Message{
+					Role:      ai.RoleUser,
+					Content:   blocks,
+					Timestamp: time.Now().UnixMilli(),
+				}
 				if rawUser, mErr := json.Marshal(map[string]any{
 					"type":    string(agent.EventMessageEnd),
 					"message": userMsg,

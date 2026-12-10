@@ -199,9 +199,17 @@ func TestRunnerUpdateCompatibilityGating(t *testing.T) {
 	if err := clientWS.Write(ctx, websocket.MessageText, pb); err != nil {
 		t.Fatal(err)
 	}
-	_, rawErrFrame, err := clientWS.Read(ctx)
-	if err != nil {
-		t.Fatalf("read client error response: %v", err)
+	var rawErrFrame []byte
+	for {
+		_, frame, err := clientWS.Read(ctx)
+		if err != nil {
+			t.Fatalf("read client error response: %v", err)
+		}
+		var env protocol.Envelope
+		if json.Unmarshal(frame, &env) == nil && env.Type == protocol.TypeError {
+			rawErrFrame = frame
+			break
+		}
 	}
 	if !strings.Contains(string(rawErrFrame), "incompatible") || !strings.Contains(string(rawErrFrame), "0.2.0") {
 		t.Fatalf("expected incompatibility error frame, got %s", string(rawErrFrame))

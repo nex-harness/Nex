@@ -603,6 +603,26 @@ func (s *Store) AppendSessionEvent(ctx context.Context, ev SessionEvent, enqueue
 	return ev, nil
 }
 
+// EnqueueOutboxEvent queues an already-persisted SessionEvent into outbox_events
+// for later Server replay without inserting a duplicate session_events row.
+func (s *Store) EnqueueOutboxEvent(ctx context.Context, ev SessionEvent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if ev.CreatedAt == 0 {
+		ev.CreatedAt = time.Now().UnixMilli()
+	}
+	frameBytes, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	_, err = s.mainDB.ExecContext(ctx, `
+		INSERT INTO outbox_events (session_id, seq, frame_type, frame_json, acked, created_at)
+		VALUES (?, ?, 'session.event', ?, 0, ?)
+	`, ev.SessionID, ev.Seq, string(frameBytes), ev.CreatedAt)
+	return err
+}
+
 // AppendSessionEventsBatch atomically persists a slice of session events in a single SQLite
 // transaction with prepared statements, assigning strictly monotonic sequence numbers per session.
 func (s *Store) AppendSessionEventsBatch(ctx context.Context, events []SessionEvent, enqueueOutbox bool) ([]SessionEvent, error) {
