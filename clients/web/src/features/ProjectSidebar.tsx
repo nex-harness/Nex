@@ -302,7 +302,14 @@ export function ProjectSidebar() {
     return map;
   }, [runners]);
 
+  const isHiddenCronSession = (s: SessionRecord): boolean => {
+    const st = streams[s.id];
+    const running = st ? st.running : s.status === 'running';
+    return s.id.startsWith('sess_cron_') && s.id !== activeSessionId && !running;
+  };
+
   const isSessionAttention = (s: SessionRecord): boolean => {
+    if (isHiddenCronSession(s)) return false;
     const st = streams[s.id];
     if (st?.pendingUIPrompt || st?.pendingApproval) return true;
     if (st ? st.running : s.status === 'running') return true;
@@ -350,7 +357,7 @@ export function ProjectSidebar() {
       if (a.status !== b.status) return a.status === 'online' ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
-  }, [runners, sessions, streams, unreadSessionIds, runnerOrder]);
+  }, [runners, sessions, streams, unreadSessionIds, runnerOrder, activeSessionId]);
 
   const reorderRunners = (sourceId: string, targetId: string) => {
     if (!sourceId || !targetId || sourceId === targetId) return;
@@ -367,7 +374,7 @@ export function ProjectSidebar() {
 
   const totalAttentionCount = useMemo(
     () => sessions.reduce((acc, s) => acc + (isSessionAttention(s) ? 1 : 0), 0),
-    [sessions, streams, unreadSessionIds],
+    [sessions, streams, unreadSessionIds, activeSessionId],
   );
 
   const effectiveRunnerFilter =
@@ -382,7 +389,7 @@ export function ProjectSidebar() {
     return sessions.filter((s) => {
       // Hide idle/completed scheduled automation runs from the main list (viewable under Automations -> Run History),
       // while still showing currently running or active-selected cron sessions.
-      if (s.id.startsWith('sess_cron_') && s.id !== activeSessionId && s.status !== 'running') {
+      if (isHiddenCronSession(s)) {
         return false;
       }
       if (effectiveRunnerFilter === 'active') {
@@ -395,7 +402,7 @@ export function ProjectSidebar() {
       const haystack = `${s.title} ${s.workspace_path || ''} ${rName} ${s.runner_id}`.toLowerCase();
       return tokens.every((tok) => haystack.includes(tok));
     });
-  }, [sessions, search, runnerById, effectiveRunnerFilter, streams, unreadSessionIds]);
+  }, [sessions, search, runnerById, effectiveRunnerFilter, streams, unreadSessionIds, activeSessionId]);
 
   const attentionSessions = useMemo(() => {
     if (effectiveRunnerFilter !== 'active') return [];

@@ -6242,7 +6242,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       activeSessionId: 'sess_ws2',
       selectedRunnerId: 'run_mac',
       pinnedSessionIds: {},
-      unreadSessionIds: { sess_unread: true },
+      unreadSessionIds: { sess_unread: true, sess_cron_daily_1: true },
       runners: [
         {
           id: 'run_mac',
@@ -6274,6 +6274,23 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
         },
       ],
       sessions: [
+        {
+          id: 'sess_cron_daily_1',
+          runner_id: 'run_mac',
+          depth: 0,
+          title: 'Daily Digest Cron',
+          workspace_path: '/Users/tylinux',
+          agent_profile_slug: 'main',
+          model_id: 'm1',
+          provider_id: 'p1',
+          permission_mode: 'interactive',
+          status: 'idle',
+          latest_context_tokens: 0,
+          context_window_limit: 128000,
+          created_at: now - 30_000,
+          updated_at: now - 20_000,
+          last_active_at: now - 20_000,
+        },
         {
           id: 'sess_unread',
           runner_id: 'run_hk',
@@ -6354,9 +6371,11 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       expect(screen.getByTestId('sidebar-runner-pill-run_mac')).toBeTruthy();
       expect(screen.getByTestId('sidebar-runner-pill-run_hk')).toBeTruthy();
 
-      // 2. Unread session stays in-place (not auto-promoted/jumping) and is accessible via the Active rail filter
+      // 2. Unread session stays in-place (not auto-promoted/jumping) and is accessible via the Active rail filter;
+      // hidden idle cron sessions (sess_cron_*) must NOT inflate active/runner badge counts.
       expect(screen.queryByTestId('sidebar-active-section')).toBeNull();
       expect(screen.getByTestId('sidebar-active-badge').textContent).toBe('1');
+      expect(screen.getByTestId('sidebar-runner-pill-run_mac').textContent).not.toContain('1');
       fireEvent.click(screen.getByTestId('sidebar-runner-pill-active'));
       const activeSec = screen.getByTestId('sidebar-active-section');
       expect(activeSec.textContent).toContain('HK Proxy Test');

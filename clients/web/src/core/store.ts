@@ -346,6 +346,17 @@ function isViewingSession(state: { mainView: string; activeSessionId: string }, 
   return Boolean(sid) && state.mainView === 'workspace' && state.activeSessionId === sid;
 }
 
+function isTrackableUnreadSession(
+  state: { sessions: SessionRecord[]; childSessionsByParent: Record<string, SessionRecord[]> },
+  sid: string,
+): boolean {
+  if (!sid || sid.startsWith('sess_cron_')) return false;
+  for (const children of Object.values(state.childSessionsByParent)) {
+    if (children.some((c) => c.id === sid)) return false;
+  }
+  return true;
+}
+
 const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionId>([
   'general',
   'appearance',
@@ -1030,7 +1041,14 @@ export const useNexStore = create<AppState>((set, get) => ({
   unreadSessionIds: (() => {
     try {
       const parsed = JSON.parse(safeStorageGet(UNREAD_SESSIONS_STORAGE_KEY) || '{}');
-      return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
+      if (!parsed || typeof parsed !== 'object') return {};
+      const cleaned: Record<string, boolean> = {};
+      for (const [sid, val] of Object.entries(parsed as Record<string, unknown>)) {
+        if (val && sid && !sid.startsWith('sess_cron_')) {
+          cleaned[sid] = true;
+        }
+      }
+      return cleaned;
     } catch {
       return {};
     }
@@ -2083,7 +2101,7 @@ export const useNexStore = create<AppState>((set, get) => ({
                 if (nextSessions.some((s) => s.id === sid && s.status !== 'idle')) {
                   nextSessions = nextSessions.map((s) => (s.id === sid ? { ...s, status: 'idle' } : s));
                 }
-                if (!isViewingSession(state, sid) && !nextUnread[sid]) {
+                if (!isViewingSession(state, sid) && isTrackableUnreadSession(state, sid) && !nextUnread[sid]) {
                   if (nextUnread === state.unreadSessionIds) nextUnread = { ...state.unreadSessionIds };
                   nextUnread[sid] = true;
                 }
@@ -2186,7 +2204,10 @@ export const useNexStore = create<AppState>((set, get) => ({
               const hasRunningStatus = state.sessions.some((s) => s.id === sid && s.status === 'running');
               const st = state.streams[sid];
               const hasRunningStream = Boolean(st?.running);
-              const markUnread = !isViewingSession(state, sid) && !state.unreadSessionIds[sid];
+              const markUnread =
+                !isViewingSession(state, sid) &&
+                isTrackableUnreadSession(state, sid) &&
+                !state.unreadSessionIds[sid];
               if (!hasRunningStatus && !hasRunningStream && !markUnread) return {};
               let nextUnread = state.unreadSessionIds;
               if (markUnread) {
@@ -2509,6 +2530,17 @@ export const useNexStore = create<AppState>((set, get) => ({
       );
       const mergedSessions =
         preservedOptimistic.length > 0 ? [...preservedOptimistic, ...fetchedSessions] : fetchedSessions;
+      const visibleSessionIds = new Set(mergedSessions.map((it) => it.id));
+      let nextUnread = state.unreadSessionIds;
+      for (const sid of Object.keys(state.unreadSessionIds)) {
+        if (!visibleSessionIds.has(sid) || sid.startsWith('sess_cron_')) {
+          if (nextUnread === state.unreadSessionIds) nextUnread = { ...state.unreadSessionIds };
+          delete nextUnread[sid];
+        }
+      }
+      if (nextUnread !== state.unreadSessionIds) {
+        persistUnreadSessions(nextUnread);
+      }
       const upgradedComposer =
         state.composerText && /#(?:sess|session)_/.test(state.composerText)
           ? wireTextToComposerDisplay(state.composerText, mergedSessions)
@@ -2531,6 +2563,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         selectedModelId: nextModelId,
         thinkingEffort: nextThinkingEffort,
         permissionMode: nextPermissionMode,
+        ...(nextUnread !== state.unreadSessionIds ? { unreadSessionIds: nextUnread } : {}),
         ...(upgradedComposer
           ? {
               composerText: upgradedComposer.text,
