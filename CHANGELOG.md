@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-11
+
+### Added
+- **Generic App Plugin Host & Option A ModeRail (Spec 22)**:
+  - Implemented Server-hosted App Plugin runtime (`pkg/appplugin`) with manifest parsing, GitHub/URL/local bundle installer (`installer.go`), `goja` JS backend runtime (`runtime_goja.go`), SQLite/KV/Blob/WebDAV/LLM primitives (`primitives.go`, `pkg/store/app_plugins.go`), REST & WebSocket APIs (`pkg/server/app_plugins_api.go`), and sandboxed iframe UI host (`PluginHostFrame.tsx`, `SettingsAppPlugins.tsx`).
+  - Added Option A `ModeRail` (`clients/web/src/features/ModeRail.tsx`) and adaptive Runner filter bar (`ProjectSidebar.tsx`), allowing full-page plugin views, workbench plugin tabs, and URL-persisted plugin navigation (`?plugin=...` / hash).
+  - Standardized external plugin ID prefix convention to `nex-plugin-`.
+
+### Fixed
+- **Sandboxed App Plugin Asset Serving**: Served sandboxed plugin assets (`sandbox="allow-scripts"`) without requiring cookie/header auth and persisted active plugin view in URL across reloads (`pkg/server/auth.go`, `clients/web/src/core/store.ts`).
+- **Inline Plugin Status & Version-Scoped Runner Binary Cache**:
+  - Rendered triggered plugin status updates inline in the conversation stream across Web and Mobile (`clients/shared/src/core/reducer.ts`, `ConversationPane.tsx`, `TurnItemRow.tsx`).
+  - Scoped SSH deploy runner binary cache by target version to prevent stale cached binaries from being redeployed (`pkg/server/ssh_deploy.go`, `pkg/server/runner_update.go`).
+
 ## [0.9.1] - 2026-12-10
 
 ### Added

@@ -2,7 +2,7 @@
   "expo": {
     "name": "Nex",
     "slug": "nex",
-    "version": "0.9.1",
+    "version": "0.10.0",
     "scheme": "nex",
     "orientation": "default",
     "icon": "./assets/icon.png",
