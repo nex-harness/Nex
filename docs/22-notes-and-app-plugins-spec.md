@@ -28,56 +28,67 @@
 
 | 维度 | **内置核心模块：Notes（简版 Obsidian）** | **扩展机制：Nex App Plugin（微应用插件）** |
 | :--- | :--- | :--- |
-| **定位** | 知识库与长期记忆底座（Markdown-first） | 面向垂直日常办公/效率场景的轻量化微应用 |
-| **典型功能** | 双向链接 `[[wikilink]]`、目录树、大纲、全文检索、`@note` 上下文引用、AI 直接读写/润色文档 | TODO 看板、稍后阅读/RSS 摘要、习惯打卡、轻量表格/记账、语音速记、运维巡检、PR 收件箱等 |
-| **为何如此划分** | Markdown 笔记高度依赖编辑器体验、全文索引、附件粘贴、`workspace.fs_*` 与 Memory 打通，是平台级基础设施 | TODO 等场景形态因人而异（列表 vs 看板 vs 四象限），适合作为插件开放能力，甚至未来可由用户让 Nex AI 现场生成并安装 |
+| **定位** | 知识库与长期记忆底座（Markdown-first） | 面向垂直场景的可安装扩展（涵盖「微应用 UI」与「无界面通道/服务」） |
+| **典型功能** | 双向链接 `[[wikilink]]`、目录树、大纲、全文检索、`@note` 上下文引用、AI 直接读写/润色文档 | **微应用类**：TODO 看板、稍后阅读/RSS、记账、巡检面板；<br>**无 UI 服务/渠道类**：通知渠道（飞书/钉钉/Telegram/Bark/SMTP）、IM 双向机器人、Vault 远端同步后端 |
+| **为何如此划分** | Markdown 笔记高度依赖编辑器体验、全文索引、附件粘贴、`workspace.fs_*` 与 Memory 打通，是平台级基础设施 | TODO 等微应用形态因人而异，而飞书/Bark 等通知渠道千差万别，统一收进插件系统后，用户只需在设置页填参数并测试即可复用全站能力 |
 
-> **关键设计原则**：现有的 `pkg/extension`（Server `esbuild` 转译 + Runner `goja` 沙箱，负责 Hook/拦截与轻量 `ctx.ui`）继续服务于 **Agent 生命周期拦截与无头交互**；本文档引入的 **Nex App Plugin** 在其之上扩展出 **「逻辑层 + 沙箱前端视图层 + 中心化结构化存储 + 分级宿主能力」**，形成完整的 AI 原生微应用平台。
+> **关键设计原则**：同一套插件包规范（`manifest.json + logic.ts + 可选 ui/`）统一覆盖三类形态——**① Agent 拦截/工具插件（`pkg/extension`）**、**② 无工作台 UI 的后台服务/渠道插件（`provides` 能力提供者，如通知渠道）**、**③ 带独立沙箱视图的微应用插件（`iframe` / 声明式 UI）**，共用统一的权限管控、Settings Schema 自动表单与 Server 托管存储。
 
 ---
 
 ## 2. UI 信息架构与交互组织
 
-### 2.1 左侧 Icon Rail 模式导航 + 上下文工作台
+### 2.1 四栏式工作台布局（方案 A 定稿：模式 Rail + 自适应 Runner 筛选 + 工作台启动器）
 
-将最左侧边缘收拢为一个窄长 **Icon Rail（52px 宽）**，上下分区明确区分「工作模式」与「基础设施」：
+基于 Nex 现有的四栏界面，将最左侧 **Icon Rail（52px 宽）** 升级为**纯粹的一级工作模式导航**，避免多台 Runner 徽章撑爆左栏：
 
 ```text
-┌──────┬────────────────────┬────────────────────────────────────┬──────────────────────┐
-│ Rail │   Context List     │            Main Stage              │   AI / Inspector     │
-│ 52px │      260px         │             (Flex)                 │     (按需抽屉/分栏)   │
-├──────┼────────────────────┼────────────────────────────────────┼──────────────────────┤
-│ 上区  │                    │                                    │                      │
-│ 💬   │  [Chat 模式]       │  对话流 / 工具卡片 / Artifacts      │  右侧 Workbench Tab： │
-│ 对话  │  - 会话列表        │                                    │  可随时打开 Notes /  │
-│      │  - Teamwork 钻取   │                                    │  Terminal / Files /  │
-│ 📝   │                    │                                    │  任意 App Plugin UI  │
-│ 笔记  │  [Notes 模式]      │  Markdown 实时编辑 / 预览           │                      │
-│      │  - Vault 目录树    │  大纲 + 反向链接 Backlinks          │  [AI 伴随抽屉]        │
-│ ✅   │  - Tag / 检索      │                                    │  自动注入当前笔记/    │
-│ TODO │                    │                                    │  选区/插件记录上下文  │
-│      │  [App Plugin 模式] │  沙箱 iframe 渲染插件自定义 UI     │  支持一键 Diff 改写   │
-│ 🔌   │  - 插件子视图/筛选  │  （或宿主渲染 Declarative UI）       │  或生成 TODO/纪要    │
-│ 更多  │  - 固定/已安装列表 │                                    │                      │
-├──────┼────────────────────┼────────────────────────────────────┼──────────────────────┤
-│ 下区  │                    │                                    │                      │
-│ 🖥   │  Runners 状态      │                                    │                      │
-│ ⚙    │  系统设置          │                                    │                      │
-└──────┴────────────────────┴────────────────────────────────────┴──────────────────────┘
+┌──────┬────────────────────────┬────────────────────────────────────┬──────────────────────┐
+│ Rail │     Context List       │            Main Stage              │   AI / Workbench     │
+│ 52px │        260px           │             (Flex)                 │     (Tab / 抽屉)      │
+├──────┼────────────────────────┼────────────────────────────────────┼──────────────────────┤
+│ 上区  │                        │                                    │                      │
+│ 💬   │  [Chat 模式]           │  对话流 / 工具卡片 / Artifacts      │  右侧 Workbench Tab： │
+│ 对话  │  - 新建/检索/自动化    │  （底部可停靠 Terminal）            │  • 新标签页宫格直接   │
+│      │  - 自适应 Runner 筛选条 │                                    │    集成 Notes & Apps  │
+│ 📝   │    (Pin 主力机+更多下拉) │                                    │  • 随时切 Tab 对照看 │
+│ 笔记  │  - 任务列表(项目/最近) │                                    │                      │
+│      │                        │                                    │  [Notes/App 伴随抽屉]│
+│ ✅   │  [Notes 模式]          │  Markdown 实时编辑 / 预览           │  自动注入当前笔记/    │
+│ TODO │  - Vault 树 / Tag / ⌘K │  大纲 + 反向链接 Backlinks          │  选区/插件记录上下文  │
+│      │                        │                                    │  支持一键 Diff 改写   │
+│ 🧩   │  [App Plugin 模式]     │  沙箱 iframe 渲染插件自定义 UI     │  或生成 TODO/纪要    │
+│ 应用  │  - 插件子视图 / 筛选   │  （或宿主渲染 Declarative UI）       │                      │
+├──────┼────────────────────────┼────────────────────────────────────┼──────────────────────┤
+│ 下区  │                        │                                    │                      │
+│ 🌐   │  切服务端（Desktop）    │                                    │                      │
+│ ⚙    │  系统设置（含 Runners） │                                    │                      │
+└──────┴────────────────────────┴────────────────────────────────────┴──────────────────────┘
 ```
 
-### 2.2 三种互不割裂的使用路径
+### 2.2 Chat 侧栏多 Runner 自适应筛选（平铺 vs Pin + 搜索下拉）
+
+将原本占用最左窄栏的 Runner 筛选下沉到「对话侧栏（Context List）→ 任务列表上方」，按接入 Runner 数量自适应呈现，兼顾少机器时的直觉操作与多机器（8~30+ 台）时的可扩展性：
+
+| 接入 Runner 总数 | 展示形态 | 交互规则 |
+| :--- | :--- | :--- |
+| **`≤ 3` 台** | **全平铺（无下拉）**：<br>`[ 全部 ] [ M4 ] [ Corp ] [ Loc ]  [ ⚡ 1 ]` | 直接横向单行平铺展示全部机器，不出现冗余「更多 ▾」折叠菜单。 |
+| **`> 3` 台** | **Pin 主力机 + 带搜索下拉**：<br>`[ 全部 ] [ 📌 M4 ] [ 📌 Corp ] [ 🖥 更多(6) ▾ ]  [ ⚡ 2 ]` | 1. 已 Pin 的主力机器常驻单点切换（建议 1~3 台，超出自动横向滚动或换行收纳）；<br>2. 其余机器收进 **`更多(N) ▾`** 浮层：顶部带关键字即时搜索，按「在线 / 离线」分组显示完整机器名与运行任务数，每行带 **`📌`** 一键 Pin / 取消 Pin；<br>3. 若从下拉中临时选中未 Pin 机器，筛选条临时展示 `[ × 机器名 ]`，点 `×` 即可恢复；<br>4. 最右侧 **`[ ⚡ N ]`** 一键过滤当前所有运行中会话。 |
+
+- **跨端持久化**：Pin 列表持久化在 `UserPreferences.pinned_runner_ids: string[]`（与现有的 `runner_order` 同级），随 Config/Preferences 在 Web 与 Desktop 端自动同步。
+
+### 2.3 三种互不割裂的使用路径
 
 1. **沉浸式主视图（Full-Stage Mode）**：
-   - 点击 Rail 上的 `📝 Notes` 或已固定的某个 App（如 `✅ TODO`），主舞台切换为对应的编辑器或微应用页面。
+   - 点击最左 Rail 上的 `📝 Notes` 或已固定的某个 App（如 `✅ TODO`），主舞台切换为对应的编辑器或微应用页面。
    - 右侧保留一个可一键折叠/唤出的 **AI Companion Drawer（伴随对话抽屉）**，打开后自动注入当前上下文（如正在编辑的笔记路径、鼠标选中的段落、当前插件的可见列表状态）。
-2. **对话侧边工作台（Chat-First + Right Workbench Tab）**：
-   - 在 `💬 Chat` 主视图中，右侧工作台（现已承接 Terminal / Files）扩展为多 Tab 容器：用户无需离开当前对话，即可在右侧 Tab 中顺手打开某篇笔记或 TODO 面板，对照着与 AI 协作。
+2. **对话侧边工作台（Chat-First + 右侧新标签页启动器）**：
+   - 在 `💬 Chat` 主视图中，右侧工作台（现已承接 文件 / 审查 / 终端 / 浏览器 / 桌面控制 / 辅助对话）的新标签页宫格中**直接纳入 `📝 Notes` 与已安装的微应用卡片（如 `✅ TODO`）**；用户无需离开当前对话，即可在右侧 Tab 中顺手对照查看与编辑，也可点卡片右上角一键切换为全屏主视图。
    - 若 AI 在对话中调用了某个插件工具（如 `todo_add`）或创建了笔记，工具卡片提供 **「在工作台打开」** 快捷跳转按钮。
 3. **全局统一命令面板（`⌘K` / `Ctrl+K`）**：
-   - 统一检索：**历史会话**、**Notes 文件名与全文**、**插件结构化记录（如 TODO 标题）**、**插件注册的快捷动作（`command.register`）**。
+   - 统一检索：**历史会话**、**Runner 快速切换**、**Notes 文件名与全文**、**插件结构化记录（如 TODO 标题）**、**插件注册的快捷动作（`command.register`）**。
 
-### 2.3 移动端（Mobile / 窄屏）自适应
+### 2.4 移动端（Mobile / 窄屏）自适应
 
 - 窄屏模式下，Icon Rail 收起为底部导航栏（`Chat` / `Notes` / `Apps` / `Runners`）或抽屉菜单；
 - App Plugin iframe 遵循响应式视口与注入的 Nex 主题 CSS 变量，保障手机浏览器同样可用。
@@ -88,14 +99,18 @@
 
 ### 3.1 存储与 Vault 模型：纯 Markdown + 混合同步
 
-遵循 **「零厂商锁定、文件即事实」** 原则，Vault 支持两种绑定形态：
+遵循 **「零厂商锁定、文件即事实」** 原则，Vault 支持三种绑定形态：
 
 1. **Runner 本地 Vault（首选研发模式）**：
    - 将任意在线 Runner 上的目录（例如 `~/Vault` 或项目的 `docs/`）设为 Vault；
    - 复用现有 Runner 的 `workspace.fs_*` RPC 读写文件与目录树，天然支持 Git 版本管理、本地 Obsidian/VS Code 协同打开。
 2. **Server 托管 Vault（随时随地轻量模式）**：
-   - 存放在 `nex-server` 数据目录（如 `$DATA_DIR/notes/`），不依赖某台特定 Runner 在线，手机端或纯网页端随时可读可写；
-   - 可选配置双向同步或定期导出到 Runner。
+   - 存放在 `nex-server` 数据目录（如 `$DATA_DIR/notes/<vault_id>/`），不依赖某台特定 Runner 在线，手机端或纯网页端随时可读可写；
+   - 可选配置定期导出到 Runner。
+3. **WebDAV / S3 同步 Vault（Local-First 本地镜像 + 双向增量同步）**：
+   - **本地镜像零延迟**：在 `$DATA_DIR/notes/<vault_id>/` 维护一份本地 Markdown 镜像，目录树、FTS5 全文检索、`[[wikilink]]` 反向链接与 AI `@note` / `notes_*` 工具全在本地毫秒级完成，断网同样可读可写（不直接每次请求透传远端 HTTP）；
+   - **双向增量同步**：编辑保存防抖 1~2 秒后台异步 `PUT` 回 WebDAV（或 S3），并定期 / 打开 Vault 时按 `PROPFIND` + `ETag` / `Last-Modified` 增量拉取远端变更，无缝兼容 **坚果云、群晖 NAS、Nextcloud、Alist 与原版 Obsidian Remotely Save 插件**；
+   - **冲突保护**：远端 `ETag` 变更且本地也有未同步修改时绝不静默覆盖，自动保留冲突副本（`xxx (conflict).md`）并支持一键交给 AI 合并 Diff；账号密码由 Server 加密 Vault 托管，同步底层抽象为统一的 `SyncProvider` 接口（也可由无 UI 同步插件扩展）。
 
 ### 3.2 核心编辑与知识图谱能力
 
@@ -169,13 +184,17 @@
    - 复用并扩展现有 `pkg/extension` 运行时（Server 端 `esbuild` 转译单文件或插件包）。
    - 负责：向 LLM 注册 Tool（如 `todo_add`、`rss_summarize`）、监听系统事件与 Hook、执行定时任务（Cron）、处理 Ingress Webhook 数据清洗、调用轻量 AI 推理。
    - **独立于具体会话存在**：既能在某次对话中被模型作为 Tool 触发，也能被用户的 UI 操作或后台定时调度器触发。
-2. **视图层（View，双渲染模式）**：
+2. **视图层（View，按需存在的三渲染模式）**：
    - **模式 A：沙箱 HTML/JS 微应用（`iframe` + `window.nex` SDK）**
      - 插件打包静态资源 `ui/index.html` + `ui/app.js`（可由原生 HTML/JS、Preact/React/Tailwind 构建）。
      - 宿主通过 `<iframe sandbox="allow-scripts">` 渲染，**不授予 `allow-same-origin`**，确保插件脚本完全无法读取主站 `localStorage`、Cookie 或操控主页面 DOM。
      - 宿主向 `iframe` 注入统一主题样式变量（浅/深色自适应）及轻量 `nex-sdk.js`（提供 `window.nex.*` 异步 API）。
    - **模式 B：声明式 JSON UI（零前端极简模式）**
      - 针对简单插件，允许复用并扩展 `ctx.ui` 的声明式组件 Schema（列表、表单、统计卡片、按钮动作），无需自带 HTML，由客户端原生 React 组件直接渲染，天然适配桌面与移动端，且非常适合让 AI 即兴生成小工具。
+   - **模式 C：无工作台 UI（Headless Service / Channel Plugin，如通知渠道）**
+     - `entry.ui` 留空、`entry.placement: []`，**不在最左 Rail、右侧新标签页和 `⌘K` 应用列表占位**；
+     - 通过 `manifest.provides` 声明自己向系统贡献的能力（如 `notify.channel`），并通过 `settingsSchema` 自动生成 **「设置 → 插件 / 通知渠道」配置表单**（支持 `string` / `secret` / `boolean` / `select`）与内置 **`测试发送（test）`** 按钮；
+     - 用户配置并启用后，即可直接作为系统通知、Cron 任务告警或其它插件 `nex.notify(...)` 的投递目标。
 
 ### 4.2 插件包结构（`Plugin Bundle`）
 
@@ -184,14 +203,14 @@
 ```text
 my-todo-plugin/
 ├── manifest.json       # 元数据、入口声明、最小权限列表、快捷键/图标/默认固定位
-├── logic.ts            # (可选) Goja 逻辑层：注册 LLM Tools、Cron、事件响应、数据校验
-├── ui/                 # (可选) 自定义前端视图（模式 A）
+├── logic.ts            # (可选) Goja 逻辑层：注册 LLM Tools、Cron、事件响应、通知渠道、数据校验
+├── ui/                 # (可选) 自定义前端视图（模式 A；无 UI 渠道类插件省略此目录）
 │   ├── index.html
 │   └── app.js
 └── README.md
 ```
 
-`manifest.json` 核心字段示例：
+**示例 1：微应用插件（`todo`）**
 
 ```json
 {
@@ -217,6 +236,53 @@ my-todo-plugin/
   "settingsSchema": {
     "defaultReminderHour": { "type": "number", "default": 9, "label": "每日汇总提醒时间" }
   }
+}
+```
+
+**示例 2：无 UI 通知渠道插件（`feishu-bot` / `bark`）**
+
+```json
+{
+  "id": "nex.channel.feishu",
+  "name": "飞书机器人通知",
+  "version": "0.1.0",
+  "description": "将任务完成、审批请求与定时巡检结果推送至飞书群聊",
+  "icon": "bell",
+  "provides": ["notify.channel"],
+  "entry": {
+    "logic": "logic.ts",
+    "placement": []
+  },
+  "permissions": ["net.fetch", "storage"],
+  "netAllowlist": ["open.feishu.cn"],
+  "settingsSchema": {
+    "webhookUrl": { "type": "secret", "required": true, "label": "Webhook 地址（加密存储）" },
+    "signSecret": { "type": "secret", "required": false, "label": "签名密钥（可选）" },
+    "atAllOnError": { "type": "boolean", "default": false, "label": "失败告警时 @所有人" }
+  }
+}
+```
+
+其 `logic.ts` 只需注册 `nex.provider.registerNotifyChannel(...)`（密钥字段通过 `{{secret:webhookUrl}}` 占位符由 Server 在发包时注入，插件 JS 拿不到明文密钥）：
+
+```ts
+export default function (nex: NexPluginAPI) {
+  nex.provider.registerNotifyChannel({
+    id: "feishu",
+    name: "飞书机器人",
+    async send({ title, body, level, actionUrl }) {
+      const text = actionUrl ? `${title}\n${body}\n${actionUrl}` : `${title}\n${body}`;
+      const res = await nex.net.fetch("{{secret:webhookUrl}}", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ msg_type: "text", content: { text } })
+      });
+      if (!res.ok) throw new Error(`Feishu webhook failed: ${res.status}`);
+    },
+    async test() {
+      await this.send({ title: "Nex 通知测试", body: "飞书渠道配置成功 🎉", level: "info" });
+    }
+  });
 }
 ```
 
@@ -258,8 +324,9 @@ my-todo-plugin/
 | `fs.scoped` | `nex.fs.{list,read,write,stat,watch}`（绑定用户授权目录） | 仅能访问用户在授权框选定的 Runner 目录（强制 `filepath.EvalSymlinks` 校验防越狱）。 |
 | `clipboard` | `nex.clipboard.readText()` / `writeText()` | 仅在用户主动点击插件内交互动作时允许读取剪贴板，支持一键复制格式化结果。 |
 | `media.stt` / `media.upload` | `nex.media.recordAndTranscribe()` / `uploadAsset()` | 复用 Server/Runner 现有音频与多模态附件链路，支持语音转文字、OCR/图片解析。 |
-| `ingest.webhook` | 生成带独立 Token 的插件专属入站 URL `/api/v1/plugins/{id}/ingest` | 接收外部 Webhook（GitHub/Gitea/监控告警）、浏览器插件剪藏、手机快捷指令分享。 |
-| `events.subscribe` | `nex.events.on(topic, handler)` | 订阅 Nex 内部事件（如 `session.completed`、`runner.status_changed`、`goal.finished`）。 |
+| `ingest.webhook` | 生成带独立 Token 的插件专属入站 URL `/api/v1/plugins/{id}/ingest` | 接收外部 Webhook（GitHub/Gitea/监控告警）、浏览器插件剪藏、手机快捷指令分享、IM 机器人回调。 |
+| `events.subscribe` | `nex.events.on(topic, handler)` | 订阅 Nex 内部事件（如 `session.completed`、`runner.status_changed`、`goal.finished`、`approval.requested`）。 |
+| `provider.notify` / `provider.*` | `nex.provider.registerNotifyChannel(...)` / `registerSyncProvider(...)` / `registerMediaProvider(...)` / `registerSecretProvider(...)` | 允许无 UI 服务插件向 Nex 注入标准化扩展点（通知渠道、WebDAV/S3 同步后端、STT/OCR/TTS 多模态引擎、外部密钥库），自动在设置页以 `settingsSchema` 渲染配置与测试按钮，密钥统一 `type: "secret"` 加密存储并通过 `{{secret:field}}` 代注入。 |
 
 ### 5.3 Tier 3：高危受限能力（白名单 + 运行时安全门禁）
 
@@ -395,9 +462,30 @@ export default function (nex: NexPluginAPI) {
 12. **剪贴板历史与智能文本转换器（Clipboard & Quick Transform）**
     - **玩法**：手动触发粘贴或收集常用文本，一键做 JSON 格式化、报错翻译、英文邮件润色、SQL 提取，或直接沉淀进某篇 Note / TODO。
 
+#### D. 无界面基础设施与渠道插件（Headless Service / Channel Plugins）
+
+这类插件不占工作台空间（`placement: []`），只在设置页提供表单配置与连通性测试，通过 `provider.*`、`events.subscribe`、`ingest.webhook` 与核心 Hook 在后台默默赋能全站：
+
+13. **多渠道通知推送（飞书 / 钉钉 / 企业微信 / Telegram / Bark / ntfy / 邮件 SMTP）**
+    - **形态**：通过 `provider.notify` 注入通知通道，设置页配置 Webhook/Token（`type: "secret"` 自动加密不回显）并提供 **「发送测试消息」**；统一承接任务完成、审批卡点、Cron 巡检告警及其他微应用 `nex.notify()`。
+14. **IM 双向遥控与远程审批网关（Telegram / 飞书 / 企微 Bot Bridge）**
+    - **玩法**：`ingest.webhook` 接收群聊或私聊 `@机器人` 消息 + `agent.startSession` 拉起指定 Runner 会话执行 + `approval.resolve` 直接在手机聊天窗口点击批准/拒绝 Runner 高危操作；把任意聊天软件变成零前端的 Nex 移动遥控器。
+15. **Vault 与备份远端同步适配器（WebDAV / S3 / 私有 Git / 阿里云盘）**
+    - **玩法**：通过 `provider.sync` 对接坚果云、群晖 NAS、Nextcloud 或 S3，以 Local-First 本地镜像模式双向增量同步 Notes Markdown 与加密配置备份，无需官方为每家网盘写死客户端。
+16. **静默内容入站沉淀器（微信转发 / 邮件收件 / 浏览器剪藏直落 Notes）**
+    - **玩法**：开启 `ingest.webhook` 生成专属接收地址，收到 URL、转发文章或邮件转发后，后台静默用 `agent.complete` 提取摘要、打好标签，直接通过 `notes.write` 写入 `Inbox/YYYY-MM-DD.md` 并在飞书回一句确认，全程无需打开插件页面。
+17. **自定义语音 / 多模态能力适配器（Whisper / 阿里云 STT / 矿工 OCR / TTS / Reranker）**
+    - **玩法**：把本地内网部署的 Faster-Whisper、PaddleOCR 或第三方语音合成接口封装为 `provider.media` 插件，自动赋能对话语音输入、会议速记与截图识别。
+18. **审计日志与用量遥测导出器（OpenTelemetry / Loki / 数据看板同步）**
+    - **玩法**：订阅 `events.subscribe` 监听会话完成、Token 消耗、Runner 报错与工具审批记录，按批推送到 Prometheus/Loki/企业审计库或个人多维表格。
+19. **外部企业密钥库对接（1Password / Bitwarden / HashiCorp Vault）**
+    - **玩法**：通过 `provider.secrets` 挂接团队现有密钥管理系统，AI 执行命令或插件 `net.fetch` 读取 `{{vault:xxx}}` 时由服务端按需动态拉取，密钥不落 Nex 数据库，且全程对 LLM 保持红线脱敏（Redactor）。
+20. **策略守卫与合规脱敏拦截器（Guardrail / DLP Plugin）**
+    - **玩法**：复用 Agent Pre/Post Tool Hook（`pkg/extension`），统一禁止将内网机密文件名、生产库连接串或手机号/身份证号发送给外部公有云模型，设置页仅需开关正则规则与白名单。
+
 ### 7.2 场景 × 宿主能力需求矩阵
 
-| 插件场景 | `storage` | `agent.tools` | `agent.complete` / `startSession` | `scheduler` & `notify` | `notes.*` | `ingest.webhook` | `net.fetch` (+Vault) | `media` (STT/图) | `events.subscribe` | `fs.scoped` / `runner.exec` | `ui.badge` / `clipboard` / `export` |
+| 插件场景 | `storage` | `agent.tools` | `agent.complete` / `startSession` | `scheduler` & `notify` | `notes.*` | `ingest.webhook` | `net.fetch` (+Vault/Secret) | `media` (STT/图) | `events.subscribe` | `fs.scoped` / `runner.exec` | `provider.*` / `badge` / `clipboard` / `export` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **1. TODO / 看板** | ✅ | ✅ | ✅ | ✅ | ✅ | - | - | - | - | - | `badge` |
 | **2. 稍后阅读 / RSS** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | - | - | - | `badge`, `export` |
@@ -411,6 +499,14 @@ export default function (nex: NexPluginAPI) {
 | **10. 记忆卡片 Flashcards** | ✅ | ✅ | ✅ | ✅ | ✅ | - | - | - | - | - | `badge` |
 | **11. Webhook 调试中转站** | ✅ | - | ✅ | ✅ | - | ✅ | ✅ | - | - | - | `clipboard` |
 | **12. 剪贴板智能转换** | ✅ | - | ✅ | - | ✅ | - | - | - | - | - | `clipboard` |
+| **13. 多渠道通知推送** | ✅ | - | - | 自身即渠道 | - | - | ✅ | - | ✅ | - | `provider.notify` |
+| **14. IM 双向遥控与审批** | ✅ | - | `startSession` | ✅ | - | ✅ | ✅ | 可选 STT | ✅ | - | `provider.notify` |
+| **15. WebDAV / S3 同步适配器** | ✅ | - | - | 可选 | ✅ | - | ✅ | - | ✅ | 可选 | `provider.sync` |
+| **16. 静默内容入站沉淀** | ✅ | - | ✅ | ✅ | ✅ | ✅ | ✅ | - | - | - | - |
+| **17. STT / OCR / TTS 适配器** | ✅ | - | - | - | - | - | ✅ | 自身即引擎 | - | 可选本地 | `provider.media` |
+| **18. 审计日志与遥测导出** | ✅ | - | - | - | - | - | ✅ | - | ✅ | - | `provider.*` |
+| **19. 1Password / Vault 对接** | ✅ | - | - | - | - | - | ✅ | - | - | 可选 CLI | `provider.secrets` |
+| **20. DLP 脱敏与策略守卫** | ✅ | Hook | - | 可选 | - | - | - | - | ✅ | - | - |
 
 ### 7.3 由场景反推的「新增关键宿主能力」清单
 
@@ -426,7 +522,72 @@ export default function (nex: NexPluginAPI) {
 
 ---
 
-## 8. 安全边界与沙箱清单
+## 8. 插件打包、存储与 `api.nex.xnure.com` 分发规范
+
+### 8.1 插件包格式（`.nexapp` 预编译归档）
+
+市场分发的插件统一打包为单文件 `.nexapp`（标准 Zip 格式，纯 Go `archive/zip` 原生解析，零 CGO、用户环境无需安装 Node.js）：
+
+```text
+nex.channel.feishu-0.1.0.nexapp
+├── manifest.json     # 元数据、minNexVersion、provides、permissions、netAllowlist、settingsSchema
+├── dist/logic.js     # 预编译单文件 JS（Runner/Server Goja 直接加载，毫秒启动）
+├── ui/               # (可选) 预构建前端静态资源（无 UI 插件省略）
+│   ├── index.html
+│   └── app.js
+└── README.md
+```
+
+- **市场安装**：直接下载预编译 `.nexapp`，数十 KB 秒级完成校验与激活；
+- **本地开发 / AI 现场造插件**：仍支持提交源码 `logic.ts` / 目录，由 Server 内置 `esbuild` 转译为 `dist/logic.js` 后落盘，运行期流程完全统一。
+
+### 8.2 `api.nex.xnure.com` 市场分发协议与多源机制
+
+市场后端设计为极简、静态友好、可直接套 OSS/R2 + CDN 的只读协议，核心仅 3 个端点：
+
+1. **`GET https://api.nex.xnure.com/v1/plugins/index.json`**（支持 `?q=&kind=&provides=`）
+   - 返回插件目录索引：`id`、`name`、`kind`（`app` / `channel` / `hook`）、`provides`、`latest_version`、`permissions`、`verified`、`icon_url`、`downloads`。
+2. **`GET https://api.nex.xnure.com/v1/plugins/{id}/versions/{version}.json`**
+   - 返回指定版本的完整 `manifest`、`changelog`、`min_nex_version`、`bundle_url`、`sha256` 以及 **Ed25519 签名 `signature`**。
+3. **`GET /download/{id}-{version}.nexapp`**（或 302 跳转 CDN 对象存储）
+   - 下载不可变版本归档包。
+
+**多安装源统一支持**：
+- **官方市场源**：默认内置 `https://api.nex.xnure.com`；
+- **私有 Registry**：支持用户在设置中追加自建/企业内部市场地址；
+- **离线/本地包**：支持 Web 设置页拖拽上传 `.nexapp`；
+- **AI 对话生成**：在 Chat 里让 Nex 现场生成插件源码并一键转译安装。
+
+### 8.3 `nex-server` 端双层存储（SQLite 控制面 + 磁盘不可变版本库）
+
+不将前端静态资源或 `.nexapp` 归档塞入 SQLite BLOB，拆分为两层：
+
+1. **SQLite（控制面、配置与插件业务数据）**：
+   - 扩展 `plugins_registry`：记录 `id`、`active_version`、`source_registry`、`bundle_sha256`、`manifest_json`、`granted_permissions_json`、`settings_json`、`enabled`、`pinned_rail`；
+   - `settingsSchema` 中标记 `"type": "secret"` 的字段不入 `settings_json`，自动写入 Server **加密 Vault**（key 为 `plugin:<id>:<field>`）；
+   - 插件运行时数据存入 `plugin_kv` 与 `plugin_records`（按 `plugin_id` 强制隔离）。
+2. **不可变版本目录（磁盘静态资产）**：
+   - 每个版本按 `$DATA_DIR/plugins/<plugin_id>/<version>/` 不可变解压存放；
+   - `nex-server` 将 `ui/` 挂载于 `/api/v1/plugins/{id}/ui/{version}/*`（强制严格 CSP、`sandbox="allow-scripts"` 与 `Cache-Control: immutable`）；
+   - **原子升级与秒级回滚**：升级时先解压并验签到新 `<version>` 目录，通过后原子切换 `active_version`；发生兼容问题可一键切回旧版，用户业务数据与 Vault 配置零丢失。
+
+### 8.4 Server 侧 vs Runner 侧执行分流与差量同步
+
+| 执行位置 | 适用插件类型 | 同步与运行策略 |
+| :--- | :--- | :--- |
+| **Server 侧 Goja 沙箱（推荐默认）** | 通知渠道（`feishu` / `bark`）、WebDAV 同步、纯操作 `plugin_records` 的 TODO 工具、Ingress Webhook | 直接在 `nex-server` 执行，无需下发 Runner；所有 Runner 离线时通知、剪藏与 TODO 工具仍正常可用。 |
+| **Runner 侧 Goja 沙箱（贴近工作区）** | Agent Loop Hook（如 `auto-continue`）、需要 `fs.scoped` / `runner.exec` 的本地工具 | `ConfigSnapshot` 仅下发轻量索引（`id + active_version + sha256`）；Runner 比对本地 `$RUNNER_DATA_DIR/plugins/<id>/<version>/` 缺失或哈希变更时，才经 HTTP `/api/internal/plugins/{id}/{version}/logic.js` 按需拉取缓存，避免大包塞爆 WebSocket 快照。 |
+
+### 8.5 供应链安全与升级权限门禁
+
+1. **SHA256 + Ed25519 验签**：`nex-server` 内置 `api.nex.xnure.com` 官方发布公钥；验签通过的插件展示「官方验证」标识，本地 `.nexapp` 或第三方未签名源明确标注来源风险，并校验 `min_nex_version`。
+2. **权限膨胀二次审批（Permission Diff Gate）**：
+   - 同权限小版本升级（如 `0.1.0 → 0.1.1`，`permissions` 与 `netAllowlist` 未扩大）允许平滑一键更新；
+   - 若新版**新增了权限或外联域名**（如新增 `net.fetch`、`fs.scoped` 或新域名），系统自动挂起激活并弹窗展示权限 Diff，必须经用户显式确认授权后才切换 `active_version`。
+
+---
+
+## 9. 安全边界与沙箱清单
 
 | 风险面 | 强制防线 |
 | :--- | :--- |
@@ -440,7 +601,7 @@ export default function (nex: NexPluginAPI) {
 
 ---
 
-## 9. 分阶段演进路线
+## 10. 分阶段演进路线
 
 | 阶段 | 交付目标 | 核心验证标准 |
 | :--- | :--- | :--- |
