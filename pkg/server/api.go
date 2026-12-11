@@ -116,6 +116,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/storage/optimize", s.handleStorageOptimize)
 	s.mux.HandleFunc("/api/v1/backup/export", s.handleBackupExport)
 	s.mux.HandleFunc("/api/v1/backup/import", s.handleBackupImport)
+	s.mux.HandleFunc("/api/v1/app-plugins", s.handleAppPlugins)
+	s.mux.HandleFunc("/api/v1/app-plugins/install-dir", s.handleAppPluginInstallDir)
+	s.mux.HandleFunc("/api/v1/app-plugins/install-archive", s.handleAppPluginInstallArchive)
+	s.mux.HandleFunc("/api/v1/app-plugins/", s.handleAppPluginSubroutes)
 
 	if s.relay != nil {
 		s.relay.Mount(s.mux)

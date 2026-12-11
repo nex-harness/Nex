@@ -15,6 +15,7 @@ import { applySessionEvents, emptyStreamState, mergeCompactedTelemetry, RawSessi
 import { composerDisplayToWireText, wireTextToComposerDisplay } from './sessionRefs';
 import {
   AgentProfile,
+  AppPluginRecord,
   AppUpdateCheckResult,
   BrowseDirsResult,
   BrowserHandoffState,
@@ -384,7 +385,7 @@ function normalizeSettingsSection(raw?: string | null): SettingsSectionId {
 }
 
 export function readPersistedViewState(): {
-  mainView: 'workspace' | 'settings';
+  mainView: 'workspace' | 'plugin' | 'settings';
   settingsSection: SettingsSectionId;
 } {
   if (typeof window !== 'undefined') {
@@ -417,11 +418,11 @@ export function readPersistedViewState(): {
 }
 
 export function persistViewState(
-  mainView: 'workspace' | 'settings',
+  mainView: 'workspace' | 'plugin' | 'settings',
   settingsSection?: SettingsSectionId,
 ): void {
   const section = settingsSection ? normalizeSettingsSection(settingsSection) : undefined;
-  safeStorageSet(MAIN_VIEW_STORAGE_KEY, mainView);
+  safeStorageSet(MAIN_VIEW_STORAGE_KEY, mainView === 'plugin' ? 'workspace' : mainView);
   if (section) {
     safeStorageSet(SETTINGS_SECTION_STORAGE_KEY, section);
   }
@@ -638,7 +639,8 @@ export interface AppState {
   authEnabled: boolean;
   authenticated: boolean;
   locale: LocaleCode;
-  mainView: 'workspace' | 'settings';
+  mainView: 'workspace' | 'plugin' | 'settings';
+  activePluginId: string;
   settingsSection: SettingsSectionId;
   sidebarVisible: boolean;
   sidePaneVisible: boolean;
@@ -662,6 +664,7 @@ export interface AppState {
   reverseDialTargets: ReverseDialTargetRecord[];
   skills: SkillRecord[];
   plugins: PluginRecord[];
+  appPlugins: AppPluginRecord[];
   workflows: WorkflowRecord[];
   mcpServers: MCPServerRecord[];
   cronJobs: CronJobRecord[];
@@ -716,6 +719,10 @@ export interface AppState {
 
   openSettings: (section?: SettingsSectionId) => void;
   closeSettings: () => void;
+  openPluginView: (pluginId: string) => void;
+  closePluginView: () => void;
+  refreshAppPlugins: () => Promise<void>;
+  openPluginRightTab: (pluginId: string, title?: string) => void;
   setLocale: (loc: LocaleCode) => void;
   togglePinSession: (sessionId: string) => void;
   toggleSidebar: () => void;
@@ -1024,6 +1031,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   authenticated: true,
   locale: INITIAL_LOCALE,
   mainView: INITIAL_VIEW_STATE.mainView,
+  activePluginId: '',
   settingsSection: INITIAL_VIEW_STATE.settingsSection,
   sidebarVisible: typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
   sidePaneVisible: false,
@@ -1067,6 +1075,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   reverseDialTargets: [],
   skills: [],
   plugins: [],
+  appPlugins: [],
   workflows: [],
   mcpServers: [],
   cronJobs: [],
@@ -1169,6 +1178,48 @@ export const useNexStore = create<AppState>((set, get) => ({
         return { mainView: 'workspace' as const, unreadSessionIds: nextUnread };
       }
       return { mainView: 'workspace' as const };
+    });
+  },
+  openPluginView: (pluginId) => {
+    persistViewState('plugin', get().settingsSection);
+    set({ mainView: 'plugin', activePluginId: pluginId });
+  },
+  closePluginView: () => {
+    persistViewState('workspace', get().settingsSection);
+    set({ mainView: 'workspace' as const });
+  },
+  refreshAppPlugins: async () => {
+    const appPlugins = await apiFetch<AppPluginRecord[]>('/api/v1/app-plugins').catch(() => []);
+    set({ appPlugins: appPlugins || [] });
+  },
+  openPluginRightTab: (pluginId, title) => {
+    const plugin = get().appPlugins.find((p) => p.id === pluginId);
+    const resolvedTitle = title || plugin?.manifest?.ui?.title || plugin?.name || pluginId;
+    set((s) => {
+      const existing = s.rightTabs.find((t) => t.kind === 'plugin' && t.pluginId === pluginId);
+      const activeIdx = s.rightTabs.findIndex((t) => t.id === s.activeRightTabId);
+      const wasOpen = s.sidePaneVisible && activeIdx >= 0;
+      if (existing) {
+        return {
+          mainView: 'workspace' as const,
+          sidePaneVisible: true,
+          activeRightTabId: existing.id,
+          rightTabs: wasOpen ? s.rightTabs : s.rightTabs.filter((t) => t.kind !== 'new_tab'),
+        };
+      }
+      const id = `tab_${crypto.randomUUID().slice(0, 8)}`;
+      const tab: WorkbenchTab = {
+        id,
+        kind: 'plugin',
+        pluginId,
+        title: resolvedTitle,
+        closable: true,
+      };
+      return {
+        mainView: 'workspace' as const,
+        sidePaneVisible: true,
+        ...insertConcreteRightTab(s.rightTabs, s.activeRightTabId, wasOpen, tab),
+      };
     });
   },
   setLocale: (loc) => {
@@ -2477,7 +2528,7 @@ export const useNexStore = create<AppState>((set, get) => ({
 
   refreshInitialData: async () => {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
-    const [runners, providers, models, prefs, allSessions, archives, todaySummary] = await Promise.all([
+    const [runners, providers, models, prefs, allSessions, archives, todaySummary, appPlugins] = await Promise.all([
       apiFetch<RunnerRecord[]>('/api/v1/runners').catch(() => []),
       apiFetch<ProviderRecord[]>('/api/v1/providers').catch(() => []),
       apiFetch<ModelMeta[]>('/api/v1/models').catch(() => []),
@@ -2485,6 +2536,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       apiFetch<SessionRecord[]>('/api/v1/sessions?include_children=1').catch(() => []),
       apiFetch<SessionRecord[]>('/api/v1/archives').catch(() => []),
       apiFetch<UsageSummary>(`/api/v1/stats?window=today&tz=${encodeURIComponent(tz)}`).catch(() => null),
+      apiFetch<AppPluginRecord[]>('/api/v1/app-plugins').catch(() => []),
     ]);
 
     const sessions = (allSessions || []).filter((s) => !s.parent_session_id);
@@ -2567,6 +2619,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         runners: runners || [],
         providers: providers || [],
         models: loadedModels,
+        appPlugins: appPlugins || [],
         preferences: prefs || DEFAULT_PREFS,
         sessions: mergedSessions,
         childSessionsByParent,
@@ -3514,6 +3567,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       subagent: 'Subagent',
       browser: formatMsg(get().locale, 'sidePane.browser'),
       computer: formatMsg(get().locale, 'sidePane.computer'),
+      plugin: formatMsg(get().locale, 'sidePane.plugin'),
     };
 
     if (kind === 'new_tab') {

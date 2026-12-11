@@ -1,0 +1,269 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+func (s *Server) runAppPluginSchedulerLoop() {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.appPluginSchedStop:
+			return
+		case <-ticker.C:
+			if s.appPluginHost == nil {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			s.appPluginHost.RunScheduledPlugins(ctx)
+			cancel()
+		}
+	}
+}
+
+func (s *Server) handleAppPlugins(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	list, err := s.store.ListAppPlugins(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
+}
+
+func (s *Server) handleAppPluginInstallDir(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if strings.TrimSpace(body.Path) == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("path is required"))
+		return
+	}
+	rec, err := s.appPluginHost.InstallFromDir(r.Context(), body.Path)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, rec)
+}
+
+func (s *Server) handleAppPluginInstallArchive(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var raw []byte
+	var label string
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(64 << 20); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		f, hdr, err := r.FormFile("file")
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		defer f.Close()
+		label = hdr.Filename
+		raw, err = io.ReadAll(io.LimitReader(f, 64<<20))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+	} else {
+		var err error
+		raw, err = io.ReadAll(io.LimitReader(r.Body, 64<<20))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		label = r.URL.Query().Get("filename")
+	}
+	rec, err := s.appPluginHost.InstallFromArchive(r.Context(), raw, label)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, rec)
+}
+
+func (s *Server) handleAppPluginSubroutes(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/api/v1/app-plugins/")
+	rest = strings.TrimLeft(rest, "/")
+	if rest == "" {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	parts := strings.SplitN(rest, "/", 2)
+	pluginID := parts[0]
+	sub := ""
+	if len(parts) == 2 {
+		sub = parts[1]
+	}
+
+	ctx := r.Context()
+	if sub == "" {
+		switch r.Method {
+		case http.MethodGet:
+			rec, err := s.store.GetAppPlugin(ctx, pluginID)
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			if rec == nil {
+				writeErr(w, http.StatusNotFound, errors.New("app plugin not found"))
+				return
+			}
+			writeJSON(w, http.StatusOK, rec)
+
+		case http.MethodPut:
+			existing, err := s.store.GetAppPlugin(ctx, pluginID)
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			if existing == nil {
+				writeErr(w, http.StatusNotFound, errors.New("app plugin not found"))
+				return
+			}
+			var body struct {
+				Enabled *bool             `json:"enabled"`
+				Config  map[string]any    `json:"config"`
+				Secrets map[string]string `json:"secrets"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+			if body.Enabled != nil {
+				existing.Enabled = *body.Enabled
+			}
+			if body.Config != nil {
+				existing.Config = body.Config
+			}
+			if err := s.store.UpsertAppPlugin(ctx, *existing, body.Secrets); err != nil {
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			saved, _ := s.store.GetAppPlugin(ctx, pluginID)
+			writeJSON(w, http.StatusOK, saved)
+
+		case http.MethodDelete:
+			if err := s.appPluginHost.Uninstall(ctx, pluginID); err != nil {
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+		return
+	}
+
+	if sub == "invoke" {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Action  string         `json:"action"`
+			Payload map[string]any `json:"payload"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		res, err := s.appPluginHost.InvokeAction(ctx, pluginID, body.Action, body.Payload)
+		if err != nil {
+			saved, _ := s.store.GetAppPlugin(ctx, pluginID)
+			writeJSON(w, http.StatusBadGateway, map[string]any{
+				"ok":      false,
+				"error":   err.Error(),
+				"plugin":  saved,
+			})
+			return
+		}
+		saved, _ := s.store.GetAppPlugin(ctx, pluginID)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"result": res,
+			"plugin": saved,
+		})
+		return
+	}
+
+	if sub == "rpc" {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Method string         `json:"method"`
+			Params map[string]any `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		res, err := s.appPluginHost.HandleUIRPC(ctx, pluginID, body.Method, body.Params)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": res})
+		return
+	}
+
+	if strings.HasPrefix(sub, "assets/") {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		relAsset := strings.TrimPrefix(sub, "assets/")
+		absAsset, err := s.appPluginHost.ResolveAssetPath(ctx, pluginID, relAsset)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		f, oErr := os.Open(absAsset)
+		if oErr != nil {
+			writeErr(w, http.StatusNotFound, oErr)
+			return
+		}
+		defer f.Close()
+		info, sErr := f.Stat()
+		if sErr != nil {
+			writeErr(w, http.StatusNotFound, sErr)
+			return
+		}
+		http.ServeContent(w, r, filepath.Base(absAsset), info.ModTime(), f)
+		return
+	}
+
+	w.WriteHeader(http.StatusNotFound)
+}

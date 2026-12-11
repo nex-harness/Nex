@@ -42,6 +42,7 @@ import { hostBridge } from '../host/bridge';
 import { formatMsg, type LocaleCode, type MessageKey, SUPPORTED_LOCALES } from '../i18n/messages';
 import { HighlightedCode } from './MarkdownRenderer';
 import { ArchivesSettingsSection, UsageAnalyticsSection } from './SettingsAnalyticsArchive';
+import { SettingsAppPlugins } from './SettingsAppPlugins';
 import {
   AgentsSettingsSection,
   AutomationsSection,
@@ -363,7 +364,10 @@ export function SettingsPage() {
           {activeMeta.id === 'agents' && <AgentsSettingsSection onFlash={showFlash} />}
           {activeMeta.id === 'memories' && <MemoriesSettingsSection onFlash={showFlash} />}
           {activeMeta.id === 'plugins' && (
-            <SkillsAndPluginsSection mode="plugins" onFlash={showFlash} />
+            <div className="space-y-8">
+              <SettingsAppPlugins onFlash={showFlash} />
+              <SkillsAndPluginsSection mode="plugins" onFlash={showFlash} />
+            </div>
           )}
           {activeMeta.id === 'mcp' && <MCPSettingsSection onFlash={showFlash} />}
           {activeMeta.id === 'skills' && (
@@ -911,6 +915,20 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
               className="inline-flex h-8 items-center rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover"
             >
               {formatMsg(locale, 'settings.notifications.testBtn')}
+            </button>
+          </SettingsRow>
+
+          <SettingsRow
+            label={formatMsg(locale, 'appPlugins.title')}
+            description={formatMsg(locale, 'settings.notifications.externalPluginsHint')}
+          >
+            <button
+              type="button"
+              data-testid="settings-notify-open-plugins-btn"
+              onClick={() => useNexStore.getState().openSettings('plugins')}
+              className="inline-flex h-8 items-center rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover"
+            >
+              {formatMsg(locale, 'settings.notifications.openPluginsBtn')}
             </button>
           </SettingsRow>
         </SettingsGroupCard>

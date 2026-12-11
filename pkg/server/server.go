@@ -18,6 +18,7 @@ import (
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/google/uuid"
 	"github.com/nex-harness/nex/pkg/ai"
+	"github.com/nex-harness/nex/pkg/appplugin"
 	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/relay"
 	"github.com/nex-harness/nex/pkg/remote"
@@ -137,9 +138,11 @@ type Server struct {
 	approvalRoutes   map[string]interactionRoute
 	uiPromptRoutes   map[string]interactionRoute
 	teamDisconnectGrace time.Duration
-	teamStore        *teamStorage
-	teamSweepStop    chan struct{}
-	modelsCache      modelsDevCache
+	teamStore          *teamStorage
+	teamSweepStop      chan struct{}
+	appPluginHost      *appplugin.Host
+	appPluginSchedStop chan struct{}
+	modelsCache        modelsDevCache
 	releaseCache     releaseManifestCache
 	appUpdateCache   appUpdateCache
 	dlTokensMu       sync.Mutex
@@ -210,9 +213,12 @@ func New(cfg Config) (*Server, error) {
 		teamChildIndex:   make(map[string]string),
 		approvalRoutes:   make(map[string]interactionRoute),
 		uiPromptRoutes:   make(map[string]interactionRoute),
-		teamStore:        newTeamStorage(cfg.Store.DataDir()),
-		teamSweepStop:    make(chan struct{}),
+		teamStore:          newTeamStorage(cfg.Store.DataDir()),
+		teamSweepStop:      make(chan struct{}),
+		appPluginHost:      appplugin.NewHost(cfg.Store, hc),
+		appPluginSchedStop: make(chan struct{}),
 	}
+	go s.runAppPluginSchedulerLoop()
 	go func() {
 		ticker := time.NewTicker(15 * time.Minute)
 		defer ticker.Stop()
@@ -277,6 +283,13 @@ func (s *Server) Close() error {
 		case <-s.teamSweepStop:
 		default:
 			close(s.teamSweepStop)
+		}
+	}
+	if s.appPluginSchedStop != nil {
+		select {
+		case <-s.appPluginSchedStop:
+		default:
+			close(s.appPluginSchedStop)
 		}
 	}
 	s.stopLANListener()

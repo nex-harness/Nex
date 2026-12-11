@@ -1,0 +1,129 @@
+package appplugin
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/nex-harness/nex/pkg/store"
+)
+
+func buildTestZip(files map[string]string) []byte {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range files {
+		fw, _ := zw.Create(name)
+		_, _ = fw.Write([]byte(content))
+	}
+	_ = zw.Close()
+	return buf.Bytes()
+}
+
+func TestAppPluginArchiveInstallPermissionsAndPrimitives(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var lastReqMethod, lastReqPath, lastReqBody string
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw := make([]byte, 4096)
+		n, _ := r.Body.Read(raw)
+		mu.Lock()
+		lastReqMethod = r.Method
+		lastReqPath = r.URL.Path
+		lastReqBody = string(raw[:n])
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true,"remote":"hello"}`))
+	}))
+	defer mockSrv.Close()
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	host := NewHost(st, mockSrv.Client())
+	ctx := context.Background()
+
+	// 1. Install .nexapp archive (with single root folder)
+	archive := buildTestZip(map[string]string{
+		"demo/manifest.json": `{
+			"id": "demo-sync",
+			"name": "Demo Sync",
+			"version": "1.0.0",
+			"runtime": "js",
+			"backend": "backend.js",
+			"provides": ["sync.provider"],
+			"permissions": ["http:*", "fs:scope:notes", "kv", "secrets"],
+			"settings_schema": [{"key":"endpoint","label":"Endpoint","type":"text","default":""}]
+		}`,
+		"demo/backend.js": `
+			exports.onAction = function(action, payload) {
+				if (action === "push") {
+					nex.fs.writeFile("notes", "a.md", "# From JS");
+					var up = nex.http.uploadFromFS("notes", "a.md", { method: "PUT", url: nex.config.endpoint + "/a.md" });
+					nex.kv.set("last_status", up.status);
+					return { status: up.status, kv: nex.kv.get("last_status") };
+				}
+				return { ok: true, secret: nex.secrets.get("api_token") };
+			};
+		`,
+	})
+	rec, err := host.InstallFromArchive(ctx, archive, "demo.nexapp")
+	if err != nil {
+		t.Fatalf("install archive: %v", err)
+	}
+	rec.Config["endpoint"] = mockSrv.URL
+	if err := st.UpsertAppPlugin(ctx, *rec, map[string]string{"api_token": "sec-99"}); err != nil {
+		t.Fatalf("update plugin config: %v", err)
+	}
+
+	res, err := host.InvokeAction(ctx, "demo-sync", "push", nil)
+	if err != nil {
+		t.Fatalf("invoke push: %v", err)
+	}
+	resMap := toMap(res)
+	if resMap["status"] != float64(200) || resMap["kv"] != float64(200) {
+		t.Fatalf("unexpected invoke result: %+v", resMap)
+	}
+	mu.Lock()
+	if lastReqMethod != "PUT" || lastReqPath != "/a.md" || lastReqBody != "# From JS" {
+		t.Fatalf("unexpected HTTP upload: method=%s path=%s body=%q", lastReqMethod, lastReqPath, lastReqBody)
+	}
+	mu.Unlock()
+
+	// 2. Permission enforcement: another UI plugin without capabilities:sync.provider cannot invoke demo-sync
+	badDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(badDir, "manifest.json"), []byte(`{
+		"id": "untrusted-ui",
+		"name": "Untrusted",
+		"ui": { "entry": "index.html", "slots": ["rail"] },
+		"permissions": ["fs:scope:notes"]
+	}`), 0o600)
+	_ = os.WriteFile(filepath.Join(badDir, "index.html"), []byte("<html></html>"), 0o600)
+	if _, err := host.InstallFromDir(ctx, badDir); err != nil {
+		t.Fatalf("install untrusted-ui: %v", err)
+	}
+	if _, err := host.HandleUIRPC(ctx, "untrusted-ui", "capabilities.invoke", map[string]any{
+		"plugin_id": "demo-sync",
+		"action":    "push",
+	}); err == nil || !strings.Contains(err.Error(), "lacks capability permission") {
+		t.Fatalf("expected capability permission error, got %v", err)
+	}
+
+	// Uninstall cleans archive files on disk
+	instDir := rec.InstallDir
+	if err := host.Uninstall(ctx, "demo-sync"); err != nil {
+		t.Fatalf("uninstall: %v", err)
+	}
+	if _, statErr := os.Stat(instDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected archive install dir removed: %s", instDir)
+	}
+}

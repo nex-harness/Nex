@@ -411,6 +411,35 @@ CREATE TABLE IF NOT EXISTS team_mailbox (
 );
 
 CREATE INDEX IF NOT EXISTS idx_team_mailbox_root ON team_mailbox(root_session_id, created_at);
+
+CREATE TABLE IF NOT EXISTS app_plugins (
+    id               TEXT PRIMARY KEY,
+    name             TEXT NOT NULL,
+    version          TEXT NOT NULL DEFAULT '',
+    description      TEXT NOT NULL DEFAULT '',
+    icon             TEXT NOT NULL DEFAULT '',
+    runtime          TEXT NOT NULL DEFAULT 'js',
+    source_kind      TEXT NOT NULL DEFAULT 'dir',
+    source_path      TEXT NOT NULL DEFAULT '',
+    install_dir      TEXT NOT NULL DEFAULT '',
+    manifest_json    TEXT NOT NULL DEFAULT '{}',
+    enabled          INTEGER NOT NULL DEFAULT 1,
+    config_json      TEXT NOT NULL DEFAULT '{}',
+    secrets_enc_json TEXT NOT NULL DEFAULT '',
+    last_status      TEXT NOT NULL DEFAULT '',
+    last_error       TEXT NOT NULL DEFAULT '',
+    last_run_at      INTEGER NOT NULL DEFAULT 0,
+    created_at       INTEGER NOT NULL,
+    updated_at       INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_plugin_kv (
+    plugin_id  TEXT NOT NULL,
+    key        TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (plugin_id, key)
+);
 `
 
 const archiveSchemaSQL = `

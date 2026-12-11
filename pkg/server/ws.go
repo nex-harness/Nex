@@ -11,6 +11,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 	"github.com/nex-harness/nex/pkg/ai"
+	"github.com/nex-harness/nex/pkg/appplugin"
 	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/store"
 )
@@ -1596,6 +1597,42 @@ func (s *Server) emitClientNotification(ctx context.Context, payload protocol.Cl
 	env.SessionID = payload.SessionID
 	env.RunnerID = payload.RunnerID
 	s.broadcastToAllClients(ctx, env)
+
+	if s.appPluginHost != nil {
+		title := strings.TrimSpace(payload.Title)
+		body := strings.TrimSpace(payload.Body)
+		if title == "" {
+			switch payload.Kind {
+			case "task_completed":
+				title = "Task completed"
+			case "approval":
+				title = "Approval required"
+				if body == "" && strings.TrimSpace(payload.ToolName) != "" {
+					body = "Tool: " + strings.TrimSpace(payload.ToolName)
+				}
+			case "question":
+				title = "Input needed"
+			case "plan_approval":
+				title = "Plan ready for review"
+			default:
+				title = "Notification"
+			}
+		}
+		runnerName := ""
+		if strings.TrimSpace(payload.RunnerID) != "" {
+			if r, rErr := s.store.GetRunner(ctx, payload.RunnerID); rErr == nil && r != nil {
+				runnerName = r.Name
+			}
+		}
+		s.appPluginHost.DispatchNotificationAsync(appplugin.NotifyMessage{
+			Kind:         payload.Kind,
+			Title:        title,
+			Body:         body,
+			SessionID:    payload.SessionID,
+			SessionTitle: payload.SessionTitle,
+			RunnerName:   runnerName,
+		})
+	}
 }
 
 func (s *Server) maybeEmitSessionNotification(ctx context.Context, runnerID string, ev store.SessionEvent) {

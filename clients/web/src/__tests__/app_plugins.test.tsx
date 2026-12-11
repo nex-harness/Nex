@@ -1,0 +1,235 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { App } from '../App';
+import { useNexStore } from '../core/store';
+import { AppPluginRecord } from '../core/types';
+import { ProjectSidebar } from '../features/ProjectSidebar';
+import { SettingsPage } from '../features/SettingsPage';
+
+function makeRunner(id: string, name: string) {
+  return {
+    id,
+    name,
+    hostname: `${id}.local`,
+    os: 'linux',
+    arch: 'amd64',
+    shell: '/bin/bash',
+    version: '0.9.1',
+    tags: [],
+    synced_config_rev: 0,
+    status: 'online' as const,
+    last_seen_at: Date.now(),
+    workspace_default: `/tmp/${id}`,
+    created_at: Date.now(),
+  };
+}
+
+const NOTES_PLUGIN: AppPluginRecord = {
+  id: 'notes',
+  name: 'Notes',
+  version: '0.1.0',
+  description: 'Markdown Notes',
+  icon: 'book-open',
+  runtime: 'js',
+  source_kind: 'dir',
+  install_dir: '/tmp/nex-plugins/plugins/notes',
+  enabled: true,
+  config: {},
+  has_secrets: {},
+  last_run_at: 0,
+  created_at: 1,
+  updated_at: 1,
+  manifest: {
+    id: 'notes',
+    name: 'Notes',
+    version: '0.1.0',
+    icon: 'book-open',
+    runtime: 'js',
+    ui: {
+      entry: 'ui/index.html',
+      slots: ['rail', 'workbench_tab'],
+      title: 'Notes',
+      description: 'Markdown Notes',
+    },
+    permissions: ['fs:scope:notes', 'capabilities:sync.provider', 'chat.insert'],
+  },
+};
+
+const TELEGRAM_PLUGIN: AppPluginRecord = {
+  id: 'telegram-notify',
+  name: 'Telegram Bot',
+  version: '0.1.0',
+  description: 'Telegram Channel',
+  runtime: 'js',
+  source_kind: 'archive',
+  install_dir: '/tmp/data/app_plugins/telegram-notify',
+  enabled: true,
+  config: { chat_id: '' },
+  has_secrets: {},
+  last_run_at: 0,
+  created_at: 2,
+  updated_at: 2,
+  manifest: {
+    id: 'telegram-notify',
+    name: 'Telegram Bot',
+    version: '0.1.0',
+    runtime: 'js',
+    backend: 'backend.js',
+    provides: ['notify.channel'],
+    permissions: ['http:*', 'secrets'],
+    settings_schema: [
+      { key: 'bot_token', label: 'Bot Token', type: 'password', required: true },
+      { key: 'chat_id', label: 'Chat ID', type: 'text', required: true },
+    ],
+    actions: [{ id: 'test', label: 'Send Test Message' }],
+  },
+};
+
+describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    useNexStore.setState({
+      mainView: 'workspace',
+      activePluginId: '',
+      settingsSection: 'general',
+      appPlugins: [],
+      runners: [],
+      sessions: [],
+      sidebarVisible: true,
+    });
+  });
+
+  it('dynamically renders UI plugin rail button and hosts sandboxed PluginHostFrame', async () => {
+    useNexStore.setState({
+      serverConnectRequired: false,
+      authEnabled: false,
+      authenticated: true,
+      mainView: 'workspace',
+      bootstrap: async () => {},
+      runners: [makeRunner('r1', 'Local'), makeRunner('r2', 'Cloud')],
+      appPlugins: [NOTES_PLUGIN],
+    });
+
+    render(<App />);
+    expect(screen.getByTestId('rail-mode-chat')).toBeTruthy();
+    const notesBtn = screen.getByTestId('rail-plugin-notes');
+    expect(notesBtn).toBeTruthy();
+
+    fireEvent.click(notesBtn);
+    await waitFor(() => {
+      const frame = screen.getByTestId('plugin-host-frame') as HTMLIFrameElement;
+      expect(frame).toBeTruthy();
+      expect(frame.getAttribute('src')).toContain('/api/v1/app-plugins/notes/assets/ui/index.html');
+    });
+
+    fireEvent.click(screen.getByTestId('rail-mode-chat'));
+    await waitFor(() => {
+      expect(screen.getByTestId('project-sidebar')).toBeTruthy();
+    });
+  });
+
+  it('renders adaptive Runner filter (<=3 flat vs >3 pinned + More popover)', async () => {
+    const putBodies: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/preferences') && (init?.method || '').toUpperCase() === 'PUT') {
+        putBodies.push(String(init?.body || ''));
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    useNexStore.setState({
+      runners: [makeRunner('r1', 'Alpha'), makeRunner('r2', 'Beta'), makeRunner('r3', 'Gamma')],
+      preferences: { ...useNexStore.getState().preferences, pinned_runner_ids: [] },
+    });
+    const { rerender } = render(<ProjectSidebar />);
+    expect(screen.getByTestId('sidebar-runner-pill-r1')).toBeTruthy();
+    expect(screen.getByTestId('sidebar-runner-pill-r2')).toBeTruthy();
+    expect(screen.getByTestId('sidebar-runner-pill-r3')).toBeTruthy();
+    expect(screen.queryByTestId('sidebar-runner-more-btn')).toBeNull();
+
+    useNexStore.setState({
+      runners: [
+        makeRunner('r1', 'Alpha'),
+        makeRunner('r2', 'Beta'),
+        makeRunner('r3', 'Gamma'),
+        makeRunner('r4', 'Delta'),
+      ],
+    });
+    rerender(<ProjectSidebar />);
+    expect(screen.getByTestId('sidebar-runner-more-btn')).toBeTruthy();
+    expect(screen.queryByTestId('sidebar-runner-pill-r4')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('sidebar-runner-more-btn'));
+    expect(screen.getByTestId('sidebar-runner-more-popover')).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId('sidebar-runner-search'), { target: { value: 'Delta' } });
+    fireEvent.click(screen.getByTestId('sidebar-runner-pin-r4'));
+
+    await waitFor(() => {
+      expect(useNexStore.getState().preferences.pinned_runner_ids).toContain('r4');
+      expect(putBodies.some((b) => b.includes('"r4"'))).toBe(true);
+    });
+  });
+
+  it('mounts local plugin directory, renders settings_schema form, saves config, and invokes actions', async () => {
+    let installedPlugins: AppPluginRecord[] = [];
+    const putPayloads: string[] = [];
+    const invokeCalls: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+      const okJson = (d: unknown, status = 200) =>
+        new Response(JSON.stringify(d), { status, headers: { 'Content-Type': 'application/json' } });
+
+      if (url.endsWith('/api/v1/app-plugins') && method === 'GET') {
+        return okJson(installedPlugins);
+      }
+      if (url.includes('/api/v1/app-plugins/install-dir') && method === 'POST') {
+        installedPlugins = [TELEGRAM_PLUGIN];
+        return okJson(TELEGRAM_PLUGIN, 201);
+      }
+      if (url.includes('/api/v1/app-plugins/telegram-notify/invoke') && method === 'POST') {
+        invokeCalls.push(String(init?.body || ''));
+        return okJson({ ok: true, result: { ok: true } });
+      }
+      if (url.includes('/api/v1/app-plugins/telegram-notify') && method === 'PUT') {
+        putPayloads.push(String(init?.body || ''));
+        return okJson({ ...TELEGRAM_PLUGIN, has_secrets: { bot_token: true }, config: { chat_id: '-100888' } });
+      }
+      return okJson([]);
+    });
+
+    useNexStore.setState({ mainView: 'settings', settingsSection: 'plugins', appPlugins: [] });
+    render(<SettingsPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-app-plugins')).toBeTruthy();
+    });
+
+    fireEvent.change(screen.getByTestId('app-plugins-install-dir-input'), {
+      target: { value: '/tmp/nex-plugins/plugins/telegram-notify' },
+    });
+    fireEvent.click(screen.getByTestId('app-plugins-mount-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('app-plugin-card-telegram-notify')).toBeTruthy();
+    });
+
+    fireEvent.change(screen.getByTestId('app-plugin-field-telegram-notify-bot_token'), {
+      target: { value: 'tg-tok-123' },
+    });
+    fireEvent.change(screen.getByTestId('app-plugin-field-telegram-notify-chat_id'), {
+      target: { value: '-100888' },
+    });
+    fireEvent.click(screen.getByTestId('app-plugin-action-telegram-notify-test'));
+
+    await waitFor(() => {
+      expect(putPayloads.some((p) => p.includes('tg-tok-123') && p.includes('-100888'))).toBe(true);
+      expect(invokeCalls.some((c) => c.includes('"test"'))).toBe(true);
+      expect(screen.getByTestId('app-plugin-feedback-telegram-notify')).toBeTruthy();
+    });
+  });
+});

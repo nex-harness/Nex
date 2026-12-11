@@ -7,36 +7,31 @@ import {
   Bot,
   CalendarClock,
   Check,
+  ChevronDown,
   ChevronRight,
   CirclePlus,
   CloudOff,
   ExternalLink,
   Folder,
-  Globe,
-  Laptop,
   Layers,
   ListTodo,
-  LoaderCircle,
   MessageSquare,
   PanelLeftClose,
   Pencil,
   Pin,
   Plus,
   Search,
-  Server,
-  Settings,
-  ShieldCheck,
   Upload,
   X,
   Zap,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { apiFetch } from '../core/protocol';
 import { getRunnerTint } from '../core/runnerColors';
 import { useNexStore } from '../core/store';
 import { SessionRecord, TeamMailRecord, TeamTaskRecord } from '../core/types';
 import { formatMsg, formatRelativeTimeShort } from '../i18n/messages';
+import { ModeRail } from './ModeRail';
 
 function projectLeaf(workspacePath: string, fallback: string): string {
   return workspacePath.split(/[\\/]/).filter(Boolean).pop() || fallback;
@@ -174,8 +169,12 @@ export function ProjectSidebar() {
   const locale = useNexStore((s) => s.locale);
   const runnerBadgeStyle = useNexStore((s) => s.preferences.runner_badge_style || 'tinted');
   const runnerOrder = useNexStore((s) => s.preferences.runner_order);
+  const pinnedRunnerIds = useNexStore((s) => s.preferences.pinned_runner_ids);
   const [draggingRunnerId, setDraggingRunnerId] = useState<string | null>(null);
   const [dragOverRunnerId, setDragOverRunnerId] = useState<string | null>(null);
+  const [runnerMoreOpen, setRunnerMoreOpen] = useState(false);
+  const [runnerMoreQuery, setRunnerMoreQuery] = useState('');
+  const runnerMoreRef = useRef<HTMLDivElement | null>(null);
   const mainView = useNexStore((s) => s.mainView);
   const settingsSection = useNexStore((s) => s.settingsSection);
   const runners = useNexStore((s) => s.runners);
@@ -193,18 +192,6 @@ export function ProjectSidebar() {
   const togglePinSession = useNexStore((s) => s.togglePinSession);
   const toggleSidebar = useNexStore((s) => s.toggleSidebar);
   const openSettings = useNexStore((s) => s.openSettings);
-  const closeSettings = useNexStore((s) => s.closeSettings);
-  const openServerConnect = useNexStore((s) => s.openServerConnect);
-  const connectToServer = useNexStore((s) => s.connectToServer);
-  const connectPairedHost = useNexStore((s) => s.connectPairedHost);
-  const useLocalDesktopMode = useNexStore((s) => s.useLocalDesktopMode);
-  const hostInfo = useNexStore((s) => s.hostInfo);
-  const activeServerUrl = useNexStore((s) => s.activeServerUrl);
-  const [serverMenuOpen, setServerMenuOpen] = useState(false);
-  const [serverMenuPos, setServerMenuPos] = useState<{ left: number; bottom: number } | null>(null);
-  const [switchingServerKey, setSwitchingServerKey] = useState('');
-  const serverMenuRef = useRef<HTMLDivElement | null>(null);
-  const serverBtnRef = useRef<HTMLButtonElement | null>(null);
   const setQuickSearchOpen = useNexStore((s) => s.setQuickSearchOpen);
   const selectedRunnerId = useNexStore((s) => s.selectedRunnerId);
   const refreshInitialData = useNexStore((s) => s.refreshInitialData);
@@ -358,6 +345,35 @@ export function ProjectSidebar() {
       return a.name.localeCompare(b.name);
     });
   }, [runners, sessions, streams, unreadSessionIds, runnerOrder, activeSessionId]);
+
+  const togglePinRunner = (runnerId: string) => {
+    const current = Array.isArray(useNexStore.getState().preferences.pinned_runner_ids)
+      ? useNexStore.getState().preferences.pinned_runner_ids!
+      : [];
+    const exists = current.includes(runnerId);
+    const nextPinned = exists ? current.filter((id) => id !== runnerId) : [...current, runnerId];
+    const nextPrefs = { ...useNexStore.getState().preferences, pinned_runner_ids: nextPinned };
+    useNexStore.setState({ preferences: nextPrefs });
+    void apiFetch('/api/v1/preferences', { method: 'PUT', body: JSON.stringify(nextPrefs) }).catch(() => {});
+  };
+
+  useEffect(() => {
+    if (!runnerMoreOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (runnerMoreRef.current && !runnerMoreRef.current.contains(e.target as Node)) {
+        setRunnerMoreOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setRunnerMoreOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [runnerMoreOpen]);
 
   const reorderRunners = (sourceId: string, targetId: string) => {
     if (!sourceId || !targetId || sourceId === targetId) return;
@@ -789,190 +805,42 @@ export function ProjectSidebar() {
     );
   };
 
-  useEffect(() => {
-    if (!serverMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (
-        serverMenuRef.current &&
-        !serverMenuRef.current.contains(target) &&
-        (!serverBtnRef.current || !serverBtnRef.current.contains(target))
-      ) {
-        setServerMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setServerMenuOpen(false);
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [serverMenuOpen]);
-
-  const serverMenuItems = useMemo(() => {
-    if (!hostInfo) return [];
-    const items: Array<{
-      key: string;
-      kind: 'local' | 'remote' | 'paired';
-      label: string;
-      sublabel?: string;
-      active: boolean;
-      url?: string;
-      nodeId?: string;
-    }> = [];
-    if (hostInfo.supports_local_mode) {
-      items.push({
-        key: 'local',
-        kind: 'local',
-        label: formatMsg(locale, 'settings.connection.localMode'),
-        active: hostInfo.connection_mode === 'local',
-      });
-    }
-    const seenUrls = new Set<string>();
-    const addRemote = (raw?: string) => {
-      const u = (raw || '').trim().replace(/\/+$/, '');
-      if (!u || seenUrls.has(u)) return;
-      seenUrls.add(u);
-      const display = u.replace(/^https?:\/\//i, '');
-      const curNorm = (activeServerUrl || '').trim().replace(/\/+$/, '');
-      items.push({
-        key: `remote:${u}`,
-        kind: 'remote',
-        label: display,
-        url: u,
-        active: hostInfo.connection_mode === 'remote' && curNorm === u,
-      });
-    };
-    if (hostInfo.connection_mode === 'remote' && activeServerUrl) {
-      addRemote(activeServerUrl);
-    }
-    for (const r of hostInfo.recent_servers || []) {
-      addRemote(r);
-    }
-    for (const p of hostInfo.paired_hosts || []) {
-      items.push({
-        key: `paired:${p.node_id}`,
-        kind: 'paired',
-        label: p.host_name || p.node_id,
-        sublabel: p.last_transport || undefined,
-        nodeId: p.node_id,
-        active: hostInfo.connection_mode === 'paired' && hostInfo.active_node_id === p.node_id,
-      });
-    }
-    return items;
-  }, [hostInfo, activeServerUrl, locale]);
-
-  const handleServerSwitchClick = () => {
-    if (serverMenuItems.length > 1) {
-      if (!serverMenuOpen && serverBtnRef.current) {
-        const rect = serverBtnRef.current.getBoundingClientRect();
-        const left = showLeftRail ? rect.right + 8 : Math.max(8, rect.left - 180);
-        const bottom = Math.max(8, window.innerHeight - rect.bottom);
-        setServerMenuPos({ left, bottom });
-      }
-      setServerMenuOpen((prev) => !prev);
-    } else {
-      openServerConnect();
-    }
-  };
-
-  const handleSelectServerItem = async (item: (typeof serverMenuItems)[number]) => {
-    if (switchingServerKey) return;
-    if (item.active) {
-      setServerMenuOpen(false);
-      return;
-    }
-    setSwitchingServerKey(item.key);
-    try {
-      let res: { ok: boolean; error?: string } = { ok: false };
-      if (item.kind === 'local') {
-        res = await useLocalDesktopMode();
-      } else if (item.kind === 'remote' && item.url) {
-        res = await connectToServer(item.url);
-      } else if (item.kind === 'paired' && item.nodeId) {
-        res = await connectPairedHost(item.nodeId);
-      }
-      if (res.ok) {
-        setServerMenuOpen(false);
-      } else {
-        setServerMenuOpen(false);
-        openServerConnect();
-      }
-    } finally {
-      setSwitchingServerKey('');
-    }
-  };
-
-  const renderServerPopover = () => {
-    if (!serverMenuOpen || serverMenuItems.length <= 1 || typeof document === 'undefined') return null;
-    const style = serverMenuPos
-      ? { left: `${serverMenuPos.left}px`, bottom: `${serverMenuPos.bottom}px` }
-      : { left: '58px', bottom: '48px' };
-    return createPortal(
-      <div
-        ref={serverMenuRef}
-        data-testid="sidebar-server-popover"
-        style={style}
-        className="fixed z-50 w-56 rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-xl"
-      >
-        <div className="px-2 py-1 text-[11px] font-medium text-foreground-subtlest">
-          {formatMsg(locale, 'settings.connection.switchServer')}
-        </div>
-        <div className="space-y-0.5">
-          {serverMenuItems.map((item) => {
-            const busy = switchingServerKey === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                data-testid={`sidebar-server-option-${item.key}`}
-                disabled={Boolean(switchingServerKey)}
-                onClick={() => void handleSelectServerItem(item)}
-                className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-ui-xs transition-colors hover:bg-hover disabled:opacity-60 ${
-                  item.active ? 'bg-selected/70 font-medium text-foreground' : 'text-foreground-subtle hover:text-foreground'
-                }`}
-              >
-                {busy ? (
-                  <LoaderCircle className="size-3.5 shrink-0 animate-spin text-brand-blue" />
-                ) : item.kind === 'local' ? (
-                  <Laptop className="size-3.5 shrink-0 text-foreground-subtlest" />
-                ) : item.kind === 'paired' ? (
-                  <ShieldCheck className="size-3.5 shrink-0 text-success-surface-fg" />
-                ) : (
-                  <Globe className="size-3.5 shrink-0 text-brand-blue" />
-                )}
-                <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                {item.active && <Check className="size-3.5 shrink-0 text-brand-blue" />}
-              </button>
-            );
-          })}
-        </div>
-        <div className="my-1 h-px bg-border/70" />
-        <button
-          type="button"
-          data-testid="sidebar-server-add-btn"
-          onClick={() => {
-            setServerMenuOpen(false);
-            openServerConnect();
-          }}
-          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-ui-xs text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
-        >
-          <Plus className="size-3.5 shrink-0" />
-          <span>{formatMsg(locale, 'settings.connection.addServer')}</span>
-        </button>
-      </div>,
-      document.body,
-    );
-  };
-
   const taskListLabel = formatMsg(locale, 'sidebar.taskList');
-  const showLeftRail = runnerTabs.length > 1 || totalAttentionCount > 0;
-  const serverSwitchTitle = hostInfo
-    ? `${formatMsg(locale, 'settings.connection.switchServer')}${activeServerUrl ? ` · ${activeServerUrl}` : ''}`
-    : '';
+  const showRunnerFilter = runnerTabs.length > 1 || totalAttentionCount > 0;
+  const isDenseRunners = runnerTabs.length > 3;
+
+  const pinnedSet = useMemo(() => new Set(Array.isArray(pinnedRunnerIds) ? pinnedRunnerIds : []), [pinnedRunnerIds]);
+
+  const inlineRunnerTabs = useMemo(() => {
+    if (runnerTabs.length <= 1) return [];
+    if (!isDenseRunners) return runnerTabs;
+    const explicit = runnerTabs.filter((rt) => pinnedSet.has(rt.id));
+    if (explicit.length > 0) {
+      if (effectiveRunnerFilter !== 'all' && effectiveRunnerFilter !== 'active') {
+        const activeTab = runnerTabs.find((rt) => rt.id === effectiveRunnerFilter);
+        if (activeTab && !explicit.some((rt) => rt.id === activeTab.id)) {
+          return [...explicit, activeTab];
+        }
+      }
+      return explicit;
+    }
+    const defaults = runnerTabs.slice(0, 2);
+    if (effectiveRunnerFilter !== 'all' && effectiveRunnerFilter !== 'active') {
+      const activeTab = runnerTabs.find((rt) => rt.id === effectiveRunnerFilter);
+      if (activeTab && !defaults.some((rt) => rt.id === activeTab.id)) {
+        return [...defaults, activeTab];
+      }
+    }
+    return defaults;
+  }, [runnerTabs, isDenseRunners, pinnedSet, effectiveRunnerFilter]);
+
+  const filteredMoreRunners = useMemo(() => {
+    const q = runnerMoreQuery.trim().toLowerCase();
+    if (!q) return runnerTabs;
+    return runnerTabs.filter((rt) => rt.name.toLowerCase().includes(q) || rt.id.toLowerCase().includes(q));
+  }, [runnerTabs, runnerMoreQuery]);
+
+  const hiddenRunnerCount = Math.max(0, runnerTabs.length - inlineRunnerTabs.length);
 
   return (
     <aside
@@ -1007,156 +875,9 @@ export function ProjectSidebar() {
         </button>
       </div>
 
-      {/* Body: Left Icon Rail (All / Active / Runners) + Main Session List */}
+      {/* Body: Far-left Mode Icon Rail + Main Chat Session List */}
       <div className="flex min-h-0 flex-1">
-        {showLeftRail && (
-          <nav
-            data-testid="sidebar-runner-filter"
-            aria-label={formatMsg(locale, 'sidebar.allRunners')}
-            className="nex-no-scrollbar flex w-[50px] shrink-0 flex-col items-center gap-1.5 overflow-y-auto border-r border-border/60 bg-sidebar/60 px-1.5 py-2"
-          >
-            {/* All Chats */}
-            <button
-              type="button"
-              data-testid="sidebar-runner-pill-all"
-              title={formatMsg(locale, 'sidebar.allRunners')}
-              onClick={() => setSelectedRunnerFilter('all')}
-              className={`relative flex size-9 shrink-0 flex-col items-center justify-center rounded-xl transition-all ${
-                effectiveRunnerFilter === 'all'
-                  ? 'bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)] ring-1 ring-border-hover'
-                  : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
-              }`}
-            >
-              <Layers className="size-4" />
-            </button>
-
-            {/* Active / Unread Filter */}
-            <button
-              type="button"
-              data-testid="sidebar-runner-pill-active"
-              title={formatMsg(locale, 'sidebar.activeSection')}
-              onClick={() => setSelectedRunnerFilter(effectiveRunnerFilter === 'active' ? 'all' : 'active')}
-              className={`relative flex size-9 shrink-0 flex-col items-center justify-center rounded-xl transition-all ${
-                effectiveRunnerFilter === 'active'
-                  ? 'bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)] ring-1 ring-border-hover'
-                  : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
-              }`}
-            >
-              <Activity className={`size-4 ${totalAttentionCount > 0 ? 'text-success' : ''}`} />
-              {totalAttentionCount > 0 && (
-                <span
-                  data-testid="sidebar-active-badge"
-                  className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-brand-blue px-1 text-[10px] font-semibold leading-none text-white tabular-nums"
-                >
-                  {totalAttentionCount > 99 ? '99+' : totalAttentionCount}
-                </span>
-              )}
-            </button>
-
-            {runnerTabs.length > 1 && <div className="my-0.5 h-px w-6 shrink-0 bg-border/70" />}
-
-            {/* Runner Rail Tiles */}
-            {runnerTabs.length > 1 &&
-              runnerTabs.map((rt) => {
-                const active = effectiveRunnerFilter === rt.id;
-                const tint = getRunnerTint(rt.id, rt.status, runnerBadgeStyle, runnerById.get(rt.id)?.color);
-                return (
-                  <button
-                    key={rt.id}
-                    type="button"
-                    draggable
-                    data-testid={`sidebar-runner-pill-${rt.id}`}
-                    title={rt.name}
-                    onClick={() => setSelectedRunnerFilter(active ? 'all' : rt.id)}
-                    onDragStart={(e) => {
-                      setDraggingRunnerId(rt.id);
-                      e.dataTransfer.effectAllowed = 'move';
-                      try {
-                        e.dataTransfer.setData('text/plain', rt.id);
-                      } catch {
-                        // ignore
-                      }
-                    }}
-                    onDragOver={(e) => {
-                      if (!draggingRunnerId || draggingRunnerId === rt.id) return;
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = 'move';
-                      if (dragOverRunnerId !== rt.id) setDragOverRunnerId(rt.id);
-                    }}
-                    onDragLeave={() => {
-                      if (dragOverRunnerId === rt.id) setDragOverRunnerId(null);
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      const src = draggingRunnerId || e.dataTransfer.getData('text/plain');
-                      setDraggingRunnerId(null);
-                      setDragOverRunnerId(null);
-                      reorderRunners(src, rt.id);
-                    }}
-                    onDragEnd={() => {
-                      setDraggingRunnerId(null);
-                      setDragOverRunnerId(null);
-                    }}
-                    className={`relative flex size-9 shrink-0 cursor-grab items-center justify-center rounded-xl px-1 text-[10.5px] leading-none ring-1 transition-all active:cursor-grabbing ${
-                      active ? `font-semibold ${tint.active}` : `font-medium ${tint.idle}`
-                    } ${rt.status === 'offline' ? 'opacity-55 grayscale' : ''} ${
-                      draggingRunnerId === rt.id ? 'opacity-40 scale-95' : ''
-                    } ${dragOverRunnerId === rt.id ? 'ring-2 ring-brand-blue ring-offset-1 ring-offset-sidebar' : ''}`}
-                  >
-                    <span className="truncate">{runnerShortLabel(rt.name)}</span>
-                    {rt.attentionCount > 0 && (
-                      <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-brand-blue px-0.5 text-[9px] font-semibold leading-none text-white tabular-nums">
-                        {rt.attentionCount > 9 ? '9+' : rt.attentionCount}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-
-            <div className="flex-1" />
-
-            {/* Server Switcher (desktop/native host only) above Settings, separated from Runner tiles */}
-            {hostInfo && (
-              <>
-                <div className="my-0.5 h-px w-6 shrink-0 bg-border/70" />
-                <div className="relative">
-                  <button
-                    ref={showLeftRail ? serverBtnRef : undefined}
-                    type="button"
-                    data-testid="sidebar-server-switch-btn"
-                    onClick={handleServerSwitchClick}
-                    title={serverSwitchTitle}
-                    aria-label={formatMsg(locale, 'settings.connection.switchServer')}
-                    className={`relative flex size-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
-                      serverMenuOpen
-                        ? 'bg-selected text-foreground'
-                        : hostInfo.connection_mode === 'remote' || hostInfo.connection_mode === 'paired'
-                          ? 'text-brand-blue hover:bg-hover'
-                          : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
-                    }`}
-                  >
-                    <Server className="size-4" />
-                  </button>
-                </div>
-              </>
-            )}
-
-            {/* Settings anchored at bottom of Rail */}
-            <button
-              type="button"
-              data-testid="sidebar-settings-btn"
-              onClick={() => (mainView === 'settings' ? closeSettings() : handleOpenSettings())}
-              title={formatMsg(locale, mainView === 'settings' ? 'workspace.backToWorkspace' : 'settings.title')}
-              className={`flex size-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
-                mainView === 'settings'
-                  ? 'bg-selected text-foreground'
-                  : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
-              }`}
-            >
-              <Settings className="size-4" />
-            </button>
-          </nav>
-        )}
+        <ModeRail onNavigate={maybeCollapseOnMobile} />
 
         <div className="flex min-w-0 flex-1 flex-col">
       {(() => {
@@ -1394,8 +1115,195 @@ export function ProjectSidebar() {
         </button>
       </div>
 
+      {/* Adaptive Runner Filter Bar (above Task List) */}
+      {showRunnerFilter && (
+        <div
+          ref={runnerMoreRef}
+          data-testid="sidebar-runner-filter"
+          className="relative mx-2.5 mt-1 flex shrink-0 flex-wrap items-center gap-1 border-t border-border/70 pt-2 pb-1"
+        >
+          <button
+            type="button"
+            data-testid="sidebar-runner-pill-all"
+            title={formatMsg(locale, 'sidebar.allRunners')}
+            onClick={() => setSelectedRunnerFilter('all')}
+            className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors ${
+              effectiveRunnerFilter === 'all'
+                ? 'bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-border-hover'
+                : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
+            }`}
+          >
+            <Layers className="size-3" />
+          </button>
+
+          {inlineRunnerTabs.map((rt) => {
+            const active = effectiveRunnerFilter === rt.id;
+            const tint = getRunnerTint(rt.id, rt.status, runnerBadgeStyle, runnerById.get(rt.id)?.color);
+            return (
+              <button
+                key={rt.id}
+                type="button"
+                draggable
+                data-testid={`sidebar-runner-pill-${rt.id}`}
+                title={rt.name}
+                onClick={() => setSelectedRunnerFilter(active ? 'all' : rt.id)}
+                onDragStart={(e) => {
+                  setDraggingRunnerId(rt.id);
+                  e.dataTransfer.effectAllowed = 'move';
+                  try {
+                    e.dataTransfer.setData('text/plain', rt.id);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                onDragOver={(e) => {
+                  if (!draggingRunnerId || draggingRunnerId === rt.id) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (dragOverRunnerId !== rt.id) setDragOverRunnerId(rt.id);
+                }}
+                onDragLeave={() => {
+                  if (dragOverRunnerId === rt.id) setDragOverRunnerId(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const src = draggingRunnerId || e.dataTransfer.getData('text/plain');
+                  setDraggingRunnerId(null);
+                  setDragOverRunnerId(null);
+                  reorderRunners(src, rt.id);
+                }}
+                onDragEnd={() => {
+                  setDraggingRunnerId(null);
+                  setDragOverRunnerId(null);
+                }}
+                className={`relative inline-flex h-6 max-w-[78px] shrink-0 cursor-grab items-center gap-1 rounded-md px-1.5 text-[10.5px] leading-none ring-1 transition-all active:cursor-grabbing ${
+                  active ? `font-semibold ${tint.active}` : `font-medium ${tint.idle}`
+                } ${rt.status === 'offline' ? 'opacity-55 grayscale' : ''} ${
+                  draggingRunnerId === rt.id ? 'opacity-40 scale-95' : ''
+                } ${dragOverRunnerId === rt.id ? 'ring-2 ring-brand-blue' : ''}`}
+              >
+                <span
+                  className={`size-1.5 shrink-0 rounded-full ${
+                    rt.status === 'online' ? 'bg-success' : 'bg-foreground-subtlest'
+                  }`}
+                />
+                <span className="truncate">{runnerShortLabel(rt.name)}</span>
+                {rt.attentionCount > 0 && (
+                  <span className="flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-brand-blue px-0.5 text-[9px] font-semibold leading-none text-white tabular-nums">
+                    {rt.attentionCount > 9 ? '9+' : rt.attentionCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+
+          {isDenseRunners && (
+            <button
+              type="button"
+              data-testid="sidebar-runner-more-btn"
+              onClick={() => setRunnerMoreOpen((v) => !v)}
+              className={`inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md border border-border/70 px-1.5 text-[10.5px] font-medium transition-colors ${
+                runnerMoreOpen ? 'bg-selected text-foreground' : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
+              }`}
+            >
+              <span>{formatMsg(locale, 'sidebar.runnerMore', { count: hiddenRunnerCount })}</span>
+              <ChevronDown className="size-3" />
+            </button>
+          )}
+
+          <div className="flex-1" />
+
+          <button
+            type="button"
+            data-testid="sidebar-runner-pill-active"
+            title={formatMsg(locale, 'sidebar.activeSection')}
+            onClick={() => setSelectedRunnerFilter(effectiveRunnerFilter === 'active' ? 'all' : 'active')}
+            className={`relative inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors ${
+              effectiveRunnerFilter === 'active'
+                ? 'bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-border-hover'
+                : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
+            }`}
+          >
+            <Activity className={`size-3 ${totalAttentionCount > 0 ? 'text-success' : ''}`} />
+            {totalAttentionCount > 0 && (
+              <span
+                data-testid="sidebar-active-badge"
+                className="flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-brand-blue px-1 text-[9.5px] font-semibold leading-none text-white tabular-nums"
+              >
+                {totalAttentionCount > 99 ? '99+' : totalAttentionCount}
+              </span>
+            )}
+          </button>
+
+          {runnerMoreOpen && isDenseRunners && (
+            <div
+              data-testid="sidebar-runner-more-popover"
+              className="absolute left-0 top-full z-40 mt-1 w-full min-w-[200px] rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-xl"
+            >
+              <div className="mb-1 flex h-7 items-center gap-1.5 rounded-lg bg-surface px-2">
+                <Search className="size-3 shrink-0 text-foreground-subtlest" />
+                <input
+                  autoFocus
+                  data-testid="sidebar-runner-search"
+                  value={runnerMoreQuery}
+                  onChange={(e) => setRunnerMoreQuery(e.target.value)}
+                  placeholder={formatMsg(locale, 'sidebar.runnerSearchPlaceholder')}
+                  className="min-w-0 flex-1 bg-transparent text-ui-xs text-foreground placeholder-foreground-subtlest focus:outline-none"
+                />
+              </div>
+              <div className="max-h-56 space-y-0.5 overflow-y-auto">
+                {filteredMoreRunners.map((rt) => {
+                  const selected = effectiveRunnerFilter === rt.id;
+                  const pinned = pinnedSet.has(rt.id);
+                  return (
+                    <div
+                      key={rt.id}
+                      className={`flex items-center justify-between gap-1 rounded-lg px-2 py-1 text-ui-xs ${
+                        selected ? 'bg-selected/80 font-medium text-foreground' : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedRunnerFilter(selected ? 'all' : rt.id);
+                          setRunnerMoreOpen(false);
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                      >
+                        <span
+                          className={`size-1.5 shrink-0 rounded-full ${
+                            rt.status === 'online' ? 'bg-success' : 'bg-foreground-subtlest'
+                          }`}
+                        />
+                        <span className="truncate">{rt.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`sidebar-runner-pin-${rt.id}`}
+                        title={formatMsg(locale, pinned ? 'sidebar.unpinRunner' : 'sidebar.pinRunner')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          togglePinRunner(rt.id);
+                        }}
+                        className={`flex size-5 shrink-0 items-center justify-center rounded transition-colors ${
+                          pinned
+                            ? 'text-brand-blue hover:bg-background/60'
+                            : 'text-foreground-subtlest hover:bg-background/60 hover:text-foreground'
+                        }`}
+                      >
+                        <Pin className="size-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Task List Header + Segmented View Switcher */}
-      <div className="mx-2.5 flex shrink-0 items-center justify-between gap-2 border-t border-border/70 px-0.5 pb-1.5 pt-2.5">
+      <div className={`mx-2.5 flex shrink-0 items-center justify-between gap-2 px-0.5 pb-1.5 ${showRunnerFilter ? 'pt-1.5' : 'border-t border-border/70 pt-2.5'}`}>
         <span className="truncate text-ui-sm font-medium text-foreground-subtle">{taskListLabel}</span>
         <div className="flex shrink-0 items-center gap-1">
           <div className="inline-flex h-6 items-center rounded-md bg-selected/75 p-0.5 text-[11px]">
@@ -1530,48 +1438,11 @@ export function ProjectSidebar() {
           </>
         )}
       </div>
-
-      {/* Minimal Footer (only when left rail is hidden) */}
-      {!showLeftRail && (
-        <div className="flex h-11 shrink-0 items-center justify-end gap-1 px-3">
-          {hostInfo && (
-            <div className="relative">
-              <button
-                ref={!showLeftRail ? serverBtnRef : undefined}
-                type="button"
-                data-testid="sidebar-server-switch-btn"
-                onClick={handleServerSwitchClick}
-                title={serverSwitchTitle}
-                aria-label={formatMsg(locale, 'settings.connection.switchServer')}
-                className={`flex size-7 items-center justify-center rounded-lg transition-colors hover:bg-hover ${
-                  serverMenuOpen
-                    ? 'bg-selected text-foreground'
-                    : hostInfo.connection_mode === 'remote' || hostInfo.connection_mode === 'paired'
-                      ? 'text-brand-blue'
-                      : 'text-foreground-subtle hover:text-foreground'
-                }`}
-              >
-                <Server className="size-4" />
-              </button>
-            </div>
-          )}
-          <button
-            type="button"
-            data-testid="sidebar-settings-btn"
-            onClick={() => (mainView === 'settings' ? closeSettings() : handleOpenSettings())}
-            title={formatMsg(locale, mainView === 'settings' ? 'workspace.backToWorkspace' : 'settings.title')}
-            className="flex size-7 items-center justify-center rounded-lg text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
-          >
-            <Settings className="size-4" />
-          </button>
-        </div>
-      )}
           </>
         );
       })()}
         </div>
       </div>
-      {renderServerPopover()}
     </aside>
   );
 }

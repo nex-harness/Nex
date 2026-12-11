@@ -608,3 +608,16 @@ nex.channel.feishu-0.1.0.nexapp
 | **Phase 1: 工作台骨架 + Notes MVP** | 1. 左侧 Icon Rail（`Chat` / `Notes` / `Apps` / `Runners` / `Settings`）重构；<br>2. 右侧 Workbench 多 Tab 支持与 AI Companion 抽屉；<br>3. 内置 **Notes**（支持 Runner Vault + Server Vault、目录树、实时 Markdown 编辑、双链与反向链接、全文检索、`@note` + `notes_*` 工具）。 | 在 Web 端流畅编辑 Runner 上的 Markdown 笔记；Chat 中通过 `@note` 引用笔记并由 AI 修改写回磁盘；`go test ./...` 与前端测试/i18n 检查全绿。 |
 | **Phase 2: Nex App Plugin 运行时 + `todo` 标杆插件** | 1. Server `plugin_kv` / `plugin_records` 表与 WebSocket 变更推送；<br>2. 扩展 `pkg/extension` 支持独立于会话的插件逻辑层（Tools + Storage API）；<br>3. 前端 `AppHostFrame`（沙箱 `iframe` + `window.nex` SDK + 主题注入 + 声明式 UI 回退）；<br>4. 内置官方参考插件 `todo`。 | 用户在 TODO 面板点击增删改查实时同步多端；在 Chat 让 AI 调用 `todo_add` 后，TODO 面板实时刷新且角标数字更新。 |
 | **Phase 3: 高级能力总线 + AI 现场造插件** | 1. 补齐 Tier 2/3 能力（`notes.*`、`scheduler`、`notify`、`ingest.webhook`、`agent.complete`、`net.fetch` Vault 代理、`media.stt`）；<br>2. 落地 **「对话即开发」闭环**：用户向 Nex 描述需求（如「帮我做个订阅续费提醒小工具」），AI 直接生成 `manifest.json + logic.ts + ui/index.html`，经预览与权限确认后一键安装到工作台。 | 不依赖第三方构建环境，5 分钟内通过自然语言在 Nex 内生成一个可用并带持久化存储与定时提醒的个人微应用。 |
+
+---
+
+## 11. 2026-12-11 架构收敛补充：一切功能皆外部 `.nexapp` 插件
+
+> **核心修正**：原本计划将 `Notes` 与 `WebDAV` 作为内置核心模块，现收敛为**全部业务逻辑外置到独立插件仓库（`nex-plugins`）**。Nex 主仓库仅保留通用 **Plugin Host 底座**，实现彻底解耦：
+
+1. **Zero Business Logic in Core**：Nex Server 与 Web UI 不硬编码 Notes、WebDAV 或 Telegram 任何业务代码。
+2. **纯 Go 无 Native 二进制底座**：
+   - 后端无 UI / 后台服务插件使用 `runtime: "js"`（基于纯 Go `goja` + `esbuild`），零 CGO，一次打包（`.nexapp` zip）跨平台运行；预留 `runtime: "wasm"` 字段供未来按需接入纯 Go `wazero`，无需维护 Go Native（`.so`/多平台二进制）矩阵。
+   - 前端微应用运行于受限 `iframe` 沙箱，通过 `postMessage` (`nex.rpc`) 调用宿主能力与 `capabilities` 发现（例如 `notes` 插件自动发现并触发已安装的 `sync.provider` 插件 `webdav-sync`）。
+3. **五大通用受权原语（Primitives）**：`fs`（按声明的 `fs:scope:<name>` 隔离沙箱）、`http`（含标准 HTTP 方法、WebDAV `PROPFIND`/`MKCOL` 与大文件流式直传 `downloadToFS`/`uploadFromFS`）、`secrets`（AES-256-GCM 密文托管，不回传明文）、`kv`（插件隔离键值存储）、`events & scheduler`（系统通知事件总线分发给 `notify.channel` 插件，定时任务触发带 `scheduler` 权限插件）。
+4. **独立插件仓库拆分**：首批三个官方插件 `telegram-notify`、`webdav-sync`、`notes` 均独立存放于 `nex-plugins` 仓库并打包为 `.nexapp`，支持本地目录实时挂载调试与归档安装。

@@ -9,7 +9,9 @@ import { ConversationPane } from './features/ConversationPane';
 import { DesktopTopOverlay } from './features/DesktopTopOverlay';
 import { GhosttyTerminal } from './features/GhosttyTerminal';
 import { ImagePreviewModal } from './features/ImagePreviewModal';
+import { ModeRail } from './features/ModeRail';
 import { NotificationToastStack } from './features/NotificationToastStack';
+import { PluginHostFrame } from './features/PluginHostFrame';
 import { ProjectSidebar } from './features/ProjectSidebar';
 import { ServerConnectGate } from './features/ServerConnectGate';
 import { SettingsPage } from './features/SettingsPage';
@@ -37,6 +39,7 @@ export function App() {
   const runners = useNexStore((s) => s.runners);
   const locale = useNexStore((s) => s.locale);
   const mainView = useNexStore((s) => s.mainView);
+  const activePluginId = useNexStore((s) => s.activePluginId);
   const sidebarVisible = useNexStore((s) => s.sidebarVisible);
   const sidePaneVisible = useNexStore((s) => s.sidePaneVisible);
   const sidePaneFullscreen = useNexStore((s) => s.sidePaneFullscreen);
@@ -232,6 +235,22 @@ export function App() {
     return (
       <div className="nex-view-enter nex-safe-top nex-safe-bottom h-dvh w-screen overflow-hidden">
         <SettingsPage />
+        <CommandPaletteModal />
+        <ImagePreviewModal />
+        <NotificationToastStack />
+        <UpdateBanner />
+        {pendingApproval && <ApprovalModal approval={pendingApproval} />}
+      </div>
+    );
+  }
+
+  if (mainView === 'plugin' && activePluginId) {
+    return (
+      <div className="nex-view-enter nex-safe-top nex-safe-bottom flex h-dvh w-screen overflow-hidden bg-background text-foreground">
+        <ModeRail withTopInset />
+        <div className="min-w-0 flex-1">
+          <PluginHostFrame pluginId={activePluginId} slot="rail" />
+        </div>
         <CommandPaletteModal />
         <ImagePreviewModal />
         <NotificationToastStack />

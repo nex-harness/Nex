@@ -111,6 +111,15 @@ export function resolveApiBase(): string {
   return window.location.origin;
 }
 
+export function resolveAssetUrl(path: string): string {
+  const base = resolveApiBase();
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  const token = runtimeAuthToken || safeStorageGet('nex.auth.token');
+  if (!token) return `${base}${cleanPath}`;
+  const sep = cleanPath.includes('?') ? '&' : '?';
+  return `${base}${cleanPath}${sep}token=${encodeURIComponent(token)}`;
+}
+
 export function resolveWsUrl(): string {
   const base = resolveApiBase();
   const token = runtimeAuthToken || safeStorageGet('nex.auth.token');

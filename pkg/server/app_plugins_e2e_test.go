@@ -1,0 +1,368 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nex-harness/nex/pkg/protocol"
+	"github.com/nex-harness/nex/pkg/store"
+)
+
+type davMemFile struct {
+	data []byte
+	etag string
+}
+
+type davMockServer struct {
+	mu    sync.Mutex
+	user  string
+	pass  string
+	files map[string]davMemFile
+	dirs  map[string]bool
+	seq   int
+}
+
+func newDAVMock(user, pass string) *davMockServer {
+	return &davMockServer{
+		user:  user,
+		pass:  pass,
+		files: make(map[string]davMemFile),
+		dirs:  map[string]bool{"": true},
+	}
+}
+
+func (s *davMockServer) setFile(rel string, data []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.seq++
+	parts := strings.Split(rel, "/")
+	cur := ""
+	for i := 0; i < len(parts)-1; i++ {
+		if cur == "" {
+			cur = parts[i]
+		} else {
+			cur += "/" + parts[i]
+		}
+		s.dirs[cur] = true
+	}
+	sum := sha256.Sum256(data)
+	s.files[rel] = davMemFile{
+		data: append([]byte(nil), data...),
+		etag: fmt.Sprintf(`"%d-%s"`, s.seq, hex.EncodeToString(sum[:4])),
+	}
+}
+
+func davParentDir(p string) string {
+	idx := strings.LastIndex(p, "/")
+	if idx < 0 {
+		return ""
+	}
+	return p[:idx]
+}
+
+func (s *davMockServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	u, p, ok := r.BasicAuth()
+	if !ok || u != s.user || p != s.pass {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	const prefix = "/dav"
+	if !strings.HasPrefix(r.URL.Path, prefix) {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, prefix), "/")
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	switch r.Method {
+	case "PROPFIND":
+		depth := r.Header.Get("Depth")
+		var b strings.Builder
+		b.WriteString(`<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">`)
+		writeResp := func(href string, isDir bool, etag string) {
+			b.WriteString("<D:response><D:href>")
+			b.WriteString(href)
+			b.WriteString("</D:href><D:propstat><D:prop>")
+			if isDir {
+				b.WriteString("<D:resourcetype><D:collection/></D:resourcetype>")
+			} else {
+				b.WriteString("<D:resourcetype/>")
+				b.WriteString("<D:getetag>")
+				b.WriteString(etag)
+				b.WriteString("</D:getetag>")
+			}
+			b.WriteString("</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>")
+		}
+		curHref := prefix + "/"
+		if rel != "" {
+			curHref = prefix + "/" + rel + "/"
+		}
+		writeResp(curHref, true, "")
+		if depth == "1" {
+			for d := range s.dirs {
+				if d != "" && d != rel && davParentDir(d) == rel {
+					writeResp(prefix+"/"+d+"/", true, "")
+				}
+			}
+			for fPath, fVal := range s.files {
+				if davParentDir(fPath) == rel {
+					writeResp(prefix+"/"+fPath, false, fVal.etag)
+				}
+			}
+		}
+		b.WriteString(`</D:multistatus>`)
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusMultiStatus)
+		_, _ = io.WriteString(w, b.String())
+
+	case "MKCOL":
+		if rel != "" {
+			s.dirs[rel] = true
+		}
+		w.WriteHeader(http.StatusCreated)
+
+	case http.MethodGet:
+		f, exists := s.files[rel]
+		if !exists {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("ETag", f.etag)
+		_, _ = w.Write(f.data)
+
+	case http.MethodPut:
+		body, _ := io.ReadAll(r.Body)
+		s.seq++
+		sum := sha256.Sum256(body)
+		etag := fmt.Sprintf(`"%d-%s"`, s.seq, hex.EncodeToString(sum[:4]))
+		s.files[rel] = davMemFile{data: body, etag: etag}
+		w.Header().Set("ETag", etag)
+		w.WriteHeader(http.StatusCreated)
+
+	case http.MethodDelete:
+		delete(s.files, rel)
+		delete(s.dirs, rel)
+		w.WriteHeader(http.StatusNoContent)
+
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+func TestExternalNexappPluginsEndToEnd(t *testing.T) {
+	t.Parallel()
+	pluginsRepoRoot := "/Users/tylinux/Developer/Projects/nex-plugins"
+	if _, err := os.Stat(filepath.Join(pluginsRepoRoot, "plugins", "notes", "manifest.json")); err != nil {
+		t.Skip("standalone nex-plugins repository not present")
+	}
+
+	var tgMu sync.Mutex
+	var tgPayloads []string
+	tgMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		tgMu.Lock()
+		tgPayloads = append(tgPayloads, string(raw))
+		tgMu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":10}}`)
+	}))
+	defer tgMock.Close()
+
+	dav := newDAVMock("alice", "davpass")
+	dav.setFile("remote.md", []byte("# Remote Note\n"))
+	davMock := httptest.NewServer(dav)
+	defer davMock.Close()
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	srv, err := New(Config{Store: st, HTTPClient: tgMock.Client()})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer srv.Close()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Helper to install plugin via multipart .nexapp archive upload
+	installArchive := func(archivePath string) {
+		raw, rErr := os.ReadFile(archivePath)
+		if rErr != nil {
+			t.Fatalf("read %s: %v", archivePath, rErr)
+		}
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		fw, _ := mw.CreateFormFile("file", filepath.Base(archivePath))
+		_, _ = fw.Write(raw)
+		_ = mw.Close()
+		resp, err := http.Post(ts.URL+"/api/v1/app-plugins/install-archive", mw.FormDataContentType(), &buf)
+		if err != nil || resp.StatusCode != http.StatusCreated {
+			bodyBytes, _ := io.ReadAll(resp.Body)
+			t.Fatalf("install archive %s: resp=%v body=%s err=%v", archivePath, resp, string(bodyBytes), err)
+		}
+		resp.Body.Close()
+	}
+
+	// 1. Install telegram-notify & webdav-sync as .nexapp archives, and notes from local directory
+	installArchive(filepath.Join(pluginsRepoRoot, "dist", "telegram-notify.nexapp"))
+	installArchive(filepath.Join(pluginsRepoRoot, "dist", "webdav-sync.nexapp"))
+
+	dirBody, _ := json.Marshal(map[string]string{"path": filepath.Join(pluginsRepoRoot, "plugins", "notes")})
+	dirResp, err := http.Post(ts.URL+"/api/v1/app-plugins/install-dir", "application/json", bytes.NewReader(dirBody))
+	if err != nil || dirResp.StatusCode != http.StatusCreated {
+		t.Fatalf("install notes dir: resp=%v err=%v", dirResp, err)
+	}
+	dirResp.Body.Close()
+
+	// 2. Configure telegram-notify & verify secret masking
+	tgCfgBody, _ := json.Marshal(map[string]any{
+		"enabled": true,
+		"config": map[string]any{
+			"chat_id":      "-100777",
+			"api_base_url": tgMock.URL,
+			"events":       []string{"task_completed"},
+		},
+		"secrets": map[string]string{"bot_token": "secret-tg-tok"},
+	})
+	reqTG, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/app-plugins/telegram-notify", bytes.NewReader(tgCfgBody))
+	respTG, _ := http.DefaultClient.Do(reqTG)
+	respTG.Body.Close()
+
+	listResp, _ := http.Get(ts.URL + "/api/v1/app-plugins")
+	listBytes, _ := io.ReadAll(listResp.Body)
+	listResp.Body.Close()
+	if strings.Contains(string(listBytes), "secret-tg-tok") {
+		t.Fatalf("secret leaked in GET /api/v1/app-plugins: %s", string(listBytes))
+	}
+
+	// Invoke telegram test action
+	invTG, _ := json.Marshal(map[string]any{"action": "test"})
+	invTGResp, err := http.Post(ts.URL+"/api/v1/app-plugins/telegram-notify/invoke", "application/json", bytes.NewReader(invTG))
+	if err != nil || invTGResp.StatusCode != http.StatusOK {
+		t.Fatalf("telegram invoke test failed: resp=%v err=%v", invTGResp, err)
+	}
+	invTGResp.Body.Close()
+
+	// Emit real server notification -> triggers telegram-notify asynchronously
+	srv.emitClientNotification(context.Background(), protocol.ClientNotificationPayload{
+		SessionID:    "sess_plug_1",
+		Kind:         "task_completed",
+		SessionTitle: "Plugin Host Build",
+		Body:         "Everything runs as .nexapp!",
+	})
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tgMu.Lock()
+		n := len(tgPayloads)
+		tgMu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	tgMu.Lock()
+	if len(tgPayloads) < 2 || !strings.Contains(tgPayloads[1], "Plugin Host Build") {
+		tgMu.Unlock()
+		t.Fatalf("expected 2 telegram deliveries including session notification, got %+v", tgPayloads)
+	}
+	tgMu.Unlock()
+
+	// 3. Configure webdav-sync and test WebDAV probe
+	wdCfgBody, _ := json.Marshal(map[string]any{
+		"enabled": true,
+		"config": map[string]any{
+			"webdav_url":        davMock.URL + "/dav",
+			"webdav_username":   "alice",
+			"sync_interval_sec": 300,
+			"scope":             "notes",
+		},
+		"secrets": map[string]string{"webdav_password": "davpass"},
+	})
+	reqWD, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/app-plugins/webdav-sync", bytes.NewReader(wdCfgBody))
+	respWD, _ := http.DefaultClient.Do(reqWD)
+	respWD.Body.Close()
+
+	// 4. Serve Notes iframe HTML asset
+	assetResp, err := http.Get(ts.URL + "/api/v1/app-plugins/notes/assets/ui/index.html")
+	if err != nil || assetResp.StatusCode != http.StatusOK {
+		t.Fatalf("fetch notes ui/index.html: resp=%v err=%v", assetResp, err)
+	}
+	assetBytes, _ := io.ReadAll(assetResp.Body)
+	assetResp.Body.Close()
+	if !strings.Contains(string(assetBytes), "Nex Notes Plugin") {
+		t.Fatalf("unexpected notes html: %s", string(assetBytes))
+	}
+
+	// 5. Notes UI RPC writes local/idea.md, discovers sync.provider (webdav-sync), and triggers bidirectional sync!
+	rpcCall := func(method string, params map[string]any) map[string]any {
+		body, _ := json.Marshal(map[string]any{"method": method, "params": params})
+		r, rErr := http.Post(ts.URL+"/api/v1/app-plugins/notes/rpc", "application/json", bytes.NewReader(body))
+		if rErr != nil {
+			t.Fatalf("rpc %s: %v", method, rErr)
+		}
+		defer r.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&out)
+		if out["ok"] != true {
+			t.Fatalf("rpc %s not ok: %+v", method, out)
+		}
+		return out
+	}
+
+	rpcCall("fs.writeFile", map[string]any{
+		"scope":   "notes",
+		"path":    "local/idea.md",
+		"content": "# Local Idea\nLink [[remote]]",
+	})
+
+	caps := rpcCall("capabilities.list", map[string]any{"capability": "sync.provider"})
+	providers, _ := caps["data"].([]any)
+	if len(providers) != 1 || providers[0].(map[string]any)["id"] != "webdav-sync" {
+		t.Fatalf("expected webdav-sync in sync.provider list, got %+v", caps)
+	}
+
+	syncOut := rpcCall("capabilities.invoke", map[string]any{
+		"plugin_id": "webdav-sync",
+		"action":    "sync",
+		"payload":   map[string]any{"scope": "notes"},
+	})
+	syncData := syncOut["data"].(map[string]any)
+	if syncData["pulled"] != float64(1) || syncData["pushed"] != float64(1) {
+		t.Fatalf("expected pulled=1 pushed=1 from webdav-sync plugin, got %+v", syncData)
+	}
+
+	// Verify pulled remote.md is readable from notes RPC
+	readRemote := rpcCall("fs.readFile", map[string]any{"scope": "notes", "path": "remote.md"})
+	if !strings.Contains(readRemote["data"].(map[string]any)["content"].(string), "Remote Note") {
+		t.Fatalf("expected remote.md content via notes RPC, got %+v", readRemote)
+	}
+
+	// Verify pushed local/idea.md landed in mock WebDAV server
+	dav.mu.Lock()
+	pushedFile, hasPushed := dav.files["local/idea.md"]
+	dav.mu.Unlock()
+	if !hasPushed || !strings.Contains(string(pushedFile.data), "# Local Idea") {
+		t.Fatalf("expected local/idea.md pushed to WebDAV, got has=%v data=%q", hasPushed, string(pushedFile.data))
+	}
+}

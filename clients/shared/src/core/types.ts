@@ -142,6 +142,7 @@ export interface UserPreferences {
   expand_thinking: boolean;
   runner_badge_style?: 'tinted' | 'neutral';
   runner_order?: string[];
+  pinned_runner_ids?: string[];
   auto_archive_after_days: number;
   cron_auto_archive_after_days?: number;
   memory_auto_extract?: boolean;
@@ -709,7 +710,7 @@ export interface GitSummary {
   files?: GitFileChange[];
 }
 
-export type WorkbenchTabKind = 'new_tab' | 'files' | 'file_preview' | 'review' | 'terminal' | 'side_chat' | 'subagent' | 'browser' | 'computer';
+export type WorkbenchTabKind = 'new_tab' | 'files' | 'file_preview' | 'review' | 'terminal' | 'side_chat' | 'subagent' | 'browser' | 'computer' | 'plugin';
 
 export interface BrowserTabInfo {
   tab_id: string;
@@ -862,6 +863,7 @@ export interface WorkbenchTab {
   error?: string;
   ptyId?: string;
   sideSessionId?: string;
+  pluginId?: string;
   subagent?: SubagentInspectorData;
   closable: boolean;
 }
@@ -1174,4 +1176,69 @@ export interface UpdateDownloadProgress {
   status: 'downloading' | 'ready' | 'error' | string;
   local_path?: string;
   error?: string;
+}
+
+export interface AppPluginUIManifest {
+  entry: string;
+  slots?: Array<'rail' | 'workbench_tab' | string>;
+  title?: string;
+  description?: string;
+}
+
+export interface AppPluginSettingOption {
+  value: string;
+  label: string;
+}
+
+export interface AppPluginSettingField {
+  key: string;
+  label: string;
+  type: 'text' | 'password' | 'number' | 'boolean' | 'select' | 'multiselect' | string;
+  required?: boolean;
+  placeholder?: string;
+  default?: unknown;
+  description?: string;
+  options?: AppPluginSettingOption[];
+}
+
+export interface AppPluginAction {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+export interface AppPluginManifest {
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  icon?: string;
+  runtime?: 'js' | 'wasm' | string;
+  backend?: string;
+  ui?: AppPluginUIManifest;
+  provides?: string[];
+  permissions?: string[];
+  settings_schema?: AppPluginSettingField[];
+  actions?: AppPluginAction[];
+}
+
+export interface AppPluginRecord {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  icon?: string;
+  runtime: string;
+  source_kind: 'dir' | 'archive' | string;
+  source_path?: string;
+  install_dir: string;
+  manifest: AppPluginManifest;
+  enabled: boolean;
+  config: Record<string, unknown>;
+  has_secrets: Record<string, boolean>;
+  last_status?: string;
+  last_error?: string;
+  last_run_at: number;
+  created_at: number;
+  updated_at: number;
 }

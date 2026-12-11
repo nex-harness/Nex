@@ -20,6 +20,7 @@ import {
   Monitor,
   PanelRightClose,
   Plus,
+  Puzzle,
   RefreshCw,
   RotateCcw,
   SquareTerminal,
@@ -27,13 +28,14 @@ import {
 } from 'lucide-react';
 import { memo, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { useNexStore } from '../core/store';
-import { DirEntry, FilePreview, GitFileChange, WorkbenchTab, WorkbenchTabKind } from '../core/types';
+import { AppPluginRecord, DirEntry, FilePreview, GitFileChange, WorkbenchTab, WorkbenchTabKind } from '../core/types';
 import { wsClient } from '../core/wsClient';
 import { formatMsg, type LocaleCode } from '../i18n/messages';
 import { GhosttyTerminal } from './GhosttyTerminal';
 import { BrowserTabPanel } from './BrowserTabPanel';
 import { ComputerTabPanel } from './ComputerTabPanel';
 import { highlightSourceLine, MarkdownRenderer } from './MarkdownRenderer';
+import { PluginHostFrame } from './PluginHostFrame';
 
 const TAB_ICON: Record<WorkbenchTabKind, ReactNode> = {
   new_tab: <Plus className="size-3.5" />,
@@ -45,6 +47,7 @@ const TAB_ICON: Record<WorkbenchTabKind, ReactNode> = {
   subagent: <Bot className="size-3.5" />,
   browser: <Globe className="size-3.5" />,
   computer: <Monitor className="size-3.5" />,
+  plugin: <Puzzle className="size-3.5" />,
 };
 
 export function WorkbenchSidebar() {
@@ -55,7 +58,9 @@ export function WorkbenchSidebar() {
   const gitSummary = useNexStore((s) => s.gitSummary);
   const gitDiffLoading = useNexStore((s) => s.gitDiffLoading);
   const locale = useNexStore((s) => s.locale);
+  const appPlugins = useNexStore((s) => s.appPlugins);
   const openRightTab = useNexStore((s) => s.openRightTab);
+  const openPluginRightTab = useNexStore((s) => s.openPluginRightTab);
   const closeRightTab = useNexStore((s) => s.closeRightTab);
   const setActiveRightTab = useNexStore((s) => s.setActiveRightTab);
   const openFileInPreviewTab = useNexStore((s) => s.openFileInPreviewTab);
@@ -105,7 +110,11 @@ export function WorkbenchSidebar() {
     return () => window.removeEventListener('keydown', onKey);
   }, [sidePaneFullscreen, setSidePaneFullscreen]);
 
-  const menuItems: Array<{ kind: WorkbenchTabKind; label: string; icon: ReactNode }> = [
+  const tabPlugins = (appPlugins || []).filter(
+    (p) => p.enabled && p.manifest?.ui?.entry && p.manifest.ui.slots?.includes('workbench_tab'),
+  );
+
+  const menuItems: Array<{ kind: WorkbenchTabKind; pluginId?: string; label: string; icon: ReactNode }> = [
     { kind: 'new_tab', label: formatMsg(locale, 'sidePane.newTab'), icon: <Plus className="size-3.5" /> },
     { kind: 'side_chat', label: formatMsg(locale, 'sidePane.selectionChat'), icon: <MessageSquare className="size-3.5" /> },
     { kind: 'review', label: formatMsg(locale, 'sidePane.review'), icon: <FileDiff className="size-3.5" /> },
@@ -113,6 +122,12 @@ export function WorkbenchSidebar() {
     { kind: 'terminal', label: formatMsg(locale, 'terminal.title'), icon: <SquareTerminal className="size-3.5" /> },
     { kind: 'browser', label: formatMsg(locale, 'sidePane.browser'), icon: <Globe className="size-3.5" /> },
     { kind: 'computer', label: formatMsg(locale, 'sidePane.computer'), icon: <Monitor className="size-3.5" /> },
+    ...tabPlugins.map((p) => ({
+      kind: 'plugin' as const,
+      pluginId: p.id,
+      label: p.manifest?.ui?.title || p.name,
+      icon: <Puzzle className="size-3.5" />,
+    })),
   ];
 
   const hideTabStripInFullscreen = sidePaneFullscreen && activeTab?.kind === 'computer';
@@ -159,11 +174,15 @@ export function WorkbenchSidebar() {
                 >
                   {menuItems.map((m) => (
                     <button
-                      key={m.kind}
+                      key={m.pluginId ? `${m.kind}:${m.pluginId}` : m.kind}
                       type="button"
                       onClick={() => {
                         setPlusMenuOpen(false);
-                        void openRightTab(m.kind, m.label);
+                        if (m.kind === 'plugin' && m.pluginId) {
+                          openPluginRightTab(m.pluginId, m.label);
+                        } else {
+                          void openRightTab(m.kind, m.label);
+                        }
                       }}
                       className="flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-ui-base text-foreground hover:bg-menu-hover"
                     >
@@ -211,7 +230,9 @@ export function WorkbenchSidebar() {
           <TabLauncher
             locale={locale}
             gitSummary={gitSummary}
+            tabPlugins={tabPlugins}
             onOpen={(kind) => void openRightTab(kind)}
+            onOpenPlugin={(pid, title) => openPluginRightTab(pid, title)}
           />
         )}
 
@@ -294,6 +315,10 @@ export function WorkbenchSidebar() {
         {activeTab?.kind === 'browser' && <BrowserTabPanel />}
 
         {activeTab?.kind === 'computer' && <ComputerTabPanel />}
+
+        {activeTab?.kind === 'plugin' && activeTab.pluginId && (
+          <PluginHostFrame pluginId={activeTab.pluginId} slot="workbench_tab" />
+        )}
 
         {activeTab?.kind === 'subagent' && activeTab.subagent && (
           <div className="nex-view-enter flex h-full flex-col overflow-y-auto p-4 text-ui-base">
@@ -390,11 +415,15 @@ function TabChip({
 function TabLauncher({
   locale,
   gitSummary,
+  tabPlugins,
   onOpen,
+  onOpenPlugin,
 }: {
   locale: LocaleCode;
   gitSummary: ReturnType<typeof useNexStore.getState>['gitSummary'];
+  tabPlugins: AppPluginRecord[];
   onOpen: (kind: WorkbenchTabKind) => void;
+  onOpenPlugin: (pluginId: string, title?: string) => void;
 }) {
   const dirty = Boolean(gitSummary?.is_git_repo && (gitSummary?.changed_files || 0) > 0);
 
@@ -446,6 +475,15 @@ function TabLauncher({
           description={formatMsg(locale, 'sidePane.launcher.sideChat')}
           onClick={() => onOpen('side_chat')}
         />
+        {tabPlugins.map((p) => (
+          <LauncherRow
+            key={p.id}
+            icon={<Puzzle className="size-5" />}
+            title={p.manifest?.ui?.title || p.name}
+            description={p.manifest?.ui?.description || p.description || formatMsg(locale, 'sidePane.plugin')}
+            onClick={() => onOpenPlugin(p.id, p.manifest?.ui?.title || p.name)}
+          />
+        ))}
       </div>
     </div>
   );
