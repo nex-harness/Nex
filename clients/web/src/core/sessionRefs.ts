@@ -222,8 +222,9 @@ export function resolveSubagentModelLabel(params: {
 }
 
 /**
- * Filters active plugin status badges, suppressing legacy non-plugin `context` entries.
+ * Filters active plugin status badges, suppressing legacy non-plugin `context` entries
+ * and static loaded-plugin inventory (`plugins`) entries.
  */
 export function filterPluginStatusEntries(uiBadges?: Record<string, string>): Array<[string, string]> {
-  return Object.entries(uiBadges || {}).filter(([key, val]) => Boolean(val) && key !== 'context');
+  return Object.entries(uiBadges || {}).filter(([key, val]) => Boolean(val) && key !== 'context' && key !== 'plugins');
 }

@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/remote"
 	"github.com/nex-harness/nex/pkg/store"
 )
@@ -327,6 +328,58 @@ func (s *Server) sshBinariesDir() string {
 	return filepath.Join(s.store.DataDir(), "runner-binaries")
 }
 
+// sshReleaseCacheDir returns the version-scoped cache directory for auto-downloaded GitHub Release
+// runner binaries so upgrading nex-server automatically invalidates cached binaries from older versions.
+func (s *Server) sshReleaseCacheDir() string {
+	ver := strings.TrimPrefix(strings.TrimSpace(s.cfg.Version), "v")
+	if ver == "" {
+		ver = "dev"
+	}
+	// Sanitize characters that shouldn't appear in directory names
+	safe := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == '_' {
+			return r
+		}
+		return '_'
+	}, ver)
+	return filepath.Join(s.sshBinariesDir(), "release-cache", safe)
+}
+
+func (s *Server) stagedBinaryVersionMarkerPath(binPath string) string {
+	return binPath + ".version"
+}
+
+// isStagedBinaryCompatibleWithServer checks whether a binary in <dataDir>/runner-binaries/ is valid
+// for the current server version.
+//
+// - Binaries written with a .version marker must match the current server version.
+// - Legacy unmarked binaries in <dataDir>/runner-binaries/ left behind by pre-0.9.1 auto-downloads
+//   (when the server runs an official release version) are treated as stale if a newer bundled dir
+//   or GitHub Release can provide the matching version.
+func (s *Server) isStagedBinaryStale(binPath string) bool {
+	curVer := normalizeRunnerVersionForCompare(s.cfg.Version)
+	if curVer == "" || protocol.IsDevVersion(s.cfg.Version) {
+		return false
+	}
+	markerBytes, err := os.ReadFile(s.stagedBinaryVersionMarkerPath(binPath))
+	if err == nil {
+		markedVer := normalizeRunnerVersionForCompare(string(markerBytes))
+		return markedVer != "" && markedVer != curVer
+	}
+	// Legacy unmarked file in <dataDir>/runner-binaries/ from an older release auto-download:
+	// compare its mtime against the running nex-server binary; if the server binary is newer, treat as stale.
+	exePath, exeErr := os.Executable()
+	if exeErr != nil {
+		return false
+	}
+	exeInfo, err1 := os.Stat(exePath)
+	binInfo, err2 := os.Stat(binPath)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return binInfo.ModTime().Before(exeInfo.ModTime().Add(-1 * time.Minute))
+}
+
 func normalizeTargetOSArch(rawOS, rawArch string) (string, string) {
 	osName := strings.ToLower(strings.TrimSpace(rawOS))
 	switch {
@@ -438,7 +491,9 @@ func (s *Server) candidateRunnersDirs() []runnerBinaryDirCandidate {
 		dirs = append(dirs, runnerBinaryDirCandidate{dir: clean, source: src})
 	}
 
-	add(s.sshBinariesDir(), "staged")
+	// Prefer version-matched release cache & server-bundled runners over legacy dataDir staged files,
+	// so upgrading nex-server (e.g. Docker image upgrade) never keeps serving an older cached runner.
+	add(s.sshReleaseCacheDir(), "cached")
 	add(s.cfg.RunnersDir, "bundled")
 	if exe, err := os.Executable(); err == nil {
 		exeDir := filepath.Dir(exe)
@@ -448,6 +503,7 @@ func (s *Server) candidateRunnersDirs() []runnerBinaryDirCandidate {
 	add("/opt/nex-v3/runners", "bundled")
 	add("./bin/runners", "bundled")
 	add("./dist/runners", "bundled")
+	add(s.sshBinariesDir(), "staged")
 	return dirs
 }
 
@@ -489,6 +545,9 @@ func (s *Server) listAvailableRunnerBinaries() []stagedBinaryInfo {
 			}
 			info, err := e.Info()
 			if err != nil || info.Size() <= 0 {
+				continue
+			}
+			if cand.source == "staged" && s.isStagedBinaryStale(filepath.Join(cand.dir, e.Name())) {
 				continue
 			}
 			key := osName + "/" + archName
@@ -596,6 +655,9 @@ func (s *Server) handleSSHBinaries(w http.ResponseWriter, r *http.Request) {
 			_ = os.Remove(tmp)
 			writeErr(w, http.StatusInternalServerError, err)
 			return
+		}
+		if v := strings.TrimSpace(s.cfg.Version); v != "" {
+			_ = os.WriteFile(s.stagedBinaryVersionMarkerPath(dst), []byte(v+"\n"), 0o600)
 		}
 		writeJSON(w, http.StatusOK, stagedBinaryInfo{
 			OS:        targetOS,
@@ -1097,13 +1159,14 @@ func (s *Server) runnerReleaseDownloadURL(ctx context.Context, targetOS, targetA
 }
 
 // downloadRunnerBinaryFromRelease downloads the matching nex-runner binary from GitHub Release
-// into the server's local staged binaries directory so it can be uploaded via SCP.
+// into the server's version-scoped release cache directory so it can be uploaded via SCP and
+// automatically invalidated whenever nex-server is upgraded to a new version.
 func (s *Server) downloadRunnerBinaryFromRelease(ctx context.Context, targetOS, targetArch string, logf func(string, ...any)) (string, error) {
 	url := s.runnerReleaseDownloadURL(ctx, targetOS, targetArch)
 	fileName := runnerBinaryFileName(targetOS, targetArch)
-	dir := s.sshBinariesDir()
+	dir := s.sshReleaseCacheDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("create staged binaries dir: %w", err)
+		return "", fmt.Errorf("create release cache dir: %w", err)
 	}
 	dest := filepath.Join(dir, fileName)
 	tmp := dest + fmt.Sprintf(".dl-%d", time.Now().UnixNano())
@@ -1158,10 +1221,14 @@ func (s *Server) resolveOrBuildRunnerBinary(ctx context.Context, targetOS, targe
 
 	fileName := runnerBinaryFileName(targetOS, targetArch)
 
-	// 1. Check staged & bundled runner directories (<dataDir>/runner-binaries, Config.RunnersDir, <exeDir>/runners, /opt/nex-v3/runners, ./bin/runners)
+	// 1. Check version-matched release cache, bundled runners, and non-stale staged binaries
 	for _, cand := range s.candidateRunnersDirs() {
 		p := filepath.Join(cand.dir, fileName)
 		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Size() > 0 {
+			if cand.source == "staged" && s.isStagedBinaryStale(p) {
+				logf("Ignoring stale staged binary %s (does not match server version %s)", p, strings.TrimSpace(s.cfg.Version))
+				continue
+			}
 			logf("Using %s binary: %s (%d bytes)", cand.source, p, st.Size())
 			return p, nil
 		}

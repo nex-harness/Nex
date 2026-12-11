@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nex-harness/nex/pkg/store"
 )
@@ -417,5 +418,48 @@ func TestRunnerReleaseDownloadURLAndLocalDownload(t *testing.T) {
 	b, err := os.ReadFile(path)
 	if err != nil || string(b) != "ELF-MOCK-RUNNER-BINARY" {
 		t.Fatalf("unexpected downloaded binary content: %q err=%v", string(b), err)
+	}
+	if !strings.Contains(path, filepath.Join("release-cache", "0.3.0")) {
+		t.Fatalf("expected version-scoped release cache path, got %q", path)
+	}
+
+	// 5. Upgrading server version must invalidate prior release cache and stale legacy staged binary
+	legacyPath := filepath.Join(srvDL.sshBinariesDir(), "nex-runner-linux-amd64")
+	if err := os.WriteFile(legacyPath, []byte("STALE-V060-BINARY"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-24 * time.Hour)
+	_ = os.Chtimes(legacyPath, oldTime, oldTime)
+
+	var hits int
+	mockRelV2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_, _ = w.Write([]byte("ELF-RUNNER-V091"))
+	}))
+	defer mockRelV2.Close()
+	t.Setenv("NEX_RUNNER_RELEASE_BASE_URL", mockRelV2.URL)
+
+	srvUpgraded, err := New(Config{Store: st, Version: "0.9.1", HTTPClient: mockRelV2.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srvUpgraded.Close()
+
+	// Legacy stale binary must not be returned by findExistingRunnerBinary
+	if _, found := srvUpgraded.findExistingRunnerBinary("linux", "amd64"); found {
+		t.Fatalf("expected stale legacy staged binary to be ignored after server upgrade")
+	}
+
+	var logBuf strings.Builder
+	resolvedPath, err := srvUpgraded.resolveOrBuildRunnerBinary(t.Context(), "linux", "amd64", &logBuf)
+	if err != nil {
+		t.Fatalf("resolveOrBuildRunnerBinary after upgrade failed: %v (log=%s)", err, logBuf.String())
+	}
+	if hits != 1 {
+		t.Fatalf("expected 1 release download for upgraded version 0.9.1, got %d", hits)
+	}
+	gotUpgraded, err := os.ReadFile(resolvedPath)
+	if err != nil || string(gotUpgraded) != "ELF-RUNNER-V091" {
+		t.Fatalf("expected freshly downloaded v0.9.1 binary, got %q (path=%s)", string(gotUpgraded), resolvedPath)
 	}
 }

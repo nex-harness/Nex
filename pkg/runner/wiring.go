@@ -577,9 +577,6 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 			}
 		}
 	}
-	if len(loadedPluginNames) > 0 {
-		uiBridge.SetStatus(ctx, "plugins", strings.Join(loadedPluginNames, ", "), nil)
-	}
 	for _, failName := range failedPluginNames {
 		uiBridge.SetStatus(ctx, "plugin:"+failName, "load error", nil)
 	}

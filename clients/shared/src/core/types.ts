@@ -591,11 +591,16 @@ export type AssistantTimelinePart =
       toolCallId: string;
     };
 
+export interface PluginStatusCard {
+  key: string;
+  badge: string;
+}
+
 export interface ChatTurnItem {
   id: string;
   seq?: number;
   startSeq?: number;
-  role: 'user' | 'assistant' | 'compaction' | 'goal';
+  role: 'user' | 'assistant' | 'compaction' | 'goal' | 'plugin';
   text: string;
   thinking: string;
   /** Ordered stream of thinking, user-facing prose, and tool references for chronological turn rendering. */
@@ -604,6 +609,7 @@ export interface ChatTurnItem {
   toolCalls: ToolCallCard[];
   compaction?: CompactionCard;
   goalDivider?: GoalDividerCard;
+  pluginStatus?: PluginStatusCard;
   streaming?: boolean;
   optimistic?: boolean;
 }

@@ -231,6 +231,9 @@ func (s *Server) findExistingRunnerBinary(targetOS, targetArch string) (string, 
 	for _, cand := range s.candidateRunnersDirs() {
 		p := filepath.Join(cand.dir, fileName)
 		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Size() > 0 {
+			if cand.source == "staged" && s.isStagedBinaryStale(p) {
+				continue
+			}
 			return p, true
 		}
 	}

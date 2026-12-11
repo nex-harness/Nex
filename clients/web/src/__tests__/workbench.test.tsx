@@ -8060,13 +8060,23 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
         ],
         activeBottomTermId: '',
         streams: {
-          [sid]: {
-            ...emptyStreamState(),
-            uiBadges: {
-              plugins: 'auto-continue',
-              'auto-continue': 'recovering 1/5',
+          [sid]: applySessionEvent(
+            applySessionEvent(emptyStreamState(), 'run_1', {
+              session_id: sid,
+              seq: 1,
+              turn_idx: 0,
+              event_type: 'ui_status_updated',
+              payload: { key: 'plugins', badge: 'auto-continue' },
+            }),
+            'run_1',
+            {
+              session_id: sid,
+              seq: 2,
+              turn_idx: 0,
+              event_type: 'ui_status_updated',
+              payload: { key: 'auto-continue', badge: 'recovering 1/5' },
             },
-          },
+          ),
         },
         sessions: [
           {
@@ -8092,12 +8102,15 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
 
       const { rerender } = render(<App />);
 
-      // Plugin observability badges visible both above composer and in status panel
-      const inlineBadges = screen.getByTestId('plugin-status-badges');
-      expect(inlineBadges.textContent).toContain('auto-continue');
-      expect(inlineBadges.textContent).toContain('recovering 1/5');
+      // Static `plugins` inventory must NOT render sticky above composer; triggered plugin status renders inline like compaction divider and in status panel
+      expect(screen.queryByTestId('plugin-status-badges')).toBeNull();
+      const inlineDivider = screen.getByTestId('plugin-status-divider');
+      expect(inlineDivider.textContent).toContain('auto-continue');
+      expect(inlineDivider.textContent).toContain('recovering 1/5');
+      expect(inlineDivider.textContent).not.toContain('plugins:');
       const panelPlugins = screen.getByTestId('status-panel-plugins');
       expect(panelPlugins.textContent).toContain('auto-continue');
+      expect(panelPlugins.textContent).not.toContain('plugins:');
 
       // Click running terminal card -> opens bottom panel & focuses bterm_1
       const termCard = screen.getByTestId('open-terminal-bterm_1');

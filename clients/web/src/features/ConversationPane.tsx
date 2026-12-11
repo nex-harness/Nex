@@ -59,7 +59,6 @@ import { getRunnerTint } from '../core/runnerColors';
 import {
   buildSessionDisplayToken,
   computeAtomicSessionRefDelete,
-  filterPluginStatusEntries,
   formatModelDisplayName,
   formatSessionRefLabel,
   resolveSubagentModelLabel,
@@ -3724,6 +3723,30 @@ function CompactionDivider({
   );
 }
 
+function PluginStatusDivider({ item }: { item: ChatTurnItem }) {
+  const ps = item.pluginStatus;
+  if (!ps) return null;
+  const isError = /error|fail/i.test(ps.badge);
+  return (
+    <div data-testid="plugin-status-divider" className="my-2 w-full">
+      <div className="flex items-center gap-3">
+        <div className="h-px flex-1 bg-border/80" />
+        <div
+          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-ui-xs ${
+            isError
+              ? 'border-destructive/30 bg-destructive/10 text-destructive'
+              : 'border-border bg-surface text-foreground-subtle'
+          }`}
+        >
+          <span className="font-mono text-foreground-subtlest">{ps.key}:</span>
+          <span className="font-medium text-foreground">{ps.badge}</span>
+        </div>
+        <div className="h-px flex-1 bg-border/80" />
+      </div>
+    </div>
+  );
+}
+
 function GoalDivider({
   item,
   locale,
@@ -3890,7 +3913,7 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
       className={`flex flex-col ${
         item.role === 'user'
           ? 'items-end'
-          : item.role === 'compaction' || item.role === 'goal'
+          : item.role === 'compaction' || item.role === 'goal' || item.role === 'plugin'
             ? 'items-stretch'
             : 'items-start'
       }`}
@@ -3901,6 +3924,8 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
         <CompactionDivider item={item} locale={locale} />
       ) : item.role === 'goal' ? (
         <GoalDivider item={item} locale={locale} />
+      ) : item.role === 'plugin' ? (
+        <PluginStatusDivider item={item} />
       ) : (
         <div className={`group/assistant min-w-0 w-full space-y-3 ${item.streaming ? 'nex-stream-in' : ''}`}>
           <AssistantTurnTimeline
@@ -4183,7 +4208,6 @@ export function ConversationPane() {
   const activeSessionRunnerName = activeSession?.parent_session_id
     ? runners.find((r) => r.id === activeSession.runner_id)?.name || activeSession.runner_id
     : '';
-  const visiblePluginBadges = filterPluginStatusEntries(currentStream.uiBadges);
   const activeModelMeta = models.find((m) => m.provider_id === selectedProviderId && m.id === selectedModelId);
 
   const isDraft = currentStream.items.length === 0 && !activeSessionId;
@@ -5073,22 +5097,6 @@ export function ConversationPane() {
       {/* Sticky bottom Question Card or Composer (draft mode renders its own centered tray inside the canvas) */}
       {!isDraft && (
         <div className={`shrink-0 px-4 pb-3.5 pt-2 sm:px-8 transition-[padding] duration-200 ease-out ${statusRightReserveClass}`}>
-          {visiblePluginBadges.length > 0 && (
-            <div
-              data-testid="plugin-status-badges"
-              className="mx-auto mb-2 flex max-w-3xl flex-wrap items-center gap-1.5"
-            >
-              {visiblePluginBadges.map(([key, badge]) => (
-                  <span
-                    key={key}
-                    className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-ui-xs text-foreground-subtle"
-                  >
-                    <span className="font-mono text-foreground-subtlest">{key}:</span>
-                    <span className="font-medium text-foreground">{badge}</span>
-                  </span>
-                ))}
-            </div>
-          )}
           {currentStream.pendingUIPrompt ? (
             <InlineQuestionCard key={currentStream.pendingUIPrompt.requestId} prompt={currentStream.pendingUIPrompt} />
           ) : (

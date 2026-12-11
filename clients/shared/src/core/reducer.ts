@@ -1090,12 +1090,35 @@ export function applySessionEvent(
       break;
 
     case 'ui_status_updated': {
-      const key = String(p.key || p.ui_status_key || '');
-      const badge = String(p.badge || p.ui_status_badge || '');
-      if (key) {
+      const key = String(p.key || p.ui_status_key || '').trim();
+      const badge = String(p.badge || p.ui_status_badge || '').trim();
+      if (key && key !== 'context' && key !== 'plugins') {
         uiBadges = { ...uiBadges };
-        if (badge) uiBadges[key] = badge;
-        else delete uiBadges[key];
+        if (badge) {
+          uiBadges[key] = badge;
+          const lastItem = items[items.length - 1];
+          const isDuplicate =
+            lastItem?.role === 'plugin' &&
+            lastItem.pluginStatus?.key === key &&
+            lastItem.pluginStatus?.badge === badge;
+          if (!isDuplicate) {
+            items = [
+              ...items,
+              {
+                id: `plugin-${ev.seq || Date.now()}-${items.length}`,
+                seq: ev.seq,
+                startSeq: ev.seq,
+                role: 'plugin',
+                text: `${key}: ${badge}`,
+                thinking: '',
+                toolCalls: [],
+                pluginStatus: { key, badge },
+              },
+            ];
+          }
+        } else {
+          delete uiBadges[key];
+        }
       }
       break;
     }
@@ -2105,15 +2128,35 @@ export function applySessionEvents(
         break;
 
       case 'ui_status_updated': {
-        const key = String(p.key || p.ui_status_key || '');
-        const badge = String(p.badge || p.ui_status_badge || '');
-        if (key) {
+        const key = String(p.key || p.ui_status_key || '').trim();
+        const badge = String(p.badge || p.ui_status_badge || '').trim();
+        if (key && key !== 'context' && key !== 'plugins') {
           if (!badgesCloned) {
             uiBadges = { ...uiBadges };
             badgesCloned = true;
           }
-          if (badge) uiBadges[key] = badge;
-          else delete uiBadges[key];
+          if (badge) {
+            uiBadges[key] = badge;
+            const lastItem = items[items.length - 1];
+            const isDuplicate =
+              lastItem?.role === 'plugin' &&
+              lastItem.pluginStatus?.key === key &&
+              lastItem.pluginStatus?.badge === badge;
+            if (!isDuplicate) {
+              items.push({
+                id: `plugin-${ev.seq || Date.now()}-${items.length}`,
+                seq: ev.seq,
+                startSeq: ev.seq,
+                role: 'plugin',
+                text: `${key}: ${badge}`,
+                thinking: '',
+                toolCalls: [],
+                pluginStatus: { key, badge },
+              });
+            }
+          } else {
+            delete uiBadges[key];
+          }
         }
         break;
       }

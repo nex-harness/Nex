@@ -664,13 +664,17 @@ export const TurnItemRow = React.memo(function TurnItemRow({
     );
   }
 
-  if (item.role === 'compaction' || item.role === 'goal') {
+  if (item.role === 'compaction' || item.role === 'goal' || item.role === 'plugin') {
     return (
       <View style={[styles.dividerPill, { borderColor: colors.border, backgroundColor: colors.surface }]}>
         <Text style={[styles.dividerText, { color: colors.foregroundSubtle }]}>
           {item.role === 'compaction'
             ? item.compaction?.summary || 'Context compacted'
-            : item.goalDivider?.objective || item.goalDivider?.verdict || 'Goal'}
+            : item.role === 'plugin'
+              ? item.pluginStatus
+                ? `${item.pluginStatus.key}: ${item.pluginStatus.badge}`
+                : item.text
+              : item.goalDivider?.objective || item.goalDivider?.verdict || 'Goal'}
         </Text>
       </View>
     );
