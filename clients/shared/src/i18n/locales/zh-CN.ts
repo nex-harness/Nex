@@ -1900,7 +1900,7 @@ export const zhCN = {
   "appPlugins.title": "应用与服务插件 (.nexapp)",
   "appPlugins.desc": "安装并管理独立微应用（如笔记、TODO）与无界面服务插件（如通知渠道、WebDAV 同步），所有逻辑均以独立插件包运行。",
   "appPlugins.installDirLabel": "挂载本地插件目录（开发调试）",
-  "appPlugins.installDirPlaceholder": "/path/to/nex-plugins/plugins/notes",
+  "appPlugins.installDirPlaceholder": "/path/to/nex-plugins/plugins/nex-plugin-notes",
   "appPlugins.mountBtn": "挂载目录",
   "appPlugins.mounting": "挂载中…",
   "appPlugins.uploadArchiveBtn": "安装 .nexapp 包",

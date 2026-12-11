@@ -168,7 +168,7 @@ func (s *davMockServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func TestExternalNexappPluginsEndToEnd(t *testing.T) {
 	t.Parallel()
 	pluginsRepoRoot := "/Users/tylinux/Developer/Projects/nex-plugins"
-	if _, err := os.Stat(filepath.Join(pluginsRepoRoot, "plugins", "notes", "manifest.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(pluginsRepoRoot, "plugins", "nex-plugin-notes", "manifest.json")); err != nil {
 		t.Skip("standalone nex-plugins repository not present")
 	}
 
@@ -223,11 +223,11 @@ func TestExternalNexappPluginsEndToEnd(t *testing.T) {
 		resp.Body.Close()
 	}
 
-	// 1. Install telegram-notify & webdav-sync as .nexapp archives, and notes from local directory
-	installArchive(filepath.Join(pluginsRepoRoot, "dist", "telegram-notify.nexapp"))
-	installArchive(filepath.Join(pluginsRepoRoot, "dist", "webdav-sync.nexapp"))
+	// 1. Install nex-plugin-telegram-notify & nex-plugin-webdav-sync as .nexapp archives, and nex-plugin-notes from local directory
+	installArchive(filepath.Join(pluginsRepoRoot, "dist", "nex-plugin-telegram-notify.nexapp"))
+	installArchive(filepath.Join(pluginsRepoRoot, "dist", "nex-plugin-webdav-sync.nexapp"))
 
-	dirBody, _ := json.Marshal(map[string]string{"path": filepath.Join(pluginsRepoRoot, "plugins", "notes")})
+	dirBody, _ := json.Marshal(map[string]string{"path": filepath.Join(pluginsRepoRoot, "plugins", "nex-plugin-notes")})
 	dirResp, err := http.Post(ts.URL+"/api/v1/app-plugins/install-dir", "application/json", bytes.NewReader(dirBody))
 	if err != nil || dirResp.StatusCode != http.StatusCreated {
 		t.Fatalf("install notes dir: resp=%v err=%v", dirResp, err)
@@ -244,7 +244,7 @@ func TestExternalNexappPluginsEndToEnd(t *testing.T) {
 		},
 		"secrets": map[string]string{"bot_token": "secret-tg-tok"},
 	})
-	reqTG, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/app-plugins/telegram-notify", bytes.NewReader(tgCfgBody))
+	reqTG, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/app-plugins/nex-plugin-telegram-notify", bytes.NewReader(tgCfgBody))
 	respTG, _ := http.DefaultClient.Do(reqTG)
 	respTG.Body.Close()
 
@@ -257,7 +257,7 @@ func TestExternalNexappPluginsEndToEnd(t *testing.T) {
 
 	// Invoke telegram test action
 	invTG, _ := json.Marshal(map[string]any{"action": "test"})
-	invTGResp, err := http.Post(ts.URL+"/api/v1/app-plugins/telegram-notify/invoke", "application/json", bytes.NewReader(invTG))
+	invTGResp, err := http.Post(ts.URL+"/api/v1/app-plugins/nex-plugin-telegram-notify/invoke", "application/json", bytes.NewReader(invTG))
 	if err != nil || invTGResp.StatusCode != http.StatusOK {
 		t.Fatalf("telegram invoke test failed: resp=%v err=%v", invTGResp, err)
 	}
@@ -299,12 +299,12 @@ func TestExternalNexappPluginsEndToEnd(t *testing.T) {
 		},
 		"secrets": map[string]string{"webdav_password": "davpass"},
 	})
-	reqWD, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/app-plugins/webdav-sync", bytes.NewReader(wdCfgBody))
+	reqWD, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/app-plugins/nex-plugin-webdav-sync", bytes.NewReader(wdCfgBody))
 	respWD, _ := http.DefaultClient.Do(reqWD)
 	respWD.Body.Close()
 
 	// 4. Serve Notes iframe HTML asset
-	assetResp, err := http.Get(ts.URL + "/api/v1/app-plugins/notes/assets/ui/index.html")
+	assetResp, err := http.Get(ts.URL + "/api/v1/app-plugins/nex-plugin-notes/assets/ui/index.html")
 	if err != nil || assetResp.StatusCode != http.StatusOK {
 		t.Fatalf("fetch notes ui/index.html: resp=%v err=%v", assetResp, err)
 	}
@@ -317,7 +317,7 @@ func TestExternalNexappPluginsEndToEnd(t *testing.T) {
 	// 5. Notes UI RPC writes local/idea.md, discovers sync.provider (webdav-sync), and triggers bidirectional sync!
 	rpcCall := func(method string, params map[string]any) map[string]any {
 		body, _ := json.Marshal(map[string]any{"method": method, "params": params})
-		r, rErr := http.Post(ts.URL+"/api/v1/app-plugins/notes/rpc", "application/json", bytes.NewReader(body))
+		r, rErr := http.Post(ts.URL+"/api/v1/app-plugins/nex-plugin-notes/rpc", "application/json", bytes.NewReader(body))
 		if rErr != nil {
 			t.Fatalf("rpc %s: %v", method, rErr)
 		}
@@ -338,12 +338,12 @@ func TestExternalNexappPluginsEndToEnd(t *testing.T) {
 
 	caps := rpcCall("capabilities.list", map[string]any{"capability": "sync.provider"})
 	providers, _ := caps["data"].([]any)
-	if len(providers) != 1 || providers[0].(map[string]any)["id"] != "webdav-sync" {
-		t.Fatalf("expected webdav-sync in sync.provider list, got %+v", caps)
+	if len(providers) != 1 || providers[0].(map[string]any)["id"] != "nex-plugin-webdav-sync" {
+		t.Fatalf("expected nex-plugin-webdav-sync in sync.provider list, got %+v", caps)
 	}
 
 	syncOut := rpcCall("capabilities.invoke", map[string]any{
-		"plugin_id": "webdav-sync",
+		"plugin_id": "nex-plugin-webdav-sync",
 		"action":    "sync",
 		"payload":   map[string]any{"scope": "notes"},
 	})

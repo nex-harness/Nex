@@ -1898,7 +1898,7 @@ export const enUS = {
   "appPlugins.title": "App Plugins (.nexapp)",
   "appPlugins.desc": "Install and manage external micro-apps (Notes, TODO) and headless providers (Notification channels, Sync providers) built as .nexapp packages.",
   "appPlugins.installDirLabel": "Mount Local Plugin Directory",
-  "appPlugins.installDirPlaceholder": "/path/to/nex-plugins/plugins/notes",
+  "appPlugins.installDirPlaceholder": "/path/to/nex-plugins/plugins/nex-plugin-notes",
   "appPlugins.mountBtn": "Mount Directory",
   "appPlugins.mounting": "Mounting…",
   "appPlugins.uploadArchiveBtn": "Install .nexapp Package",

@@ -620,4 +620,4 @@ nex.channel.feishu-0.1.0.nexapp
    - 后端无 UI / 后台服务插件使用 `runtime: "js"`（基于纯 Go `goja` + `esbuild`），零 CGO，一次打包（`.nexapp` zip）跨平台运行；预留 `runtime: "wasm"` 字段供未来按需接入纯 Go `wazero`，无需维护 Go Native（`.so`/多平台二进制）矩阵。
    - 前端微应用运行于受限 `iframe` 沙箱，通过 `postMessage` (`nex.rpc`) 调用宿主能力与 `capabilities` 发现（例如 `notes` 插件自动发现并触发已安装的 `sync.provider` 插件 `webdav-sync`）。
 3. **五大通用受权原语（Primitives）**：`fs`（按声明的 `fs:scope:<name>` 隔离沙箱）、`http`（含标准 HTTP 方法、WebDAV `PROPFIND`/`MKCOL` 与大文件流式直传 `downloadToFS`/`uploadFromFS`）、`secrets`（AES-256-GCM 密文托管，不回传明文）、`kv`（插件隔离键值存储）、`events & scheduler`（系统通知事件总线分发给 `notify.channel` 插件，定时任务触发带 `scheduler` 权限插件）。
-4. **独立插件仓库拆分**：首批三个官方插件 `telegram-notify`、`webdav-sync`、`notes` 均独立存放于 `nex-plugins` 仓库并打包为 `.nexapp`，支持本地目录实时挂载调试与归档安装。
+4. **独立插件仓库拆分**：首批三个官方插件 `nex-plugin-telegram-notify`、`nex-plugin-webdav-sync`、`nex-plugin-notes` 均独立存放于 `nex-plugins` 仓库并打包为 `.nexapp`，支持本地目录实时挂载调试与归档安装。
