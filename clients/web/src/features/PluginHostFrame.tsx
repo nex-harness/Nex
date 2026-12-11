@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { apiFetch, resolveAssetUrl } from '../core/protocol';
+import { apiFetch, resolveApiBase } from '../core/protocol';
 import { useNexStore } from '../core/store';
 
 interface PluginHostFrameProps {
@@ -20,7 +20,7 @@ export function PluginHostFrame({ pluginId, slot }: PluginHostFrameProps) {
   const iframeSrc = useMemo(() => {
     const entry = plugin?.manifest?.ui?.entry;
     if (!entry) return '';
-    return resolveAssetUrl(`/api/v1/app-plugins/${encodeURIComponent(pluginId)}/assets/${entry}?slot=${encodeURIComponent(slot)}`);
+    return `${resolveApiBase()}/api/v1/app-plugins/${encodeURIComponent(pluginId)}/assets/${entry}?slot=${encodeURIComponent(slot)}`;
   }, [pluginId, plugin?.manifest?.ui?.entry, slot]);
 
   const resolvedTheme = useMemo(() => {

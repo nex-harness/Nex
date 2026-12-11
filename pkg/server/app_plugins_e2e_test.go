@@ -366,3 +366,53 @@ func TestExternalNexappPluginsEndToEnd(t *testing.T) {
 		t.Fatalf("expected local/idea.md pushed to WebDAV, got has=%v data=%q", hasPushed, string(pushedFile.data))
 	}
 }
+
+func TestAppPluginAssetAuthBoundary(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	pluginDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(pluginDir, "ui"), 0o700)
+	_ = os.WriteFile(filepath.Join(pluginDir, "manifest.json"), []byte(`{
+		"id": "nex-plugin-demo",
+		"name": "Demo",
+		"ui": { "entry": "ui/index.html", "slots": ["rail"] }
+	}`), 0o600)
+	_ = os.WriteFile(filepath.Join(pluginDir, "ui", "index.html"), []byte(`<link rel="stylesheet" href="./styles.css">`), 0o600)
+	_ = os.WriteFile(filepath.Join(pluginDir, "ui", "styles.css"), []byte(`body { color: red; }`), 0o600)
+
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer srv.Close()
+
+	if _, err := srv.appPluginHost.InstallFromDir(context.Background(), pluginDir); err != nil {
+		t.Fatalf("install plugin: %v", err)
+	}
+	// Enable Web Password Auth
+	if err := srv.saveWebAuthConfig(context.Background(), webAuthConfig{PasswordHash: "fake-bcrypt-hash"}); err != nil {
+		t.Fatalf("enable web auth: %v", err)
+	}
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Unauthenticated GET to sandboxed iframe subresource assets succeeds (200)
+	cssResp, err := http.Get(ts.URL + "/api/v1/app-plugins/nex-plugin-demo/assets/ui/styles.css")
+	if err != nil || cssResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for plugin asset without auth, got resp=%v err=%v", cssResp, err)
+	}
+	cssResp.Body.Close()
+
+	// Unauthenticated requests to plugin RPC or list endpoints MUST still return 401 Unauthorized
+	rpcResp, err := http.Post(ts.URL+"/api/v1/app-plugins/nex-plugin-demo/rpc", "application/json", strings.NewReader(`{"method":"plugin.info"}`))
+	if err != nil || rpcResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated RPC, got resp=%v err=%v", rpcResp, err)
+	}
+	rpcResp.Body.Close()
+}

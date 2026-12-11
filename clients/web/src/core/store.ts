@@ -60,6 +60,7 @@ import { wsClient } from './wsClient';
 
 const ACTIVE_SESSION_STORAGE_KEY = 'nex.activeSessionId';
 const MAIN_VIEW_STORAGE_KEY = 'nex.mainView';
+const ACTIVE_PLUGIN_STORAGE_KEY = 'nex.activePluginId';
 const SETTINGS_SECTION_STORAGE_KEY = 'nex.settingsSection';
 const COMPOSER_DRAFTS_STORAGE_KEY = 'nex.composerDrafts';
 const COMPOSER_DRAFT_NEW_KEY = '__draft__';
@@ -387,17 +388,29 @@ function normalizeSettingsSection(raw?: string | null): SettingsSectionId {
 export function readPersistedViewState(): {
   mainView: 'workspace' | 'plugin' | 'settings';
   settingsSection: SettingsSectionId;
+  activePluginId?: string;
 } {
   if (typeof window !== 'undefined') {
     try {
       const params = new URLSearchParams(window.location.search);
       const qView = params.get('view')?.trim();
       const qSection = params.get('section')?.trim();
+      const qPlugin = params.get('plugin')?.trim() || '';
       if (qView === 'settings') {
         return {
           mainView: 'settings',
           settingsSection: normalizeSettingsSection(qSection || safeStorageGet(SETTINGS_SECTION_STORAGE_KEY)),
         };
+      }
+      if (qView === 'plugin') {
+        const pid = qPlugin || safeStorageGet(ACTIVE_PLUGIN_STORAGE_KEY)?.trim() || '';
+        if (pid) {
+          return {
+            mainView: 'plugin',
+            settingsSection: normalizeSettingsSection(safeStorageGet(SETTINGS_SECTION_STORAGE_KEY)),
+            activePluginId: pid,
+          };
+        }
       }
       if (qView === 'workspace' || params.has('session')) {
         return {
@@ -411,6 +424,14 @@ export function readPersistedViewState(): {
   }
   const savedView = safeStorageGet(MAIN_VIEW_STORAGE_KEY)?.trim();
   const savedSection = normalizeSettingsSection(safeStorageGet(SETTINGS_SECTION_STORAGE_KEY));
+  const savedPlugin = safeStorageGet(ACTIVE_PLUGIN_STORAGE_KEY)?.trim() || '';
+  if (savedView === 'plugin' && savedPlugin) {
+    return {
+      mainView: 'plugin',
+      settingsSection: savedSection,
+      activePluginId: savedPlugin,
+    };
+  }
   return {
     mainView: savedView === 'settings' ? 'settings' : 'workspace',
     settingsSection: savedSection,
@@ -420,9 +441,14 @@ export function readPersistedViewState(): {
 export function persistViewState(
   mainView: 'workspace' | 'plugin' | 'settings',
   settingsSection?: SettingsSectionId,
+  activePluginId?: string,
 ): void {
   const section = settingsSection ? normalizeSettingsSection(settingsSection) : undefined;
-  safeStorageSet(MAIN_VIEW_STORAGE_KEY, mainView === 'plugin' ? 'workspace' : mainView);
+  const pluginId = (activePluginId || '').trim();
+  safeStorageSet(MAIN_VIEW_STORAGE_KEY, mainView);
+  if (pluginId) {
+    safeStorageSet(ACTIVE_PLUGIN_STORAGE_KEY, pluginId);
+  }
   if (section) {
     safeStorageSet(SETTINGS_SECTION_STORAGE_KEY, section);
   }
@@ -435,9 +461,15 @@ export function persistViewState(
           'section',
           section || normalizeSettingsSection(safeStorageGet(SETTINGS_SECTION_STORAGE_KEY)),
         );
+        url.searchParams.delete('plugin');
+      } else if (mainView === 'plugin' && pluginId) {
+        url.searchParams.set('view', 'plugin');
+        url.searchParams.set('plugin', pluginId);
+        url.searchParams.delete('section');
       } else {
         url.searchParams.delete('view');
         url.searchParams.delete('section');
+        url.searchParams.delete('plugin');
       }
       window.history.replaceState(null, '', url.pathname + url.search + url.hash);
     } catch {
@@ -1031,7 +1063,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   authenticated: true,
   locale: INITIAL_LOCALE,
   mainView: INITIAL_VIEW_STATE.mainView,
-  activePluginId: '',
+  activePluginId: INITIAL_VIEW_STATE.activePluginId || '',
   settingsSection: INITIAL_VIEW_STATE.settingsSection,
   sidebarVisible: typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
   sidePaneVisible: false,
@@ -1181,7 +1213,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     });
   },
   openPluginView: (pluginId) => {
-    persistViewState('plugin', get().settingsSection);
+    persistViewState('plugin', get().settingsSection, pluginId);
     set({ mainView: 'plugin', activePluginId: pluginId });
   },
   closePluginView: () => {
@@ -2486,13 +2518,16 @@ export const useNexStore = create<AppState>((set, get) => ({
     }
 
     const persistedView = readPersistedViewState();
+    const persistedPluginId = persistedView.activePluginId || '';
     if (
       persistedView.mainView !== get().mainView ||
-      persistedView.settingsSection !== get().settingsSection
+      persistedView.settingsSection !== get().settingsSection ||
+      persistedPluginId !== get().activePluginId
     ) {
       set({
         mainView: persistedView.mainView,
         settingsSection: persistedView.settingsSection,
+        activePluginId: persistedPluginId,
       });
     }
 
@@ -2511,13 +2546,13 @@ export const useNexStore = create<AppState>((set, get) => ({
     void get().refreshRegistries();
 
     // Restore active conversation across page reload (from URL `?session=` or localStorage)
-    // while keeping Settings open if the user refreshed on a Settings page!
+    // while keeping Settings or Plugin view open if the user refreshed on that view!
     if (!get().activeSessionId && savedSessionId) {
       const exists = get().sessions.some((s) => s.id === savedSessionId);
       if (exists) {
         const preloaded = preloadedSessionPromise ? await preloadedSessionPromise : undefined;
         await get().selectSession(savedSessionId, {
-          preserveView: get().mainView === 'settings',
+          preserveView: get().mainView === 'settings' || get().mainView === 'plugin',
           preloaded,
         });
       } else {

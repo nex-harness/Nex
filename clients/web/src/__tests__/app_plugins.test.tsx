@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
-import { useNexStore } from '../core/store';
+import { readPersistedViewState, useNexStore } from '../core/store';
 import { AppPluginRecord } from '../core/types';
 import { ProjectSidebar } from '../features/ProjectSidebar';
 import { SettingsPage } from '../features/SettingsPage';
@@ -121,11 +121,16 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
       const frame = screen.getByTestId('plugin-host-frame') as HTMLIFrameElement;
       expect(frame).toBeTruthy();
       expect(frame.getAttribute('src')).toContain('/api/v1/app-plugins/notes/assets/ui/index.html');
+      expect(window.location.search).toContain('view=plugin');
+      expect(window.location.search).toContain('plugin=notes');
+      expect(readPersistedViewState()).toMatchObject({ mainView: 'plugin', activePluginId: 'notes' });
     });
 
     fireEvent.click(screen.getByTestId('rail-mode-chat'));
     await waitFor(() => {
       expect(screen.getByTestId('project-sidebar')).toBeTruthy();
+      expect(window.location.search).not.toContain('view=plugin');
+      expect(window.location.search).not.toContain('plugin=notes');
     });
   });
 
