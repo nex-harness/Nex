@@ -814,24 +814,14 @@ export function ProjectSidebar() {
   const inlineRunnerTabs = useMemo(() => {
     if (runnerTabs.length <= 1) return [];
     if (!isDenseRunners) return runnerTabs;
-    const explicit = runnerTabs.filter((rt) => pinnedSet.has(rt.id));
-    if (explicit.length > 0) {
-      if (effectiveRunnerFilter !== 'all' && effectiveRunnerFilter !== 'active') {
-        const activeTab = runnerTabs.find((rt) => rt.id === effectiveRunnerFilter);
-        if (activeTab && !explicit.some((rt) => rt.id === activeTab.id)) {
-          return [...explicit, activeTab];
-        }
-      }
-      return explicit;
-    }
-    const defaults = runnerTabs.slice(0, 2);
+    const pinned = runnerTabs.filter((rt) => pinnedSet.has(rt.id));
     if (effectiveRunnerFilter !== 'all' && effectiveRunnerFilter !== 'active') {
       const activeTab = runnerTabs.find((rt) => rt.id === effectiveRunnerFilter);
-      if (activeTab && !defaults.some((rt) => rt.id === activeTab.id)) {
-        return [...defaults, activeTab];
+      if (activeTab && !pinned.some((rt) => rt.id === activeTab.id)) {
+        return [...pinned, activeTab];
       }
     }
-    return defaults;
+    return pinned;
   }, [runnerTabs, isDenseRunners, pinnedSet, effectiveRunnerFilter]);
 
   const filteredMoreRunners = useMemo(() => {
@@ -1124,6 +1114,28 @@ export function ProjectSidebar() {
         >
           <button
             type="button"
+            data-testid="sidebar-runner-pill-active"
+            title={formatMsg(locale, 'sidebar.activeSection')}
+            onClick={() => setSelectedRunnerFilter(effectiveRunnerFilter === 'active' ? 'all' : 'active')}
+            className={`relative inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors ${
+              effectiveRunnerFilter === 'active'
+                ? 'bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-border-hover'
+                : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
+            }`}
+          >
+            <Activity className={`size-3 ${totalAttentionCount > 0 ? 'text-success' : ''}`} />
+            {totalAttentionCount > 0 && (
+              <span
+                data-testid="sidebar-active-badge"
+                className="flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-brand-blue px-1 text-[9.5px] font-semibold leading-none text-white tabular-nums"
+              >
+                {totalAttentionCount > 99 ? '99+' : totalAttentionCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             data-testid="sidebar-runner-pill-all"
             title={formatMsg(locale, 'sidebar.allRunners')}
             onClick={() => setSelectedRunnerFilter('all')}
@@ -1210,30 +1222,6 @@ export function ProjectSidebar() {
               <ChevronDown className="size-3" />
             </button>
           )}
-
-          <div className="flex-1" />
-
-          <button
-            type="button"
-            data-testid="sidebar-runner-pill-active"
-            title={formatMsg(locale, 'sidebar.activeSection')}
-            onClick={() => setSelectedRunnerFilter(effectiveRunnerFilter === 'active' ? 'all' : 'active')}
-            className={`relative inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors ${
-              effectiveRunnerFilter === 'active'
-                ? 'bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-border-hover'
-                : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
-            }`}
-          >
-            <Activity className={`size-3 ${totalAttentionCount > 0 ? 'text-success' : ''}`} />
-            {totalAttentionCount > 0 && (
-              <span
-                data-testid="sidebar-active-badge"
-                className="flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-brand-blue px-1 text-[9.5px] font-semibold leading-none text-white tabular-nums"
-              >
-                {totalAttentionCount > 99 ? '99+' : totalAttentionCount}
-              </span>
-            )}
-          </button>
 
           {runnerMoreOpen && isDenseRunners && (
             <div

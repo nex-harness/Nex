@@ -164,8 +164,10 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
     });
     rerender(<ProjectSidebar />);
     expect(screen.getByTestId('sidebar-runner-more-btn')).toBeTruthy();
+    expect(screen.queryByTestId('sidebar-runner-pill-r1')).toBeNull();
     expect(screen.queryByTestId('sidebar-runner-pill-r4')).toBeNull();
 
+    // Verify order: Active -> All -> Pinned -> Selected (non-pinned) -> More
     fireEvent.click(screen.getByTestId('sidebar-runner-more-btn'));
     expect(screen.getByTestId('sidebar-runner-more-popover')).toBeTruthy();
 
@@ -175,6 +177,24 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
     await waitFor(() => {
       expect(useNexStore.getState().preferences.pinned_runner_ids).toContain('r4');
       expect(putBodies.some((b) => b.includes('"r4"'))).toBe(true);
+    });
+
+    // Select an unpinned runner (Alpha) from More popover
+    fireEvent.change(screen.getByTestId('sidebar-runner-search'), { target: { value: 'Alpha' } });
+    fireEvent.click(screen.getByText('Alpha'));
+
+    await waitFor(() => {
+      const filterBar = screen.getByTestId('sidebar-runner-filter');
+      const ids = Array.from(filterBar.querySelectorAll(':scope > button')).map((el) =>
+        el.getAttribute('data-testid'),
+      );
+      expect(ids).toEqual([
+        'sidebar-runner-pill-active',
+        'sidebar-runner-pill-all',
+        'sidebar-runner-pill-r4',
+        'sidebar-runner-pill-r1',
+        'sidebar-runner-more-btn',
+      ]);
     });
   });
 
