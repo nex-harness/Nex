@@ -219,3 +219,87 @@ func TestLoopSkipsTelemetryOnEmptyZeroUsageTurn(t *testing.T) {
 		t.Fatalf("expected LatestContextTokens preserved at 50000, got %d", gotSess.LatestContextTokens)
 	}
 }
+
+func TestLoopSkipsTelemetryOnThinkingOnlyZeroUsageTurn(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	sess, err := st.CreateOrUpdateSession(ctx, store.SessionRecord{
+		ID: "sess_thinking_zero_usage", RunnerID: "run_local", Title: "Thinking Zero Usage Test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := st.RecordTurnTelemetry(ctx, store.TurnTelemetry{
+		SessionID:          sess.ID,
+		TurnIdx:            1,
+		RunnerID:           "run_local",
+		ProviderID:         "openai",
+		ModelID:            "gpt-5-codex",
+		TriggerSource:      "chat",
+		ContextWindow:      200000,
+		TotalContextTokens: 60000,
+		InputTokens:        60000,
+		RecordedAt:         1000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	prov := &scriptedProvider{
+		turns: []func(req *ai.StreamRequest) []ai.StreamEvent{
+			func(_ *ai.StreamRequest) []ai.StreamEvent {
+				return []ai.StreamEvent{
+					{
+						Type: ai.StreamEventDone,
+						Message: &ai.Message{
+							Role: ai.RoleAssistant,
+							Content: []ai.ContentBlock{
+								{Type: ai.BlockThinking, ReasoningItemID: "rs_1", EncryptedContent: "enc_only"},
+							},
+						},
+						Usage: ai.Usage{},
+					},
+				}
+			},
+		},
+	}
+
+	var turnEndEvents []Event
+	loop := NewLoop(LoopConfig{
+		SessionID:     sess.ID,
+		RunnerID:      "run_local",
+		ProviderID:    "openai",
+		Model:         "gpt-5-codex",
+		Provider:      prov,
+		WorkDir:       t.TempDir(),
+		ContextWindow: 200000,
+		MaxRetries:    -1, // disable retries so we observe the final turn telemetry behavior
+		Store:         st,
+		OnEvent: func(ev Event) {
+			if ev.Type == EventTurnEnd {
+				turnEndEvents = append(turnEndEvents, ev)
+			}
+		},
+	}, nil)
+
+	prompt := ai.NewUserTextMessage("Are you still there?")
+	if _, err := loop.Run(ctx, &prompt); err != nil {
+		t.Fatalf("Loop.Run failed: %v", err)
+	}
+
+	if len(turnEndEvents) != 1 || turnEndEvents[0].Telemetry != nil {
+		t.Fatalf("expected EventTurnEnd.Telemetry to be nil on thinking-only zero-usage turn, got %+v", turnEndEvents)
+	}
+	gotSess, err := st.GetSession(ctx, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSess.LatestContextTokens != 60000 {
+		t.Fatalf("expected LatestContextTokens preserved at 60000, got %d", gotSess.LatestContextTokens)
+	}
+}

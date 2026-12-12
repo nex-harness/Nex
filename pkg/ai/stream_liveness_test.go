@@ -126,3 +126,46 @@ func TestDriversReportEmptyTruncatedStreamAsError(t *testing.T) {
 		})
 	}
 }
+
+func TestDriversReportThinkingOnlyTruncatedStreamAsError(t *testing.T) {
+	cases := []struct {
+		name   string
+		driver Driver
+		body   string
+	}{
+		{
+			"anthropic",
+			DriverAnthropic,
+			"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n" +
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"still thinking...\"}}\n\n" +
+				"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+		},
+		{
+			"responses",
+			DriverOpenAIResponses,
+			"data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"rs_1\",\"type\":\"reasoning\"}}\n\n" +
+				"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"rs_1\",\"type\":\"reasoning\",\"encrypted_content\":\"enc_123\"}}\n\n",
+		},
+		{
+			"chat",
+			DriverOpenAIChat,
+			"data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"hmm\"}}]}\n\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := sseServer(t, tc.body)
+			prov, err := NewProvider(tc.driver, srv.URL+"/v1", "k", srv.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			evs := drainStream(t, prov)
+			if hasEvent(evs, StreamEventDone) {
+				t.Fatalf("thinking-only truncated stream must not emit StreamEventDone, got %+v", evs)
+			}
+			if err := lastErr(evs); !errors.Is(err, ErrStreamEndedEmpty) {
+				t.Fatalf("expected ErrStreamEndedEmpty, got %v", err)
+			}
+		})
+	}
+}

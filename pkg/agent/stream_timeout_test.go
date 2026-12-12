@@ -269,3 +269,50 @@ func TestLoopStreamIdleTimeoutMidStreamStopsWithErrorWithoutRetry(t *testing.T) 
 		t.Fatalf("expected EventTurnEnd to carry stream error, got events=%+v", events)
 	}
 }
+
+func TestLoopThinkingOnlyDoneWithZeroOutputTokensIsRetriedAndSucceeds(t *testing.T) {
+	prov := &streamTimeoutMockProvider{
+		handler: func(callIdx int, _ context.Context, ch chan<- ai.StreamEvent) {
+			if callIdx == 0 {
+				ch <- ai.StreamEvent{
+					Type: ai.StreamEventDone,
+					Message: &ai.Message{
+						Role: ai.RoleAssistant,
+						Content: []ai.ContentBlock{
+							{Type: ai.BlockThinking, ReasoningItemID: "rs_1", EncryptedContent: "enc_only"},
+						},
+					},
+					Usage:      ai.Usage{},
+					StopReason: ai.StopReasonEndTurn,
+				}
+				return
+			}
+			msg := &ai.Message{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("recovered answer")}}
+			ch <- ai.StreamEvent{Type: ai.StreamEventTextDelta, TextDelta: "recovered answer"}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonEndTurn}
+		},
+	}
+
+	loop := NewLoop(LoopConfig{
+		SessionID:         "sess_thinking_only_retry",
+		Model:             "claude-sonnet-4-5",
+		Provider:          prov,
+		MaxRetries:        2,
+		RetryBaseDelay:    5 * time.Millisecond,
+		StreamIdleTimeout: 200 * time.Millisecond,
+	}, nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	msg, err := loop.Run(ctx, userMsgPtr("hello"))
+	if err != nil {
+		t.Fatalf("expected thinking-only empty done turn to retry and succeed, got err=%v", err)
+	}
+	if prov.CallCount() != 2 {
+		t.Fatalf("expected 2 provider calls (1 thinking-only + 1 retry), got %d", prov.CallCount())
+	}
+	if msg == nil || msg.PlainText() != "recovered answer" {
+		t.Fatalf("unexpected final message: %+v", msg)
+	}
+}

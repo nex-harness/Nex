@@ -561,7 +561,14 @@ func (p *AnthropicProvider) consumeStream(ctx context.Context, body io.ReadClose
 
 	if !doneEmitted {
 		msg := assembleAnthropicMessage(orderedIndices, blocksByIdx)
-		if len(msg.Content) == 0 {
+		hasOutput := false
+		for _, b := range msg.Content {
+			if b.Type == BlockToolCall || (b.Type == BlockText && strings.TrimSpace(b.Text) != "") {
+				hasOutput = true
+				break
+			}
+		}
+		if !hasOutput {
 			emitErr(ErrStreamEndedEmpty)
 			return
 		}

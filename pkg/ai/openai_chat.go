@@ -486,7 +486,7 @@ func (p *OpenAIChatProvider) consumeStream(ctx context.Context, body io.ReadClos
 		}
 	}
 
-	if !sawTerminal && thinkingBuf.Len() == 0 && textBuf.Len() == 0 && len(tcByIndex) == 0 {
+	if !sawTerminal && strings.TrimSpace(textBuf.String()) == "" && len(tcByIndex) == 0 {
 		emitErr(ErrStreamEndedEmpty)
 		return
 	}

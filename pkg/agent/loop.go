@@ -516,9 +516,10 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 				if idleTimer != nil {
 					idleTimer.Stop()
 				}
-				// A stream that closed with neither a terminal event nor an error must not be
-				// recorded as a silent empty reply.
-				if streamErr == nil && !gotDoneEvent && !emittedAnyDelta && turnCtx.Err() == nil {
+				// A stream that closed with neither a terminal event nor any visible output/tool call
+				// (for example, only thinking deltas before dropping) must not be recorded as a silent reply.
+				hasVisibleOutput := strings.TrimSpace(partialText.String()) != ""
+				if streamErr == nil && !gotDoneEvent && !hasVisibleOutput && turnCtx.Err() == nil {
 					streamErr = ai.ErrStreamEndedEmpty
 					stopReason = ai.StopReasonError
 				}
@@ -546,6 +547,18 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 				l.emit(Event{Type: EventTurnEnd, TurnIdx: turnNo})
 				steeredMidStream = true
 				break attemptTurn
+			}
+
+			if streamErr == nil && assistantMsg != nil && isThinkingOnlyWithContent(assistantMsg) && turnUsage.OutputTokens == 0 {
+				// Upstream returned a terminal completion with only thinking/reasoning blocks, zero
+				// visible text, zero tool calls, and zero output tokens — treat as transient empty stream.
+				if strings.TrimSpace(partialText.String()) == "" && retryAttempt < maxRetries {
+					streamErr = ai.ErrStreamEndedEmpty
+					stopReason = ai.StopReasonError
+					emittedAnyDelta = false
+					gotDoneEvent = false
+					assistantMsg = nil
+				}
 			}
 
 			if streamErr == nil {
@@ -656,9 +669,9 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 		lastAssistant = assistantMsg
 		l.emit(Event{Type: EventMessageEnd, TurnIdx: turnNo, Message: assistantMsg})
 
-		// Skip telemetry when the stream ended empty with zero token usage so a
-		// heuristic fallback does not overwrite the session's real context length.
-		emptyZeroUsage := len(assistantMsg.Content) == 0 && turnUsage.TotalInputTokens() == 0 && turnUsage.OutputTokens == 0
+		// Skip telemetry when the stream ended with no visible/tool output and zero token usage
+		// so a heuristic fallback does not overwrite the session's real context length.
+		emptyZeroUsage := isAssistantThinkingOnly(assistantMsg) && turnUsage.TotalInputTokens() == 0 && turnUsage.OutputTokens == 0
 		var telemetryPtr *store.TurnTelemetry
 		if !emptyZeroUsage {
 			// Compute 6-category Context Windows breakdown & record telemetry
@@ -1378,4 +1391,39 @@ func isAssistantEmpty(msg *ai.Message, toolCallCount int) bool {
 		return true
 	}
 	return strings.TrimSpace(msg.PlainText()) == ""
+}
+
+func isAssistantThinkingOnly(msg *ai.Message) bool {
+	if msg == nil {
+		return true
+	}
+	for _, b := range msg.Content {
+		if b.Type == ai.BlockToolCall {
+			return false
+		}
+		if b.Type == ai.BlockText && strings.TrimSpace(b.Text) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func isThinkingOnlyWithContent(msg *ai.Message) bool {
+	if msg == nil || len(msg.Content) == 0 {
+		return false
+	}
+	hasThinking := false
+	for _, b := range msg.Content {
+		switch b.Type {
+		case ai.BlockToolCall:
+			return false
+		case ai.BlockText:
+			if strings.TrimSpace(b.Text) != "" {
+				return false
+			}
+		case ai.BlockThinking:
+			hasThinking = true
+		}
+	}
+	return hasThinking
 }

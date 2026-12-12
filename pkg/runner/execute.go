@@ -982,13 +982,22 @@ func (n *Node) ExecutePrompt(
 	}
 	loop := agent.NewLoop(loopCfg, history)
 
+	n.suppressBackgroundWake(sessRec.ID, false)
+
 	n.mu.Lock()
 	n.activeSessions[sessRec.ID] = &activeSession{record: *sessRec, loop: loop, cancel: cancel}
 	n.mu.Unlock()
 
+	var runErr error
 	defer func() {
 		n.mu.Lock()
 		delete(n.activeSessions, sessRec.ID)
+		if runErr != nil {
+			if n.bgWakeSuppressed == nil {
+				n.bgWakeSuppressed = make(map[string]bool)
+			}
+			n.bgWakeSuppressed[sessRec.ID] = true
+		}
 		n.mu.Unlock()
 		sessRec.Status = "idle"
 		_, _ = n.store.CreateOrUpdateSession(context.Background(), *sessRec)
@@ -1002,7 +1011,6 @@ func (n *Node) ExecutePrompt(
 	userMsg := ai.Message{Role: ai.RoleUser, Content: blocks}
 
 	var reply *ai.Message
-	var runErr error
 	if isGoal {
 		reply, runErr = agent.RunGoal(runCtx, loop, goalObjective, userMsg, goalCfg)
 	} else {

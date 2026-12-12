@@ -352,6 +352,137 @@ func TestForegroundAbortDoesNotKillDetachedBackgroundTasksAndIndividualStopWorks
 	}
 }
 
+func TestAbortedSessionDoesNotWakeOnLateBackgroundTaskCompletion(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	workDir := t.TempDir()
+	foregroundBusy := make(chan struct{}, 1)
+
+	prov := &bgLifecycleMockProvider{}
+	prov.handler = func(callIdx int, callCtx context.Context, _ *ai.StreamRequest, ch chan<- ai.StreamEvent) {
+		switch callIdx {
+		case 0:
+			msg := &ai.Message{
+				Role: ai.RoleAssistant,
+				Content: []ai.ContentBlock{
+					ai.ToolCallBlock("call_bg_late", "bash", json.RawMessage(`{"command":"sleep 0.35 && echo late-bg-done","description":"Late bg cmd","run_in_background":true}`)),
+				},
+			}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonToolUse}
+		default:
+			select {
+			case foregroundBusy <- struct{}{}:
+			default:
+			}
+			<-callCtx.Done()
+			ch <- ai.StreamEvent{Type: ai.StreamEventError, Err: callCtx.Err()}
+		}
+	}
+
+	node, err := NewNode(Config{
+		RunnerID:         "run_bg_abort_no_wake",
+		Name:             "BG Abort No Wake Runner",
+		DataDir:          t.TempDir(),
+		WorkspaceDefault: workDir,
+		ProviderOverride: prov,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+	wiring := AttachDefaultSubsystems(node)
+	defer wiring.Close()
+
+	sessID := "sess_bg_abort_nowake"
+	turnDone := make(chan error, 1)
+	go func() {
+		_, err := node.ExecutePrompt(ctx, protocol.PromptPayload{
+			SessionID:      sessID,
+			Text:           "Start bg and wait",
+			WorkspacePath:  workDir,
+			PermissionMode: string(agent.PermissionFullAccess),
+		}, "chat", false)
+		turnDone <- err
+	}()
+
+	select {
+	case <-foregroundBusy:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for foreground turn")
+	}
+
+	node.AbortSession(ctx, sessID)
+	select {
+	case <-turnDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("foreground turn did not exit after AbortSession")
+	}
+
+	// Wait past the 0.35s background task completion and verify the aborted parent is NOT woken up.
+	time.Sleep(600 * time.Millisecond)
+	if got := len(prov.capturedRequests()); got != 2 {
+		t.Fatalf("expected no background wake-up request after AbortSession (got %d calls, want 2)", got)
+	}
+}
+
+func TestErroredSessionDoesNotWakeOnLateBackgroundTaskCompletion(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	workDir := t.TempDir()
+	prov := &bgLifecycleMockProvider{}
+	prov.handler = func(callIdx int, _ context.Context, _ *ai.StreamRequest, ch chan<- ai.StreamEvent) {
+		switch callIdx {
+		case 0:
+			msg := &ai.Message{
+				Role: ai.RoleAssistant,
+				Content: []ai.ContentBlock{
+					ai.ToolCallBlock("call_bg_err", "bash", json.RawMessage(`{"command":"sleep 0.25 && echo late-bg-after-502","description":"Late bg cmd","run_in_background":true}`)),
+				},
+			}
+			ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonToolUse}
+		case 1:
+			ch <- ai.StreamEvent{Type: ai.StreamEventError, Err: context.DeadlineExceeded}
+		default:
+			ch <- ai.StreamEvent{
+				Type:       ai.StreamEventDone,
+				Message:    &ai.Message{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("unexpected wake")}},
+				StopReason: ai.StopReasonEndTurn,
+			}
+		}
+	}
+
+	node, err := NewNode(Config{
+		RunnerID:         "run_bg_err_no_wake",
+		Name:             "BG Error No Wake Runner",
+		DataDir:          t.TempDir(),
+		WorkspaceDefault: workDir,
+		ProviderOverride: prov,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+	wiring := AttachDefaultSubsystems(node)
+	defer wiring.Close()
+
+	_, runErr := node.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID:      "sess_bg_err_nowake",
+		Text:           "Start bg then fail",
+		WorkspacePath:  workDir,
+		PermissionMode: string(agent.PermissionFullAccess),
+	}, "chat", false)
+	if runErr == nil {
+		t.Fatal("expected foreground run to fail with DeadlineExceeded")
+	}
+
+	time.Sleep(450 * time.Millisecond)
+	if got := len(prov.capturedRequests()); got != 2 {
+		t.Fatalf("expected no background wake-up request after failed parent run (got %d calls, want 2)", got)
+	}
+}
+
 func TestBackgroundTaskObservedByTaskOutputDoesNotEmitPostTurnWakeup(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

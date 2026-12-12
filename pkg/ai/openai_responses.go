@@ -641,16 +641,22 @@ func (p *OpenAIResponsesProvider) consumeStream(ctx context.Context, body io.Rea
 		if textBuf.Len() > 0 {
 			assembledBlocks = append(assembledBlocks, TextBlock(textBuf.String()))
 		}
-		if len(assembledBlocks) == 0 {
-			emitErr(ErrStreamEndedEmpty)
-			return
-		}
+		hasOutput := false
 		hasToolCall := false
 		for _, b := range assembledBlocks {
-			if b.Type == BlockToolCall {
+			switch b.Type {
+			case BlockToolCall:
 				hasToolCall = true
-				break
+				hasOutput = true
+			case BlockText:
+				if strings.TrimSpace(b.Text) != "" {
+					hasOutput = true
+				}
 			}
+		}
+		if !hasOutput {
+			emitErr(ErrStreamEndedEmpty)
+			return
 		}
 		if hasToolCall {
 			finalStop = StopReasonToolUse

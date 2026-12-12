@@ -176,6 +176,7 @@ type Node struct {
 
 	mu                 sync.Mutex
 	activeSessions     map[string]*activeSession
+	bgWakeSuppressed   map[string]bool
 	sessionBgTasks     map[string]*tools.BackgroundTaskManager
 	sessionFileStates  map[string]*tools.FileStateTracker
 	activeTurns     int
@@ -553,15 +554,35 @@ func (n *Node) cancelPendingBackgroundNotification(parentSessionID, taskID strin
 	}
 }
 
+func (n *Node) suppressBackgroundWake(sessionID string, suppress bool) {
+	if strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	n.mu.Lock()
+	if suppress {
+		if n.bgWakeSuppressed == nil {
+			n.bgWakeSuppressed = make(map[string]bool)
+		}
+		n.bgWakeSuppressed[sessionID] = true
+	} else if n.bgWakeSuppressed != nil {
+		delete(n.bgWakeSuppressed, sessionID)
+	}
+	n.mu.Unlock()
+}
+
 func (n *Node) wakeSessionWithBackgroundNotification(parentSessionID, taskID, noteText string) {
 	if strings.TrimSpace(parentSessionID) == "" || strings.TrimSpace(noteText) == "" {
 		return
 	}
 	n.mu.Lock()
 	as := n.activeSessions[parentSessionID]
+	suppressed := n.bgWakeSuppressed != nil && n.bgWakeSuppressed[parentSessionID]
 	n.mu.Unlock()
 	if as != nil {
 		as.loop.EnqueueBackgroundNotification(taskID, ai.NewUserTextMessage(noteText))
+		return
+	}
+	if suppressed {
 		return
 	}
 	payload := protocol.PromptPayload{
@@ -618,6 +639,10 @@ func (n *Node) AbortSession(ctx context.Context, sessionID string) {
 	}
 	bgCtrl, hasBgCtrl := n.cfg.Extensions.(backgroundSubagentController)
 	n.mu.Lock()
+	if n.bgWakeSuppressed == nil {
+		n.bgWakeSuppressed = make(map[string]bool)
+	}
+	n.bgWakeSuppressed[sessionID] = true
 	as := n.activeSessions[sessionID]
 	var cancels []context.CancelFunc
 	if as != nil && as.cancel != nil {
