@@ -114,6 +114,37 @@ func TestStoreBlobsRegistriesArchiveAndStats(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// 5b. Placeholder session row created before agent_start (e.g. from ui_status_updated)
+	// must be backfilled with parent_session_id, depth, workspace_path, and agent_profile_slug
+	// when the authoritative SessionMeta arrives.
+	if _, err := st.CreateOrUpdateSession(ctx, SessionRecord{
+		ID:       "sess_rsub_placeholder",
+		RunnerID: "run_mac",
+		Title:    "Runner Session",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateOrUpdateSession(ctx, SessionRecord{
+		ID:               "sess_rsub_placeholder",
+		RunnerID:         "run_mac",
+		ParentSessionID:  rootSess.ID,
+		ParentToolCallID: "tc_42",
+		Depth:            1,
+		Title:            "[remote:worker] Check memory",
+		WorkspacePath:    "/root",
+		AgentProfileSlug: "worker",
+		Status:           "running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hydrated, err := st.GetSession(ctx, "sess_rsub_placeholder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hydrated.ParentSessionID != rootSess.ID || hydrated.ParentToolCallID != "tc_42" || hydrated.Depth != 1 || hydrated.WorkspacePath != "/root" || hydrated.AgentProfileSlug != "worker" {
+		t.Fatalf("expected placeholder session to be backfilled, got %+v", hydrated)
+	}
+
 	var wg sync.WaitGroup
 	for i := 0; i < 10; i++ {
 		wg.Add(1)

@@ -397,6 +397,11 @@ func (s *Store) CreateOrUpdateSession(ctx context.Context, sess SessionRecord) (
 			latest_context_tokens, context_window_limit, created_at, updated_at, last_active_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
+			parent_session_id=CASE WHEN sessions.parent_session_id = '' AND excluded.parent_session_id != '' THEN excluded.parent_session_id ELSE sessions.parent_session_id END,
+			parent_tool_call_id=CASE WHEN sessions.parent_tool_call_id = '' AND excluded.parent_tool_call_id != '' THEN excluded.parent_tool_call_id ELSE sessions.parent_tool_call_id END,
+			depth=CASE WHEN sessions.depth = 0 AND excluded.depth > 0 THEN excluded.depth ELSE sessions.depth END,
+			workspace_path=CASE WHEN sessions.workspace_path = '' AND excluded.workspace_path != '' THEN excluded.workspace_path ELSE sessions.workspace_path END,
+			agent_profile_slug=CASE WHEN (sessions.agent_profile_slug = '' OR sessions.agent_profile_slug = 'main') AND excluded.agent_profile_slug != '' AND excluded.agent_profile_slug != 'main' THEN excluded.agent_profile_slug ELSE sessions.agent_profile_slug END,
 			title=excluded.title, status=excluded.status,
 			model_id=CASE WHEN excluded.model_id != '' THEN excluded.model_id ELSE sessions.model_id END,
 			provider_id=CASE WHEN excluded.provider_id != '' THEN excluded.provider_id ELSE sessions.provider_id END,
