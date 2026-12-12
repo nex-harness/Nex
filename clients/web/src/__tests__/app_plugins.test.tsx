@@ -5,6 +5,7 @@ import { App } from '../App';
 import { readPersistedViewState, useNexStore } from '../core/store';
 import { AppPluginRecord } from '../core/types';
 import { ProjectSidebar } from '../features/ProjectSidebar';
+import { ClassifierSettingsCard, ImageGenerationSettingsCard } from '../features/SettingsMultimodal';
 import { SettingsPage } from '../features/SettingsPage';
 
 function makeRunner(id: string, name: string) {
@@ -381,5 +382,256 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
     const toggles = screen.getAllByTestId('background-notice-toggle');
     fireEvent.click(toggles[0]);
     expect(screen.getByTestId('background-notice-details').textContent).toContain('ok pkg/store');
+  });
+
+  it('supports drag-reordering chat providers and models with preference persistence', async () => {
+    const putPayloads: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/v1/preferences') && init?.method === 'PUT') {
+        putPayloads.push(JSON.parse(String(init.body || '{}')) as Record<string, unknown>);
+        return new Response(String(init.body || '{}'), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    useNexStore.setState({
+      locale: 'zh-CN',
+      settingsSection: 'providers',
+      providerOrder: [],
+      modelOrder: {},
+      providers: [
+        {
+          id: 'p_alpha',
+          name: 'Alpha',
+          driver: 'openai_responses',
+          base_url: 'https://a.test/v1',
+          api_key: '',
+          proxy_mode: 'direct',
+          enabled: true,
+        },
+        {
+          id: 'p_beta',
+          name: 'Beta',
+          driver: 'openai_responses',
+          base_url: 'https://b.test/v1',
+          api_key: '',
+          proxy_mode: 'direct',
+          enabled: true,
+        },
+      ],
+      models: [
+        {
+          id: 'm1',
+          provider_id: 'p_alpha',
+          display_name: 'Model One',
+          source: 'custom',
+          context_window: 128000,
+          max_output_tokens: 8192,
+          supports_vision: true,
+          supports_pdf: false,
+          supports_tools: true,
+          supports_reasoning: false,
+          supports_caching: false,
+          pricing: { input_per_1m: 1, output_per_1m: 2, cache_read_per_1m: 0, cache_write_per_1m: 0 },
+        },
+        {
+          id: 'm2',
+          provider_id: 'p_alpha',
+          display_name: 'Model Two',
+          source: 'custom',
+          context_window: 128000,
+          max_output_tokens: 8192,
+          supports_vision: true,
+          supports_pdf: false,
+          supports_tools: true,
+          supports_reasoning: false,
+          supports_caching: false,
+          pricing: { input_per_1m: 1, output_per_1m: 2, cache_read_per_1m: 0, cache_write_per_1m: 0 },
+        },
+      ],
+    });
+
+    render(<SettingsPage />);
+
+    // Drag Beta provider onto Alpha provider
+    const alphaProv = screen.getByTestId('settings-provider-item-p_alpha');
+    const betaProv = screen.getByTestId('settings-provider-item-p_beta');
+    fireEvent.dragStart(betaProv, { dataTransfer: { effectAllowed: 'move', setData: () => {}, getData: () => 'p_beta' } });
+    fireEvent.dragOver(alphaProv, { dataTransfer: { dropEffect: 'move' } });
+    fireEvent.drop(alphaProv, { dataTransfer: { getData: () => 'p_beta' } });
+
+    await waitFor(() => {
+      expect(useNexStore.getState().providerOrder).toEqual(['p_beta', 'p_alpha']);
+      expect(putPayloads.some((p) => JSON.stringify(p.provider_order) === JSON.stringify(['p_beta', 'p_alpha']))).toBe(
+        true,
+      );
+    });
+
+    // Drag m2 onto m1 under p_alpha
+    const m1Row = screen.getByTestId('settings-model-item-m1');
+    const m2Row = screen.getByTestId('settings-model-item-m2');
+    fireEvent.dragStart(m2Row, { dataTransfer: { effectAllowed: 'move', setData: () => {}, getData: () => 'm2' } });
+    fireEvent.dragOver(m1Row, { dataTransfer: { dropEffect: 'move' } });
+    fireEvent.drop(m1Row, { dataTransfer: { getData: () => 'm2' } });
+
+    await waitFor(() => {
+      expect(useNexStore.getState().modelOrder.p_alpha).toEqual(['m2', 'm1']);
+      expect(
+        putPayloads.some(
+          (p) => JSON.stringify((p.model_order as Record<string, string[]> | undefined)?.p_alpha) === JSON.stringify(['m2', 'm1']),
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it('supports renaming, drag-reordering, and clearing previous test result on re-test for image and classifier models', async () => {
+    let resolveSecondTest: ((r: Response) => void) | null = null;
+    let testCalls = 0;
+    const putPayloads: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/v1/image/test') && init?.method === 'POST') {
+        testCalls += 1;
+        if (testCalls === 1) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ ok: false, error: 'HTTP 400 first error' }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        return new Promise<Response>((resolve) => {
+          resolveSecondTest = resolve;
+        });
+      }
+      if (url.includes('/api/v1/preferences') && init?.method === 'PUT') {
+        putPayloads.push(JSON.parse(String(init.body || '{}')) as Record<string, unknown>);
+        return Promise.resolve(
+          new Response(String(init.body || '{}'), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    });
+    vi.spyOn(useNexStore.getState(), 'refreshInitialData').mockResolvedValue();
+
+    useNexStore.setState({
+      locale: 'zh-CN',
+      preferences: {
+        ...useNexStore.getState().preferences,
+        image_providers: [
+          {
+            id: 'img_p1',
+            name: 'MP',
+            driver: 'openai_images',
+            base_url: 'https://img.test/v1',
+            api_key: 'sk-test',
+            models: ['grok-imagine-image-2.0', 'codex/gpt-image-2'],
+          },
+          {
+            id: 'img_p2',
+            name: 'Backup',
+            driver: 'openai_images',
+            base_url: 'https://img2.test/v1',
+            api_key: 'sk-test-2',
+            models: ['gpt-image-1'],
+          },
+        ],
+        active_image_provider_id: 'img_p1',
+        active_image_model_id: 'grok-imagine-image-2.0',
+        classifier_providers: [
+          {
+            id: 'cls_p1',
+            name: 'SystemOne',
+            driver: 'typesafe_system_one',
+            base_url: 'https://api.typesafe.ai/v1',
+            api_key: 'ts-test',
+            models: ['jev-latest'],
+          },
+        ],
+        active_classifier_provider_id: 'cls_p1',
+        active_classifier_model_id: 'jev-latest',
+      },
+    });
+
+    const onFlash = vi.fn();
+    render(
+      <div>
+        <ImageGenerationSettingsCard onFlash={onFlash} />
+        <ClassifierSettingsCard onFlash={onFlash} />
+      </div>,
+    );
+
+    // 1. First image test fails and shows error
+    fireEvent.click(screen.getByTestId('multimodal-image-test-btn-codex/gpt-image-2'));
+    await waitFor(() => {
+      expect(screen.getByTestId('multimodal-image-test-result-codex/gpt-image-2').textContent).toContain(
+        'HTTP 400 first error',
+      );
+    });
+
+    // 2. Clicking test again clears old test result immediately while request is in-flight
+    fireEvent.click(screen.getByTestId('multimodal-image-test-btn-codex/gpt-image-2'));
+    expect(screen.queryByTestId('multimodal-image-test-result-codex/gpt-image-2')).toBeNull();
+
+    // Resolve second test with success
+    resolveSecondTest!(
+      new Response(JSON.stringify({ ok: true, latency_ms: 123 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('multimodal-image-test-result-codex/gpt-image-2').textContent).toContain('123ms');
+    });
+
+    // 3. Rename image model (and active model id updates if active)
+    fireEvent.click(screen.getByTestId('multimodal-image-rename-btn-grok-imagine-image-2.0'));
+    const imgRenameInput = screen.getByTestId('multimodal-image-rename-input') as HTMLInputElement;
+    fireEvent.change(imgRenameInput, { target: { value: 'grok-imagine-image-2.5' } });
+    fireEvent.click(screen.getByTestId('multimodal-image-rename-save'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('multimodal-image-model-grok-imagine-image-2.5')).toBeTruthy();
+      expect(
+        putPayloads.some(
+          (p) =>
+            p.active_image_model_id === 'grok-imagine-image-2.5' &&
+            Array.isArray(p.image_providers) &&
+            (p.image_providers as Array<{ models: string[] }>)[0].models[0] === 'grok-imagine-image-2.5',
+        ),
+      ).toBe(true);
+    });
+
+    // 4. Rename classifier (System One) model
+    fireEvent.click(screen.getByTestId('multimodal-classifier-rename-btn-jev-latest'));
+    const clsRenameInput = screen.getByTestId('multimodal-classifier-rename-input') as HTMLInputElement;
+    fireEvent.change(clsRenameInput, { target: { value: 'typesafe/jev-1.15' } });
+    fireEvent.keyDown(clsRenameInput, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('multimodal-classifier-model-typesafe/jev-1.15')).toBeTruthy();
+      expect(putPayloads.some((p) => p.active_classifier_model_id === 'typesafe/jev-1.15')).toBe(true);
+    });
+
+    // 5. Drag-reorder image providers and models
+    const p1 = screen.getByTestId('multimodal-image-provider-img_p1');
+    const p2 = screen.getByTestId('multimodal-image-provider-img_p2');
+    fireEvent.dragStart(p2, { dataTransfer: { effectAllowed: 'move', setData: () => {}, getData: () => 'img_p2' } });
+    fireEvent.dragOver(p1, { dataTransfer: { dropEffect: 'move' } });
+    fireEvent.drop(p1, { dataTransfer: { getData: () => 'img_p2' } });
+
+    await waitFor(() => {
+      const last = putPayloads[putPayloads.length - 1];
+      const ids = ((last.image_providers as Array<{ id: string }>) || []).map((x) => x.id);
+      expect(ids).toEqual(['img_p2', 'img_p1']);
+    });
   });
 });

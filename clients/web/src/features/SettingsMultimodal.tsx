@@ -1,4 +1,4 @@
-import { Cable, Check, Eye, EyeOff, Package, Plus, Trash2 } from 'lucide-react';
+import { Cable, Check, Eye, EyeOff, GripVertical, Package, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { apiFetch } from '../core/protocol';
 import { useNexStore } from '../core/store';
@@ -109,6 +109,12 @@ function MultimodalProviderManager({
   const [saving, setSaving] = useState(false);
   const [testingModel, setTestingModel] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; msg: string }>>({});
+  const [editingModel, setEditingModel] = useState<string | null>(null);
+  const [editingModelValue, setEditingModelValue] = useState('');
+  const [draggingProviderId, setDraggingProviderId] = useState<string | null>(null);
+  const [dragOverProviderId, setDragOverProviderId] = useState<string | null>(null);
+  const [draggingModelId, setDraggingModelId] = useState<string | null>(null);
+  const [dragOverModelId, setDragOverModelId] = useState<string | null>(null);
 
   useEffect(() => {
     setProfiles(storedProfiles);
@@ -247,6 +253,10 @@ function MultimodalProviderManager({
 
   const removeModelFromSelected = (modelId: string) => {
     if (!selected) return;
+    if (editingModel === modelId) {
+      setEditingModel(null);
+      setEditingModelValue('');
+    }
     const nextModels = (selected.models ?? []).filter((m) => m !== modelId);
     const nextProfiles = profiles.map((p) => (p.id === selected.id ? { ...p, models: nextModels } : p));
     let nextActivePid = activeProviderId;
@@ -259,6 +269,67 @@ function MultimodalProviderManager({
     setActiveProviderId(nextActivePid);
     setActiveModelId(nextActiveMid);
     void persist(nextProfiles, nextActivePid, nextActiveMid);
+  };
+
+  const startRenameModel = (modelId: string) => {
+    setEditingModel(modelId);
+    setEditingModelValue(modelId);
+  };
+
+  const cancelRenameModel = () => {
+    setEditingModel(null);
+    setEditingModelValue('');
+  };
+
+  const commitRenameModel = (oldModelId: string) => {
+    if (!selected) return;
+    const clean = editingModelValue.trim();
+    setEditingModel(null);
+    setEditingModelValue('');
+    if (!clean || clean === oldModelId) return;
+    const cur = selected.models ?? [];
+    if (cur.includes(clean)) return;
+    const nextModels = cur.map((m) => (m === oldModelId ? clean : m));
+    const nextProfiles = profiles.map((p) => (p.id === selected.id ? { ...p, models: nextModels } : p));
+    const nextActiveMid =
+      activeProviderId === selected.id && activeModelId === oldModelId ? clean : activeModelId;
+    setProfiles(nextProfiles);
+    setActiveModelId(nextActiveMid);
+    const oldKey = `${selected.id}:${oldModelId}`;
+    setTestResults((prev) => {
+      if (!(oldKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[oldKey];
+      return next;
+    });
+    void persist(nextProfiles, activeProviderId, nextActiveMid);
+    onFlash(formatMsg(locale, 'settings.renamedModelTo', { clean }));
+  };
+
+  const reorderProfiles = (srcId: string, targetId: string) => {
+    if (!srcId || !targetId || srcId === targetId) return;
+    const ids = profiles.map((p) => p.id);
+    const fromIdx = ids.indexOf(srcId);
+    const toIdx = ids.indexOf(targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const next = [...profiles];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    setProfiles(next);
+    void persist(next, activeProviderId, activeModelId);
+  };
+
+  const reorderSelectedModels = (srcModel: string, targetModel: string) => {
+    if (!selected || !srcModel || !targetModel || srcModel === targetModel) return;
+    const cur = [...(selected.models ?? [])];
+    const fromIdx = cur.indexOf(srcModel);
+    const toIdx = cur.indexOf(targetModel);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = cur.splice(fromIdx, 1);
+    cur.splice(toIdx, 0, moved);
+    const nextProfiles = profiles.map((p) => (p.id === selected.id ? { ...p, models: cur } : p));
+    setProfiles(nextProfiles);
+    void persist(nextProfiles, activeProviderId, activeModelId);
   };
 
   const activateModel = (providerId: string, modelId: string) => {
@@ -275,6 +346,12 @@ function MultimodalProviderManager({
   const testModel = async (modelId: string) => {
     if (!selected) return;
     const key = `${selected.id}:${modelId}`;
+    setTestResults((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
     setTestingModel(key);
     try {
       const endpoint = kind === 'image' ? '/api/v1/image/test' : '/api/v1/classifier/test';
@@ -366,14 +443,53 @@ function MultimodalProviderManager({
                 <button
                   key={p.id}
                   type="button"
-                  onClick={() => setSelectedId(p.id)}
-                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-ui-sm transition-colors ${
+                  draggable
+                  data-testid={`multimodal-${kind}-provider-${p.id}`}
+                  onDragStart={(e) => {
+                    setDraggingProviderId(p.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                    try {
+                      e.dataTransfer.setData('text/plain', p.id);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (draggingProviderId && draggingProviderId !== p.id) {
+                      setDragOverProviderId(p.id);
+                    }
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverProviderId === p.id) setDragOverProviderId(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const src = draggingProviderId || e.dataTransfer.getData('text/plain');
+                    setDraggingProviderId(null);
+                    setDragOverProviderId(null);
+                    reorderProfiles(src, p.id);
+                  }}
+                  onDragEnd={() => {
+                    setDraggingProviderId(null);
+                    setDragOverProviderId(null);
+                  }}
+                  onClick={() => {
+                    setSelectedId(p.id);
+                    setEditingModel(null);
+                    setEditingModelValue('');
+                  }}
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-ui-sm transition-colors ${
                     isSelected
                       ? 'bg-hover font-medium text-foreground'
                       : 'text-foreground-subtle hover:bg-hover/60 hover:text-foreground'
-                  }`}
+                  } ${
+                    dragOverProviderId === p.id ? 'ring-1 ring-primary' : ''
+                  } ${draggingProviderId === p.id ? 'opacity-50' : ''}`}
                 >
-                  <span className="flex min-w-0 items-center gap-2">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <GripVertical className="size-3.5 shrink-0 cursor-grab text-foreground-subtlest" />
                     <span
                       className={`size-2 shrink-0 rounded-full ${isActive ? 'bg-primary' : 'bg-border'}`}
                     />
@@ -527,13 +643,114 @@ function MultimodalProviderManager({
                     const testKey = `${selected.id}:${m}`;
                     const testing = testingModel === testKey;
                     const tRes = testResults[testKey];
+                    const isEditing = editingModel === m;
                     return (
-                      <div key={m} className="flex flex-col gap-1 px-3 py-2.5">
+                      <div
+                        key={m}
+                        draggable={!isEditing}
+                        data-testid={`multimodal-${kind}-model-${m}`}
+                        onDragStart={(e) => {
+                          if (isEditing) return;
+                          setDraggingModelId(m);
+                          e.dataTransfer.effectAllowed = 'move';
+                          try {
+                            e.dataTransfer.setData('text/plain', m);
+                          } catch {
+                            // ignore
+                          }
+                        }}
+                        onDragOver={(e) => {
+                          if (isEditing) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (draggingModelId && draggingModelId !== m) {
+                            setDragOverModelId(m);
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverModelId === m) setDragOverModelId(null);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const src = draggingModelId || e.dataTransfer.getData('text/plain');
+                          setDraggingModelId(null);
+                          setDragOverModelId(null);
+                          reorderSelectedModels(src, m);
+                        }}
+                        onDragEnd={() => {
+                          setDraggingModelId(null);
+                          setDragOverModelId(null);
+                        }}
+                        className={`flex flex-col gap-1 px-3 py-2.5 transition-opacity ${
+                          draggingModelId === m ? 'opacity-45' : ''
+                        } ${dragOverModelId === m ? 'bg-selected/50 ring-1 ring-primary/60' : ''}`}
+                      >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="min-w-0 truncate font-mono text-ui-sm text-foreground">{m}</span>
+                          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                            <GripVertical className="size-3.5 shrink-0 cursor-grab text-foreground-subtlest" />
+                            {isEditing ? (
+                              <div className="flex min-w-0 flex-1 items-center gap-1">
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  data-testid={`multimodal-${kind}-rename-input`}
+                                  value={editingModelValue}
+                                  onChange={(e) => setEditingModelValue(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      commitRenameModel(m);
+                                    } else if (e.key === 'Escape') {
+                                      e.preventDefault();
+                                      cancelRenameModel();
+                                    }
+                                  }}
+                                  className="h-7 min-w-0 flex-1 rounded-md border border-primary bg-input px-2 font-mono text-ui-sm text-foreground focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  data-testid={`multimodal-${kind}-rename-save`}
+                                  onClick={() => commitRenameModel(m)}
+                                  title={formatMsg(locale, 'common.save')}
+                                  className="flex size-7 shrink-0 items-center justify-center rounded-md text-success hover:bg-hover"
+                                >
+                                  <Check className="size-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`multimodal-${kind}-rename-cancel`}
+                                  onClick={cancelRenameModel}
+                                  title={formatMsg(locale, 'common.cancel')}
+                                  className="flex size-7 shrink-0 items-center justify-center rounded-md text-foreground-subtlest hover:bg-hover hover:text-foreground"
+                                >
+                                  <X className="size-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <span
+                                onDoubleClick={() => startRenameModel(m)}
+                                title={m}
+                                className="min-w-0 truncate font-mono text-ui-sm text-foreground"
+                              >
+                                {m}
+                              </span>
+                            )}
+                          </div>
                           <div className="flex shrink-0 items-center gap-1.5">
+                            {!isEditing ? (
+                              <button
+                                type="button"
+                                data-testid={`multimodal-${kind}-rename-btn-${m}`}
+                                onClick={() => startRenameModel(m)}
+                                title={formatMsg(locale, 'settings.editModel')}
+                                className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest hover:bg-hover hover:text-foreground"
+                              >
+                                <Pencil className="size-3.5" />
+                              </button>
+                            ) : null}
                             <button
                               type="button"
+                              data-testid={`multimodal-${kind}-test-btn-${m}`}
                               disabled={testing}
                               onClick={() => void testModel(m)}
                               title={formatMsg(locale, 'settings.testModelConnection')}
@@ -570,6 +787,7 @@ function MultimodalProviderManager({
                         </div>
                         {tRes ? (
                           <div
+                            data-testid={`multimodal-${kind}-test-result-${m}`}
                             className={`text-ui-xs ${tRes.ok ? 'text-emerald-500' : 'text-destructive-surface-fg'}`}
                           >
                             {tRes.msg}

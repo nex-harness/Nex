@@ -175,6 +175,8 @@ type UserPreferences struct {
 	RunnerBadgeStyle             string                      `json:"runner_badge_style,omitempty"`            // "tinted" | "neutral"
 	RunnerOrder                  []string                    `json:"runner_order,omitempty"`                  // custom sidebar runner order (runner IDs)
 	PinnedRunnerIDs              []string                    `json:"pinned_runner_ids,omitempty"`             // pinned sidebar filter runner IDs (when > 3 runners)
+	ProviderOrder                []string                    `json:"provider_order,omitempty"`                // custom chat provider display order (provider IDs)
+	ModelOrder                   map[string][]string         `json:"model_order,omitempty"`                   // custom per-provider model display order (provider ID -> model IDs)
 	AutoArchiveAfterDays         int                         `json:"auto_archive_after_days"`                 // 0 = disabled
 	CronAutoArchiveAfterDays     int                         `json:"cron_auto_archive_after_days"`            // Shorter retention for sess_cron_* runs (default 7 days; 0 = disabled)
 	MemoryAutoExtract            bool                        `json:"memory_auto_extract"`                     // Background auto-extract after turns

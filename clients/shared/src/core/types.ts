@@ -143,6 +143,8 @@ export interface UserPreferences {
   runner_badge_style?: 'tinted' | 'neutral';
   runner_order?: string[];
   pinned_runner_ids?: string[];
+  provider_order?: string[];
+  model_order?: Record<string, string[]>;
   auto_archive_after_days: number;
   cron_auto_archive_after_days?: number;
   memory_auto_extract?: boolean;

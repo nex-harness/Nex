@@ -714,6 +714,7 @@ export interface AppState {
   sessionModels: Record<string, { providerId: string; modelId: string }>;
   sessionEfforts: Record<string, ThinkingEffort>;
   hiddenModelKeys: Record<string, boolean>;
+  providerOrder: string[];
   modelOrder: Record<string, string[]>;
   thinkingEffort: ThinkingEffort;
   permissionMode: 'full_access' | 'interactive' | 'read_only' | 'plan';
@@ -778,6 +779,7 @@ export interface AppState {
   setSelectedProvider: (providerId: string) => void;
   setSelectedModel: (providerId: string, modelId: string) => void;
   toggleModelVisibility: (providerId: string, modelId: string) => void;
+  reorderProviders: (orderedIds: string[]) => void;
   reorderProviderModels: (providerId: string, orderedIds: string[]) => void;
   setThinkingEffort: (effort: ThinkingEffort) => void;
   setPermissionMode: (mode: 'full_access' | 'interactive' | 'read_only' | 'plan') => void;
@@ -1143,6 +1145,15 @@ export const useNexStore = create<AppState>((set, get) => ({
       return {};
     }
   })(),
+  providerOrder: (() => {
+    try {
+      const raw = safeStorageGet('nex.providerOrder');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? (parsed as string[]) : [];
+    } catch {
+      return [];
+    }
+  })(),
   modelOrder: (() => {
     try {
       const raw = safeStorageGet('nex.modelOrder');
@@ -1488,12 +1499,19 @@ export const useNexStore = create<AppState>((set, get) => ({
       safeStorageSet('nex.hiddenModels', JSON.stringify(next));
       return { hiddenModelKeys: next };
     }),
-  reorderProviderModels: (providerId, orderedIds) =>
-    set((s) => {
-      const next = { ...s.modelOrder, [providerId]: orderedIds };
-      safeStorageSet('nex.modelOrder', JSON.stringify(next));
-      return { modelOrder: next };
-    }),
+  reorderProviders: (orderedIds) => {
+    const nextPrefs = { ...get().preferences, provider_order: orderedIds };
+    safeStorageSet('nex.providerOrder', JSON.stringify(orderedIds));
+    set({ providerOrder: orderedIds, preferences: nextPrefs });
+    void apiFetch('/api/v1/preferences', { method: 'PUT', body: JSON.stringify(nextPrefs) }).catch(() => {});
+  },
+  reorderProviderModels: (providerId, orderedIds) => {
+    const next = { ...get().modelOrder, [providerId]: orderedIds };
+    const nextPrefs = { ...get().preferences, model_order: next };
+    safeStorageSet('nex.modelOrder', JSON.stringify(next));
+    set({ modelOrder: next, preferences: nextPrefs });
+    void apiFetch('/api/v1/preferences', { method: 'PUT', body: JSON.stringify(nextPrefs) }).catch(() => {});
+  },
   setThinkingEffort: (effort) => {
     const cur = get();
     const encoded = encodeStoredEffort(effort);
@@ -2650,12 +2668,30 @@ export const useNexStore = create<AppState>((set, get) => ({
           ? wireTextToComposerDisplay(state.composerText, mergedSessions)
           : null;
 
+      const loadedPrefs = prefs || DEFAULT_PREFS;
+      const nextProviderOrder =
+        Array.isArray(loadedPrefs.provider_order) && loadedPrefs.provider_order.length > 0
+          ? loadedPrefs.provider_order
+          : state.providerOrder;
+      const nextModelOrder =
+        loadedPrefs.model_order && Object.keys(loadedPrefs.model_order).length > 0
+          ? { ...state.modelOrder, ...loadedPrefs.model_order }
+          : state.modelOrder;
+      if (nextProviderOrder !== state.providerOrder) {
+        safeStorageSet('nex.providerOrder', JSON.stringify(nextProviderOrder));
+      }
+      if (nextModelOrder !== state.modelOrder) {
+        safeStorageSet('nex.modelOrder', JSON.stringify(nextModelOrder));
+      }
+
       return {
         runners: runners || [],
         providers: providers || [],
         models: loadedModels,
         appPlugins: appPlugins || [],
-        preferences: prefs || DEFAULT_PREFS,
+        preferences: loadedPrefs,
+        providerOrder: nextProviderOrder,
+        modelOrder: nextModelOrder,
         sessions: mergedSessions,
         childSessionsByParent,
         archivedSessions: archives || [],

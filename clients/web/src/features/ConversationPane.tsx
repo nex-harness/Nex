@@ -1831,6 +1831,7 @@ function Composer({
   const workflows = useNexStore((s) => s.workflows);
   const recentWorkspaces = useNexStore((s) => s.recentWorkspaces);
   const hiddenModelKeys = useNexStore((s) => s.hiddenModelKeys);
+  const providerOrder = useNexStore((s) => s.providerOrder);
   const modelOrder = useNexStore((s) => s.modelOrder);
   const composerAttachments = useNexStore((s) => s.composerAttachments);
   const addComposerAttachment = useNexStore((s) => s.addComposerAttachment);
@@ -1881,7 +1882,18 @@ function Composer({
   const permissionMeta = PERMISSION_OPTIONS.find((o) => o.value === permissionMode) || PERMISSION_OPTIONS[0];
   const PermissionIcon = permissionMode === 'full_access' ? ShieldAlert : permissionMeta.icon;
 
-  const activeProvider = (selectedProviderId ? providers.find((p) => p.id === selectedProviderId) : undefined) || providers[0];
+  const orderedProviders = useMemo(() => {
+    if (!providerOrder || providerOrder.length === 0) return providers;
+    const rank = new Map(providerOrder.map((id, idx) => [id, idx]));
+    return [...providers].sort((a, b) => {
+      const ra = rank.has(a.id) ? rank.get(a.id)! : Number.MAX_SAFE_INTEGER;
+      const rb = rank.has(b.id) ? rank.get(b.id)! : Number.MAX_SAFE_INTEGER;
+      return ra - rb;
+    });
+  }, [providers, providerOrder]);
+
+  const activeProvider =
+    (selectedProviderId ? orderedProviders.find((p) => p.id === selectedProviderId) : undefined) || orderedProviders[0];
   const effectiveProviderId = selectedProviderId || activeProvider?.id || '';
   const activeProviderName = activeProvider?.name || effectiveProviderId || formatMsg(locale, 'chat.model.providers');
 
@@ -2347,12 +2359,12 @@ function Composer({
   const providerListContent = (
     <>
       <div className="max-h-64 overflow-y-auto p-1">
-        {providers.length === 0 ? (
+        {orderedProviders.length === 0 ? (
           <div className="px-2.5 py-3 text-ui-sm text-foreground-subtlest">
             {formatMsg(locale, 'chat.noProvidersConfigured')}
           </div>
         ) : (
-          providers.map((p) => {
+          orderedProviders.map((p) => {
             const isSelected = p.id === effectiveProviderId;
             const count = allVisibleModels.filter((m) => m.provider_id === p.id).length;
             return (

@@ -34,6 +34,8 @@ func TestStoreBlobsRegistriesArchiveAndStats(t *testing.T) {
 	prefs.GoalMaxConsecutiveNoProgress = 3
 	prefs.GoalVerifierProviderID = "anthropic"
 	prefs.GoalVerifierModelID = "claude-sonnet-4-5"
+	prefs.ProviderOrder = []string{"openai", "anthropic"}
+	prefs.ModelOrder = map[string][]string{"anthropic": {"claude-opus-4", "claude-sonnet-4-5"}}
 	if err := st.SaveUserPreferences(ctx, prefs); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +43,9 @@ func TestStoreBlobsRegistriesArchiveAndStats(t *testing.T) {
 	if err != nil || gotPrefs.AutoArchiveAfterDays != 14 || gotPrefs.Theme != "light" ||
 		gotPrefs.GoalMaxRounds != 12 || gotPrefs.GoalMaxTurnsPerRound != 50 ||
 		gotPrefs.GoalMaxConsecutiveNoProgress != 3 ||
-		gotPrefs.GoalVerifierProviderID != "anthropic" || gotPrefs.GoalVerifierModelID != "claude-sonnet-4-5" {
+		gotPrefs.GoalVerifierProviderID != "anthropic" || gotPrefs.GoalVerifierModelID != "claude-sonnet-4-5" ||
+		len(gotPrefs.ProviderOrder) != 2 || gotPrefs.ProviderOrder[0] != "openai" ||
+		len(gotPrefs.ModelOrder["anthropic"]) != 2 || gotPrefs.ModelOrder["anthropic"][0] != "claude-opus-4" {
 		t.Fatalf("prefs mismatch: %+v err=%v", gotPrefs, err)
 	}
 

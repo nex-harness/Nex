@@ -33,7 +33,7 @@ import {
   Workflow,
   type LucideIcon,
 } from 'lucide-react';
-import { type ReactNode, useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '../core/protocol';
 import { useNexStore } from '../core/store';
 import { TERMINAL_THEMES } from '../core/terminalThemes';
@@ -1556,6 +1556,8 @@ function ProvidersAndModelsSection({
     refreshInitialData,
     hiddenModelKeys,
     toggleModelVisibility,
+    providerOrder,
+    reorderProviders,
     modelOrder,
     reorderProviderModels,
   } = useNexStore();
@@ -1605,13 +1607,26 @@ function ProvidersAndModelsSection({
   const [testingModelId, setTestingModelId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; msg: string }>>({});
   const [hiddenModelIds, setHiddenModelIds] = useState<Record<string, boolean>>({});
+  const [draggingProviderId, setDraggingProviderId] = useState<string | null>(null);
+  const [dragOverProviderId, setDragOverProviderId] = useState<string | null>(null);
   const [draggingModelId, setDraggingModelId] = useState<string | null>(null);
+  const [dragOverModelId, setDragOverModelId] = useState<string | null>(null);
+
+  const orderedProviders = useMemo(() => {
+    if (!providerOrder || providerOrder.length === 0) return providers;
+    const rank = new Map(providerOrder.map((id, i) => [id, i]));
+    return [...providers].sort((a, b) => {
+      const ra = rank.has(a.id) ? rank.get(a.id)! : Number.MAX_SAFE_INTEGER;
+      const rb = rank.has(b.id) ? rank.get(b.id)! : Number.MAX_SAFE_INTEGER;
+      return ra - rb;
+    });
+  }, [providers, providerOrder]);
 
   useEffect(() => {
     if (draft) return;
-    const first = providers[0];
+    const first = orderedProviders[0];
     if (first) setDraft(toDraft(first));
-  }, [draft, providers]);
+  }, [draft, orderedProviders]);
 
   const startNewProvider = () => {
     setShowKey(false);
@@ -1803,6 +1818,12 @@ function ProvidersAndModelsSection({
 
   const testModelConnection = async (m: ModelMeta) => {
     if (!draft) return;
+    setTestResults((prev) => {
+      if (!(m.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[m.id];
+      return next;
+    });
     setTestingModelId(m.id);
     try {
       const res = await apiFetch<{ ok: boolean; reply?: string; error?: string; latency_ms?: number }>(
@@ -2054,29 +2075,72 @@ function ProvidersAndModelsSection({
           <div className="px-2.5 py-1 text-ui-xs font-medium text-foreground-subtlest">
             {formatMsg(locale, 'settings.customProviders')}
           </div>
-          {providers.length === 0 ? (
+          {orderedProviders.length === 0 ? (
             <p className="px-2.5 py-2 text-ui-sm text-foreground-subtlest">
               {formatMsg(locale, 'settings.noProvidersYet')}
             </p>
           ) : (
-            providers.map((p) => {
+            orderedProviders.map((p) => {
               const active = draft?.id === p.id;
               return (
                 <button
                   key={p.id}
                   type="button"
+                  draggable
+                  data-testid={`settings-provider-item-${p.id}`}
+                  onDragStart={(e) => {
+                    setDraggingProviderId(p.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                    try {
+                      e.dataTransfer.setData('text/plain', p.id);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (draggingProviderId && draggingProviderId !== p.id) {
+                      setDragOverProviderId(p.id);
+                    }
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverProviderId === p.id) setDragOverProviderId(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const src = draggingProviderId || e.dataTransfer.getData('text/plain');
+                    setDraggingProviderId(null);
+                    setDragOverProviderId(null);
+                    if (!src || src === p.id) return;
+                    const ids = orderedProviders.map((it) => it.id);
+                    const fromIdx = ids.indexOf(src);
+                    const toIdx = ids.indexOf(p.id);
+                    if (fromIdx < 0 || toIdx < 0) return;
+                    const next = [...ids];
+                    const [moved] = next.splice(fromIdx, 1);
+                    next.splice(toIdx, 0, moved);
+                    reorderProviders(next);
+                  }}
+                  onDragEnd={() => {
+                    setDraggingProviderId(null);
+                    setDragOverProviderId(null);
+                  }}
                   onClick={() => {
                     setDraft(toDraft(p));
                     setShowKey(false);
                     setShowAdvanced(false);
                   }}
-                  className={`flex h-9 w-full items-center justify-between gap-2 rounded-lg px-2.5 text-ui-base transition-colors ${
+                  className={`flex h-9 w-full items-center justify-between gap-2 rounded-lg px-2 text-ui-base transition-colors ${
                     active
                       ? 'bg-selected font-medium text-foreground'
                       : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
-                  }`}
+                  } ${
+                    dragOverProviderId === p.id ? 'ring-1 ring-primary' : ''
+                  } ${draggingProviderId === p.id ? 'opacity-50' : ''}`}
                 >
-                  <span className="flex min-w-0 items-center gap-2">
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <GripVertical className="size-3.5 shrink-0 cursor-grab text-foreground-subtlest" />
                     <Package className="size-4 shrink-0" />
                     <span className="truncate">{p.name}</span>
                   </span>
@@ -2629,15 +2693,34 @@ function ProvidersAndModelsSection({
                         <div
                           key={m.id}
                           draggable
-                          onDragStart={() => setDraggingModelId(m.id)}
+                          data-testid={`settings-model-item-${m.id}`}
+                          onDragStart={(e) => {
+                            setDraggingModelId(m.id);
+                            e.dataTransfer.effectAllowed = 'move';
+                            try {
+                              e.dataTransfer.setData('text/plain', m.id);
+                            } catch {
+                              // ignore
+                            }
+                          }}
                           onDragOver={(e) => {
-                            if (draggingModelId && draggingModelId !== m.id) e.preventDefault();
+                            e.preventDefault();
+                            e.dataTransfer.dropEffect = 'move';
+                            if (draggingModelId && draggingModelId !== m.id) {
+                              setDragOverModelId(m.id);
+                            }
+                          }}
+                          onDragLeave={() => {
+                            if (dragOverModelId === m.id) setDragOverModelId(null);
                           }}
                           onDrop={(e) => {
                             e.preventDefault();
-                            if (!draft || !draggingModelId || draggingModelId === m.id) return;
+                            const src = draggingModelId || e.dataTransfer.getData('text/plain');
+                            setDraggingModelId(null);
+                            setDragOverModelId(null);
+                            if (!draft || !src || src === m.id) return;
                             const ids = providerModels.map((x) => x.id);
-                            const from = ids.indexOf(draggingModelId);
+                            const from = ids.indexOf(src);
                             const to = ids.indexOf(m.id);
                             if (from >= 0 && to >= 0) {
                               const next = [...ids];
@@ -2645,12 +2728,14 @@ function ProvidersAndModelsSection({
                               next.splice(to, 0, moved);
                               reorderProviderModels(draft.id, next);
                             }
-                            setDraggingModelId(null);
                           }}
-                          onDragEnd={() => setDraggingModelId(null)}
+                          onDragEnd={() => {
+                            setDraggingModelId(null);
+                            setDragOverModelId(null);
+                          }}
                           className={`flex h-11 items-center justify-between gap-2 transition-opacity ${
                             draggingModelId === m.id ? 'opacity-45' : ''
-                          }`}
+                          } ${dragOverModelId === m.id ? 'bg-selected/50 ring-1 ring-primary/60 rounded-md' : ''}`}
                           title={
                             formatMsg(locale, 'settings.in1mOut1m', { id: m.id, input_per_1m: m.pricing.input_per_1m, output_per_1m: m.pricing.output_per_1m })
                           }
