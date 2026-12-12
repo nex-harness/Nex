@@ -257,4 +257,53 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
       expect(screen.getByTestId('app-plugin-feedback-telegram-notify')).toBeTruthy();
     });
   });
+
+  it('defaults sidebar width to 280px and persists user resize across reloads', () => {
+    const backing = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => (backing.has(k) ? backing.get(k)! : null),
+      setItem: (k: string, v: string) => {
+        backing.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        backing.delete(k);
+      },
+    };
+    const origDesc = Object.getOwnPropertyDescriptor(window, 'localStorage');
+    Object.defineProperty(window, 'localStorage', { configurable: true, value: fakeStorage });
+    try {
+      vi.spyOn(useNexStore.getState(), 'bootstrap').mockResolvedValue();
+      useNexStore.setState({
+        serverConnectRequired: false,
+        authEnabled: false,
+        authenticated: true,
+        sidebarVisible: true,
+        mainView: 'workspace',
+      });
+
+      const { unmount } = render(<App />);
+      const panel = screen.getByTestId('sidebar-panel') as HTMLDivElement;
+      expect(panel.style.width).toBe('280px');
+
+      const handle = screen.getByRole('separator', { name: 'Resize sidebar' });
+      const mkPtr = (type: string, clientX: number) => {
+        const ev = new MouseEvent(type, { bubbles: true, cancelable: true, clientX });
+        return ev;
+      };
+      fireEvent(handle, mkPtr('pointerdown', 280));
+      fireEvent(window, mkPtr('pointermove', 335));
+      fireEvent(window, mkPtr('pointerup', 335));
+
+      expect(panel.style.width).toBe('335px');
+      expect(backing.get('nex.sidebar.width.v1')).toBe('335');
+
+      unmount();
+      render(<App />);
+      expect((screen.getByTestId('sidebar-panel') as HTMLDivElement).style.width).toBe('335px');
+    } finally {
+      if (origDesc) {
+        Object.defineProperty(window, 'localStorage', origDesc);
+      }
+    }
+  });
 });

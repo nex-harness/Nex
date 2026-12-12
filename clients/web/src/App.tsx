@@ -31,6 +31,35 @@ function readStandaloneRemoteRunnerId(): string {
   }
 }
 
+const SIDEBAR_WIDTH_KEY = 'nex.sidebar.width.v1';
+const SIDEBAR_DEFAULT_WIDTH = 280;
+const SIDEBAR_MIN_WIDTH = 220;
+const SIDEBAR_MAX_WIDTH = 420;
+
+function readPersistedSidebarWidth(): number {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = Number(window.localStorage.getItem(SIDEBAR_WIDTH_KEY));
+      if (Number.isFinite(raw) && raw >= SIDEBAR_MIN_WIDTH && raw <= SIDEBAR_MAX_WIDTH) {
+        return Math.round(raw);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return SIDEBAR_DEFAULT_WIDTH;
+}
+
+function persistSidebarWidth(width: number) {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(Math.round(width)));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function App() {
   const serverConnectRequired = useNexStore((s) => s.serverConnectRequired);
   const authEnabled = useNexStore((s) => s.authEnabled);
@@ -58,7 +87,7 @@ export function App() {
     s.activeSessionId ? s.streams[s.activeSessionId]?.pendingApproval || null : null,
   );
 
-  const [sidebarWidth, setSidebarWidth] = useState(260);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => readPersistedSidebarWidth());
   const [sidePaneWidth, setSidePaneWidth] = useState(520);
   const [terminalHeight, setTerminalHeight] = useState(220);
   const [viewportWidth, setViewportWidth] = useState(() =>
@@ -163,18 +192,22 @@ export function App() {
     maxW: number,
     invert: boolean,
     setter: (w: number) => void,
+    onCommit?: (w: number) => void,
   ) => {
     e.preventDefault();
     setDraggingPanel(kind);
     const startX = e.clientX;
+    let latestWidth = initialWidth;
     const onMove = (ev: PointerEvent) => {
       const delta = invert ? startX - ev.clientX : ev.clientX - startX;
-      setter(Math.max(minW, Math.min(maxW, Math.round(initialWidth + delta))));
+      latestWidth = Math.max(minW, Math.min(maxW, Math.round(initialWidth + delta)));
+      setter(latestWidth);
     };
     const onUp = () => {
       setDraggingPanel(null);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      onCommit?.(latestWidth);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
@@ -296,7 +329,18 @@ export function App() {
           <div
             role="separator"
             aria-label="Resize sidebar"
-            onPointerDown={(e) => startHorizontalDrag(e, 'sidebar', sidebarWidth, 220, 420, false, setSidebarWidth)}
+            onPointerDown={(e) =>
+              startHorizontalDrag(
+                e,
+                'sidebar',
+                sidebarWidth,
+                SIDEBAR_MIN_WIDTH,
+                SIDEBAR_MAX_WIDTH,
+                false,
+                setSidebarWidth,
+                persistSidebarWidth,
+              )
+            }
             className="absolute top-0 right-0 z-20 h-full w-1.5 cursor-col-resize transition-colors hover:bg-resize-handle/40"
           />
         )}
