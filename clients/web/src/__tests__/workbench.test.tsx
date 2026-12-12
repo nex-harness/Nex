@@ -6503,8 +6503,8 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       });
 
       render(<App />);
-      // Tinted mode applies dark-mode contrast classes (`dark:text-`)
-      expect(screen.getByTestId('sidebar-runner-pill-run_hk').className).toContain('dark:text-');
+      // Tinted mode applies dark-mode contrast classes (`dark:text-`) on project runner badges
+      expect(screen.getByTestId('project-runner-badge-run_hk::/home/tylinux').className).toContain('dark:text-');
 
       // Switch to Settings -> Appearance and pick Minimal ("极简边框")
       fireEvent.click(screen.getByTestId('sidebar-settings-btn'));
@@ -6515,9 +6515,9 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       expect(useNexStore.getState().preferences.runner_badge_style).toBe('neutral');
       expect(putBodies.some((b) => b.includes('"runner_badge_style":"neutral"'))).toBe(true);
 
-      // Return to workspace -> pill switches to neutral hairline border style
+      // Return to workspace -> project runner badge switches to neutral tag style
       fireEvent.click(screen.getByTestId('settings-back-btn'));
-      expect(screen.getByTestId('sidebar-runner-pill-run_hk').className).toContain('bg-background/45');
+      expect(screen.getByTestId('project-runner-badge-run_hk::/home/tylinux').className).toContain('bg-tag');
     } finally {
       useNexStore.setState({
         appUpdate: null,

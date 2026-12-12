@@ -13,7 +13,6 @@ import {
   CloudOff,
   ExternalLink,
   Folder,
-  Layers,
   ListTodo,
   MessageSquare,
   PanelLeftClose,
@@ -805,7 +804,6 @@ export function ProjectSidebar() {
     );
   };
 
-  const taskListLabel = formatMsg(locale, 'sidebar.taskList');
   const showRunnerFilter = runnerTabs.length > 1 || totalAttentionCount > 0;
   const isDenseRunners = runnerTabs.length > 3;
 
@@ -1105,52 +1103,104 @@ export function ProjectSidebar() {
         </button>
       </div>
 
-      {/* Adaptive Runner Filter Bar (above Task List) */}
+      {/* Task List Title Tabs (Projects / Recent) + Inline Filter Search */}
+      <div className="mx-2.5 mt-1 flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-0.5 pt-1.5">
+        <div className="flex items-center gap-4">
+          <button
+            type="button"
+            data-testid="sidebar-mode-project"
+            onClick={() => switchGroupMode('project')}
+            className={`relative pb-1.5 text-ui-sm transition-colors ${
+              groupMode === 'project'
+                ? 'font-semibold text-foreground'
+                : 'font-medium text-foreground-subtlest hover:text-foreground-subtle'
+            }`}
+          >
+            {formatMsg(locale, 'sidebar.modeProject')}
+            {groupMode === 'project' && (
+              <span className="absolute inset-x-0 -bottom-px h-[2px] rounded-full bg-foreground" />
+            )}
+          </button>
+          <button
+            type="button"
+            data-testid="sidebar-mode-recent"
+            onClick={() => switchGroupMode('recent')}
+            className={`relative pb-1.5 text-ui-sm transition-colors ${
+              groupMode === 'recent'
+                ? 'font-semibold text-foreground'
+                : 'font-medium text-foreground-subtlest hover:text-foreground-subtle'
+            }`}
+          >
+            {formatMsg(locale, 'sidebar.modeRecent')}
+            {groupMode === 'recent' && (
+              <span className="absolute inset-x-0 -bottom-px h-[2px] rounded-full bg-foreground" />
+            )}
+          </button>
+        </div>
+        <button
+          type="button"
+          data-testid="sidebar-search-toggle"
+          title={formatMsg(locale, 'sidebar.search')}
+          onClick={() => {
+            setSearchOpen((v) => {
+              if (v) setSearch('');
+              return !v;
+            });
+          }}
+          className={`mb-1 flex size-6 items-center justify-center rounded-md transition-colors hover:bg-hover ${
+            searchOpen ? 'bg-hover text-foreground' : 'text-foreground-subtlest hover:text-foreground-subtle'
+          }`}
+        >
+          <Search className="size-3.5" />
+        </button>
+      </div>
+
+      {/* Adaptive Runner Filter Bar (Flat text tabs, pill only on selected item) */}
       {showRunnerFilter && (
         <div
           ref={runnerMoreRef}
           data-testid="sidebar-runner-filter"
-          className="relative mx-2.5 mt-1 flex shrink-0 flex-wrap items-center gap-1 border-t border-border/70 pt-2 pb-1"
+          className="relative mx-2.5 flex shrink-0 flex-wrap items-center gap-x-0.5 gap-y-1 pt-2 pb-1"
         >
           <button
             type="button"
             data-testid="sidebar-runner-pill-active"
             title={formatMsg(locale, 'sidebar.activeSection')}
             onClick={() => setSelectedRunnerFilter(effectiveRunnerFilter === 'active' ? 'all' : 'active')}
-            className={`relative inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors ${
+            className={`relative inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md px-1 text-[11px] transition-all ${
               effectiveRunnerFilter === 'active'
-                ? 'bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-border-hover'
-                : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
+                ? 'bg-background font-semibold text-brand-blue shadow-[0_1px_2px_rgba(0,0,0,0.08)] ring-1 ring-border/80'
+                : totalAttentionCount > 0
+                  ? 'font-medium text-brand-blue hover:bg-hover'
+                  : 'text-foreground-subtlest hover:bg-hover hover:text-foreground'
             }`}
           >
-            <Activity className={`size-3 ${totalAttentionCount > 0 ? 'text-success' : ''}`} />
+            <Activity className="size-3 shrink-0" />
             {totalAttentionCount > 0 && (
-              <span
-                data-testid="sidebar-active-badge"
-                className="flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-brand-blue px-1 text-[9.5px] font-semibold leading-none text-white tabular-nums"
-              >
+              <span data-testid="sidebar-active-badge" className="text-[11px] font-semibold leading-none tabular-nums">
                 {totalAttentionCount > 99 ? '99+' : totalAttentionCount}
               </span>
             )}
           </button>
+
+          <span aria-hidden="true" className="mx-0.5 h-3 w-px shrink-0 bg-border/80" />
 
           <button
             type="button"
             data-testid="sidebar-runner-pill-all"
             title={formatMsg(locale, 'sidebar.allRunners')}
             onClick={() => setSelectedRunnerFilter('all')}
-            className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors ${
+            className={`inline-flex h-6 shrink-0 items-center rounded-md px-1.5 text-[11px] transition-all ${
               effectiveRunnerFilter === 'all'
-                ? 'bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-border-hover'
-                : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
+                ? 'bg-background font-semibold text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)] ring-1 ring-border/80'
+                : 'font-medium text-foreground-subtle hover:bg-hover hover:text-foreground'
             }`}
           >
-            <Layers className="size-3" />
+            {formatMsg(locale, 'sidebar.allRunners')}
           </button>
 
           {inlineRunnerTabs.map((rt) => {
             const active = effectiveRunnerFilter === rt.id;
-            const tint = getRunnerTint(rt.id, rt.status, runnerBadgeStyle, runnerById.get(rt.id)?.color);
             return (
               <button
                 key={rt.id}
@@ -1188,9 +1238,11 @@ export function ProjectSidebar() {
                   setDraggingRunnerId(null);
                   setDragOverRunnerId(null);
                 }}
-                className={`relative inline-flex h-6 max-w-[78px] shrink-0 cursor-grab items-center gap-1 rounded-md px-1.5 text-[10.5px] leading-none ring-1 transition-all active:cursor-grabbing ${
-                  active ? `font-semibold ${tint.active}` : `font-medium ${tint.idle}`
-                } ${rt.status === 'offline' ? 'opacity-55 grayscale' : ''} ${
+                className={`relative inline-flex h-6 max-w-[74px] shrink-0 cursor-grab items-center gap-1 rounded-md px-1.5 text-[11px] leading-none transition-all active:cursor-grabbing ${
+                  active
+                    ? 'bg-background font-semibold text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)] ring-1 ring-border/80'
+                    : 'font-medium text-foreground-subtle hover:bg-hover hover:text-foreground'
+                } ${rt.status === 'offline' ? 'opacity-50' : ''} ${
                   draggingRunnerId === rt.id ? 'opacity-40 scale-95' : ''
                 } ${dragOverRunnerId === rt.id ? 'ring-2 ring-brand-blue' : ''}`}
               >
@@ -1200,11 +1252,6 @@ export function ProjectSidebar() {
                   }`}
                 />
                 <span className="truncate">{runnerShortLabel(rt.name)}</span>
-                {rt.attentionCount > 0 && (
-                  <span className="flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-brand-blue px-0.5 text-[9px] font-semibold leading-none text-white tabular-nums">
-                    {rt.attentionCount > 9 ? '9+' : rt.attentionCount}
-                  </span>
-                )}
               </button>
             );
           })}
@@ -1213,12 +1260,13 @@ export function ProjectSidebar() {
             <button
               type="button"
               data-testid="sidebar-runner-more-btn"
+              title={formatMsg(locale, 'sidebar.runnerMore', { count: hiddenRunnerCount })}
               onClick={() => setRunnerMoreOpen((v) => !v)}
-              className={`inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md border border-border/70 px-1.5 text-[10.5px] font-medium transition-colors ${
+              className={`inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md px-1 text-[11px] font-medium tabular-nums transition-colors ${
                 runnerMoreOpen ? 'bg-selected text-foreground' : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
               }`}
             >
-              <span>{formatMsg(locale, 'sidebar.runnerMore', { count: hiddenRunnerCount })}</span>
+              <span>+{hiddenRunnerCount}</span>
               <ChevronDown className="size-3" />
             </button>
           )}
@@ -1289,55 +1337,6 @@ export function ProjectSidebar() {
           )}
         </div>
       )}
-
-      {/* Task List Header + Segmented View Switcher */}
-      <div className={`mx-2.5 flex shrink-0 items-center justify-between gap-2 px-0.5 pb-1.5 ${showRunnerFilter ? 'pt-1.5' : 'border-t border-border/70 pt-2.5'}`}>
-        <span className="truncate text-ui-sm font-medium text-foreground-subtle">{taskListLabel}</span>
-        <div className="flex shrink-0 items-center gap-1">
-          <div className="inline-flex h-6 items-center rounded-md bg-selected/75 p-0.5 text-[11px]">
-            <button
-              type="button"
-              data-testid="sidebar-mode-project"
-              onClick={() => switchGroupMode('project')}
-              className={`rounded-[4px] px-1.5 py-0.5 font-medium transition-all ${
-                groupMode === 'project'
-                  ? 'bg-background text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                  : 'text-foreground-subtlest hover:text-foreground-subtle'
-              }`}
-            >
-              {formatMsg(locale, 'sidebar.modeProject')}
-            </button>
-            <button
-              type="button"
-              data-testid="sidebar-mode-recent"
-              onClick={() => switchGroupMode('recent')}
-              className={`rounded-[4px] px-1.5 py-0.5 font-medium transition-all ${
-                groupMode === 'recent'
-                  ? 'bg-background text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.06)]'
-                  : 'text-foreground-subtlest hover:text-foreground-subtle'
-              }`}
-            >
-              {formatMsg(locale, 'sidebar.modeRecent')}
-            </button>
-          </div>
-          <button
-            type="button"
-            data-testid="sidebar-search-toggle"
-            title={formatMsg(locale, 'sidebar.search')}
-            onClick={() => {
-              setSearchOpen((v) => {
-                if (v) setSearch('');
-                return !v;
-              });
-            }}
-            className={`flex size-6 items-center justify-center rounded-md transition-colors hover:bg-hover ${
-              searchOpen ? 'bg-hover text-foreground' : 'text-foreground-subtlest hover:text-foreground-subtle'
-            }`}
-          >
-            <Search className="size-3.5" />
-          </button>
-        </div>
-      </div>
 
       {searchOpen && (
         <div className="nex-popover-down mx-3 mb-1 flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-surface px-2">
