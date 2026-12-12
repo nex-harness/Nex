@@ -511,6 +511,23 @@ function renderPlainWithAutoLinks(text: string, keyPrefix: string): ReactNode {
       if (!url || url === 'http://' || url === 'https://') {
         return <span key={`${keyPrefix}-u-${idx}`}>{part}</span>;
       }
+      const artPrev = detectArtifactLinkPreview(url, '');
+      if (artPrev) {
+        return (
+          <span key={`${keyPrefix}-u-${idx}`}>
+            <button
+              type="button"
+              data-artifact-preview={artPrev.kind}
+              title={url}
+              onClick={() => useNexStore.getState().openImagePreview(artPrev)}
+              className="cursor-pointer break-all text-icon-blue underline decoration-dotted underline-offset-4 hover:opacity-80"
+            >
+              {url}
+            </button>
+            {trailing}
+          </span>
+        );
+      }
       return (
         <span key={`${keyPrefix}-u-${idx}`}>
           <a
@@ -531,6 +548,37 @@ function renderPlainWithAutoLinks(text: string, keyPrefix: string): ReactNode {
 
 const INLINE_TOKEN_RE =
   /(`[^`]+`|\*\*[^*]+\*\*|~~[^~]+~~|\*(?!\s)[^*\n]+(?<!\s)\*|!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\)|<br\s*\/?>|<(b|strong|i|em|u|kbd|sup|sub|s|del)>([\s\S]*?)<\/\2>)/gi;
+
+function detectArtifactLinkPreview(
+  href: string,
+  label: string,
+): { src: string; alt: string; kind: 'image' | 'pdf' | 'html'; downloadUrl: string } | null {
+  const trimmed = href.trim();
+  if (!trimmed) return null;
+  let pathOnly = trimmed;
+  try {
+    if (/^https?:\/\//i.test(trimmed)) {
+      const u = new URL(trimmed);
+      pathOnly = u.pathname;
+    } else {
+      pathOnly = trimmed.split(/[?#]/)[0];
+    }
+  } catch {
+    return null;
+  }
+  if (!pathOnly.includes('/api/artifacts/')) return null;
+
+  const probe = `${pathOnly} ${label}`.toLowerCase();
+  let kind: 'image' | 'pdf' | 'html' | null = null;
+  if (/\.(png|jpe?g|gif|webp)\b/.test(probe)) kind = 'image';
+  else if (/\.pdf\b/.test(probe)) kind = 'pdf';
+  else if (/\.html?\b/.test(probe)) kind = 'html';
+  if (!kind) return null;
+
+  const baseSrc = trimmed.replace(/[?&]download=1\b/g, '').replace(/\?$/, '');
+  const dlHref = baseSrc.includes('?') ? `${baseSrc}&download=1` : `${baseSrc}?download=1`;
+  return { src: baseSrc, alt: label || pathOnly.split('/').pop() || 'artifact', kind, downloadUrl: dlHref };
+}
 
 function renderInline(text: string, depth = 0): ReactNode[] {
   if (!text) return [];
@@ -698,34 +746,51 @@ function renderInline(text: string, depth = 0): ReactNode[] {
     if (linkMatch) {
       const label = linkMatch[1];
       const href = linkMatch[2];
-      const localFile = parseFileLineRef(href);
-      if (localFile) {
-        const refAttr = localFile.line ? `${localFile.path}:${localFile.line}` : localFile.path;
+      const artifactPreview = detectArtifactLinkPreview(href, label);
+      if (artifactPreview) {
         tokens.push(
           <button
             key={i}
             type="button"
-            data-file-ref={refAttr}
+            data-artifact-preview={artifactPreview.kind}
             title={href}
-            onClick={() => void useNexStore.getState().openFileInPreviewTab(localFile.path, localFile.line)}
-            className="inline-flex max-w-full cursor-pointer items-baseline gap-1 align-baseline text-ui-base text-icon-blue no-underline decoration-dotted underline-offset-4 hover:underline"
+            onClick={() => useNexStore.getState().openImagePreview(artifactPreview)}
+            className="inline-flex max-w-full cursor-pointer items-baseline gap-1 align-baseline text-ui-base font-medium text-icon-blue no-underline decoration-dotted underline-offset-4 hover:underline"
           >
             <FileText className="ml-0.5 size-3.5 shrink-0 self-center" />
             <span className="min-w-0 truncate self-baseline">{label}</span>
           </button>,
         );
       } else {
-        tokens.push(
-          <a
-            key={i}
-            href={href}
-            target="_blank"
-            rel="noreferrer"
-            className="wrap-anywhere text-ui-base font-medium text-icon-blue no-underline decoration-dotted underline-offset-4 hover:underline"
-          >
-            {label}
-          </a>,
-        );
+        const localFile = parseFileLineRef(href);
+        if (localFile) {
+          const refAttr = localFile.line ? `${localFile.path}:${localFile.line}` : localFile.path;
+          tokens.push(
+            <button
+              key={i}
+              type="button"
+              data-file-ref={refAttr}
+              title={href}
+              onClick={() => void useNexStore.getState().openFileInPreviewTab(localFile.path, localFile.line)}
+              className="inline-flex max-w-full cursor-pointer items-baseline gap-1 align-baseline text-ui-base text-icon-blue no-underline decoration-dotted underline-offset-4 hover:underline"
+            >
+              <FileText className="ml-0.5 size-3.5 shrink-0 self-center" />
+              <span className="min-w-0 truncate self-baseline">{label}</span>
+            </button>,
+          );
+        } else {
+          tokens.push(
+            <a
+              key={i}
+              href={href}
+              target="_blank"
+              rel="noreferrer"
+              className="wrap-anywhere text-ui-base font-medium text-icon-blue no-underline decoration-dotted underline-offset-4 hover:underline"
+            >
+              {label}
+            </a>,
+          );
+        }
       }
       lastIndex = re.lastIndex;
       continue;

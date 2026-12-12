@@ -229,7 +229,7 @@ func isSafeInlineArtifact(name, mimeType string) (bool, string) {
 		mt = strings.ToLower(strings.TrimSpace(strings.Split(mime.TypeByExtension(ext), ";")[0]))
 	}
 	switch mt {
-	case "image/png", "image/jpeg", "image/webp", "image/gif":
+	case "image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf":
 		return true, mt
 	default:
 		if mt == "" {
@@ -396,6 +396,9 @@ func (s *Server) handleArtifactDownload(w http.ResponseWriter, r *http.Request) 
 	disp := "attachment"
 	if inlineSafe && r.URL.Query().Get("download") != "1" {
 		disp = "inline"
+		if contentType == "application/pdf" {
+			w.Header().Set("Content-Security-Policy", "sandbox")
+		}
 	}
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename="%s"`, disp, meta.Name))
 	http.ServeContent(w, r, meta.Name, time.UnixMilli(meta.CreatedAt), f)

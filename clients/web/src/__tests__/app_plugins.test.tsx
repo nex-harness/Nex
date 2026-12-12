@@ -749,4 +749,174 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
     const todoItem = screen.getByText('Inspect sidebar');
     expect(todoItem.className).not.toContain('line-through');
   });
+
+  it('previews image, HTML, and PDF artifacts in-page from both artifact cards and Markdown links', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/artifacts/art_html')) {
+        return new Response('<html><body><h1>Sandboxed Preview</h1></body></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html' },
+        });
+      }
+      if (url.includes('/api/artifacts/art_pdf')) {
+        return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' },
+        });
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:mock-pdf');
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      const sid = 'sess_art_preview';
+      let st = emptyStreamState();
+      st = applySessionEvents(st, 'run_mac', [
+        {
+          session_id: sid,
+          seq: 1,
+          turn_idx: 1,
+          event_type: 'message_end',
+          payload: { message: { role: 'user', content: [{ type: 'text', text: 'Generate comparison files' }] } },
+        },
+        {
+          session_id: sid,
+          seq: 2,
+          turn_idx: 1,
+          event_type: 'message_end',
+          payload: {
+            message: {
+              role: 'assistant',
+              content: [
+                { type: 'tool_call', tool_call_id: 'tc_a1', tool_name: 'publish_artifact', arguments: { path: 'a.png' } },
+                { type: 'tool_call', tool_call_id: 'tc_a2', tool_name: 'publish_artifact', arguments: { path: 'b.html' } },
+              ],
+            },
+          },
+        },
+        {
+          session_id: sid,
+          seq: 3,
+          turn_idx: 1,
+          event_type: 'tool_execution_end',
+          payload: {
+            tool_call_id: 'tc_a1',
+            tool_name: 'publish_artifact',
+            tool_result: {
+              output: JSON.stringify({
+                artifact_id: 'art_png',
+                name: 'comparison.png',
+                kind: 'screenshot',
+                mime_type: 'image/png',
+                size_bytes: 1200,
+                download_url: '/api/artifacts/art_png',
+              }),
+            },
+          },
+        },
+        {
+          session_id: sid,
+          seq: 4,
+          turn_idx: 1,
+          event_type: 'tool_execution_end',
+          payload: {
+            tool_call_id: 'tc_a2',
+            tool_name: 'publish_artifact',
+            tool_result: {
+              output: JSON.stringify({
+                artifact_id: 'art_html',
+                name: 'preview.html',
+                kind: 'other',
+                mime_type: 'text/html',
+                size_bytes: 3400,
+                download_url: '/api/artifacts/art_html',
+              }),
+            },
+          },
+        },
+        {
+          session_id: sid,
+          seq: 5,
+          turn_idx: 1,
+          event_type: 'message_end',
+          payload: {
+            message: {
+              role: 'assistant',
+              content: [
+                {
+                  type: 'text',
+                  text: '已生成：[preview.html](/api/artifacts/art_html) 和 [report.pdf](/api/artifacts/art_pdf)',
+                },
+              ],
+            },
+          },
+        },
+      ]);
+
+      vi.spyOn(useNexStore.getState(), 'bootstrap').mockResolvedValue();
+      useNexStore.setState({
+        serverConnectRequired: false,
+        authEnabled: false,
+        authenticated: true,
+        locale: 'zh-CN',
+        mainView: 'workspace',
+        activeSessionId: sid,
+        selectedRunnerId: 'run_mac',
+        previewImage: null,
+        sessions: [
+          {
+            id: sid,
+            runner_id: 'run_mac',
+            title: 'Artifact Preview Test',
+            workspace_path: '/tmp/ws',
+            status: 'idle',
+            created_at: 1000,
+            updated_at: 2000,
+          } as never,
+        ],
+        streams: { [sid]: st },
+      });
+
+      render(<App />);
+
+      // 1. Markdown artifact link opens HTML in-page sandboxed iframe instead of target="_blank"
+      const htmlLinkBtn = screen.getByRole('button', { name: 'preview.html' });
+      fireEvent.click(htmlLinkBtn);
+      await waitFor(() => {
+        const iframe = screen.getByTestId('html-preview-iframe') as HTMLIFrameElement;
+        expect(iframe.getAttribute('sandbox')).toContain('allow-scripts');
+        expect(iframe.getAttribute('sandbox')).not.toContain('allow-same-origin');
+        expect(iframe.getAttribute('srcdoc')).toContain('Sandboxed Preview');
+      });
+      fireEvent.click(screen.getByTestId('image-preview-close'));
+
+      // 2. Markdown PDF link opens PDF in-page iframe
+      const pdfLinkBtn = screen.getByRole('button', { name: 'report.pdf' });
+      fireEvent.click(pdfLinkBtn);
+      await waitFor(() => {
+        const iframe = screen.getByTestId('pdf-preview-iframe') as HTMLIFrameElement;
+        expect(iframe.getAttribute('src')).toBe('blob:mock-pdf');
+      });
+      fireEvent.click(screen.getByTestId('image-preview-close'));
+
+      // 3. Expanding process reveals artifact cards where thumbnail & Preview button open in-page modal
+      fireEvent.click(screen.getByTestId('turn-process-toggle'));
+      fireEvent.click(screen.getByTestId('artifact-thumb-art_png'));
+      expect(screen.getByTestId('image-preview-img').getAttribute('src')).toBe('/api/artifacts/art_png');
+      fireEvent.click(screen.getByTestId('image-preview-close'));
+
+      fireEvent.click(screen.getByTestId('artifact-preview-art_html'));
+      await waitFor(() => {
+        expect(screen.getByTestId('html-preview-iframe')).toBeTruthy();
+      });
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
 });

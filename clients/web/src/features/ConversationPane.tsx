@@ -18,6 +18,7 @@ import {
   Cpu,
   Download,
   Ellipsis,
+  Eye,
   FileText,
   Folder,
   FolderPlus,
@@ -117,11 +118,43 @@ function formatArtifactBytes(bytes?: number): string {
   return `${bytes} B`;
 }
 
+function detectArtifactPreviewKind(
+  name?: string,
+  mimeType?: string,
+  kind?: string,
+): 'image' | 'pdf' | 'html' | null {
+  const lowerName = (name || '').toLowerCase();
+  const lowerMime = (mimeType || '').toLowerCase().split(';')[0].trim();
+  if (
+    kind === 'screenshot' ||
+    (lowerMime.startsWith('image/') && !lowerMime.includes('svg')) ||
+    /\.(png|jpe?g|gif|webp)$/.test(lowerName)
+  ) {
+    return 'image';
+  }
+  if (lowerMime === 'application/pdf' || /\.pdf$/.test(lowerName)) {
+    return 'pdf';
+  }
+  if (lowerMime === 'text/html' || /\.html?$/.test(lowerName)) {
+    return 'html';
+  }
+  return null;
+}
+
 function ArtifactAttachmentCard({ art, locale }: { art: ParsedArtifactRef; locale: LocaleCode }) {
-  const isImage =
-    art.kind === 'screenshot' ||
-    Boolean(art.mime_type && art.mime_type.startsWith('image/') && !art.mime_type.includes('svg'));
+  const openImagePreview = useNexStore((s) => s.openImagePreview);
+  const previewKind = detectArtifactPreviewKind(art.name, art.mime_type, art.kind);
+  const isImage = previewKind === 'image';
   const dlHref = art.download_url.includes('?') ? `${art.download_url}&download=1` : `${art.download_url}?download=1`;
+  const openInPagePreview = () => {
+    if (!previewKind) return;
+    openImagePreview({
+      src: art.download_url,
+      alt: art.name || art.artifact_id,
+      kind: previewKind,
+      downloadUrl: dlHref,
+    });
+  };
   return (
     <div
       data-testid={`artifact-card-${art.artifact_id}`}
@@ -130,7 +163,18 @@ function ArtifactAttachmentCard({ art, locale }: { art: ParsedArtifactRef; local
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <FileText className="size-3.5 shrink-0 text-brand-blue" />
-          <span className="truncate font-medium text-foreground">{art.name || art.artifact_id}</span>
+          {previewKind ? (
+            <button
+              type="button"
+              data-testid={`artifact-open-${art.artifact_id}`}
+              onClick={openInPagePreview}
+              className="truncate text-left font-medium text-foreground underline-offset-2 hover:text-brand-blue hover:underline"
+            >
+              {art.name || art.artifact_id}
+            </button>
+          ) : (
+            <span className="truncate font-medium text-foreground">{art.name || art.artifact_id}</span>
+          )}
           {art.kind && (
             <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtle">
               {art.kind}
@@ -145,23 +189,41 @@ function ArtifactAttachmentCard({ art, locale }: { art: ParsedArtifactRef; local
             </span>
           )}
         </div>
-        <a
-          href={dlHref}
-          download={art.name || art.artifact_id}
-          className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-border bg-surface px-2 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover"
-        >
-          <Download className="size-3" />
-          <span>{formatMsg(locale, 'artifact.download')}</span>
-        </a>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {previewKind && (
+            <button
+              type="button"
+              data-testid={`artifact-preview-${art.artifact_id}`}
+              onClick={openInPagePreview}
+              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-border bg-surface px-2 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover"
+            >
+              <Eye className="size-3" />
+              <span>{formatMsg(locale, 'artifact.preview')}</span>
+            </button>
+          )}
+          <a
+            href={dlHref}
+            download={art.name || art.artifact_id}
+            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-border bg-surface px-2 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover"
+          >
+            <Download className="size-3" />
+            <span>{formatMsg(locale, 'artifact.download')}</span>
+          </a>
+        </div>
       </div>
       {isImage && (
-        <a href={art.download_url} target="_blank" rel="noreferrer" className="mt-2 block">
+        <button
+          type="button"
+          data-testid={`artifact-thumb-${art.artifact_id}`}
+          onClick={openInPagePreview}
+          className="mt-2 block cursor-zoom-in text-left"
+        >
           <img
             src={art.download_url}
             alt={art.name || art.artifact_id}
-            className="max-h-48 rounded-lg border border-border object-contain"
+            className="max-h-48 rounded-lg border border-border object-contain transition-opacity hover:opacity-90"
           />
-        </a>
+        </button>
       )}
     </div>
   );

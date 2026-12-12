@@ -118,9 +118,30 @@ func TestTeamHTTPBundlesArtifactsAndSecurityHeaders(t *testing.T) {
 	}
 	getPNGResp.Body.Close()
 
+	pdfReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/internal/teamwork/artifacts?name=report.pdf&kind=report&mime=application/pdf", bytes.NewReader([]byte("%PDF-1.4\n")))
+	pdfReq.Header.Set("Authorization", "Bearer runner-tok-123")
+	pdfResp, err := http.DefaultClient.Do(pdfReq)
+	if err != nil || pdfResp.StatusCode != http.StatusOK {
+		t.Fatalf("pdf artifact upload failed: %v", err)
+	}
+	var pdfRef protocol.TeamArtifactRef
+	_ = json.NewDecoder(pdfResp.Body).Decode(&pdfRef)
+	pdfResp.Body.Close()
+
+	getPDF, _ := http.NewRequest(http.MethodGet, ts.URL+pdfRef.DownloadURL, nil)
+	getPDF.Header.Set("Authorization", "Bearer runner-tok-123")
+	getPDFResp, _ := http.DefaultClient.Do(getPDF)
+	if disp := getPDFResp.Header.Get("Content-Disposition"); !strings.HasPrefix(disp, "inline;") {
+		t.Fatalf("expected PDF inline disposition, got %q", disp)
+	}
+	if csp := getPDFResp.Header.Get("Content-Security-Policy"); csp != "sandbox" {
+		t.Fatalf("expected sandbox CSP for PDF, got %q", csp)
+	}
+	getPDFResp.Body.Close()
+
 	// 4. Sweep expired items
 	removed := srv.teamStore.sweepExpired(time.Now().Add(80 * time.Hour))
-	if removed < 3 {
-		t.Fatalf("expected all 3 expired items swept, got %d", removed)
+	if removed < 4 {
+		t.Fatalf("expected all 4 expired items swept, got %d", removed)
 	}
 }

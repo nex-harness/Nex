@@ -679,7 +679,12 @@ export interface AppState {
   sidePaneFullscreen: boolean;
   showBottomPanel: boolean;
   quickSearchOpen: boolean;
-  previewImage: { src: string; alt?: string; kind?: 'image' | 'pdf' } | null;
+  previewImage: {
+    src: string;
+    alt?: string;
+    kind?: 'image' | 'pdf' | 'html';
+    downloadUrl?: string;
+  } | null;
   pinnedSessionIds: Record<string, boolean>;
   unreadSessionIds: Record<string, boolean>;
 
@@ -764,7 +769,12 @@ export interface AppState {
   toggleSidePaneFullscreen: () => void;
   toggleBottomPanel: () => void;
   setQuickSearchOpen: (open: boolean) => void;
-  openImagePreview: (img: { src: string; alt?: string; kind?: 'image' | 'pdf' }) => void;
+  openImagePreview: (img: {
+    src: string;
+    alt?: string;
+    kind?: 'image' | 'pdf' | 'html';
+    downloadUrl?: string;
+  }) => void;
   closeImagePreview: () => void;
 
   setComposerText: (text: string) => void;
