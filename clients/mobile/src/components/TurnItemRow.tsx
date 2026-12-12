@@ -664,17 +664,29 @@ export const TurnItemRow = React.memo(function TurnItemRow({
     );
   }
 
-  if (item.role === 'compaction' || item.role === 'goal' || item.role === 'plugin') {
+  if (item.role === 'compaction' || item.role === 'goal' || item.role === 'plugin' || item.role === 'background') {
+    const bgLabel =
+      item.role === 'background' && item.backgroundNotice
+        ? item.backgroundNotice.kind === 'command'
+          ? item.backgroundNotice.exitCode && item.backgroundNotice.exitCode !== 0
+            ? formatMsg(locale, 'chat.background.commandFailed', { code: item.backgroundNotice.exitCode })
+            : formatMsg(locale, 'chat.background.commandCompleted')
+          : /fail|error/i.test(item.backgroundNotice.status)
+            ? formatMsg(locale, 'chat.background.subagentFailed')
+            : formatMsg(locale, 'chat.background.subagentCompleted')
+        : '';
     return (
       <View style={[styles.dividerPill, { borderColor: colors.border, backgroundColor: colors.surface }]}>
-        <Text style={[styles.dividerText, { color: colors.foregroundSubtle }]}>
+        <Text style={[styles.dividerText, { color: colors.foregroundSubtle }]} numberOfLines={2}>
           {item.role === 'compaction'
             ? item.compaction?.summary || 'Context compacted'
             : item.role === 'plugin'
               ? item.pluginStatus
                 ? `${item.pluginStatus.key}: ${item.pluginStatus.badge}`
                 : item.text
-              : item.goalDivider?.objective || item.goalDivider?.verdict || 'Goal'}
+              : item.role === 'background'
+                ? `${bgLabel}${item.backgroundNotice?.command ? ` · ${item.backgroundNotice.command}` : item.backgroundNotice?.taskId ? ` · ${item.backgroundNotice.taskId}` : ''}`
+                : item.goalDivider?.objective || item.goalDivider?.verdict || 'Goal'}
         </Text>
       </View>
     );

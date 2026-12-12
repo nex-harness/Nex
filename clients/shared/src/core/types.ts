@@ -596,11 +596,20 @@ export interface PluginStatusCard {
   badge: string;
 }
 
+export interface BackgroundNoticeCard {
+  kind: 'command' | 'subagent';
+  taskId: string;
+  status: string;
+  exitCode?: number;
+  command?: string;
+  output?: string;
+}
+
 export interface ChatTurnItem {
   id: string;
   seq?: number;
   startSeq?: number;
-  role: 'user' | 'assistant' | 'compaction' | 'goal' | 'plugin';
+  role: 'user' | 'assistant' | 'compaction' | 'goal' | 'plugin' | 'background';
   text: string;
   thinking: string;
   /** Ordered stream of thinking, user-facing prose, and tool references for chronological turn rendering. */
@@ -610,6 +619,7 @@ export interface ChatTurnItem {
   compaction?: CompactionCard;
   goalDivider?: GoalDividerCard;
   pluginStatus?: PluginStatusCard;
+  backgroundNotice?: BackgroundNoticeCard;
   streaming?: boolean;
   optimistic?: boolean;
 }

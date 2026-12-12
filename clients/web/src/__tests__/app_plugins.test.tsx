@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { applySessionEvent, applySessionEvents, emptyStreamState } from '@nex/shared/core/reducer';
 import { App } from '../App';
 import { readPersistedViewState, useNexStore } from '../core/store';
 import { AppPluginRecord } from '../core/types';
@@ -305,5 +306,80 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
         Object.defineProperty(window, 'localStorage', origDesc);
       }
     }
+  });
+
+  it('renders background command and subagent completion notices as compact collapsible dividers instead of user bubbles', () => {
+    const sid = 'sess_bg_notice_ui';
+    const cmdText = '[Background command bg_123 completed (exit_code=0)]\nCommand: go test ./...\nOutput:\nok pkg/store';
+    const subText = '[Background subagent sub_abc completed]\nFound 3 matching files.';
+
+    const single = applySessionEvent(emptyStreamState(), 'run_mac', {
+      session_id: sid,
+      seq: 1,
+      turn_idx: 1,
+      event_type: 'message_end',
+      payload: { message: { role: 'user', content: [{ type: 'text', text: cmdText }] } },
+    });
+    expect(single.items).toHaveLength(1);
+    expect(single.items[0].role).toBe('background');
+    expect(single.items[0].backgroundNotice).toEqual({
+      kind: 'command',
+      taskId: 'bg_123',
+      status: 'completed',
+      exitCode: 0,
+      command: 'go test ./...',
+      output: 'ok pkg/store',
+    });
+
+    const batched = applySessionEvents(single, 'run_mac', [
+      {
+        session_id: sid,
+        seq: 2,
+        turn_idx: 2,
+        event_type: 'message_end',
+        payload: { message: { role: 'user', content: [{ type: 'text', text: subText }] } },
+      },
+    ]);
+    expect(batched.items).toHaveLength(2);
+    expect(batched.items[1].role).toBe('background');
+    expect(batched.items[1].backgroundNotice).toEqual({
+      kind: 'subagent',
+      taskId: 'sub_abc',
+      status: 'completed',
+      output: 'Found 3 matching files.',
+    });
+    expect(batched.items.some((it) => it.role === 'user')).toBe(false);
+
+    vi.spyOn(useNexStore.getState(), 'bootstrap').mockResolvedValue();
+    useNexStore.setState({
+      serverConnectRequired: false,
+      authEnabled: false,
+      authenticated: true,
+      locale: 'zh-CN',
+      mainView: 'workspace',
+      activeSessionId: sid,
+      selectedRunnerId: 'run_mac',
+      sessions: [
+        {
+          id: sid,
+          runner_id: 'run_mac',
+          title: 'BG Test',
+          workspace_path: '/tmp/ws',
+          status: 'idle',
+          created_at: 1000,
+          updated_at: 2000,
+        } as never,
+      ],
+      streams: { [sid]: batched },
+    });
+
+    render(<App />);
+    const dividers = screen.getAllByTestId('background-notice-divider');
+    expect(dividers).toHaveLength(2);
+    expect(screen.queryByTestId('background-notice-details')).toBeNull();
+
+    const toggles = screen.getAllByTestId('background-notice-toggle');
+    fireEvent.click(toggles[0]);
+    expect(screen.getByTestId('background-notice-details').textContent).toContain('ok pkg/store');
   });
 });

@@ -1,5 +1,6 @@
 import {
   AssistantTimelinePart,
+  BackgroundNoticeCard,
   BackgroundTaskItem,
   ChatTurnItem,
   CompactionCard,
@@ -127,6 +128,60 @@ export function parseGoalTitle(text: string): string | null {
     const body = trimmed.replace(/^\/goal\s*/i, '').trim();
     return body || null;
   }
+  return null;
+}
+
+/**
+ * Parses a synthetic runner-injected background completion notification (stored as a user turn so
+ * the model wakes up with the result) into a structured BackgroundNoticeCard for non-user rendering.
+ */
+export function parseBackgroundNotice(text: string): BackgroundNoticeCard | null {
+  const trimmed = (text || '').trim();
+  if (!trimmed.startsWith('[Background ')) return null;
+
+  const nlIdx = trimmed.indexOf('\n');
+  const firstLine = (nlIdx >= 0 ? trimmed.slice(0, nlIdx) : trimmed).trim();
+  const rest = nlIdx >= 0 ? trimmed.slice(nlIdx + 1) : '';
+
+  const cmdMatch = firstLine.match(/^\[Background command\s+(\S+)\s+(\S+?)(?:\s+\(exit_code=(-?\d+)\))?\]$/);
+  if (cmdMatch) {
+    const [, taskId, status, exitCodeRaw] = cmdMatch;
+    const exitCode = exitCodeRaw !== undefined ? Number(exitCodeRaw) : undefined;
+    let command: string | undefined;
+    let output: string | undefined;
+    const lines = rest.split('\n');
+    let idx = 0;
+    if (lines[idx] && lines[idx].startsWith('Command: ')) {
+      command = lines[idx].slice('Command: '.length).trim();
+      idx++;
+    }
+    if (lines[idx] && lines[idx].trim() === 'Output:') {
+      idx++;
+    }
+    const tail = lines.slice(idx).join('\n').trim();
+    if (tail) output = tail;
+    return {
+      kind: 'command',
+      taskId,
+      status,
+      ...(exitCode !== undefined && Number.isFinite(exitCode) ? { exitCode } : {}),
+      ...(command ? { command } : {}),
+      ...(output ? { output } : {}),
+    };
+  }
+
+  const subMatch = firstLine.match(/^\[Background subagent\s+(\S+)\s+(\S+)\]$/);
+  if (subMatch) {
+    const [, taskId, status] = subMatch;
+    const output = rest.trim() || undefined;
+    return {
+      kind: 'subagent',
+      taskId,
+      status,
+      ...(output ? { output } : {}),
+    };
+  }
+
   return null;
 }
 
@@ -722,6 +777,22 @@ export function applySessionEvent(
           .map((b) => String(b.text || ''))
           .join('');
         if (/^<goal-verification-feedback\b/i.test(text.trim())) {
+          break;
+        }
+        const bgNotice = parseBackgroundNotice(text);
+        if (bgNotice) {
+          items = [
+            ...items,
+            {
+              id: `bg_${ev.seq || items.length}`,
+              seq: ev.seq || undefined,
+              role: 'background',
+              text,
+              thinking: '',
+              toolCalls: [],
+              backgroundNotice: bgNotice,
+            },
+          ];
           break;
         }
         const images = (msg.content || [])
@@ -1808,6 +1879,19 @@ export function applySessionEvents(
             .map((b) => String(b.text || ''))
             .join('');
           if (/^<goal-verification-feedback\b/i.test(text.trim())) break;
+          const bgNotice = parseBackgroundNotice(text);
+          if (bgNotice) {
+            items.push({
+              id: `bg_${ev.seq || items.length}`,
+              seq: ev.seq || undefined,
+              role: 'background',
+              text,
+              thinking: '',
+              toolCalls: [],
+              backgroundNotice: bgNotice,
+            });
+            break;
+          }
           const images = (msg.content || [])
             .filter((b) => b.type === 'image')
             .map((b) => ({

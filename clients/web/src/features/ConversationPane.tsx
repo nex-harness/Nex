@@ -3747,6 +3747,99 @@ function PluginStatusDivider({ item }: { item: ChatTurnItem }) {
   );
 }
 
+function BackgroundNoticeDivider({
+  item,
+  locale,
+}: {
+  item: ChatTurnItem;
+  locale: LocaleCode;
+}) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const bg = item.backgroundNotice;
+  if (!bg) return null;
+
+  const isFailed =
+    /fail|error/i.test(bg.status) || (bg.kind === 'command' && typeof bg.exitCode === 'number' && bg.exitCode !== 0);
+  const label =
+    bg.kind === 'command'
+      ? isFailed
+        ? formatMsg(locale, 'chat.background.commandFailed', { code: bg.exitCode ?? 1 })
+        : formatMsg(locale, 'chat.background.commandCompleted')
+      : isFailed
+        ? formatMsg(locale, 'chat.background.subagentFailed')
+        : formatMsg(locale, 'chat.background.subagentCompleted');
+
+  const previewSubject = bg.command ? truncateText(bg.command.replace(/\s+/g, ' '), 42) : bg.taskId;
+  const hasDetails = Boolean(bg.command || bg.output);
+  const icon = isFailed ? (
+    <AlertCircle className="size-3.5 shrink-0 text-destructive" />
+  ) : bg.kind === 'command' ? (
+    <SquareTerminal className="size-3.5 shrink-0 text-success" />
+  ) : (
+    <Check className="size-3.5 shrink-0 text-success" />
+  );
+  const toneClass = isFailed
+    ? 'border-destructive/30 bg-destructive/8 text-foreground'
+    : 'border-border bg-surface text-foreground-subtle';
+
+  return (
+    <div
+      data-testid="background-notice-divider"
+      data-kind={bg.kind}
+      data-task-id={bg.taskId}
+      className="my-1.5 w-full"
+    >
+      <div className="flex items-center gap-3">
+        <div className="h-px flex-1 bg-border/80" />
+        {hasDetails ? (
+          <button
+            type="button"
+            data-testid="background-notice-toggle"
+            onClick={() => setDetailsOpen((v) => !v)}
+            className={`inline-flex max-w-[85%] cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-ui-xs transition-colors hover:bg-hover hover:text-foreground ${toneClass}`}
+          >
+            {icon}
+            <span className="shrink-0">{label}</span>
+            {previewSubject && (
+              <span className="min-w-0 truncate font-mono text-foreground-subtlest">{previewSubject}</span>
+            )}
+            <ChevronDown
+              className={`size-3.5 shrink-0 text-foreground-subtlest transition-transform ${detailsOpen ? 'rotate-180' : ''}`}
+            />
+          </button>
+        ) : (
+          <div className={`inline-flex max-w-[85%] items-center gap-1.5 rounded-full border px-3 py-1 text-ui-xs ${toneClass}`}>
+            {icon}
+            <span className="shrink-0">{label}</span>
+            {previewSubject && (
+              <span className="min-w-0 truncate font-mono text-foreground-subtlest">{previewSubject}</span>
+            )}
+          </div>
+        )}
+        <div className="h-px flex-1 bg-border/80" />
+      </div>
+      {detailsOpen && hasDetails && (
+        <div
+          data-testid="background-notice-details"
+          className="mt-2 space-y-1.5 rounded-xl border border-border bg-surface/60 px-3.5 py-2.5 font-mono text-ui-xs text-foreground-subtle"
+        >
+          {bg.command && (
+            <div className="truncate text-foreground">
+              <span className="text-foreground-subtlest">$ </span>
+              {bg.command}
+            </div>
+          )}
+          {bg.output && (
+            <pre className="max-h-60 overflow-auto whitespace-pre-wrap break-words text-foreground-subtle">
+              {bg.output}
+            </pre>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function GoalDivider({
   item,
   locale,
@@ -3913,7 +4006,7 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
       className={`flex flex-col ${
         item.role === 'user'
           ? 'items-end'
-          : item.role === 'compaction' || item.role === 'goal' || item.role === 'plugin'
+          : item.role === 'compaction' || item.role === 'goal' || item.role === 'plugin' || item.role === 'background'
             ? 'items-stretch'
             : 'items-start'
       }`}
@@ -3926,6 +4019,8 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
         <GoalDivider item={item} locale={locale} />
       ) : item.role === 'plugin' ? (
         <PluginStatusDivider item={item} />
+      ) : item.role === 'background' ? (
+        <BackgroundNoticeDivider item={item} locale={locale} />
       ) : (
         <div className={`group/assistant min-w-0 w-full space-y-3 ${item.streaming ? 'nex-stream-in' : ''}`}>
           <AssistantTurnTimeline
@@ -5030,14 +5125,18 @@ export function ConversationPane() {
                   ? cleanUserDisplayText(item.text)
                   : item.role === 'compaction'
                     ? formatMsg(locale, 'chat.compaction.compacted')
-                    : item.text || item.thinking || '';
+                    : item.role === 'background'
+                      ? item.backgroundNotice?.command || item.backgroundNotice?.taskId || ''
+                      : item.text || item.thinking || '';
               const preview = rawPreview.replace(/\s+/g, ' ').trim().slice(0, 36);
               const label = `${
                 item.role === 'user'
                   ? formatMsg(locale, 'chat.you')
                   : item.role === 'compaction'
                     ? formatMsg(locale, 'chat.compaction.compacted')
-                    : 'Nex'
+                    : item.role === 'background'
+                      ? formatMsg(locale, 'chat.background.label')
+                      : 'Nex'
               } #${idx + 1}${preview ? ` · ${preview}` : ''}`;
               return (
                 <button
