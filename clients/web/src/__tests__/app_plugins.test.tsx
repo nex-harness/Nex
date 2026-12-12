@@ -634,4 +634,119 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
       expect(ids).toEqual(['img_p2', 'img_p1']);
     });
   });
+
+  it('auto-collapses latest finished turn including process thumbnails, strips markdown from thinking preview, and auto-collapses finished Progress without strikethrough', () => {
+    const sid = 'sess_finish_collapse';
+    let st = emptyStreamState();
+    st = applySessionEvents(st, 'run_mac', [
+      {
+        session_id: sid,
+        seq: 1,
+        turn_idx: 1,
+        event_type: 'message_end',
+        payload: { message: { role: 'user', content: [{ type: 'text', text: 'Check UI' }] } },
+      },
+      {
+        session_id: sid,
+        seq: 2,
+        turn_idx: 1,
+        event_type: 'message_end',
+        payload: {
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'thinking', thinking: '**Checking `ProjectSidebar.tsx` layout**' },
+              { type: 'tool_call', tool_call_id: 'tc_shot', tool_name: 'browser', arguments: { action: 'screenshot' } },
+            ],
+          },
+        },
+      },
+      {
+        session_id: sid,
+        seq: 3,
+        turn_idx: 1,
+        event_type: 'tool_execution_end',
+        payload: {
+          tool_call_id: 'tc_shot',
+          tool_name: 'browser',
+          tool_result: {
+            output: '{"ok":true}',
+            extra_blocks: [{ type: 'image', mime_type: 'image/png', data_b64: 'iVBORw0KGgo=' }],
+          },
+        },
+      },
+      {
+        session_id: sid,
+        seq: 4,
+        turn_idx: 1,
+        event_type: 'message_end',
+        payload: {
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'UI inspection complete.' }],
+          },
+        },
+      },
+    ]);
+    st = {
+      ...st,
+      running: false,
+      todos: [
+        { content: 'Inspect sidebar', status: 'completed', priority: 'high' },
+        { content: 'Verify screenshot', status: 'completed', priority: 'medium' },
+      ],
+    };
+
+    vi.spyOn(useNexStore.getState(), 'bootstrap').mockResolvedValue();
+    useNexStore.setState({
+      serverConnectRequired: false,
+      authEnabled: false,
+      authenticated: true,
+      locale: 'zh-CN',
+      mainView: 'workspace',
+      activeSessionId: sid,
+      selectedRunnerId: 'run_mac',
+      gitSummary: null,
+      bottomTerminals: [],
+      rightTabs: [],
+      sessions: [
+        {
+          id: sid,
+          runner_id: 'run_mac',
+          title: 'Check UI',
+          workspace_path: '/tmp/ws',
+          status: 'idle',
+          created_at: 1000,
+          updated_at: 2000,
+        } as never,
+      ],
+      streams: { [sid]: st },
+    });
+
+    render(<App />);
+
+    // 1. Latest completed turn collapses process AND hides unclickable process thumbnail outside pill
+    expect(screen.getByTestId('turn-process-toggle')).toBeTruthy();
+    expect(screen.getByText('UI inspection complete.')).toBeTruthy();
+    expect(screen.queryByRole('img', { name: 'browser' })).toBeNull();
+    expect(screen.queryByTestId('tool-image-0')).toBeNull();
+
+    // 2. Expanding process reveals clickable thumbnail and thinking preview with markdown stripped
+    fireEvent.click(screen.getByTestId('turn-process-toggle'));
+    expect(screen.getByTestId('tool-image-0')).toBeTruthy();
+    const thinkingBtn = screen.getByTestId('thinking-disclosure');
+    expect(thinkingBtn.textContent).toContain('Checking ProjectSidebar.tsx layout');
+    expect(thinkingBtn.textContent).not.toContain('**');
+    expect(thinkingBtn.textContent).not.toContain('`');
+
+    // 3. StatusPanel auto-collapses to mini capsule when all todos completed and no active workload
+    const statusPanel = screen.getByTestId('conversation-status-panel');
+    expect(statusPanel.getAttribute('data-state')).toBe('collapsed');
+
+    // Expanding it manually shows completed todos without line-through strikethrough
+    fireEvent.click(screen.getByTestId('status-panel-mini'));
+    expect(statusPanel.getAttribute('data-state')).toBe('expanded');
+    const todoItem = screen.getByText('Inspect sidebar');
+    expect(todoItem.className).not.toContain('line-through');
+  });
 });

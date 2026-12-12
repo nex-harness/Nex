@@ -2358,6 +2358,9 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     });
 
     render(<App />);
+    // Completed turn collapses its process steps (including process screenshot thumbnails) by default
+    expect(screen.queryByTestId('tool-image-0')).toBeNull();
+    fireEvent.click(screen.getByTestId('turn-process-toggle'));
     const thumbBtn = screen.getByTestId('tool-image-0');
     const img = thumbBtn.querySelector('img') as HTMLImageElement;
     expect(img).toBeTruthy();
@@ -5542,6 +5545,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       event_type: 'message_end',
       payload: { message: { role: 'user', content: [{ type: 'text', text: 'Browse and inspect' }] } },
     });
+    stream = { ...stream, running: true };
     // Start with a single read tool and a single browser tool (group length === 1).
     stream = applySessionEvent(stream, 'run_mac', {
       session_id: sid,
@@ -5792,22 +5796,25 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     });
 
     render(<App />);
-    // Historical turn 1 collapses process steps into a single summary pill while keeping final prose visible
-    const toggle = screen.getByTestId('turn-process-toggle');
-    expect(toggle.textContent).toContain('已完成 2 步');
-    expect(toggle.textContent).toContain('+12');
-    expect(toggle.textContent).toContain('-3');
+    // Both completed turns (historical and latest) collapse process steps into summary pills while keeping final prose visible
+    const toggles = screen.getAllByTestId('turn-process-toggle');
+    expect(toggles).toHaveLength(2);
+    expect(toggles[0].textContent).toContain('已完成 2 步');
+    expect(toggles[0].textContent).toContain('+12');
+    expect(toggles[0].textContent).toContain('-3');
     expect(screen.getByText('Turn 1 final conclusion.')).toBeTruthy();
-    expect(screen.queryByTestId('turn-process-expanded')).toBeNull();
-
-    // Latest turn 2 stays flat on desktop
-    expect(screen.getByText('echo latest')).toBeTruthy();
     expect(screen.getByText('Turn 2 latest conclusion.')).toBeTruthy();
+    expect(screen.queryByTestId('turn-process-expanded')).toBeNull();
+    expect(screen.queryByText('echo latest')).toBeNull();
 
     // Clicking the historical summary pill expands its full inline process trace
-    fireEvent.click(toggle);
+    fireEvent.click(toggles[0]);
     expect(screen.getByTestId('turn-process-expanded')).toBeTruthy();
     expect(screen.getByTestId('turn-process-expanded').textContent).toContain('a.ts');
+
+    // Clicking the latest summary pill expands its process step as well
+    fireEvent.click(toggles[1]);
+    expect(screen.getByText('echo latest')).toBeTruthy();
   });
 
   it('strips active workspace prefix when opening an absolute file path and renders preview tab', async () => {
@@ -8339,7 +8346,8 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     expect(screen.queryByTestId('plugin-status-badges')).toBeNull();
     expect(screen.queryByTestId('status-panel-plugins')).toBeNull();
 
-    // 3. Inline subagent tool call displays the subagent's resolved model name.
+    // 3. Inline subagent tool call (inside expanded process steps) displays the subagent's resolved model name.
+    fireEvent.click(screen.getByTestId('turn-process-toggle'));
     expect(screen.getByTestId('subagent-tool-model-tc_sub_1').textContent).toBe('Claude 4.5 Haiku');
 
     // 4. Directly opening the subagent child conversation displays its metadata banner with model.

@@ -74,6 +74,7 @@ import { InlineQuestionCard } from './ControlModals';
 import {
   ConversationStatusPanel,
   type StatusPanelMode,
+  useConversationStatusPanelAutoCollapsed,
   useConversationStatusPanelHasContent,
 } from './ConversationStatusPanel';
 import { DirectoryBrowserModal } from './DirectoryBrowserModal';
@@ -1171,6 +1172,23 @@ function toolActivityLabel(tc: ToolCallCard, locale: LocaleCode): string {
   return formatMsg(locale, 'chat.running2', { name: tc.name });
 }
 
+function stripMarkdownInlinePreview(raw: string): string {
+  return raw
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/^[-*+]\s+/, '')
+    .replace(/^>\s+/, '')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/_([^_]+)_/g, '$1')
+    .replace(/~~([^~]+)~~/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function ThinkingDisclosure({
   node,
   locale,
@@ -1192,7 +1210,7 @@ function ThinkingDisclosure({
   const latestLine = useMemo(() => {
     const lines = node.text
       .split('\n')
-      .map((l) => l.trim())
+      .map((l) => stripMarkdownInlinePreview(l.trim()))
       .filter(Boolean);
     return lines.length > 0 ? truncateText(lines[lines.length - 1], 110) : '';
   }, [node.text]);
@@ -1457,14 +1475,14 @@ function renderWebTimelineNode(
 
 function AssistantTurnTimeline({
   item,
-  isLast,
   locale,
   expandThinking,
+  sessionRunning,
 }: {
   item: ChatTurnItem;
-  isLast: boolean;
   locale: LocaleCode;
   expandThinking: boolean;
+  sessionRunning: boolean;
 }) {
   const nodes = useMemo(() => buildTurnTimeline(item), [item]);
   const partitioned = useMemo(
@@ -1476,11 +1494,11 @@ function AssistantTurnTimeline({
   if (nodes.length === 0) return null;
 
   const { processNodes, finalNodes, summary, canCollapseProcess } = partitioned;
-  // On desktop/web: collapse completed historical turns into a clean one-line summary pill
-  // (while keeping the latest turn and streaming turns flat unless the user expands/collapses).
+  const isRunning = Boolean(item.streaming) || sessionRunning;
+  // Once a turn finishes executing, collapse its intermediate process steps (including
+  // process thumbnails) into a clean one-line summary pill so the final answer takes focus.
   const shouldCollapseProcess =
-    !isLast &&
-    !item.streaming &&
+    !isRunning &&
     !expandThinking &&
     canCollapseProcess &&
     (summary.toolCount > 0 || summary.stepCount > 1);
@@ -1543,19 +1561,6 @@ function AssistantTurnTimeline({
             }`}
           />
         </button>
-
-        {!expanded && summary.pinnedImages.length > 0 && (
-          <div className="mt-2 flex flex-wrap gap-2">
-            {summary.pinnedImages.slice(0, 6).map((img, i) => (
-              <img
-                key={`${img.toolName}_${i}`}
-                src={img.src}
-                alt={img.toolName}
-                className="h-16 w-24 rounded-md border border-border object-cover"
-              />
-            ))}
-          </div>
-        )}
 
         {expanded && (
           <div
@@ -3983,12 +3988,14 @@ const LOAD_MORE_TURNS_STEP = 24;
 const MemoTurnItem = memo(function MemoTurnItemImpl({
   item,
   isLast,
+  sessionRunning = false,
   canEdit = true,
   locale,
   registerRef,
 }: {
   item: ChatTurnItem;
   isLast: boolean;
+  sessionRunning?: boolean;
   canEdit?: boolean;
   locale: LocaleCode;
   registerRef: (id: string, el: HTMLDivElement | null) => void;
@@ -4037,9 +4044,9 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
         <div className={`group/assistant min-w-0 w-full space-y-3 ${item.streaming ? 'nex-stream-in' : ''}`}>
           <AssistantTurnTimeline
             item={item}
-            isLast={isLast}
             locale={locale}
             expandThinking={Boolean(expandThinking)}
+            sessionRunning={Boolean(isLast && sessionRunning)}
           />
 
           <ChangeSummaryCard item={item} />
@@ -4298,6 +4305,7 @@ export function ConversationPane() {
   const [statusPanelMode, setStatusPanelMode] = useState<StatusPanelMode>('auto');
   const [timelineHeight, setTimelineHeight] = useState(0);
   const hasStatusPanel = useConversationStatusPanelHasContent();
+  const statusPanelAutoCollapsed = useConversationStatusPanelAutoCollapsed();
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -4636,19 +4644,21 @@ export function ConversationPane() {
     </div>
   );
 
+  const effectiveStatusPanelMode: StatusPanelMode =
+    statusPanelMode === 'auto' && statusPanelAutoCollapsed ? 'mini' : statusPanelMode;
   const statusRightReserveClass =
     !isDraft && hasStatusPanel
-      ? statusPanelMode === 'panel'
+      ? effectiveStatusPanelMode === 'panel'
         ? '@min-[960px]/conversation:!pr-[22rem]'
-        : statusPanelMode === 'auto'
+        : effectiveStatusPanelMode === 'auto'
           ? '@min-[1280px]/conversation:!pr-[22rem]'
           : ''
       : '';
   const statusTopClearanceClass =
     !isDraft && hasStatusPanel
-      ? statusPanelMode === 'mini'
+      ? effectiveStatusPanelMode === 'mini'
         ? 'pt-14 pb-5'
-        : statusPanelMode === 'auto'
+        : effectiveStatusPanelMode === 'auto'
           ? 'pt-14 pb-5 @min-[1280px]/conversation:pt-5'
           : 'pt-14 pb-5 @min-[960px]/conversation:pt-5'
       : 'py-5';
@@ -5063,6 +5073,7 @@ export function ConversationPane() {
                     key={item.id}
                     item={item}
                     isLast={fullIdx === items.length - 1}
+                    sessionRunning={Boolean(currentStream.running)}
                     canEdit={canEditTurn}
                     locale={locale}
                     registerRef={registerTurnRef}

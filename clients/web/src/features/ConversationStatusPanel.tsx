@@ -84,6 +84,31 @@ function extractBackgroundBashEntries(items: ChatTurnItem[], sessionRunning: boo
   return list;
 }
 
+/** Shared helper: true when StatusPanel auto-collapses into its mini capsule because all todos finished and nothing is actively running. */
+export function useConversationStatusPanelAutoCollapsed(): boolean {
+  const activeSessionId = useNexStore((s) => s.activeSessionId);
+  const stream = useNexStore((s) => (s.activeSessionId ? s.streams[s.activeSessionId] : undefined));
+  const childSessionsByParent = useNexStore((s) => s.childSessionsByParent);
+  const gitSummary = useNexStore((s) => s.gitSummary);
+  const bottomTerminals = useNexStore((s) => s.bottomTerminals);
+  const rightTabs = useNexStore((s) => s.rightTabs);
+
+  if (!activeSessionId) return false;
+  const todos = stream?.todos || [];
+  if (todos.length === 0) return false;
+  const allCompleted = todos.every((t) => t.status === 'completed');
+  if (!allCompleted) return false;
+  if (stream?.running) return false;
+  if (hasGitChanges(gitSummary)) return false;
+  if ((stream?.goals || []).length > 0) return false;
+  if (bottomTerminals.length > 0 || rightTabs.some((t) => t.kind === 'terminal')) return false;
+  if ((stream?.backgroundTasks || []).length > 0) return false;
+  if (extractBackgroundBashEntries(stream?.items || [], false).length > 0) return false;
+  const children = childSessionsByParent[activeSessionId] || [];
+  if (children.some((c) => c.status === 'running')) return false;
+  return true;
+}
+
 /** Shared visibility selector so ConversationPane layout spacing and StatusPanel agree 1:1. */
 export function useConversationStatusPanelHasContent(): boolean {
   const activeSessionId = useNexStore((s) => s.activeSessionId);
@@ -308,6 +333,17 @@ export function ConversationStatusPanel({
 
   const completedCount = todos.filter((t) => t.status === 'completed').length;
   const totalCount = todos.length;
+  const allTodosCompleted = hasProgress && completedCount === totalCount;
+  const hasActiveWorkload =
+    Boolean(stream?.running) ||
+    hasGoal ||
+    hasTerminals ||
+    subagents.some((s) => s.tc.status === 'running') ||
+    bgAgentTasks.length > 0;
+  // When all todos are finished and no active workload remains (no running agent/goal/terminal/subagent),
+  // collapse 'auto' mode into the compact mini capsule so finished checklists don't crowd reading.
+  const effectiveMode: StatusPanelMode =
+    mode === 'auto' && allTodosCompleted && !hasActiveWorkload && !hasGit ? 'mini' : mode;
 
   const needsTicker = hasGoal || hasTerminals || bgAgentTasks.length > 0;
   useEffect(() => {
@@ -424,11 +460,11 @@ export function ConversationStatusPanel({
         ref={panelRef}
         data-testid="conversation-status-panel"
         data-display-mode={mode}
-        data-state={mode === 'mini' ? 'collapsed' : 'expanded'}
+        data-state={effectiveMode === 'mini' ? 'collapsed' : 'expanded'}
         className={`pointer-events-auto relative flex-col overflow-hidden rounded-2xl border border-border bg-popover text-foreground shadow-md transition-[background-color,box-shadow] duration-200 ease-out ${
-          mode === 'mini'
+          effectiveMode === 'mini'
             ? 'inline-flex max-h-8.5 w-max max-w-[min(20rem,calc(100cqw-2rem))]'
-            : mode === 'panel'
+            : effectiveMode === 'panel'
               ? 'nex-popover-down flex max-h-[min(74dvh,38rem)] w-80 max-w-[calc(100cqw-2rem)]'
               : 'inline-flex max-h-8.5 w-max max-w-[min(20rem,calc(100cqw-2rem))] @min-[1280px]/conversation:flex @min-[1280px]/conversation:max-h-[min(74dvh,38rem)] @min-[1280px]/conversation:w-80'
         }`}
@@ -440,15 +476,19 @@ export function ConversationStatusPanel({
           onClick={() => setMode('panel')}
           title={formatMsg(locale, 'chat.statusPanel.autoExpand')}
           className={`group h-8 items-center gap-2 px-3 text-ui-sm text-foreground transition-colors hover:bg-surface-hover ${
-            mode === 'mini'
+            effectiveMode === 'mini'
               ? 'flex'
-              : mode === 'panel'
+              : effectiveMode === 'panel'
                 ? 'hidden'
                 : 'flex @min-[1280px]/conversation:hidden'
           }`}
         >
           <span className="relative size-3.5 shrink-0">
-            <FileDiff className="absolute inset-0 size-3.5 text-foreground-subtle transition-opacity duration-150 group-hover:opacity-0" />
+            {allTodosCompleted && !gitSummary?.is_git_repo ? (
+              <CheckCircle2 className="absolute inset-0 size-3.5 text-success transition-opacity duration-150 group-hover:opacity-0" />
+            ) : (
+              <FileDiff className="absolute inset-0 size-3.5 text-foreground-subtle transition-opacity duration-150 group-hover:opacity-0" />
+            )}
             <Maximize2 className="absolute inset-0 size-3.5 text-foreground opacity-0 transition-opacity duration-150 group-hover:opacity-100" />
           </span>
           {gitSummary?.is_git_repo && (
@@ -458,7 +498,11 @@ export function ConversationStatusPanel({
             </span>
           )}
           {totalCount > 0 && (
-            <span className="font-mono text-ui-xs tabular-nums text-foreground-subtle">
+            <span
+              className={`font-mono text-ui-xs tabular-nums ${
+                allTodosCompleted ? 'text-success' : 'text-foreground-subtle'
+              }`}
+            >
               {completedCount}/{totalCount}
             </span>
           )}
@@ -468,9 +512,9 @@ export function ConversationStatusPanel({
         {/* Expanded panel shell: shown in 'panel' mode or >= 1280px in 'auto' mode */}
         <div
           className={
-            mode === 'mini'
+            effectiveMode === 'mini'
               ? 'hidden'
-              : mode === 'panel'
+              : effectiveMode === 'panel'
                 ? 'flex min-h-0 flex-1 flex-col'
                 : 'hidden min-h-0 flex-1 flex-col @min-[1280px]/conversation:flex'
           }
@@ -739,7 +783,7 @@ export function ConversationStatusPanel({
                         <span
                           className={`line-clamp-2 text-ui-base leading-snug ${
                             todo.status === 'completed'
-                              ? 'text-foreground-subtle line-through'
+                              ? 'text-foreground-subtlest'
                               : todo.status === 'in_progress'
                                 ? 'font-medium text-foreground'
                                 : 'text-foreground-subtle'
