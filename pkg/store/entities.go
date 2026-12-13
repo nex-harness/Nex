@@ -502,6 +502,9 @@ func (s *Store) DeleteActiveSession(ctx context.Context, sessionID string) error
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if _, err := tx.ExecContext(ctx, activeSessionTreeCTE+` DELETE FROM outbox_events WHERE session_id IN (SELECT id FROM _tree)`, sessionID); err != nil {
+		return err
+	}
 	_, _ = tx.ExecContext(ctx, activeSessionTreeCTE+` DELETE FROM file_checkpoints WHERE session_id IN (SELECT id FROM _tree)`, sessionID)
 	_, _ = tx.ExecContext(ctx, activeSessionTreeCTE+` DELETE FROM turn_telemetry WHERE session_id IN (SELECT id FROM _tree)`, sessionID)
 	_, _ = tx.ExecContext(ctx, activeSessionTreeCTE+` DELETE FROM session_events WHERE session_id IN (SELECT id FROM _tree)`, sessionID)
@@ -633,6 +636,7 @@ func scanSessionRow(row *sql.Row) (*SessionRecord, error) {
 }
 
 type SessionEvent struct {
+	OutboxID   int64           `json:"-"` // local delivery handle, only sent in the envelope
 	SessionID  string          `json:"session_id"`
 	Seq        uint64          `json:"seq"`
 	TurnIdx    int             `json:"turn_idx"`
@@ -672,6 +676,16 @@ func (s *Store) sessionMaxSeqLocked(ctx context.Context, tx *sql.Tx, sessionID s
 // AppendSessionEvent atomically assigns the next monotonic seq (if ev.Seq == 0), persists the event,
 // increments referenced blob ref_counts, and optionally enqueues an Outbox entry for offline sync.
 func (s *Store) AppendSessionEvent(ctx context.Context, ev SessionEvent, enqueueOutbox bool) (SessionEvent, error) {
+	return s.appendSessionEvent(ctx, ev, enqueueOutbox, "", 0)
+}
+
+// AppendRunnerEvent returns seq zero for an already committed delivery. An
+// older runner without a delivery ID retains normal sequence assignment.
+func (s *Store) AppendRunnerEvent(ctx context.Context, ev SessionEvent, runnerID string, outboxID int64) (SessionEvent, error) {
+	return s.appendSessionEvent(ctx, ev, false, runnerID, outboxID)
+}
+
+func (s *Store) appendSessionEvent(ctx context.Context, ev SessionEvent, enqueueOutbox bool, runnerID string, outboxID int64) (SessionEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -680,6 +694,17 @@ func (s *Store) AppendSessionEvent(ctx context.Context, ev SessionEvent, enqueue
 		return ev, err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	if outboxID > 0 && runnerID != "" {
+		res, err := tx.ExecContext(ctx, `INSERT INTO runner_event_receipts(session_id,runner_id,outbox_id,created_at)
+			VALUES(?,?,?,?) ON CONFLICT DO NOTHING`, ev.SessionID, runnerID, outboxID, ev.CreatedAt)
+		if err != nil {
+			return ev, err
+		}
+		if count, err := res.RowsAffected(); err != nil || count == 0 {
+			return SessionEvent{}, err
+		}
+	}
 
 	maxSeq, err := s.sessionMaxSeqLocked(ctx, tx, ev.SessionID)
 	if err != nil {
@@ -720,11 +745,19 @@ func (s *Store) AppendSessionEvent(ctx context.Context, ev SessionEvent, enqueue
 	_, _ = tx.ExecContext(ctx, `UPDATE sessions SET updated_at = ?, last_active_at = ? WHERE id = ?`, ev.CreatedAt, ev.CreatedAt, ev.SessionID)
 
 	if enqueueOutbox {
-		frameBytes, _ := json.Marshal(ev)
-		if _, err := tx.ExecContext(ctx, `
+		frameBytes, err := json.Marshal(ev)
+		if err != nil {
+			return ev, err
+		}
+		res, err := tx.ExecContext(ctx, `
 			INSERT INTO outbox_events (session_id, seq, frame_type, frame_json, acked, created_at)
 			VALUES (?, ?, 'session.event', ?, 0, ?)
-		`, ev.SessionID, ev.Seq, string(frameBytes), ev.CreatedAt); err != nil {
+		`, ev.SessionID, ev.Seq, string(frameBytes), ev.CreatedAt)
+		if err != nil {
+			return ev, err
+		}
+		ev.OutboxID, err = res.LastInsertId()
+		if err != nil {
 			return ev, err
 		}
 	}
@@ -988,6 +1021,9 @@ func (s *Store) TruncateSessionEventsFrom(ctx context.Context, sessionID string,
 
 	_, _ = tx.ExecContext(ctx, `DELETE FROM file_checkpoints WHERE session_id = ? AND event_seq >= ?`, sessionID, int64(fromSeq))
 
+	if _, err := tx.ExecContext(ctx, `DELETE FROM outbox_events WHERE session_id = ? AND seq >= ?`, sessionID, fromSeq); err != nil {
+		return 0, err
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM session_events WHERE session_id = ? AND seq >= ?`, sessionID, fromSeq)
 	if err != nil {
 		return 0, err
@@ -1200,13 +1236,17 @@ func queryEventsFromDB(ctx context.Context, db *sql.DB, sessionID string, afterS
 }
 
 func (s *Store) ListUnackedOutbox(ctx context.Context, limit int) ([]OutboxEntry, error) {
+	return s.ListUnackedOutboxAfter(ctx, 0, limit)
+}
+
+func (s *Store) ListUnackedOutboxAfter(ctx context.Context, after int64, limit int) ([]OutboxEntry, error) {
 	if limit <= 0 {
 		limit = 200
 	}
 	rows, err := s.mainDB.QueryContext(ctx, `
 		SELECT id, session_id, seq, frame_type, frame_json, created_at
-		FROM outbox_events WHERE acked = 0 ORDER BY id ASC LIMIT ?
-	`, limit)
+		FROM outbox_events WHERE acked = 0 AND id > ? ORDER BY id ASC LIMIT ?
+	`, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1222,6 +1262,17 @@ func (s *Store) ListUnackedOutbox(ctx context.Context, limit int) ([]OutboxEntry
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// AckOutboxEvent removes exactly the acknowledged delivery. The sequence-only
+// branch is for older servers that do not echo outbox_id.
+func (s *Store) AckOutboxEvent(ctx context.Context, id int64, sessionID string, seq uint64) error {
+	if id > 0 {
+		_, err := s.mainDB.ExecContext(ctx, `DELETE FROM outbox_events WHERE id=? AND session_id=? AND seq=?`, id, sessionID, seq)
+		return err
+	}
+	_, err := s.mainDB.ExecContext(ctx, `DELETE FROM outbox_events WHERE session_id=? AND seq=?`, sessionID, seq)
+	return err
 }
 
 func (s *Store) AckOutboxUpTo(ctx context.Context, maxID int64) error {

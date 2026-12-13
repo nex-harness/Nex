@@ -3,7 +3,6 @@ package runner
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -31,6 +30,13 @@ type runnerApprover struct {
 }
 
 func (ra *runnerApprover) RequestApproval(ctx context.Context, req agent.ApprovalRequest) (bool, string, error) {
+	return agent.RequestToolApproval(ctx, ra, req, 0, func(ev agent.Event) {
+		payload, _ := json.Marshal(ev)
+		ra.node.recordAndEmitSessionEvent(context.Background(), ra.sessionID, ev.TurnIdx, string(ev.Type), payload, nil)
+	})
+}
+
+func (ra *runnerApprover) RequestApprovalWhenReady(ctx context.Context, req agent.ApprovalRequest, publish func()) (bool, string, error) {
 	if !ra.hasUI || !ra.node.IsOnline() {
 		return false, "permission denied: runner is in headless/offline mode", nil
 	}
@@ -44,6 +50,7 @@ func (ra *runnerApprover) RequestApproval(ctx context.Context, req agent.Approva
 		ra.node.mu.Unlock()
 	}()
 
+	publish()
 	select {
 	case res := <-ch:
 		return res.Approved, res.Reason, nil
@@ -131,29 +138,24 @@ func (n *Node) recordAndEmitSessionEvent(ctx context.Context, sessionID string, 
 		return
 	}
 
-	online := n.IsOnline()
+	n.outboxMu.Lock()
+	defer n.outboxMu.Unlock()
 	saved, err := n.store.AppendSessionEvent(ctx, store.SessionEvent{
 		SessionID:  sessionID,
 		TurnIdx:    turnIdx,
 		EventType:  evType,
 		Payload:    payload,
 		BlobHashes: blobHashes,
-	}, !online)
-	if err != nil {
+	}, true)
+	if err != nil || !n.IsOnline() {
 		return
 	}
-
-	if online {
-		env, _ := protocol.NewEnvelope(protocol.TypeSessionEvent, saved)
-		env.SessionID = saved.SessionID
-		env.RunnerID = n.cfg.RunnerID
-		env.Seq = saved.Seq
-		if sendErr := n.sendEnvelope(ctx, env); sendErr != nil {
-			// Connection dropped right before write: store into Outbox for later replay
-			// without duplicating the already-persisted session_events row.
-			_ = n.store.EnqueueOutboxEvent(ctx, saved)
-		}
-	}
+	env, _ := protocol.NewEnvelope(protocol.TypeSessionEvent, saved)
+	env.SessionID = saved.SessionID
+	env.RunnerID = n.cfg.RunnerID
+	env.OutboxID = saved.OutboxID
+	env.Seq = saved.Seq
+	_ = n.sendEnvelope(ctx, env) // retained until outbox.ack, including on write errors
 }
 
 func (n *Node) resolveProviderAndModel(ctx context.Context, provID, modelID string) (ai.Provider, string, string, ai.ModelMeta, error) {
@@ -295,102 +297,6 @@ func (n *Node) resolveGoalConfig(ctx context.Context, fallbackProv ai.Provider, 
 	return cfg
 }
 
-func (n *Node) latestRealContextTokens(ctx context.Context, sessionID string) int {
-	if n.store == nil || sessionID == "" {
-		return 0
-	}
-	evs, err := n.store.ListSessionEventsAfter(ctx, sessionID, 0)
-	if err != nil {
-		return 0
-	}
-	latest := 0
-	for _, ev := range evs {
-		switch ev.EventType {
-		case string(agent.EventCompaction):
-			var parsed struct {
-				CompactedMessages []ai.Message          `json:"compacted_messages"`
-				PrunedToolResults map[string]string     `json:"pruned_tool_results"`
-				Compaction        *agent.CompactionInfo `json:"compaction"`
-			}
-			if json.Unmarshal(ev.Payload, &parsed) == nil {
-				if len(parsed.CompactedMessages) > 0 {
-					// History was replaced by a full compaction checkpoint; discard pre-compaction observations.
-					latest = 0
-				} else if len(parsed.PrunedToolResults) > 0 {
-					// Microcompaction pruned bulky tool outputs without resetting the entire history;
-					// preserve the adjusted token count when available.
-					if parsed.Compaction != nil && parsed.Compaction.AfterTokens > 0 {
-						latest = parsed.Compaction.AfterTokens
-					} else {
-						latest = 0
-					}
-				}
-			}
-		case string(agent.EventTurnEnd):
-			var parsed struct {
-				Telemetry *store.TurnTelemetry `json:"telemetry"`
-			}
-			if json.Unmarshal(ev.Payload, &parsed) == nil && parsed.Telemetry != nil {
-				t := parsed.Telemetry
-				// Only trust provider-reported usage (ignore heuristic fallbacks where input/cache/output are all 0).
-				realIn := t.InputTokens + t.CacheReadTokens + t.CacheWriteTokens
-				if realIn > 0 {
-					latest = realIn
-				}
-			}
-		}
-	}
-	return latest
-}
-
-func (n *Node) loadSessionMessages(ctx context.Context, sessionID string) []ai.Message {
-	evs, err := n.store.ListSessionEventsAfter(ctx, sessionID, 0)
-	if err != nil {
-		return nil
-	}
-	var msgs []ai.Message
-	for _, ev := range evs {
-		switch ev.EventType {
-		case string(agent.EventCompaction):
-			var parsed struct {
-				CompactedMessages []ai.Message      `json:"compacted_messages"`
-				PrunedToolResults map[string]string `json:"pruned_tool_results"`
-			}
-			if json.Unmarshal(ev.Payload, &parsed) == nil {
-				if len(parsed.CompactedMessages) > 0 {
-					msgs = make([]ai.Message, len(parsed.CompactedMessages))
-					copy(msgs, parsed.CompactedMessages)
-				} else if len(parsed.PrunedToolResults) > 0 {
-					agent.ApplyPrunedToolResults(msgs, parsed.PrunedToolResults)
-				}
-			}
-		case string(agent.EventMessageEnd):
-			var parsed struct {
-				Message *ai.Message `json:"message"`
-			}
-			if json.Unmarshal(ev.Payload, &parsed) == nil && parsed.Message != nil {
-				msgs = append(msgs, *parsed.Message)
-			}
-		case string(agent.EventToolExecutionEnd):
-			var parsed struct {
-				ToolCallID string        `json:"tool_call_id"`
-				ToolName   string        `json:"tool_name"`
-				ToolResult *tools.Result `json:"tool_result"`
-			}
-			if json.Unmarshal(ev.Payload, &parsed) == nil && parsed.ToolCallID != "" && parsed.ToolResult != nil {
-				msgs = append(msgs, ai.NewToolResultMessage(
-					parsed.ToolCallID,
-					parsed.ToolName,
-					parsed.ToolResult.Output,
-					parsed.ToolResult.IsError,
-					parsed.ToolResult.ExtraBlocks...,
-				))
-			}
-		}
-	}
-	return msgs
-}
-
 type slashCommandExecutor interface {
 	HasCommand(name string) bool
 	ExecuteCommand(ctx context.Context, name, args string) error
@@ -416,24 +322,14 @@ func (n *Node) ExecutePrompt(
 	triggerSource string,
 	hasUI bool,
 ) (*ai.Message, error) {
-	n.mu.Lock()
-	if n.draining {
-		n.mu.Unlock()
-		return nil, errors.New("runner is draining for update")
-	}
-	n.activeTurns++
-	n.mu.Unlock()
-	defer func() {
-		n.mu.Lock()
-		if n.activeTurns > 0 {
-			n.activeTurns--
-		}
-		n.mu.Unlock()
-	}()
-
 	if p.SessionID == "" {
 		p.SessionID = "sess_" + uuid.NewString()
 	}
+	parentCtx, release, err := n.acquirePrompt(parentCtx, p.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	workDir := p.WorkspacePath
 	if workDir == "" {
 		workDir = n.cfg.WorkspaceDefault
@@ -518,12 +414,22 @@ func (n *Node) ExecutePrompt(
 			sessRec.ThinkingEffort = string(p.ThinkingEffort)
 		}
 		sessRec.PermissionMode = string(permMode)
-		updated, _ := n.store.CreateOrUpdateSession(parentCtx, *sessRec)
+		updated, updateErr := n.store.CreateOrUpdateSession(parentCtx, *sessRec)
+		if updateErr != nil {
+			return nil, updateErr
+		}
 		sessRec = &updated
 	}
 
-	history := n.loadSessionMessages(parentCtx, sessRec.ID)
-	lastObservedTokens := n.latestRealContextTokens(parentCtx, sessRec.ID)
+	restored, err := n.restorePrompt(parentCtx, sessRec.ID)
+	if err != nil {
+		sessRec.Status = "idle"
+		_, _ = n.store.CreateOrUpdateSession(context.Background(), *sessRec)
+		raw, _ := json.Marshal(agent.Event{Type: agent.EventAgentEnd, Reason: "error", Error: err.Error()})
+		n.recordAndEmitSessionEvent(context.Background(), sessRec.ID, 0, string(agent.EventAgentEnd), raw, nil)
+		return nil, fmt.Errorf("restore session history: %w", err)
+	}
+	history, lastObservedTokens := restored.messages, restored.tokens
 
 	// Resolve scoped runtime CLI credentials & environment variables for this session / cron run
 	sessionEnv, configuredEnvKeys := n.store.ResolveEffectiveEnv(parentCtx, n.cfg.RunnerID, workDir, triggerSource, p.CronCredentialIDs)
@@ -552,11 +458,12 @@ func (n *Node) ExecutePrompt(
 		sessionTools, bgCleanup = tools.DefaultCodingToolsWithCleanup()
 		defer bgCleanup()
 	}
-	if len(sessionEnv) > 0 {
-		for _, tl := range sessionTools {
-			if bt, ok := tl.(*tools.BashTool); ok {
-				bt.SetExtraEnv(sessionEnv)
-			}
+	for _, tl := range sessionTools {
+		switch t := tl.(type) {
+		case *tools.TodoWriteTool:
+			t.Restore(restored.todos)
+		case *tools.BashTool:
+			t.SetExtraEnv(sessionEnv)
 		}
 	}
 	memStore := &runnerMemoryStore{node: n}
@@ -604,7 +511,8 @@ func (n *Node) ExecutePrompt(
 	var hooks agent.Hooks
 	var extCleanup func()
 	if n.cfg.Extensions != nil {
-		extraTools, extraSecs, h, cleanupFn, extErr := n.cfg.Extensions.PrepareSession(parentCtx, *sessRec, n, hasUI)
+		extCtx := context.WithValue(parentCtx, sessionEnvKey{}, sessionEnv)
+		extraTools, extraSecs, h, cleanupFn, extErr := n.cfg.Extensions.PrepareSession(extCtx, *sessRec, n, hasUI)
 		if extErr == nil {
 			sessionTools = append(sessionTools, extraTools...)
 			sections = append(sections, extraSecs...)
@@ -809,20 +717,23 @@ func (n *Node) ExecutePrompt(
 					userMsg := ai.NewUserTextMessage(p.Text)
 					emitRaw(agent.Event{Type: agent.EventMessageEnd, Message: &userMsg})
 
+					// Keep workflow steps out of model history while reusing the normal
+					// tool hooks, permissions and approval lifecycle.
+					wfTools := agent.NewLoop(agent.LoopConfig{
+						SessionID: sessRec.ID, WorkDir: workDir, PermissionMode: permMode,
+						Tools: sessionTools, Hooks: hooks,
+						Approver: &runnerApprover{node: n, sessionID: sessRec.ID, hasUI: hasUI},
+						OnEvent: func(ev agent.Event) {
+							if ev.Type == agent.EventApprovalRequested || ev.Type == agent.EventApprovalResolved {
+								emitRaw(ev)
+							}
+						},
+					}, nil)
 					wfRes, wfErr := workflow.ExecuteCodeWorkflow(runCtx, wfDef, wfArgs, workflow.RuntimeCallbacks{
 						RunBash: func(bCtx context.Context, command string) (string, error) {
-							var bashTool tools.Tool
-							for _, t := range sessionTools {
-								if t.Name() == "bash" {
-									bashTool = t
-									break
-								}
-							}
-							if bashTool == nil {
-								return "", fmt.Errorf("bash tool unavailable")
-							}
 							argJSON, _ := json.Marshal(map[string]any{"command": command})
-							res, err := bashTool.Execute(bCtx, "wf_bash", argJSON, nil)
+							call := ai.ToolCallBlock("wf_"+uuid.NewString(), "bash", argJSON)
+							res, err := wfTools.ExecuteTool(bCtx, 0, call)
 							if err != nil {
 								return res.Output, err
 							}
@@ -870,7 +781,7 @@ func (n *Node) ExecutePrompt(
 				}
 
 				// Prompt-based workflow: expand template and optionally override thinking_effort / permission_mode
-				p.Text = workflow.RenderPrompt(wfDef, wfArgs)
+				modelText = workflow.RenderPrompt(wfDef, wfArgs)
 				if wfDef.ThinkingEffort != "" && p.ThinkingEffort == "" {
 					p.ThinkingEffort = ai.ThinkingEffort(wfDef.ThinkingEffort)
 				}

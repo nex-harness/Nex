@@ -171,11 +171,13 @@ type Node struct {
 	isDev        bool
 	updater      *Updater
 
+	outboxMu sync.Mutex // order the reconnect backlog before new persistent events
 	wsMu sync.RWMutex
 	ws   *websocket.Conn
 
 	mu                 sync.Mutex
 	activeSessions     map[string]*activeSession
+	promptQueues       map[string][]*promptSlot
 	bgWakeSuppressed   map[string]bool
 	sessionBgTasks     map[string]*tools.BackgroundTaskManager
 	sessionFileStates  map[string]*tools.FileStateTracker
@@ -645,6 +647,9 @@ func (n *Node) AbortSession(ctx context.Context, sessionID string) {
 	n.bgWakeSuppressed[sessionID] = true
 	as := n.activeSessions[sessionID]
 	var cancels []context.CancelFunc
+	for _, slot := range n.promptQueues[sessionID] {
+		cancels = append(cancels, slot.cancel)
+	}
 	if as != nil && as.cancel != nil {
 		cancels = append(cancels, as.cancel)
 	}
@@ -751,6 +756,12 @@ func (n *Node) ActiveWorkCount() int {
 // Close shuts down active sessions, detached background tasks, PTYs, and the local store.
 func (n *Node) Close() error {
 	n.mu.Lock()
+	n.draining = true
+	for _, queue := range n.promptQueues {
+		for _, slot := range queue {
+			slot.cancel()
+		}
+	}
 	for _, as := range n.activeSessions {
 		as.cancel()
 	}
@@ -920,9 +931,16 @@ func (n *Node) connectOnce(ctx context.Context) error {
 		n.ApplyConfigSnapshot(ctx, welcome.Snapshot)
 	}
 
+	n.outboxMu.Lock()
 	n.wsMu.Lock()
 	n.ws = ws
 	n.wsMu.Unlock()
+	flushCtx, stopFlush := context.WithCancel(ctx)
+	defer stopFlush()
+	go func() {
+		defer n.outboxMu.Unlock()
+		n.flushOutbox(flushCtx)
+	}()
 	log.Printf("nex-runner (%s): connected to %s (workspace=%s)", n.cfg.RunnerID, n.cfg.ServerWSURL, n.cfg.WorkspaceDefault)
 	if welcomeDecoded && n.updater != nil {
 		n.updater.HandleWelcome(ctx, welcome)
@@ -934,9 +952,6 @@ func (n *Node) connectOnce(ctx context.Context) error {
 		}
 		n.wsMu.Unlock()
 	}()
-
-	// Flush any offline Outbox events accumulated while disconnected!
-	go n.flushOutbox(ctx)
 
 	for {
 		msgType, data, err := ws.Read(ctx)
@@ -1056,12 +1071,8 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 		_ = n.store.UpsertAgentProfile(ctx, ap)
 	}
 	// Cache Skills & compiled Plugins to local disk (~/.nex-runner/skills & plugins) for offline execution!
-	skillsDir := filepath.Join(n.cfg.DataDir, "skills")
-	for _, sk := range snap.Skills {
-		_ = n.store.UpsertSkill(ctx, sk)
-		dir := filepath.Join(skillsDir, sk.Name)
-		_ = os.MkdirAll(dir, 0o700)
-		_ = os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(sk.ContentMD), 0o600)
+	if snap.SkillsSynced || snap.Skills != nil {
+		n.syncSkills(ctx, snap.Skills)
 	}
 	if snap.SkillVisibilityRules != nil {
 		_ = n.store.SaveSkillVisibilityRules(ctx, snap.SkillVisibilityRules)
@@ -1313,26 +1324,26 @@ func globalInstructionsPath() (string, error) {
 	return filepath.Join(home, ".nex", "AGENTS.md"), nil
 }
 
+// Advance by local delivery ID, independently of acknowledgements arriving
+// on the websocket reader. Never resend a full first page in a busy loop.
 func (n *Node) flushOutbox(ctx context.Context) {
-	for {
-		entries, err := n.store.ListUnackedOutbox(ctx, 100)
+	var after int64
+	for ctx.Err() == nil {
+		entries, err := n.store.ListUnackedOutboxAfter(ctx, after, 100)
 		if err != nil || len(entries) == 0 {
 			return
 		}
-		var maxSentID int64
 		for _, e := range entries {
 			env, _ := protocol.NewEnvelope(protocol.TypeSessionEvent, nil)
 			env.SessionID = e.SessionID
 			env.RunnerID = n.cfg.RunnerID
+			env.OutboxID = e.ID
 			env.Seq = e.Seq
 			env.Payload = e.FrameJSON
 			if err := n.sendEnvelope(ctx, env); err != nil {
 				return
 			}
-			maxSentID = e.ID
-		}
-		if maxSentID > 0 {
-			_ = n.store.AckOutboxUpTo(ctx, maxSentID)
+			after = e.ID
 		}
 		if len(entries) < 100 {
 			return
@@ -1349,7 +1360,12 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 		}
 
 	case protocol.TypeOutboxAck:
-		// Outbox batch ack handled on send; individual acks also supported cleanly.
+		var ack protocol.OutboxAckPayload
+		if json.Unmarshal(env.Payload, &ack) == nil && ack.SessionID != "" && ack.AckSeq > 0 {
+			if err := n.store.AckOutboxEvent(ctx, ack.OutboxID, ack.SessionID, ack.AckSeq); err != nil {
+				log.Printf("[runner] acknowledge event %d: %v", ack.OutboxID, err)
+			}
+		}
 
 	case protocol.TypeRunnerUpdate:
 		var up protocol.RunnerUpdatePayload

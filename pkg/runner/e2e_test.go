@@ -130,10 +130,14 @@ func TestEndToEndOfflineOutboxOnlineApprovalAndBlobPull(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		evs, _ := srvStore.ListSessionEventsAfter(ctx, "sess_offline_1", 0)
-		if len(evs) >= 4 {
+		pending, err := node.Store().ListUnackedOutbox(ctx, 1)
+		if len(evs) >= 4 && err == nil && len(pending) == 0 {
 			break
 		}
 		time.Sleep(40 * time.Millisecond)
+	}
+	if pending, err := node.Store().ListUnackedOutbox(ctx, 1); err != nil || len(pending) != 0 {
+		t.Fatalf("server did not confirm all deliveries: pending=%d err=%v", len(pending), err)
 	}
 	syncedEvs, err := srvStore.ListSessionEventsAfter(ctx, "sess_offline_1", 0)
 	if err != nil || len(syncedEvs) < 4 {

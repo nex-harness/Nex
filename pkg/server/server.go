@@ -380,7 +380,7 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		}
 	}
 	profiles, _ := s.store.ListAgentProfiles(ctx)
-	allSkills, _ := s.store.ListSkills(ctx)
+	allSkills, skillsErr := s.store.ListSkills(ctx)
 	allPlugins, _ := s.store.ListPlugins(ctx)
 	allWorkflows, _ := s.store.ListWorkflows(ctx)
 	allMCP, _ := s.store.ListMCPServers(ctx)
@@ -483,6 +483,7 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		Models:               models,
 		AgentProfiles:        profiles,
 		Skills:               skills,
+		SkillsSynced:         skillsErr == nil,
 		SkillVisibilityRules: skillVisRules,
 		Plugins:              plugins,
 		PluginsSynced:        true,

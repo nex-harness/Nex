@@ -483,6 +483,23 @@ func (s *Server) ingestRunnerSessionEvent(ctx context.Context, rc *runnerConn, e
 		return
 	}
 
+	acknowledge := func() {
+		ack, _ := protocol.NewEnvelope(protocol.TypeOutboxAck, protocol.OutboxAckPayload{
+			SessionID: ev.SessionID, OutboxID: env.OutboxID, AckSeq: ev.Seq,
+		})
+		_ = rc.sendJSON(ctx, ack)
+	}
+	// Insert the receipt with the event before applying side effects. A lost
+	// ACK must not trigger a second broadcast, metadata update or cron count.
+	savedEv, err := s.store.AppendRunnerEvent(ctx, ev, rc.id, env.OutboxID)
+	if err != nil {
+		return
+	}
+	if savedEv.Seq == 0 {
+		acknowledge()
+		return
+	}
+
 	// Ensure session row exists on Server (including offline Cron or Subagent sessions created on Runner!)
 	var evPayload struct {
 		SessionMeta *store.SessionRecord `json:"session_meta,omitempty"`
@@ -513,11 +530,6 @@ func (s *Server) ingestRunnerSessionEvent(ctx context.Context, rc *runnerConn, e
 			RunnerID: rc.id,
 			Title:    "Runner Session",
 		})
-	}
-
-	savedEv, err := s.store.AppendSessionEvent(ctx, ev, false)
-	if err != nil {
-		return
 	}
 
 	if isNewCronSession {
@@ -561,12 +573,7 @@ func (s *Server) ingestRunnerSessionEvent(ctx context.Context, rc *runnerConn, e
 		_ = s.store.RecordTurnTelemetry(ctx, tel)
 	}
 
-	// Acknowledge back to Runner so it marks Outbox entry as synced
-	ackEnv, _ := protocol.NewEnvelope(protocol.TypeOutboxAck, protocol.OutboxAckPayload{
-		SessionID: savedEv.SessionID,
-		AckSeq:    savedEv.Seq,
-	})
-	_ = rc.sendJSON(ctx, ackEnv)
+	acknowledge()
 
 	// Broadcast to subscribed Web/Desktop/Mobile clients
 	outEnv, _ := protocol.NewEnvelope(protocol.TypeSessionEvent, savedEv)

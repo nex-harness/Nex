@@ -446,19 +446,21 @@ func (w *DefaultRuntimeWiring) RunChildSession(
 		Text:             req.Prompt,
 	}, "subagent", w.node.IsOnline())
 
-	steerFn := func(text string) {
-		w.node.mu.Lock()
-		as := w.node.activeSessions[childSessionID]
-		w.node.mu.Unlock()
-		if as != nil {
-			as.loop.Steer(ai.NewUserTextMessage(text))
-		}
+	if err != nil || msg == nil {
+		return "", nil, err
 	}
+	return msg.PlainText(), nil, nil
+}
 
-	if err != nil {
-		return "", steerFn, err
+func (w *DefaultRuntimeWiring) SteerChildSession(id, text string) bool {
+	w.node.mu.Lock()
+	as := w.node.activeSessions[id]
+	w.node.mu.Unlock()
+	if as == nil || as.loop == nil {
+		return false
 	}
-	return msg.PlainText(), steerFn, nil
+	as.loop.Steer(ai.NewUserTextMessage(text))
+	return true
 }
 
 func (w *DefaultRuntimeWiring) NotifyParentBackgroundDone(parentSessionID, subagentID, summary string) {
@@ -466,7 +468,14 @@ func (w *DefaultRuntimeWiring) NotifyParentBackgroundDone(parentSessionID, subag
 		return
 	}
 	noteText := fmt.Sprintf("[Background subagent %s completed]\n%s", subagentID, summary)
-	w.node.wakeSessionWithBackgroundNotification(parentSessionID, subagentID, noteText)
+	// Programmatic spawns have no run-scoped report queue. Never restart an
+	// idle conversation to deliver a late child result.
+	w.node.mu.Lock()
+	parent := w.node.activeSessions[parentSessionID]
+	w.node.mu.Unlock()
+	if parent != nil && parent.loop != nil {
+		parent.loop.EnqueueBackgroundNotification(subagentID, ai.NewUserTextMessage(noteText))
+	}
 }
 
 func (w *DefaultRuntimeWiring) ListBackgroundSubagents(parentSessionID string) []protocol.BackgroundTaskInfo {
@@ -541,6 +550,8 @@ func (b *sessionUIBridge) SendUserMessage(text string) {
 	}()
 }
 
+type sessionEnvKey struct{}
+
 func (w *DefaultRuntimeWiring) PrepareSession(
 	ctx context.Context,
 	sess store.SessionRecord,
@@ -585,17 +596,17 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 	var extraSections []ai.SystemSection
 
 	// 0. Hot-discover workspace/user .mcp.json servers & inject effective Vault credentials into MCP processes
-	if localDiscovered := codemode.DiscoverLocalMCPServers(sess.WorkspacePath, ""); len(localDiscovered) > 0 {
-		w.mcpPool.MergeDiscoveredServers(localDiscovered)
+	credEnv, ok := ctx.Value(sessionEnvKey{}).(map[string]string)
+	if !ok {
+		credEnv, _ = node.store.ResolveEffectiveEnv(ctx, node.cfg.RunnerID, sess.WorkspacePath, "chat", nil)
 	}
-	credEnv, _ := node.store.ResolveEffectiveEnv(ctx, node.cfg.RunnerID, sess.WorkspacePath, "chat", nil)
-	w.mcpPool.SetExtraEnv(credEnv)
+	pool, releasePool := w.mcpPool.BindWorkspace(sess.WorkspacePath, codemode.DiscoverLocalMCPServers(sess.WorkspacePath, ""), credEnv)
 
 	// 1. Mount MCP `codemode` sandbox tool (enforcing plugin hooks + interactive approvals on every inner call!)
 	approver := &runnerApprover{node: node, sessionID: sess.ID, hasUI: hasUI}
-	cmTool := codemode.NewTool(w.mcpPool, codemode.NewSessionKV(), func(callCtx context.Context, fullName string, readOnly bool, args json.RawMessage) error {
+	cmTool := codemode.NewTool(pool, codemode.NewSessionKV(), func(callCtx context.Context, fullName string, readOnly bool, args json.RawMessage) error {
 		if ns, _, ok := strings.Cut(fullName, "."); ok && ns != "" {
-			if !w.mcpPool.IsNamespaceVisibleInWorkspace(ns, sess.WorkspacePath) {
+			if !pool.IsNamespaceVisibleInWorkspace(ns, sess.WorkspacePath) {
 				return fmt.Errorf("MCP server %q is hidden or disabled in workspace %s", ns, sess.WorkspacePath)
 			}
 		}
@@ -622,7 +633,7 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 				return fmt.Errorf("permission denied for %s: %s", fullName, reason)
 			}
 		}
-		if !readOnly && sess.PermissionMode == string(agent.PermissionReadOnly) {
+		if !readOnly && (sess.PermissionMode == string(agent.PermissionReadOnly) || sess.PermissionMode == string(agent.PermissionPlan)) {
 			return fmt.Errorf("session is read-only; cannot call write MCP tool %s", fullName)
 		}
 		return nil
@@ -656,7 +667,7 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 	}
 	extraTools = append(extraTools, cmTool)
 
-	if mcpSummary := w.mcpPool.NamespaceSummaryPromptForWorkspace(sess.WorkspacePath); mcpSummary != "" {
+	if mcpSummary := pool.NamespaceSummaryPromptForWorkspace(sess.WorkspacePath); mcpSummary != "" {
 		extraSections = append(extraSections, ai.SystemSection{
 			Category: agent.CatMCPTools,
 			Content:  mcpSummary,
@@ -696,7 +707,7 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 		})
 	}
 
-	return extraTools, extraSections, reg, func() {}, nil
+	return extraTools, extraSections, reg, releasePool, nil
 }
 
 func (w *DefaultRuntimeWiring) OnSnapshotApplied(ctx context.Context, snap *protocol.ConfigSnapshot) {

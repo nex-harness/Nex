@@ -142,6 +142,7 @@ const (
 
 // Envelope is the self-describing JSON WebSocket message frame.
 type Envelope struct {
+	OutboxID  int64           `json:"outbox_id,omitempty"`
 	V         int             `json:"v"`
 	ID        string          `json:"id"`
 	ReplyTo   string          `json:"reply_to,omitempty"`
@@ -557,7 +558,8 @@ type ConfigSnapshot struct {
 	Models               []ai.ModelMeta                       `json:"models,omitempty"`
 	AgentProfiles        []store.AgentProfile                 `json:"agent_profiles,omitempty"`
 	Skills               []store.SkillRecord                  `json:"skills,omitempty"`
-	SkillVisibilityRules map[string]store.SkillVisibilityRule `json:"skill_visibility_rules,omitempty"`
+	SkillsSynced         bool                                 `json:"skills_synced,omitempty"`
+	SkillVisibilityRules map[string]store.SkillVisibilityRule `json:"skill_visibility_rules"`
 	Plugins              []store.PluginRecord                 `json:"plugins,omitempty"`
 	PluginsSynced        bool                                 `json:"plugins_synced,omitempty"`
 	Workflows            []store.WorkflowRecord               `json:"workflows,omitempty"`
@@ -792,6 +794,7 @@ type CronManagePayload struct {
 
 // OutboxAckPayload confirms persistence of Runner outbox event IDs / sequences on Server.
 type OutboxAckPayload struct {
+	OutboxID  int64  `json:"outbox_id,omitempty"`
 	SessionID string `json:"session_id"`
 	AckSeq    uint64 `json:"ack_seq"`
 }

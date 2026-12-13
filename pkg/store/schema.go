@@ -233,6 +233,10 @@ CREATE TABLE IF NOT EXISTS session_events (
     PRIMARY KEY (session_id, seq)
 );
 
+CREATE INDEX IF NOT EXISTS idx_prompt_checkpoints ON session_events(session_id, seq) WHERE event_type='compaction';
+CREATE INDEX IF NOT EXISTS idx_prompt_todos ON session_events(session_id, seq)
+    WHERE event_type='tool_execution_end' AND instr(payload_json,'"todo_write"')>0;
+
 CREATE TABLE IF NOT EXISTS turn_telemetry (
     id                      TEXT PRIMARY KEY,
     session_id              TEXT NOT NULL,
@@ -274,6 +278,17 @@ CREATE TABLE IF NOT EXISTS outbox_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_outbox_unacked ON outbox_events(acked, id);
+CREATE INDEX IF NOT EXISTS idx_outbox_session ON outbox_events(session_id, seq);
+
+-- Receipts are written in the same transaction as the event. Runner and
+-- server sequence numbers may differ. Retain receipts across history rewind.
+CREATE TABLE IF NOT EXISTS runner_event_receipts (
+    session_id TEXT NOT NULL,
+    runner_id TEXT NOT NULL,
+    outbox_id INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY(session_id, runner_id, outbox_id, created_at)
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS usage_rollups_hourly (
     hour_bucket         INTEGER NOT NULL,
