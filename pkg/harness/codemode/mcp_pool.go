@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -238,6 +240,7 @@ type RemoteCaller interface {
 }
 
 type liveLocalConn struct {
+	inUse      int
 	session    *mcp.ClientSession
 	lastUsedAt time.Time
 	idleTTL    time.Duration
@@ -247,6 +250,10 @@ type liveLocalConn struct {
 // 1. Catalog index cached in memory/SQLite without keeping stdio processes alive.
 // 2. Spawn-on-First-Call + automatic Idle TTL process reaping for local stdio MCP servers.
 type Pool struct {
+	views        map[workspaceKey]*workspaceView
+	configured   []store.MCPServerRecord
+	spawning     map[string]chan struct{}
+	closed       bool
 	mu           sync.Mutex
 	servers      map[string]store.MCPServerRecord
 	discovered   map[string]DiscoveredMCPServer
@@ -264,6 +271,12 @@ type Pool struct {
 
 // NewPool constructs a lazy-loading MCP connection pool and starts the background idle reaper.
 func NewPool(remote RemoteCaller) *Pool {
+	p := newPool(remote)
+	go p.reapLoop()
+	return p
+}
+
+func newPool(remote RemoteCaller) *Pool {
 	p := &Pool{
 		servers:      make(map[string]store.MCPServerRecord),
 		discovered:   make(map[string]DiscoveredMCPServer),
@@ -274,7 +287,7 @@ func NewPool(remote RemoteCaller) *Pool {
 		customLocal:  make(map[string]func(ctx context.Context, toolName string, args json.RawMessage) (any, error)),
 		stopReaper:   make(chan struct{}),
 	}
-	go p.reapLoop()
+	p.spawning = make(map[string]chan struct{})
 	return p
 }
 
@@ -328,7 +341,7 @@ func mcpServerChanged(a, b store.MCPServerRecord) bool {
 	if a.Command != b.Command || a.URL != b.URL || a.Transport != b.Transport || a.HostMode != b.HostMode {
 		return true
 	}
-	return strings.Join(a.Args, "\x00") != strings.Join(b.Args, "\x00")
+	return !slices.Equal(a.Args, b.Args) || !maps.Equal(a.Env, b.Env) || !maps.Equal(a.Headers, b.Headers) || a.IdleTTLSec != b.IdleTTLSec || a.WorkspacePath != b.WorkspacePath
 }
 
 func (p *Pool) clearNamespaceCatalogLocked(namespace string) {
@@ -373,7 +386,18 @@ func (p *Pool) RegisterInProcessNamespace(
 // SyncServers updates the configured MCP server list and loads their cached tool catalogs without spawning idle processes.
 func (p *Pool) SyncServers(records []store.MCPServerRecord) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.configured = slices.Clone(records)
+	stale := p.syncLocked(records)
+	for _, v := range p.views {
+		v.pool.mu.Lock()
+		stale = append(stale, v.pool.syncLocked(records)...)
+		v.pool.mu.Unlock()
+	}
+	p.mu.Unlock()
+	closeSessions(stale)
+}
+
+func (p *Pool) syncLocked(records []store.MCPServerRecord) (stale []*mcp.ClientSession) {
 
 	nextMap := make(map[string]store.MCPServerRecord, len(records)+len(p.discovered))
 	var rebuilt []ToolEntry
@@ -414,6 +438,10 @@ func (p *Pool) SyncServers(records []store.MCPServerRecord) {
 		if len(rec.CatalogCache) > 0 {
 			_ = json.Unmarshal(rec.CatalogCache, &cached)
 		}
+		if prev, ok := p.servers[name]; ok && p.liveConns[name] != nil && !mcpServerChanged(prev, rec) {
+			rebuilt = append(rebuilt, existingByNS[name]...)
+			continue
+		}
 		if len(cached) > 0 {
 			for _, t := range cached {
 				t.Namespace = rec.Name
@@ -437,7 +465,7 @@ func (p *Pool) SyncServers(records []store.MCPServerRecord) {
 		nextRec, stillPresent := nextMap[name]
 		prevRec, hadPrev := p.servers[name]
 		if !stillPresent || (hadPrev && mcpServerChanged(prevRec, nextRec)) {
-			_ = lc.session.Close()
+			stale = append(stale, lc.session)
 			delete(p.liveConns, name)
 		}
 	}
@@ -451,6 +479,7 @@ func (p *Pool) SyncServers(records []store.MCPServerRecord) {
 
 	p.servers = nextMap
 	p.catalog = rebuilt
+	return stale
 }
 
 func (p *Pool) isNamespaceVisibleLocked(namespace, workspacePath string) bool {
@@ -470,6 +499,7 @@ func (p *Pool) isNamespaceVisibleLocked(namespace, workspacePath string) bool {
 
 // IsNamespaceVisibleInWorkspace returns true when a namespace is enabled for workspacePath and not hidden.
 func (p *Pool) IsNamespaceVisibleInWorkspace(namespace, workspacePath string) bool {
+	p = p.scoped(workspacePath)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.isNamespaceVisibleLocked(namespace, workspacePath)
@@ -482,6 +512,7 @@ func (p *Pool) NamespaceSummaryPrompt() string {
 
 // NamespaceSummaryPromptForWorkspace builds the MCP namespace summary filtered by per-workspace visibility & exposure.
 func (p *Pool) NamespaceSummaryPromptForWorkspace(workspacePath string) string {
+	p = p.scoped(workspacePath)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if len(p.catalog) == 0 && len(p.servers) == 0 {
@@ -657,7 +688,11 @@ func (p *Pool) SearchTools(query, namespace string, limit int) []map[string]any 
 // SearchToolsCtx searches the MCP catalog, filtering to namespaces visible in workspacePath and lazily
 // hydrating uncached runner-local MCP servers (e.g. workspace .mcp.json servers) on demand.
 func (p *Pool) SearchToolsCtx(ctx context.Context, query, namespace, workspacePath string, limit int) []map[string]any {
+	p = p.scoped(workspacePath)
 	if namespace != "" {
+		if workspacePath != "" && !p.IsNamespaceVisibleInWorkspace(namespace, workspacePath) {
+			return nil
+		}
 		_ = p.EnsureNamespaceHydrated(ctx, namespace)
 		return p.searchCatalog(query, namespace, workspacePath, limit)
 	}
@@ -756,10 +791,14 @@ func (p *Pool) searchCatalog(query, namespace, workspacePath string, limit int) 
 
 // DescribeTool returns the full JSON Input Schema for fullName ("namespace.tool") on demand.
 func (p *Pool) DescribeTool(fullName string) (map[string]any, error) {
+	return p.describeVisible(fullName, "")
+}
+
+func (p *Pool) describeVisible(fullName, ws string) (map[string]any, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, t := range p.catalog {
-		if t.FullName == fullName || t.Name == fullName {
+		if (t.FullName == fullName || t.Name == fullName) && (ws == "" || p.isNamespaceVisibleLocked(t.Namespace, ws)) {
 			var schemaObj any
 			_ = json.Unmarshal(t.InputSchema, &schemaObj)
 			return map[string]any{
@@ -776,20 +815,41 @@ func (p *Pool) DescribeTool(fullName string) (map[string]any, error) {
 
 // DescribeToolCtx returns the tool schema, lazily hydrating uncached local MCP servers when needed.
 func (p *Pool) DescribeToolCtx(ctx context.Context, fullName string) (map[string]any, error) {
-	if desc, err := p.DescribeTool(fullName); err == nil {
+	return p.describeToolCtx(ctx, fullName, "")
+}
+
+func (p *Pool) describeToolCtx(ctx context.Context, fullName, ws string) (map[string]any, error) {
+	if desc, err := p.describeVisible(fullName, ws); err == nil {
 		return desc, nil
 	}
 	if ns, _, ok := strings.Cut(fullName, "."); ok && ns != "" {
+		if ws != "" && !p.IsNamespaceVisibleInWorkspace(ns, ws) {
+			return nil, fmt.Errorf("MCP namespace %q unavailable", ns)
+		}
 		if err := p.EnsureNamespaceHydrated(ctx, ns); err != nil {
 			return nil, err
 		}
-		return p.DescribeTool(fullName)
+		return p.describeVisible(fullName, ws)
 	}
 	// If called with an unprefixed tool name, hydrate any uncached local servers before failing
-	if uncached := p.uncachedLocalNamespaces(""); len(uncached) > 0 {
+	if uncached := p.uncachedLocalNamespaces(ws); len(uncached) > 0 {
 		p.hydrateNamespacesConcurrently(ctx, uncached)
 	}
-	return p.DescribeTool(fullName)
+	return p.describeVisible(fullName, ws)
+}
+
+func (p *Pool) liveReadOnly(ctx context.Context, namespace, toolName string) bool {
+	p.mu.Lock()
+	rec, configured := p.servers[namespace]
+	_, custom := p.customLocal[namespace]
+	p.mu.Unlock()
+	if configured && !custom && (rec.HostMode == "" || rec.HostMode == "runner_local") {
+		if _, err := p.getOrSpawnLocalSession(ctx, rec); err != nil {
+			return false
+		}
+	}
+	entry, found := p.LookupEntry(namespace, toolName)
+	return found && entry.ReadOnly
 }
 
 // LookupEntry finds a ToolEntry by namespace and toolName.
@@ -867,10 +927,12 @@ func (p *Pool) Call(ctx context.Context, namespace, toolName string, args json.R
 	}
 
 	// Runner-local stdio MCP: Spawn-on-First-Call!
-	sess, err := p.getOrSpawnLocalSession(ctx, srvRec)
+	conn, err := p.acquireLocal(ctx, srvRec)
 	if err != nil {
 		return nil, err
 	}
+	defer p.releaseLocal(conn)
+	sess := conn.session
 
 	var argMap map[string]any
 	if len(args) > 0 {
@@ -905,72 +967,96 @@ func extractMCPText(res *mcp.CallToolResult) string {
 }
 
 func (p *Pool) getOrSpawnLocalSession(ctx context.Context, rec store.MCPServerRecord) (*mcp.ClientSession, error) {
-	p.mu.Lock()
-	if lc, ok := p.liveConns[rec.Name]; ok {
-		lc.lastUsedAt = time.Now()
-		sess := lc.session
-		p.mu.Unlock()
-		return sess, nil
-	}
-	connect := p.connectFn
-	var extraCopy map[string]string
-	if len(p.extraEnv) > 0 {
-		extraCopy = make(map[string]string, len(p.extraEnv))
-		for k, v := range p.extraEnv {
-			extraCopy[k] = v
-		}
-	}
-	p.mu.Unlock()
-
-	var (
-		sess *mcp.ClientSession
-		err  error
-	)
-	if connect != nil {
-		sess, _, err = connect(ctx, rec)
-	} else {
-		sess, _, err = connectMCPServerWithEnv(ctx, rec, extraCopy)
-	}
+	conn, err := p.acquireLocal(ctx, rec)
 	if err != nil {
 		return nil, err
 	}
+	p.releaseLocal(conn)
+	return conn.session, nil
+}
 
-	// Opportunistically refresh catalog cache on first spawn
-	if toolsRes, lErr := sess.ListTools(ctx, nil); lErr == nil && toolsRes != nil {
+func (p *Pool) releaseLocal(conn *liveLocalConn) {
+	p.mu.Lock()
+	conn.inUse--
+	conn.lastUsedAt = time.Now()
+	p.mu.Unlock()
+}
+
+// Discovery and direct calls share the same in-flight connection. Waiters
+// can abandon their own calls without cancelling the creator.
+func (p *Pool) acquireLocal(ctx context.Context, rec store.MCPServerRecord) (*liveLocalConn, error) {
+	for {
+		p.mu.Lock()
+		current, ok := p.servers[rec.Name]
+		if p.closed || !ok || mcpServerChanged(current, rec) {
+			p.mu.Unlock()
+			return nil, fmt.Errorf("MCP server %q is no longer available", rec.Name)
+		}
+		if conn := p.liveConns[rec.Name]; conn != nil {
+			conn.inUse++
+			p.mu.Unlock()
+			return conn, nil
+		}
+		if pending := p.spawning[rec.Name]; pending != nil {
+			p.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-pending:
+				continue
+			}
+		}
+		pending := make(chan struct{})
+		p.spawning[rec.Name] = pending
+		connect, extra := p.connectFn, maps.Clone(p.extraEnv)
+		p.mu.Unlock()
+		var sess *mcp.ClientSession
+		var err error
+		if connect != nil {
+			sess, _, err = connect(ctx, rec)
+		} else {
+			sess, _, err = connectMCPServerWithEnv(ctx, rec, extra)
+		}
 		var entries []ToolEntry
-		for _, mt := range toolsRes.Tools {
-			schemaBytes, _ := json.Marshal(mt.InputSchema)
-			ro := mt.Annotations != nil && mt.Annotations.ReadOnlyHint
-			entries = append(entries, ToolEntry{
-				Namespace:   rec.Name,
-				Name:        mt.Name,
-				FullName:    rec.Name + "." + mt.Name,
-				Description: mt.Description,
-				InputSchema: schemaBytes,
-				ReadOnly:    ro,
-				HostMode:    "runner_local",
-			})
+		if err == nil {
+			var result *mcp.ListToolsResult
+			result, err = sess.ListTools(ctx, nil)
+			if err == nil && result != nil {
+				for _, mt := range result.Tools {
+					schema, _ := json.Marshal(mt.InputSchema)
+					entries = append(entries, ToolEntry{Namespace: rec.Name, Name: mt.Name, FullName: rec.Name + "." + mt.Name, Description: mt.Description, InputSchema: schema, ReadOnly: mt.Annotations != nil && mt.Annotations.ReadOnlyHint, HostMode: "runner_local"})
+				}
+			}
 		}
 		p.mu.Lock()
+		delete(p.spawning, rec.Name)
+		close(pending)
+		current, ok = p.servers[rec.Name]
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err == nil && (p.closed || !ok || mcpServerChanged(current, rec) || !maps.Equal(p.extraEnv, extra)) {
+			err = fmt.Errorf("MCP server %q changed during startup", rec.Name)
+		}
+		if err != nil {
+			p.mu.Unlock()
+			if sess != nil {
+				_ = sess.Close()
+			}
+			return nil, err
+		}
 		p.clearNamespaceCatalogLocked(rec.Name)
 		p.catalog = append(p.catalog, entries...)
 		p.hydratedAt[rec.Name] = time.Now()
+		ttl := time.Duration(rec.IdleTTLSec) * time.Second
+		if ttl <= 0 {
+			ttl = 5 * time.Minute
+		}
+		conn := &liveLocalConn{session: sess, lastUsedAt: time.Now(), idleTTL: ttl, inUse: 1}
+		p.liveConns[rec.Name] = conn
 		p.mu.Unlock()
+		return conn, nil
 	}
-
-	ttl := time.Duration(rec.IdleTTLSec) * time.Second
-	if ttl <= 0 {
-		ttl = 5 * time.Minute
-	}
-
-	p.mu.Lock()
-	p.liveConns[rec.Name] = &liveLocalConn{
-		session:    sess,
-		lastUsedAt: time.Now(),
-		idleTTL:    ttl,
-	}
-	p.mu.Unlock()
-	return sess, nil
 }
 
 func (p *Pool) reapLoop() {
@@ -991,16 +1077,30 @@ func (p *Pool) ReapIdle(now time.Time) int {
 	p.mu.Lock()
 	var expired []*mcp.ClientSession
 	for name, lc := range p.liveConns {
-		if now.Sub(lc.lastUsedAt) >= lc.idleTTL {
+		if lc.inUse == 0 && now.Sub(lc.lastUsedAt) >= lc.idleTTL {
 			expired = append(expired, lc.session)
 			delete(p.liveConns, name)
 		}
 	}
-	p.mu.Unlock()
-	for _, s := range expired {
-		_ = s.Close()
+	var children, retired []*Pool
+	for key, v := range p.views {
+		if v.users == 0 && now.Sub(v.idleSince) >= 5*time.Minute {
+			delete(p.views, key)
+			retired = append(retired, v.pool)
+		} else {
+			children = append(children, v.pool)
+		}
 	}
-	return len(expired)
+	p.mu.Unlock()
+	closeSessions(expired)
+	for _, child := range retired {
+		child.Close()
+	}
+	count := len(expired)
+	for _, child := range children {
+		count += child.ReapIdle(now)
+	}
+	return count
 }
 
 // Close shuts down the reaper and all active local MCP child processes.
@@ -1009,13 +1109,17 @@ func (p *Pool) Close() {
 		close(p.stopReaper)
 	})
 	p.mu.Lock()
+	p.closed = true
+	views := p.views
+	p.views = nil
 	conns := make([]*mcp.ClientSession, 0, len(p.liveConns))
 	for k, lc := range p.liveConns {
 		conns = append(conns, lc.session)
 		delete(p.liveConns, k)
 	}
 	p.mu.Unlock()
-	for _, s := range conns {
-		_ = s.Close()
+	for _, view := range views {
+		view.pool.Close()
 	}
+	closeSessions(conns)
 }

@@ -114,8 +114,9 @@ func (t *Tool) SetWorkspacePath(workspacePath string) {
 	t.workspacePath = workspacePath
 }
 
-func (t *Tool) Name() string     { return "codemode" }
-func (t *Tool) Category() string { return "mcp" }
+func (t *Tool) ParallelSafe() bool { return false }
+func (t *Tool) Name() string       { return "codemode" }
+func (t *Tool) Category() string   { return "mcp" }
 func (t *Tool) IsReadOnly(_ json.RawMessage) bool {
 	// Inner tools.* calls individually pass through SubCallAuthorizer!
 	return true
@@ -184,7 +185,14 @@ func (t *Tool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, o
 
 	// Fresh isolated zero-privilege goja VM per invocation (NO fs, NO exec, NO network, NO process!)
 	vm := goja.New()
+	pool := t.pool.scoped(t.workspacePath)
 	vmTasks := make(chan func(), 128)
+	post := func(fn func()) {
+		select {
+		case vmTasks <- fn:
+		case <-execCtx.Done():
+		}
+	}
 	var pendingAsync int
 
 	// Hard preemptive CPU interruption for infinite loops (`while(true){}`)
@@ -300,14 +308,14 @@ func (t *Tool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, o
 			case <-execCtx.Done():
 				resErr = execCtx.Err()
 			}
-			vmTasks <- func() {
+			post(func() {
 				pendingAsync--
 				if resErr != nil {
 					_ = reject(vm.ToValue(resErr.Error()))
 				} else {
 					_ = resolve(resObj)
 				}
-			}
+			})
 		}()
 		return promise
 	})
@@ -357,14 +365,14 @@ func (t *Tool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, o
 			case <-execCtx.Done():
 				resErr = execCtx.Err()
 			}
-			vmTasks <- func() {
+			post(func() {
 				pendingAsync--
 				if resErr != nil {
 					_ = reject(vm.ToValue(resErr.Error()))
 				} else {
 					_ = resolve(resObj)
 				}
-			}
+			})
 		}()
 		return promise
 	})
@@ -384,7 +392,7 @@ func (t *Tool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, o
 		pendingAsync++
 		go func() {
 			out, callErr := t.browserCaller(execCtx, action, args)
-			vmTasks <- func() {
+			post(func() {
 				pendingAsync--
 				if callErr != nil {
 					_ = reject(vm.ToValue(callErr.Error()))
@@ -396,7 +404,7 @@ func (t *Tool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, o
 				} else {
 					_ = resolve(vm.ToValue(out))
 				}
-			}
+			})
 		}()
 		return promise
 	}
@@ -494,11 +502,11 @@ func (t *Tool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, o
 		}
 		pendingAsync++
 		go func() {
-			found := t.pool.SearchToolsCtx(execCtx, query, ns, t.workspacePath, limit)
-			vmTasks <- func() {
+			found := pool.SearchToolsCtx(execCtx, query, ns, t.workspacePath, limit)
+			post(func() {
 				pendingAsync--
 				_ = resolve(found)
-			}
+			})
 		}()
 		return vm.ToValue(p)
 	})
@@ -507,15 +515,15 @@ func (t *Tool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, o
 		p, resolve, reject := vm.NewPromise()
 		pendingAsync++
 		go func() {
-			desc, err := t.pool.DescribeToolCtx(execCtx, fullName)
-			vmTasks <- func() {
+			desc, err := pool.describeToolCtx(execCtx, fullName, t.workspacePath)
+			post(func() {
 				pendingAsync--
 				if err != nil {
 					_ = reject(vm.ToValue(err.Error()))
 				} else {
 					_ = resolve(desc)
 				}
-			}
+			})
 		}()
 		return p
 	})
@@ -533,8 +541,6 @@ func (t *Tool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, o
 		}
 
 		fullName := namespace + "." + toolName
-		entry, found := t.pool.LookupEntry(namespace, toolName)
-		readOnly := found && entry.ReadOnly
 
 		pendingAsync++
 		go func() {
@@ -543,30 +549,35 @@ func (t *Tool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, o
 				onUpdate(fmt.Sprintf("[codemode -> %s started]\n", fullName))
 			}
 
-			// Enforce security guard & remote interactive approval (NEVER bypass approvals!)
+			if t.workspacePath != "" && !pool.IsNamespaceVisibleInWorkspace(namespace, t.workspacePath) {
+				post(func() { pendingAsync--; _ = reject(vm.ToValue("MCP namespace unavailable in this workspace")) })
+				return
+			}
+			// Resolve permissions against the live local descriptor, even if discovery used cached metadata.
+			readOnly := pool.liveReadOnly(execCtx, namespace, toolName)
 			if t.authorizer != nil {
 				if authErr := t.authorizer(execCtx, fullName, readOnly, rawCallArgs); authErr != nil {
-					vmTasks <- func() {
+					post(func() {
 						pendingAsync--
 						_ = reject(vm.ToValue(authErr.Error()))
-					}
+					})
 					return
 				}
 			}
 
-			res, callErr := t.pool.Call(execCtx, namespace, toolName, rawCallArgs)
+			res, callErr := pool.Call(execCtx, namespace, toolName, rawCallArgs)
 			if onUpdate != nil {
 				onUpdate(fmt.Sprintf("[codemode -> %s finished in %dms]\n", fullName, time.Since(start).Milliseconds()))
 			}
 
-			vmTasks <- func() {
+			post(func() {
 				pendingAsync--
 				if callErr != nil {
 					_ = reject(vm.ToValue(callErr.Error()))
 				} else {
 					_ = resolve(res)
 				}
-			}
+			})
 		}()
 
 		return promise

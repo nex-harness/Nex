@@ -176,35 +176,27 @@ func parseMCPJSONFile(path string) map[string]rawMCPFileEntry {
 // are immediately reachable via codemode without overwriting control-plane servers unless
 // the discovered server is workspace-scoped.
 func (p *Pool) MergeDiscoveredServers(discovered []DiscoveredMCPServer) {
-	if len(discovered) == 0 {
-		return
-	}
+	// A single discovery can include workspace and user definitions. Retain
+	// user defaults at the root and place overrides in workspace views.
+	groups := map[string][]DiscoveredMCPServer{}
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.discovered == nil {
-		p.discovered = make(map[string]DiscoveredMCPServer)
-	}
 	for _, d := range discovered {
-		if !d.Enabled {
-			continue
+		if d.Source == "workspace" {
+			groups[d.WorkspacePath] = append(groups[d.WorkspacePath], d)
+		} else if d.Enabled {
+			p.discovered[d.Name] = d
 		}
-		// Workspace-scoped .mcp.json takes precedence; user-scoped only fills gaps.
-		prev, exists := p.servers[d.Name]
-		if exists && d.Source != "workspace" {
-			if _, ok := p.discovered[d.Name]; !ok {
-				p.discovered[d.Name] = d
-			}
-			continue
-		}
-		p.discovered[d.Name] = d
-		if exists && mcpServerChanged(prev, d.MCPServerRecord) {
-			delete(p.hydratedAt, d.Name)
-			p.clearNamespaceCatalogLocked(d.Name)
-			if lc, open := p.liveConns[d.Name]; open {
-				_ = lc.session.Close()
-				delete(p.liveConns, d.Name)
+	}
+	stale := p.syncLocked(p.configured)
+	p.mu.Unlock()
+	closeSessions(stale)
+	for ws, defs := range groups {
+		for _, d := range discovered {
+			if d.Source != "workspace" {
+				defs = append(defs, d)
 			}
 		}
-		p.servers[d.Name] = d.MCPServerRecord
+		_, release := p.BindWorkspace(ws, defs, nil)
+		release()
 	}
 }
