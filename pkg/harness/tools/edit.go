@@ -137,7 +137,7 @@ func (t *EditTool) Execute(_ context.Context, workDir string, rawArgs json.RawMe
 		finalBytes = []byte(outStr)
 	}
 
-	if err := os.WriteFile(absPath, finalBytes, info.Mode().Perm()); err != nil {
+	if err := replaceFile(absPath, finalBytes, info.Mode().Perm()); err != nil {
 		return Result{Output: fmt.Sprintf("write %s failed: %v", args.FilePath, err), IsError: true}, nil
 	}
 	t.tracker.RecordStat(absPath)

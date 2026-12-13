@@ -76,15 +76,8 @@ func (t *WriteTool) Execute(_ context.Context, workDir string, rawArgs json.RawM
 		}
 	}
 
-	tmpPath := absPath + ".nex.tmp"
-	if err := os.WriteFile(tmpPath, []byte(args.Content), perm); err != nil {
-		return Result{Output: fmt.Sprintf("write temp file failed: %v", err), IsError: true}, nil
-	}
-	if err := os.Rename(tmpPath, absPath); err != nil {
-		_ = os.Remove(tmpPath)
-		if err2 := os.WriteFile(absPath, []byte(args.Content), perm); err2 != nil {
-			return Result{Output: fmt.Sprintf("write %s failed: %v", args.FilePath, err2), IsError: true}, nil
-		}
+	if err := replaceFile(absPath, []byte(args.Content), perm); err != nil {
+		return Result{Output: fmt.Sprintf("write %s failed: %v", args.FilePath, err), IsError: true}, nil
 	}
 	t.tracker.RecordStat(absPath)
 
@@ -104,4 +97,30 @@ func (t *WriteTool) Execute(_ context.Context, workDir string, rawArgs json.RawM
 		Additions: adds,
 		Deletions: dels,
 	}, nil
+}
+
+// Use a unique sibling and never fall back to truncating the original file.
+func replaceFile(path string, data []byte, mode os.FileMode) error {
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		path, err = filepath.EvalSymlinks(path)
+		if err != nil {
+			return err
+		}
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".nex-write-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err = f.Write(data); err == nil {
+		err = f.Chmod(mode)
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }

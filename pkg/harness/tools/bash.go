@@ -247,6 +247,15 @@ func (c *boundedCollector) Write(p []byte) (int, error) {
 
 func (c *boundedCollector) writeCleanLocked(p []byte) {
 	n := len(p)
+	// Before the first overflow, head + tail is the complete prior stream.
+	if c.total <= c.maxBytes && c.total+n > c.maxBytes {
+		if f, err := os.CreateTemp("", "nex-bash-*.log"); err == nil {
+			c.spillFile, c.spillPath = f, f.Name()
+			c.spillLocked(c.head.Bytes())
+			c.spillLocked(c.tail)
+		}
+	}
+	c.spillLocked(p)
 	c.total += n
 
 	if c.head.Len() < c.headLimit {
@@ -260,21 +269,19 @@ func (c *boundedCollector) writeCleanLocked(p []byte) {
 	} else {
 		c.appendTailLocked(p)
 	}
+}
 
-	if c.total > c.maxBytes && c.spillFile == nil {
-		if f, err := os.CreateTemp("", "nex-bash-*.log"); err == nil {
-			c.spillFile = f
-			c.spillPath = f.Name()
-			_, _ = c.spillFile.Write(c.head.Bytes())
-			prevTailLen := len(c.tail) - n
-			if prevTailLen > 0 {
-				_, _ = c.spillFile.Write(c.tail[:prevTailLen])
-			}
-		}
+func (c *boundedCollector) spillLocked(p []byte) {
+	if c.spillFile == nil {
+		return
 	}
-	if c.spillFile != nil {
-		_, _ = c.spillFile.Write(p)
+	if _, err := c.spillFile.Write(p); err != nil {
+		_ = c.spillFile.Close()
+		_ = os.Remove(c.spillPath)
+		c.spillFile = nil
+		c.spillPath = ""
 	}
+
 }
 
 func (c *boundedCollector) appendTailLocked(p []byte) {
@@ -301,8 +308,11 @@ func (c *boundedCollector) Finalize() (output string, spillPath string, total in
 		}
 	}
 	if c.spillFile != nil {
-		_ = c.spillFile.Sync()
-		_ = c.spillFile.Close()
+		syncErr := c.spillFile.Sync()
+		if err := c.spillFile.Close(); err != nil || syncErr != nil {
+			_ = os.Remove(c.spillPath)
+			c.spillPath = ""
+		}
 		c.spillFile = nil
 	}
 	var out string

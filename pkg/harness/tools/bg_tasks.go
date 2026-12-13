@@ -23,6 +23,7 @@ type bgTask struct {
 	mu            sync.Mutex
 	buf           strings.Builder
 	readPos       int
+	droppedUnread int64
 	everRead      bool
 	activeWaiters int
 	waiterDone    chan struct{}
@@ -53,8 +54,6 @@ func (t *bgTask) Write(p []byte) (int, error) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	// Cap in-memory buffer at 512KB (keep newest tail)
-	const maxBuf = 512 * 1024
 	if t.streamFilter != nil {
 		if clean := t.streamFilter.Push(string(p)); clean != "" {
 			t.buf.WriteString(clean)
@@ -62,6 +61,12 @@ func (t *bgTask) Write(p []byte) (int, error) {
 	} else {
 		t.buf.Write(p)
 	}
+	t.trimLocked()
+	return len(p), nil
+}
+
+func (t *bgTask) trimLocked() {
+	const maxBuf = 512 * 1024
 	if t.buf.Len() > maxBuf {
 		s := t.buf.String()
 		drop := len(s) - maxBuf
@@ -69,16 +74,17 @@ func (t *bgTask) Write(p []byte) (int, error) {
 		t.buf.WriteString(s[drop:])
 		t.readPos -= drop
 		if t.readPos < 0 {
+			t.droppedUnread += int64(-t.readPos)
 			t.readPos = 0
 		}
 	}
-	return len(p), nil
 }
 
 // BackgroundTaskManager supervises long-running background bash commands within a session.
 type BackgroundTaskManager struct {
 	mu              sync.Mutex
 	tasks           map[string]*bgTask
+	completed       []string
 	extraEnv        map[string]string
 	redactor        *SecretRedactor
 	onStart         func(BackgroundTaskSnapshot)
@@ -136,7 +142,7 @@ func (m *BackgroundTaskManager) Start(workDir, command string, timeout time.Dura
 	}
 	task := &bgTask{
 		id:           id,
-		command:      command,
+		command:      redactor.Redact(command),
 		workDir:      workDir,
 		startedAt:    time.Now(),
 		cancel:       cancel,
@@ -152,7 +158,7 @@ func (m *BackgroundTaskManager) Start(workDir, command string, timeout time.Dura
 	if onStart != nil {
 		onStart(BackgroundTaskSnapshot{
 			TaskID:    id,
-			Command:   command,
+			Command:   task.command,
 			WorkDir:   workDir,
 			Status:    "running",
 			StartedAt: task.startedAt.UnixMilli(),
@@ -166,6 +172,7 @@ func (m *BackgroundTaskManager) Start(workDir, command string, timeout time.Dura
 		if task.streamFilter != nil {
 			if rem := task.streamFilter.Flush(); rem != "" {
 				task.buf.WriteString(rem)
+				task.trimLocked()
 			}
 		}
 		task.finished = true
@@ -215,7 +222,7 @@ func (m *BackgroundTaskManager) Start(workDir, command string, timeout time.Dura
 		finalObserved := task.finalObserved || (task.everRead && task.readPos >= task.buf.Len() && status == "completed")
 		snap := BackgroundTaskSnapshot{
 			TaskID:        id,
-			Command:       command,
+			Command:       task.command,
 			WorkDir:       workDir,
 			Status:        status,
 			ExitCode:      exitCode,
@@ -226,6 +233,14 @@ func (m *BackgroundTaskManager) Start(workDir, command string, timeout time.Dura
 		}
 		task.mu.Unlock()
 
+		// Retain recent results for task_output, never evict a running job.
+		m.mu.Lock()
+		m.completed = append(m.completed, id)
+		if len(m.completed) > 32 {
+			delete(m.tasks, m.completed[0])
+			m.completed = m.completed[1:]
+		}
+		m.mu.Unlock()
 		if onComplete != nil {
 			onComplete(snap)
 		}
@@ -288,6 +303,10 @@ func (m *BackgroundTaskManager) ReadOutput(ctx context.Context, taskID string, w
 	if task.readPos < len(full) {
 		delta = full[task.readPos:]
 		task.readPos = len(full)
+	}
+	if task.droppedUnread > 0 {
+		delta = fmt.Sprintf("[%d unread bytes dropped from background buffer]\n%s", task.droppedUnread, delta)
+		task.droppedUnread = 0
 	}
 	if len(delta) > 0 || task.readPos > 0 {
 		task.everRead = true
@@ -425,6 +444,8 @@ func NewTaskOutputTool(mgr *BackgroundTaskManager) *TaskOutputTool {
 func (t *TaskOutputTool) Name() string                      { return "task_output" }
 func (t *TaskOutputTool) Category() string                  { return "system" }
 func (t *TaskOutputTool) IsReadOnly(_ json.RawMessage) bool { return true }
+
+func (t *TaskOutputTool) ParallelSafe() bool { return false }
 
 func (t *TaskOutputTool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{

@@ -1,14 +1,17 @@
 package tools
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nex-harness/nex/pkg/ai"
 )
@@ -108,13 +111,40 @@ func (t *ReadTool) Execute(ctx context.Context, workDir string, rawArgs json.Raw
 		return Result{Output: fmt.Sprintf("file %s is too large (%d bytes); use grep or bash head/tail", args.FilePath, info.Size()), IsError: true}, nil
 	}
 
-	raw, err := os.ReadFile(absPath)
+	f, err := os.Open(absPath)
 	if err != nil {
 		return Result{Output: fmt.Sprintf("read %s failed: %v", args.FilePath, err), IsError: true}, nil
 	}
+	defer f.Close()
+	size := 8192
+	if info.Mode().IsRegular() && info.Size() > 0 {
+		size = min(size, int(info.Size()))
+	}
+	reader := bufio.NewReaderSize(f, size)
+	header, err := reader.Peek(size)
+	if err != nil && err != io.EOF {
+		return Result{}, err
+	}
+	mime := detectImageMime(absPath, header)
+	if mime == "" && !isPDFFile(absPath, header) {
+		if isBinaryBytes(header) {
+			return Result{Output: fmt.Sprintf("cannot read binary file %s (%d bytes)", args.FilePath, info.Size()), IsError: true}, nil
+		}
+		if bytes.HasPrefix(header, utf8BOM) {
+			_, _ = reader.Discard(len(utf8BOM))
+		}
+		res, err := readTextRange(ctx, reader, args)
+		if err == nil && !res.IsError {
+			t.tracker.RecordRead(absPath, info)
+		}
+		return res, err
+	}
+	raw, err := io.ReadAll(reader)
+	if err != nil {
+		return Result{}, err
+	}
 	t.tracker.RecordRead(absPath, info)
-
-	if mime := detectImageMime(absPath, raw); mime != "" {
+	if mime != "" {
 		b64 := base64.StdEncoding.EncodeToString(raw)
 		return Result{
 			Output:      fmt.Sprintf("Read image %s (%s, %d bytes)", args.FilePath, mime, len(raw)),
@@ -122,67 +152,71 @@ func (t *ReadTool) Execute(ctx context.Context, workDir string, rawArgs json.Raw
 		}, nil
 	}
 
-	if isPDFFile(absPath, raw) {
-		pdfText, pageCount := extractPDFText(ctx, absPath, raw)
-		inline, spillPath := SpillLargeOutput("pdf", pdfText, defaultSpillMaxChars)
-		meta := map[string]any{"format": "pdf", "pages": pageCount}
-		if spillPath != "" {
-			meta["spill_path"] = spillPath
-		}
-		return Result{
-			Output:   fmt.Sprintf("Read PDF %s (%d pages, %d bytes):\n\n%s", args.FilePath, pageCount, len(raw), inline),
-			Metadata: meta,
-		}, nil
+	pdfText, pageCount := extractPDFText(ctx, absPath, raw)
+	inline, spillPath := SpillLargeOutput("pdf", pdfText, defaultSpillMaxChars)
+	meta := map[string]any{"format": "pdf", "pages": pageCount}
+	if spillPath != "" {
+		meta["spill_path"] = spillPath
 	}
+	return Result{
+		Output:   fmt.Sprintf("Read PDF %s (%d pages, %d bytes):\n\n%s", args.FilePath, pageCount, len(raw), inline),
+		Metadata: meta,
+	}, nil
+}
 
-	if isBinaryBytes(raw) {
-		return Result{
-			Output:  fmt.Sprintf("cannot read binary file %s (%d bytes)", args.FilePath, len(raw)),
-			IsError: true,
-		}, nil
-	}
-
-	// Strip optional UTF-8 BOM for display
-	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
-	normalized := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	if normalized == "" {
-		return Result{Output: "(empty file)"}, nil
-	}
-
-	lines := strings.Split(normalized, "\n")
-	// Drop trailing empty element if file ended with newline
-	if len(lines) > 1 && lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-
-	start := args.Offset
-	if start <= 0 {
-		start = 1
-	}
-	limit := args.Limit
+// ReadSlice bounds memory for long lines. Count remaining lines without
+// retaining them so the existing continuation hint stays accurate.
+func readTextRange(ctx context.Context, r *bufio.Reader, args readArgs) (Result, error) {
+	start, limit := max(args.Offset, 1), args.Limit
 	if limit <= 0 {
 		limit = 2000
 	}
-	if start > len(lines) {
-		return Result{Output: fmt.Sprintf("offset %d exceeds file length (%d lines)", start, len(lines)), IsError: true}, nil
-	}
-
-	end := start - 1 + limit
-	if end > len(lines) {
-		end = len(lines)
-	}
-
 	var sb strings.Builder
-	for i := start - 1; i < end; i++ {
-		line := lines[i]
-		if len(line) > 2000 {
-			line = line[:2000] + "... [line truncated]"
+	total, shown := 0, 0
+	for {
+		if err := ctx.Err(); err != nil {
+			return Result{}, err
 		}
-		fmt.Fprintf(&sb, "%6d\t%s\n", i+1, line)
+		line, err := r.ReadSlice('\n')
+		if len(line) == 0 && err == io.EOF {
+			break
+		}
+		total++
+		if total >= start && shown < limit {
+			line = bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))
+			truncated := len(line) > 2000
+			if truncated {
+				n := 2000
+				for n > 0 && !utf8.RuneStart(line[n]) {
+					n--
+				}
+				line = line[:n]
+			}
+			fmt.Fprintf(&sb, "%6d\t%s", total, line)
+			if truncated {
+				sb.WriteString("... [line truncated]")
+			}
+			sb.WriteByte('\n')
+			shown++
+		}
+		for err == bufio.ErrBufferFull {
+			_, err = r.ReadSlice('\n')
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return Result{}, err
+		}
 	}
-	if end < len(lines) {
-		fmt.Fprintf(&sb, "\n... [%d more lines; total %d lines]", len(lines)-end, len(lines))
+	if total == 0 {
+		return Result{Output: "(empty file)"}, nil
 	}
-
+	if start > total {
+		return Result{Output: fmt.Sprintf("offset %d exceeds file length (%d lines)", start, total), IsError: true}, nil
+	}
+	if left := total - start + 1 - shown; left > 0 {
+		fmt.Fprintf(&sb, "\n... [%d more lines; total %d lines]", left, total)
+	}
 	return Result{Output: strings.TrimRight(sb.String(), "\n")}, nil
 }

@@ -287,9 +287,9 @@ func (t *GlobTool) Execute(ctx context.Context, workDir string, rawArgs json.Raw
 // --- Grep Tool ---
 
 const (
-	grepDefaultLimit   = 80
-	grepMaxLineChars   = 240
-	grepMaxFileBytes   = 4 * 1024 * 1024
+	grepDefaultLimit = 80
+	grepMaxLineChars = 240
+	grepMaxFileBytes = 4 * 1024 * 1024
 )
 
 type grepArgs struct {
@@ -551,7 +551,7 @@ func (t *GrepTool) Execute(ctx context.Context, workDir string, rawArgs json.Raw
 
 		sc := bufio.NewScanner(f)
 		buf := make([]byte, 64*1024)
-		sc.Buffer(buf, 2*1024*1024)
+		sc.Buffer(buf, grepMaxFileBytes+1)
 		lineNo := 0
 		matchCount := 0
 		for sc.Scan() {
@@ -577,6 +577,9 @@ func (t *GrepTool) Execute(ctx context.Context, workDir string, rawArgs json.Raw
 				}
 				results = append(results, fmt.Sprintf("%s:%d: %s", displayRel, lineNo, truncateGrepLine(line, grepMaxLineChars)))
 			}
+		}
+		if err := sc.Err(); err != nil {
+			results = append(results, fmt.Sprintf("[incomplete search of %s: %v]", displayRel, err))
 		}
 		if outputMode == "count" && matchCount > 0 {
 			if len(results) >= limit {

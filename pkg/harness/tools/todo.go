@@ -64,6 +64,10 @@ func (t *TodoWriteTool) Name() string                      { return "todo_write"
 func (t *TodoWriteTool) Category() string                  { return "system" }
 func (t *TodoWriteTool) IsReadOnly(_ json.RawMessage) bool { return true }
 
+// Todo writes are allowed in read-only mode but must stay ordered with reads.
+func (t *TodoWriteTool) ParallelSafe() bool       { return false }
+func (t *TodoWriteTool) Restore(items []TodoItem) { t.store.Set(items) }
+
 func (t *TodoWriteTool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{
 		Name:        "todo_write",
