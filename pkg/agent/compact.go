@@ -396,15 +396,15 @@ func CompactMessages(
 			MaxOutputTokens: 2048,
 		})
 		if err == nil {
-			var sb strings.Builder
-			for ev := range ch {
-				if ev.Type == ai.StreamEventTextDelta {
-					sb.WriteString(ev.TextDelta)
-				}
-			}
-			summary = strings.TrimSpace(sb.String())
+			summary, err = collectCompleteText(sumCtx, ch)
 		}
 		cancel()
+		if ctx.Err() != nil {
+			return msgs, "", ctx.Err()
+		}
+		if err != nil {
+			summary = ""
+		}
 	}
 
 	if summary == "" {
@@ -422,6 +422,39 @@ func CompactMessages(
 	compacted = append(compacted, summaryMsg)
 	compacted = append(compacted, tail...)
 	return compacted, summary, nil
+}
+
+// Summaries and verdicts replace state. Never commit a partial stream, even
+// when a provider salvages visible text at EOF for interactive chat.
+func collectCompleteText(ctx context.Context, ch <-chan ai.StreamEvent) (string, error) {
+	var text strings.Builder
+	for {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case ev, ok := <-ch:
+			if !ok {
+				return "", ai.ErrStreamEndedEmpty
+			}
+			switch ev.Type {
+			case ai.StreamEventTextDelta:
+				text.WriteString(ev.TextDelta)
+			case ai.StreamEventError:
+				if ev.Err != nil {
+					return "", ev.Err
+				}
+				return "", fmt.Errorf("provider stream failed")
+			case ai.StreamEventDone:
+				if ev.Incomplete || (ev.StopReason != "" && ev.StopReason != ai.StopReasonEndTurn) {
+					return "", fmt.Errorf("incomplete provider response (%s)", ev.StopReason)
+				}
+				if ev.Message != nil && strings.TrimSpace(ev.Message.PlainText()) != "" {
+					return strings.TrimSpace(ev.Message.PlainText()), ctx.Err()
+				}
+				return strings.TrimSpace(text.String()), ctx.Err()
+			}
+		}
+	}
 }
 
 func renderTranscriptForCompaction(msgs []ai.Message, maxBytes int) string {

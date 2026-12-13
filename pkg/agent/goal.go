@@ -152,9 +152,15 @@ func RunGoal(
 			},
 		})
 
-		beforeCount := len(loop.Messages())
+		loop.mu.Lock()
+		loop.roundEvidence = make([]ai.Message, 0)
+		loop.mu.Unlock()
 		msgCopy := roundPrompt
 		reply, err := loop.Run(ctx, &msgCopy)
+		loop.mu.Lock()
+		roundMsgs := loop.roundEvidence
+		loop.roundEvidence = nil
+		loop.mu.Unlock()
 		if reply != nil {
 			lastReply = reply
 		}
@@ -193,11 +199,11 @@ func RunGoal(
 			return lastReply, err
 		}
 
+		// The verifier reads the latest todo from history, but only this round's
+		// execution records and final reply count as new evidence.
 		allMsgs := loop.Messages()
-		roundMsgs := allMsgs
-		if beforeCount >= 0 && beforeCount <= len(allMsgs) {
-			roundMsgs = allMsgs[beforeCount:]
-		}
+		beforeCount := len(allMsgs)
+		allMsgs = append(allMsgs, roundMsgs...)
 
 		progressed, nextTodoDigest, nextToolDigest := assessRoundProgress(loop, allMsgs, roundMsgs, prevTodoDigest, prevToolDigest)
 		prevTodoDigest = nextTodoDigest

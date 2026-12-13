@@ -574,6 +574,7 @@ func (p *AnthropicProvider) consumeStream(ctx context.Context, body io.ReadClose
 		}
 		emit(StreamEvent{
 			Type:       StreamEventDone,
+			Incomplete: true,
 			Message:    msg,
 			Usage:      usage,
 			StopReason: stopReason,

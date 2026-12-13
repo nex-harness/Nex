@@ -553,6 +553,7 @@ func (p *OpenAIChatProvider) consumeStream(ctx context.Context, body io.ReadClos
 	}
 	ch <- StreamEvent{
 		Type:       StreamEventDone,
+		Incomplete: !sawTerminal,
 		Message:    msg,
 		Usage:      usage,
 		StopReason: normalizedStop,

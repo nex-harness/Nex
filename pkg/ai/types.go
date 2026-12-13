@@ -273,6 +273,7 @@ type StreamEvent struct {
 	ToolCall      *ContentBlock `json:"tool_call,omitempty"` // Populated on StreamEventToolCallEnd
 
 	// Terminal fields (populated on StreamEventDone)
+	Incomplete bool `json:"incomplete,omitempty"` // partial output recovered at EOF without a terminal frame
 	Message    *Message   `json:"message,omitempty"`
 	Usage      Usage      `json:"usage,omitempty"`
 	StopReason StopReason `json:"stop_reason,omitempty"`

@@ -58,6 +58,7 @@ type Loop struct {
 	mu                      sync.Mutex
 	emitMu                  sync.Mutex
 	messages                []ai.Message
+	roundEvidence           []ai.Message // active only during a goal round, independent of compaction
 	steerQ                  []ai.Message
 	followUpQ               []ai.Message
 	bgNotifications         []queuedBgNotification
@@ -226,6 +227,16 @@ func (l *Loop) appendMessage(m ai.Message) {
 	}
 	l.mu.Lock()
 	l.messages = append(l.messages, m)
+	if l.roundEvidence != nil && (m.Role == ai.RoleAssistant || m.Role == ai.RoleToolResult) {
+		// Do not retain screenshots, thinking, or other large blocks evicted by compaction.
+		evidence := ai.Message{Role: m.Role, ToolCallID: m.ToolCallID, ToolName: m.ToolName, IsError: m.IsError}
+		for _, b := range m.Content {
+			if b.Type == ai.BlockText || b.Type == ai.BlockToolCall {
+				evidence.Content = append(evidence.Content, b)
+			}
+		}
+		l.roundEvidence = append(l.roundEvidence, evidence)
+	}
 	l.mu.Unlock()
 }
 
@@ -353,6 +364,29 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 			l.appendAndEmitMessage(sm)
 		}
 
+		// A background delegation belongs to this run. Continue independent tool
+		// work, but don't stream a provisional final answer before reports arrive.
+		var childrenDone <-chan struct{}
+		if source, ok := l.toolMap["subagent"].(interface {
+			TakeReports() ([]ai.Message, <-chan struct{})
+		}); ok {
+			var reports []ai.Message
+			reports, childrenDone = source.TakeReports()
+			for _, report := range reports {
+				l.appendAndEmitMessage(report)
+			}
+		}
+		// Reserve the final, tool-free turn for synthesis after joining children.
+		if childrenDone != nil && l.cfg.MaxTurns > 0 && turnsThisRun+1 >= l.cfg.MaxTurns {
+			l.waitForReports(ctx, childrenDone)
+			continue
+		}
+		emitStream := func(ev Event) {
+			if childrenDone == nil {
+				l.emit(ev)
+			}
+		}
+
 		turnsThisRun++
 		l.mu.Lock()
 		l.turnIdx++
@@ -447,7 +481,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 			if err != nil {
 				streamErr = err
 			} else {
-				l.emit(Event{Type: EventMessageStart, TurnIdx: turnNo})
+				emitStream(Event{Type: EventMessageStart, TurnIdx: turnNo})
 				idleTimeout := l.cfg.StreamIdleTimeout
 				if idleTimeout == 0 {
 					idleTimeout = DefaultStreamIdleTimeout
@@ -486,15 +520,15 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 						case ai.StreamEventTextDelta:
 							emittedAnyDelta = true
 							partialText.WriteString(sev.TextDelta)
-							l.emit(Event{Type: EventMessageUpdate, TurnIdx: turnNo, DeltaKind: "text", Delta: sev.TextDelta})
+							emitStream(Event{Type: EventMessageUpdate, TurnIdx: turnNo, DeltaKind: "text", Delta: sev.TextDelta})
 						case ai.StreamEventThinkingDelta:
 							emittedAnyDelta = true
-							l.emit(Event{Type: EventMessageUpdate, TurnIdx: turnNo, DeltaKind: "thinking", Delta: sev.ThinkingDelta})
+							emitStream(Event{Type: EventMessageUpdate, TurnIdx: turnNo, DeltaKind: "thinking", Delta: sev.ThinkingDelta})
 						case ai.StreamEventToolCallDelta:
 							emittedAnyDelta = true
-							l.emit(Event{Type: EventMessageUpdate, TurnIdx: turnNo, DeltaKind: "toolcall", ToolCallID: sev.ToolCallID, ToolName: sev.ToolName, Delta: sev.ArgsDelta})
+							emitStream(Event{Type: EventMessageUpdate, TurnIdx: turnNo, DeltaKind: "toolcall", ToolCallID: sev.ToolCallID, ToolName: sev.ToolName, Delta: sev.ArgsDelta})
 						case ai.StreamEventDone:
-							gotDoneEvent = true
+							gotDoneEvent = !sev.Incomplete
 							assistantMsg = sev.Message
 							turnUsage = sev.Usage
 							stopReason = sev.StopReason
@@ -502,6 +536,9 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 							streamErr = sev.Err
 							stopReason = ai.StopReasonError
 						}
+					case <-turnCtx.Done():
+						streamErr = turnCtx.Err()
+						break readStream
 					case <-idleTimerC:
 						turnCancel()
 						if ctx.Err() == nil {
@@ -519,7 +556,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 				// A stream that closed with neither a terminal event nor any visible output/tool call
 				// (for example, only thinking deltas before dropping) must not be recorded as a silent reply.
 				hasVisibleOutput := strings.TrimSpace(partialText.String()) != ""
-				if streamErr == nil && !gotDoneEvent && !hasVisibleOutput && turnCtx.Err() == nil {
+				if streamErr == nil && assistantMsg == nil && !gotDoneEvent && !hasVisibleOutput && turnCtx.Err() == nil {
 					streamErr = ai.ErrStreamEndedEmpty
 					stopReason = ai.StopReasonError
 				}
@@ -534,7 +571,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 			// If the active LLM stream was interrupted by a live Steer() call (and the parent ctx is still alive),
 			// gracefully finalize the partial turn and pivot immediately to the steering message!
 			if (streamErr != nil || turnCanceled) && ctx.Err() == nil && l.hasPendingSteer() {
-				if partial := strings.TrimSpace(partialText.String()); partial != "" {
+				if partial := strings.TrimSpace(partialText.String()); partial != "" && childrenDone == nil {
 					partialMsg := ai.Message{
 						Role:      ai.RoleAssistant,
 						Content:   []ai.ContentBlock{ai.TextBlock(partial)},
@@ -549,6 +586,9 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 				break attemptTurn
 			}
 
+			if ctx.Err() != nil && streamErr == nil {
+				streamErr = ctx.Err()
+			}
 			if streamErr == nil && assistantMsg != nil && isThinkingOnlyWithContent(assistantMsg) && turnUsage.OutputTokens == 0 {
 				// Upstream returned a terminal completion with only thinking/reasoning blocks, zero
 				// visible text, zero tool calls, and zero output tokens — treat as transient empty stream.
@@ -562,6 +602,9 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 			}
 
 			if streamErr == nil {
+				if assistantMsg == nil && partialText.Len() > 0 {
+					assistantMsg = &ai.Message{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock(partialText.String())}}
+				}
 				break attemptTurn
 			}
 
@@ -613,7 +656,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 					WillStop:          true,
 					AutoContinueCount: autoContinueCount,
 				})
-				if dec.Continue && ctx.Err() == nil && autoContinueCount < maxHookAutoContinues {
+				if dec.Continue && ctx.Err() == nil && autoContinueCount < maxHookAutoContinues && (l.cfg.MaxTurns <= 0 || turnsThisRun < l.cfg.MaxTurns) {
 					if dec.DelayMs > 0 {
 						delayMs := min(dec.DelayMs, maxHookContinueDelayMs)
 						if sleepErr := sleepWithContext(ctx, time.Duration(delayMs)*time.Millisecond); sleepErr != nil {
@@ -622,7 +665,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 						}
 					}
 					partial := strings.TrimSpace(partialText.String())
-					if partial != "" {
+					if partial != "" && childrenDone == nil {
 						partialMsg := ai.Message{
 							Role:      ai.RoleAssistant,
 							Content:   []ai.ContentBlock{ai.TextBlock(partial)},
@@ -665,9 +708,21 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 			assistantMsg = &ai.Message{Role: ai.RoleAssistant}
 		}
 
-		l.appendMessage(*assistantMsg)
-		lastAssistant = assistantMsg
-		l.emit(Event{Type: EventMessageEnd, TurnIdx: turnNo, Message: assistantMsg})
+		var toolCalls []ai.ContentBlock
+		for _, b := range assistantMsg.Content {
+			if b.Type == ai.BlockToolCall {
+				toolCalls = append(toolCalls, b)
+			}
+		}
+		awaitingReports := childrenDone != nil && len(toolCalls) == 0
+		if !awaitingReports {
+			if childrenDone != nil {
+				l.emit(Event{Type: EventMessageStart, TurnIdx: turnNo})
+			}
+			l.appendMessage(*assistantMsg)
+			lastAssistant = assistantMsg
+			l.emit(Event{Type: EventMessageEnd, TurnIdx: turnNo, Message: assistantMsg})
+		}
 
 		// Skip telemetry when the stream ended with no visible/tool output and zero token usage
 		// so a heuristic fallback does not overwrite the session's real context length.
@@ -703,19 +758,26 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 			telemetryPtr = &tel
 		}
 
-		// Extract requested tool calls from assistant message
-		var toolCalls []ai.ContentBlock
-		for _, b := range assistantMsg.Content {
-			if b.Type == ai.BlockToolCall {
-				toolCalls = append(toolCalls, b)
-			}
+		if awaitingReports {
+			l.emit(Event{Type: EventTurnEnd, TurnIdx: turnNo, Reason: "waiting_for_subagents", Telemetry: telemetryPtr})
+			l.waitForReports(ctx, childrenDone)
+			continue
 		}
 
 		if len(toolCalls) > 0 {
 			lastStopReason = stopReason
+			if l.cfg.MaxTurns > 0 && turnsThisRun >= l.cfg.MaxTurns {
+				l.skipTools(turnNo, toolCalls, "[Skipped: turn limit reached]")
+				err := errors.New("agent: provider requested tools during the final summary turn")
+				l.emit(Event{Type: EventTurnEnd, TurnIdx: turnNo, Telemetry: telemetryPtr, Error: err.Error()})
+				return lastAssistant, err
+			}
 			steeredMsgs, execErr := l.executeToolBatch(ctx, turnNo, toolCalls)
 			l.emit(Event{Type: EventTurnEnd, TurnIdx: turnNo, Telemetry: telemetryPtr})
 			if execErr != nil {
+				for _, sm := range steeredMsgs {
+					l.appendAndEmitMessage(sm)
+				}
 				return lastAssistant, execErr
 			}
 			if teh, ok := l.cfg.Hooks.(TurnEndHook); ok && teh != nil {
@@ -788,7 +850,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 				WillStop:          true,
 				AutoContinueCount: autoContinueCount,
 			})
-			if dec.Continue && ctx.Err() == nil && autoContinueCount < maxHookAutoContinues {
+			if dec.Continue && ctx.Err() == nil && autoContinueCount < maxHookAutoContinues && (l.cfg.MaxTurns <= 0 || turnsThisRun < l.cfg.MaxTurns) {
 				if dec.DelayMs > 0 {
 					delayMs := min(dec.DelayMs, maxHookContinueDelayMs)
 					if sleepErr := sleepWithContext(ctx, time.Duration(delayMs)*time.Millisecond); sleepErr != nil {
@@ -816,6 +878,25 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 
 		return lastAssistant, nil
 	}
+}
+
+// A steer can interrupt the join to let the parent take another action.
+func (l *Loop) waitForReports(ctx context.Context, done <-chan struct{}) {
+	waitCtx, cancel := context.WithCancel(ctx)
+	l.mu.Lock()
+	l.cancelActiveTurn = cancel
+	if len(l.steerQ) > 0 {
+		cancel()
+	}
+	l.mu.Unlock()
+	select {
+	case <-done:
+	case <-waitCtx.Done():
+	}
+	cancel()
+	l.mu.Lock()
+	l.cancelActiveTurn = nil
+	l.mu.Unlock()
 }
 
 func (l *Loop) effectiveContextTokens(activeSections []ai.SystemSection, snapshot []ai.Message) int {
@@ -1021,22 +1102,6 @@ func (l *Loop) isCallReadOnly(call ai.ContentBlock) bool {
 func (l *Loop) executeToolBatch(ctx context.Context, turnNo int, calls []ai.ContentBlock) ([]ai.Message, error) {
 	var collectedSteers []ai.Message
 
-	skipRemaining := func(from int) {
-		for j := from; j < len(calls); j++ {
-			c := calls[j]
-			skipMsg := ai.NewToolResultMessage(c.ToolCallID, c.ToolName, "[Skipped: interrupted by user steering message]", true)
-			l.appendMessage(skipMsg)
-			skipRes := tools.Result{Output: skipMsg.PlainText(), IsError: true}
-			l.emit(Event{
-				Type:       EventToolExecutionEnd,
-				TurnIdx:    turnNo,
-				ToolCallID: c.ToolCallID,
-				ToolName:   c.ToolName,
-				ToolResult: &skipRes,
-			})
-		}
-	}
-
 	// Bind a child context to l.cancelActiveTurn while each tool/group runs so a live Steer()
 	// immediately cancels long-running tools (bash, subagent, etc.) without aborting the parent session.
 	runWithSteerCancel := func(fn func(toolCtx context.Context)) {
@@ -1059,121 +1124,75 @@ func (l *Loop) executeToolBatch(ctx context.Context, turnNo int, calls []ai.Cont
 		fn(toolCtx)
 	}
 
-	normalizeToolOutcome := func(res tools.Result, err error, steered bool) tools.Result {
-		if err != nil {
-			if steered && strings.TrimSpace(res.Output) != "" {
-				res.IsError = true
-				return res
-			}
-			if steered {
-				return tools.Result{Output: "[Interrupted by user steering message]", IsError: true}
-			}
-			return tools.Result{Output: fmt.Sprintf("tool execution error: %v", err), IsError: true}
-		}
-		return res
-	}
-
 	for i := 0; i < len(calls); {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			l.skipTools(turnNo, calls[i:], "[Skipped: parent cancelled]")
+			return collectedSteers, err
 		}
-
-		// Check Steer queue BEFORE starting subsequent tool or parallel read-only group
-		if i > 0 {
-			if steers := l.popSteer(); len(steers) > 0 {
-				collectedSteers = append(collectedSteers, steers...)
-			}
-		}
+		collectedSteers = append(collectedSteers, l.popSteer()...)
 		if len(collectedSteers) > 0 {
-			skipRemaining(i)
+			l.skipTools(turnNo, calls[i:], "[Skipped: interrupted by user steering message]")
 			break
 		}
 
-		// Group consecutive read-only tool calls for parallel execution
-		if l.isCallReadOnly(calls[i]) {
-			end := i + 1
-			for end < len(calls) && l.isCallReadOnly(calls[end]) {
+		// Read-only describes permissions. Stateful tools may still require ordering.
+		end := i + 1
+		if l.parallelSafe(calls[i]) {
+			for end < len(calls) && end-i < 8 && l.parallelSafe(calls[end]) {
 				end++
 			}
-			group := calls[i:end]
-			if len(group) == 1 {
-				var res tools.Result
-				var err error
-				runWithSteerCancel(func(toolCtx context.Context) {
-					res, err = l.executeSingleTool(toolCtx, turnNo, group[0])
-				})
-				if err != nil && ctx.Err() != nil {
-					return nil, err
+		}
+		group := calls[i:end]
+		outcomes := make([]tools.Result, len(group))
+		runWithSteerCancel(func(toolCtx context.Context) {
+			var wg sync.WaitGroup
+			for idx, call := range group {
+				run := func() {
+					outcomes[idx], _ = l.ExecuteTool(toolCtx, turnNo, call)
 				}
-				steers := l.popSteer()
-				if len(steers) > 0 {
-					collectedSteers = append(collectedSteers, steers...)
-				}
-				res = normalizeToolOutcome(res, err, len(collectedSteers) > 0)
-				trMsg := ai.NewToolResultMessage(group[0].ToolCallID, group[0].ToolName, res.Output, res.IsError, res.ExtraBlocks...)
-				l.appendMessage(trMsg)
-			} else {
-				type batchOutcome struct {
-					res tools.Result
-					err error
-				}
-				outcomes := make([]batchOutcome, len(group))
-				runWithSteerCancel(func(toolCtx context.Context) {
-					var wg sync.WaitGroup
-					for idx, c := range group {
-						wg.Add(1)
-						go func(slot int, blk ai.ContentBlock) {
-							defer wg.Done()
-							r, e := l.executeSingleTool(toolCtx, turnNo, blk)
-							outcomes[slot] = batchOutcome{res: r, err: e}
-						}(idx, c)
-					}
-					wg.Wait()
-				})
-				steers := l.popSteer()
-				if len(steers) > 0 {
-					collectedSteers = append(collectedSteers, steers...)
-				}
-				for idx, out := range outcomes {
-					if out.err != nil && ctx.Err() != nil {
-						return nil, out.err
-					}
-					res := normalizeToolOutcome(out.res, out.err, len(collectedSteers) > 0)
-					trMsg := ai.NewToolResultMessage(group[idx].ToolCallID, group[idx].ToolName, res.Output, res.IsError, res.ExtraBlocks...)
-					l.appendMessage(trMsg)
+				if len(group) == 1 {
+					run()
+				} else {
+					wg.Go(run)
 				}
 			}
-
-			i = end
-			continue
-		}
-
-		// Mutating or unknown tool: run serially
-		call := calls[i]
-		var res tools.Result
-		var err error
-		runWithSteerCancel(func(toolCtx context.Context) {
-			res, err = l.executeSingleTool(toolCtx, turnNo, call)
+			wg.Wait()
 		})
-		if err != nil && ctx.Err() != nil {
-			return nil, err
+		// Even on abort, retain results of started calls in request order before
+		// pairing the remaining calls with explicit cancellation results.
+		for idx, res := range outcomes {
+			call := group[idx]
+			l.appendMessage(ai.NewToolResultMessage(call.ToolCallID, call.ToolName, res.Output, res.IsError, res.ExtraBlocks...))
 		}
-		// Also check if a Steer arrived WHILE this tool was running
-		if steers := l.popSteer(); len(steers) > 0 {
-			collectedSteers = append(collectedSteers, steers...)
-		}
-		res = normalizeToolOutcome(res, err, len(collectedSteers) > 0)
-
-		trMsg := ai.NewToolResultMessage(call.ToolCallID, call.ToolName, res.Output, res.IsError, res.ExtraBlocks...)
-		l.appendMessage(trMsg)
-		i++
+		i = end
 	}
-
-	return collectedSteers, nil
+	return collectedSteers, ctx.Err()
 }
 
-func (l *Loop) executeSingleTool(ctx context.Context, turnNo int, call ai.ContentBlock) (tools.Result, error) {
+func (l *Loop) parallelSafe(call ai.ContentBlock) bool {
+	if policy, ok := l.toolMap[call.ToolName].(interface{ ParallelSafe() bool }); ok && !policy.ParallelSafe() {
+		return false
+	}
+	return l.isCallReadOnly(call)
+}
+
+func (l *Loop) skipTools(turnNo int, calls []ai.ContentBlock, reason string) {
+	for _, c := range calls {
+		l.appendMessage(ai.NewToolResultMessage(c.ToolCallID, c.ToolName, reason, true))
+		res := tools.Result{Output: reason, IsError: true}
+		l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: c.ToolCallID, ToolName: c.ToolName, ToolResult: &res})
+	}
+}
+
+// ExecuteTool runs a tool through the same checks and hooks used for model
+// calls. The caller owns the outer event lifecycle for non-chat invocations.
+func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock) (tools.Result, error) {
 	toolImpl, exists := l.toolMap[call.ToolName]
+	if err := ctx.Err(); err != nil {
+		res := tools.Result{Output: "[Skipped: interrupted before tool execution]", IsError: true}
+		l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
+		return res, err
+	}
 	if !exists {
 		res := tools.Result{Output: fmt.Sprintf("unknown tool %q", call.ToolName), IsError: true}
 		l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
@@ -1211,6 +1230,11 @@ func (l *Loop) executeSingleTool(ctx context.Context, turnNo int, call ai.Conten
 		}
 		if len(dec.UpdatedArgs) > 0 {
 			args = dec.UpdatedArgs
+			if err := ValidateToolArguments(toolImpl.Definition().InputSchema, args); err != nil {
+				res := tools.Result{Output: "invalid hook arguments: " + err.Error(), IsError: true}
+				l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
+				return res, nil
+			}
 		}
 	}
 
@@ -1238,33 +1262,17 @@ func (l *Loop) executeSingleTool(ctx context.Context, turnNo int, call ai.Conten
 				l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
 				return res, nil
 			}
-			aprID := "apr_" + uuid.NewString()
-			l.emit(Event{
-				Type:       EventApprovalRequested,
-				TurnIdx:    turnNo,
-				ApprovalID: aprID,
-				ToolCallID: call.ToolCallID,
-				ToolName:   call.ToolName,
-				ToolArgs:   args,
-			})
-			approved, reason, err := l.cfg.Approver.RequestApproval(ctx, ApprovalRequest{
-				ApprovalID: aprID,
+			approved, reason, err := RequestToolApproval(ctx, l.cfg.Approver, ApprovalRequest{
+				ApprovalID: "apr_" + uuid.NewString(),
 				SessionID:  l.cfg.SessionID,
 				ToolCallID: call.ToolCallID,
 				ToolName:   call.ToolName,
 				Arguments:  args,
-			})
-			l.emit(Event{
-				Type:       EventApprovalResolved,
-				TurnIdx:    turnNo,
-				ApprovalID: aprID,
-				ToolCallID: call.ToolCallID,
-				ToolName:   call.ToolName,
-				Approved:   &approved,
-				Reason:     reason,
-			})
+			}, turnNo, l.emit)
 			if err != nil {
-				return tools.Result{}, err
+				res := tools.Result{Output: "approval failed: " + err.Error(), IsError: true}
+				l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
+				return res, err
 			}
 			if !approved {
 				if reason == "" {

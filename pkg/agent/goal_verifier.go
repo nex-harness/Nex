@@ -75,28 +75,9 @@ func VerifyGoalRound(
 		return GoalVerdict{}, false, err
 	}
 
-	var deltaBuf strings.Builder
-	var doneMsg *ai.Message
-	for ev := range ch {
-		switch ev.Type {
-		case ai.StreamEventTextDelta:
-			deltaBuf.WriteString(ev.TextDelta)
-		case ai.StreamEventDone:
-			doneMsg = ev.Message
-		case ai.StreamEventError:
-			if ev.Err != nil {
-				return GoalVerdict{}, false, ev.Err
-			}
-			return GoalVerdict{}, false, errors.New("goal verifier: stream failed")
-		}
-	}
-	if ctx.Err() != nil {
-		return GoalVerdict{}, false, ctx.Err()
-	}
-
-	rawText := strings.TrimSpace(deltaBuf.String())
-	if rawText == "" && doneMsg != nil {
-		rawText = strings.TrimSpace(doneMsg.PlainText())
+	rawText, err := collectCompleteText(ctx, ch)
+	if err != nil {
+		return GoalVerdict{}, false, err
 	}
 
 	verdict, ok := parseGoalVerdictJSON(rawText)
@@ -211,7 +192,8 @@ func formatRoundToolEvidence(roundMsgs []ai.Message, maxTotalBytes int) string {
 		}
 	}
 
-	var sb strings.Builder
+	var entries []string
+	var total int
 	idx := 0
 	for _, m := range roundMsgs {
 		if m.Role != ai.RoleAssistant {
@@ -233,19 +215,31 @@ func formatRoundToolEvidence(roundMsgs []ai.Message, maxTotalBytes int) string {
 				if outText == "" {
 					outText = "(empty output)"
 				}
-				entry.WriteString(fmt.Sprintf("   is_error=%v | output: %s\n", resMsg.IsError, truncateUTF8Bytes(outText, 1400)))
+				entry.WriteString(fmt.Sprintf("   is_error=%v | output: %s\n", resMsg.IsError, GuardToolOutput(outText, 1340)))
 			} else {
 				entry.WriteString("   (no tool_result recorded)\n")
 			}
 
-			if sb.Len()+entry.Len() > maxTotalBytes {
-				sb.WriteString("... [additional tool evidence truncated]\n")
-				return strings.TrimRight(sb.String(), "\n")
-			}
-			sb.WriteString(entry.String())
+			total += entry.Len()
+			entries = append(entries, entry.String())
 		}
 	}
-	return strings.TrimRight(sb.String(), "\n")
+	// Preserve complete records at both ends. Final checks usually come last.
+	if total > maxTotalBytes {
+		const gap = "... [intermediate tool evidence omitted]\n"
+		remaining := maxTotalBytes - len(gap)
+		left, right := 0, len(entries)
+		for right > left && remaining-len(entries[right-1]) >= maxTotalBytes/3 {
+			right--
+			remaining -= len(entries[right])
+		}
+		for left < right && len(entries[left]) <= remaining {
+			remaining -= len(entries[left])
+			left++
+		}
+		entries = append(append(entries[:left], gap), entries[right:]...)
+	}
+	return strings.TrimRight(strings.Join(entries, ""), "\n")
 }
 
 func latestAssistantText(msgs []ai.Message) string {

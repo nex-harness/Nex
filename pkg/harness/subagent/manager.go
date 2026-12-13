@@ -38,6 +38,7 @@ type SpawnRequest struct {
 	Isolation        string `json:"isolation,omitempty"` // "shared" (default) | "worktree"
 	RunInBackground  bool   `json:"run_in_background,omitempty"`
 	WorkDir          string `json:"work_dir"`
+	reports          *reports
 }
 
 // RemoteExecutor dispatches subagent discovery, spawn, steering, and cancellation across Runners via Server.
@@ -79,6 +80,7 @@ type runningEntry struct {
 	isWorktree      bool
 	branchName      string
 	isBackground    bool
+	reports         *reports
 	startedAt       int64
 	stoppedBy       string
 	done            bool
@@ -193,6 +195,9 @@ func (m *Manager) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 		isWorktree = true
 	}
 
+	if req.RunInBackground {
+		ctx = context.WithoutCancel(ctx)
+	}
 	childCtx, cancel := context.WithCancel(ctx)
 	entry := &runningEntry{
 		subagentID:      subID,
@@ -204,11 +209,13 @@ func (m *Manager) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 		isWorktree:      isWorktree,
 		branchName:      branchName,
 		isBackground:    req.RunInBackground,
+		reports:         req.reports,
 		startedAt:       time.Now().UnixMilli(),
 		cancel:          cancel,
 	}
 
 	m.mu.Lock()
+	entry.reports.start()
 	m.entries[subID] = entry
 	onChangeStart := m.onStateChange
 	m.mu.Unlock()
@@ -241,6 +248,13 @@ func (m *Manager) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 		}
 
 		m.mu.Lock()
+		if !entry.done {
+			note := finalOut
+			if err != nil {
+				note = strings.TrimSpace(note + "\nBackground subagent error: " + err.Error())
+			}
+			entry.finishReport(subID, note)
+		}
 		entry.done = true
 		entry.summary = finalOut
 		onChangeDone := m.onStateChange
@@ -254,13 +268,10 @@ func (m *Manager) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 	}
 
 	if req.RunInBackground {
-		bgCtx, bgCancel := context.WithCancel(context.Background())
-		entry.cancel = bgCancel
-		cancel() // Release temporary foreground childCtx
 		go func() {
-			defer bgCancel()
-			out, err := runFn(bgCtx)
-			if bgCtx.Err() != nil {
+			defer cancel()
+			out, err := runFn(childCtx)
+			if childCtx.Err() != nil || req.reports != nil {
 				return
 			}
 			if err != nil && out == "" {
@@ -316,6 +327,7 @@ func (m *Manager) spawnRemote(ctx context.Context, rem RemoteExecutor, req Spawn
 		prompt:          req.Prompt,
 		workDir:         req.TargetWorkDir,
 		isBackground:    req.RunInBackground,
+		reports:         req.reports,
 		startedAt:       time.Now().UnixMilli(),
 	}
 
@@ -338,27 +350,35 @@ func (m *Manager) spawnRemote(ctx context.Context, rem RemoteExecutor, req Spawn
 	}
 
 	m.mu.Lock()
+	entry.reports.start()
 	m.entries[subID] = entry
 	m.mu.Unlock()
 
-	initDone := make(chan struct{})
+	// A result may arrive on the RPC reader before the spawn ACK. Completion
+	// only needs entry, which was registered above. Never block that reader.
 	childSessID, steerFn, cancelFn, err := rem.SpawnRemote(
 		ctx,
 		req,
 		func(_ string) {},
 		func(output string, rErr error) {
-			<-initDone
 			muOnce.Lock()
-			if !closed {
-				outRes = output
-				errRes = rErr
-				closed = true
-				close(doneCh)
+			if closed {
+				muOnce.Unlock()
+				return
 			}
+			outRes, errRes, closed = output, rErr, true
+			close(doneCh)
 			muOnce.Unlock()
-
+			defer remoteCtxCancel()
+			note := output
+			if rErr != nil {
+				note = strings.TrimSpace(note + "\nRemote background subagent error: " + rErr.Error())
+			}
 			m.mu.Lock()
-			wasCancelled := remoteCtx.Err() != nil || (entry.done && entry.stoppedBy != "")
+			wasCancelled := remoteCtx.Err() != nil || entry.done
+			if !wasCancelled {
+				entry.finishReport(subID, note)
+			}
 			entry.done = true
 			entry.summary = output
 			onChangeDone := m.onStateChange
@@ -369,21 +389,15 @@ func (m *Manager) spawnRemote(ctx context.Context, rem RemoteExecutor, req Spawn
 			if isBg && onChangeDone != nil {
 				onChangeDone(parentID)
 			}
-			if isBg && !wasCancelled && m.exec != nil {
-				note := output
-				if rErr != nil && note == "" {
-					note = "Remote background subagent error: " + rErr.Error()
-				} else if rErr != nil {
-					note = note + "\n\nError: " + rErr.Error()
-				}
+			if isBg && !wasCancelled && m.exec != nil && req.reports == nil {
 				m.exec.NotifyParentBackgroundDone(parentID, subID, note)
 			}
 		},
 	)
 	if err != nil {
-		close(initDone)
 		remoteCtxCancel()
 		m.mu.Lock()
+		entry.finishReport("", "")
 		delete(m.entries, subID)
 		m.mu.Unlock()
 		return "", err
@@ -394,11 +408,15 @@ func (m *Manager) spawnRemote(ctx context.Context, rem RemoteExecutor, req Spawn
 	entry.remoteSteer = steerFn
 	remoteCancel = cancelFn
 	onChangeStart := m.onStateChange
+	finished := entry.done
+	stopped := entry.stoppedBy != ""
 	m.mu.Unlock()
-	close(initDone)
+	if stopped && cancelFn != nil {
+		cancelFn()
+	}
 
 	if req.RunInBackground {
-		if onChangeStart != nil {
+		if !finished && onChangeStart != nil {
 			onChangeStart(req.ParentSessionID)
 		}
 		b, _ := json.Marshal(map[string]any{
@@ -431,6 +449,8 @@ func (m *Manager) CancelByParent(parentSessionID string) int {
 	for _, entry := range m.entries {
 		if entry != nil && entry.parentSessionID == parentSessionID && !entry.done {
 			entry.done = true
+			entry.stoppedBy = "parent"
+			entry.finishReport(entry.subagentID, "Cancelled")
 			if entry.cancel != nil {
 				cancels = append(cancels, entry.cancel)
 			}
@@ -493,6 +513,7 @@ func (m *Manager) CancelByID(idOrSessionID, initiator string) (parentSessionID s
 	for _, entry := range m.entries {
 		if entry != nil && !entry.done && (entry.subagentID == idOrSessionID || entry.sessionID == idOrSessionID) {
 			entry.done = true
+			entry.finishReport(entry.subagentID, "Cancelled")
 			entry.stoppedBy = initiator
 			parentSessionID = entry.parentSessionID
 			cancel = entry.cancel
@@ -521,6 +542,7 @@ func (m *Manager) CancelAll() {
 	for _, entry := range m.entries {
 		if entry != nil && !entry.done {
 			entry.done = true
+			entry.finishReport(entry.subagentID, "Cancelled")
 			entry.stoppedBy = "system"
 			if entry.cancel != nil {
 				cancels = append(cancels, entry.cancel)
@@ -536,11 +558,13 @@ func (m *Manager) CancelAll() {
 // SendMessage steers a running subagent or resumes a completed subagent session in place.
 func (m *Manager) SendMessage(ctx context.Context, subagentID, message string) (string, error) {
 	m.mu.Lock()
-	entry := m.entries[subagentID]
-	m.mu.Unlock()
-	if entry == nil {
+	current := m.entries[subagentID]
+	if current == nil {
+		m.mu.Unlock()
 		return "", fmt.Errorf("subagent %q not found", subagentID)
 	}
+	entry := *current
+	m.mu.Unlock()
 
 	if entry.remoteSteer != nil {
 		if err := entry.remoteSteer(message); err != nil {
@@ -549,16 +573,23 @@ func (m *Manager) SendMessage(ctx context.Context, subagentID, message string) (
 		return fmt.Sprintf("Delivered steering message to remote subagent %s on %s", subagentID, entry.targetRunnerID), nil
 	}
 
-	if !entry.done && entry.steer != nil {
-		entry.steer(message)
+	if !entry.done {
+		if entry.steer != nil {
+			entry.steer(message)
+		} else if local, ok := m.exec.(interface{ SteerChildSession(string, string) bool }); !ok || entry.sessionID == "" || !local.SteerChildSession(entry.sessionID, message) {
+			return "", fmt.Errorf("subagent %s is starting or finishing, retry shortly", subagentID)
+		}
 		return fmt.Sprintf("Delivered steering message to running subagent %s", subagentID), nil
 	}
 
 	// Resume existing child session in place (preserving full SQLite history!)
+	readOnly := entry.agentType == "explore" || entry.agentType == "reviewer" || entry.agentType == "researcher"
 	out, _, err := m.exec.RunChildSession(ctx, entry.sessionID, SpawnRequest{
-		Prompt:  message,
-		WorkDir: entry.workDir,
-	}, false, entry.workDir)
+		Prompt:          message,
+		WorkDir:         entry.workDir,
+		ParentSessionID: entry.parentSessionID,
+		AgentType:       entry.agentType,
+	}, readOnly, entry.workDir)
 	return out, err
 }
 
@@ -596,6 +627,7 @@ func finalizeGitWorktree(repoDir, wtDir, branch string) string {
 // --- LLM Tools (`subagent` & `send_message`) ---
 
 type subagentTool struct {
+	reports         reports
 	mgr             *Manager
 	parentSessionID string
 	parentDepth     int
@@ -651,6 +683,9 @@ func (t *subagentTool) Execute(ctx context.Context, workDir string, rawArgs json
 		req.RunInBackground = true
 	}
 
+	if req.RunInBackground {
+		req.reports = &t.reports
+	}
 	if t.onProgress != nil {
 		t.onProgress(fmt.Sprintf("subagent (%s) started", req.AgentType))
 	}

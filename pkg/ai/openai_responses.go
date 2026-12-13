@@ -662,7 +662,8 @@ func (p *OpenAIResponsesProvider) consumeStream(ctx context.Context, body io.Rea
 			finalStop = StopReasonToolUse
 		}
 		emit(StreamEvent{
-			Type: StreamEventDone,
+			Type:       StreamEventDone,
+			Incomplete: true,
 			Message: &Message{
 				Role:    RoleAssistant,
 				Content: assembledBlocks,
