@@ -526,6 +526,55 @@ func (s *Server) handleACPLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+func (s *Server) handleACPInstall(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		RunnerID string `json:"runner_id"`
+		AgentID  string `json:"agent_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	runnerID := strings.TrimSpace(req.RunnerID)
+	agentID := strings.TrimSpace(req.AgentID)
+	if runnerID == "" || !acp.IsBuiltinAgent(agentID) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("valid runner_id and built-in agent_id are required"))
+		return
+	}
+	if !s.acpRunnerExists(r.Context(), runnerID) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("runner %q not found", runnerID))
+		return
+	}
+	if meta := s.getRunnerRuntimeMetaCopy(runnerID); meta == nil || !meta.Online {
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("runner %q is offline", runnerID))
+		return
+	}
+	if err := s.runnerSupportsACP(runnerID); err != nil {
+		writeJSON(w, http.StatusOK, acp.InstallResult{Error: err.Error()})
+		return
+	}
+	env, err := protocol.NewEnvelope(protocol.TypeACPInstall, map[string]string{"agent_id": agentID})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	resp, err := s.callRunnerRPC(r.Context(), runnerID, env, 5*time.Minute)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	var result acp.InstallResult
+	if len(resp.Payload) == 0 || json.Unmarshal(resp.Payload, &result) != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("invalid acp.install response from runner %q", runnerID))
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 // mutateACPConfigs serializes the read-modify-write cycle over the persisted ACP configs
 // and pushes a config sync so every online Runner observes the new authorization set.
 func (s *Server) mutateACPConfigs(ctx context.Context, fn func([]acp.Config) ([]acp.Config, error)) error {

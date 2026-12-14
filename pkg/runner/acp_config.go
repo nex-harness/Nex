@@ -85,3 +85,24 @@ func (n *Node) handleACPLogin(ctx context.Context, env protocol.Envelope) {
 	reply.ReplyTo = env.ID
 	_ = n.sendEnvelope(ctx, reply)
 }
+
+func (n *Node) handleACPInstall(ctx context.Context, env protocol.Envelope) {
+	var req struct {
+		AgentID string `json:"agent_id"`
+	}
+	var res acp.InstallResult
+	if json.Unmarshal(env.Payload, &req) != nil || !acp.IsBuiltinAgent(req.AgentID) {
+		res.Error = "automatic install is only supported for built-in ACP agents"
+	} else {
+		installCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		var err error
+		res, err = acp.InstallAgent(installCtx, req.AgentID, n.cfg.WorkspaceDefault)
+		if err != nil && res.Error == "" {
+			res.Error = err.Error()
+		}
+	}
+	reply, _ := protocol.NewEnvelope(protocol.TypeACPInstall, res)
+	reply.ReplyTo = env.ID
+	_ = n.sendEnvelope(ctx, reply)
+}

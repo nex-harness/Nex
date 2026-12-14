@@ -362,6 +362,25 @@ func TestACPOldRunnerReturnsUpgradeError(t *testing.T) {
 	if !strings.Contains(out.Error, "upgrade nex-runner") || !strings.Contains(out.Error, "0.9.5") {
 		t.Fatalf("expected runner upgrade error with version, got %q", out.Error)
 	}
+
+	// Install on outdated runner also returns explicit upgrade error.
+	respInst, err := http.Post(ts.URL+"/api/v1/acp/install", "application/json", strings.NewReader(`{"runner_id":"run_old","agent_id":"grok"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer respInst.Body.Close()
+	var instOut acp.InstallResult
+	if err := json.NewDecoder(respInst.Body).Decode(&instOut); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(instOut.Error, "upgrade nex-runner") {
+		t.Fatalf("expected upgrade error on install, got %q", instOut.Error)
+	}
+
+	// Install rejects non-builtin agents with 400.
+	if code, _ := postACPStatus(t, ts.URL+"/api/v1/acp/install", `{"runner_id":"run_old","agent_id":"custom-cli"}`); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for custom agent install, got %d", code)
+	}
 }
 
 func TestACPGlobalToolsAndCustomAgentCRUD(t *testing.T) {
