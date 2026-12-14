@@ -4,11 +4,14 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"strings"
 )
 
 type Config struct {
 	RunnerID string       `json:"runner_id"`
 	AgentID  string       `json:"agent_id"`
+	Name     string       `json:"name,omitempty"`
+	Command  string       `json:"command,omitempty"`
 	Enabled  bool         `json:"enabled"`
 	Tools    []string     `json:"tools"`
 	Probe    *ProbeResult `json:"probe,omitempty"`
@@ -24,6 +27,9 @@ type ProbeResult struct {
 	Version         string   `json:"version"`
 	ProtocolVersion int      `json:"protocol_version"`
 	AuthMethods     []string `json:"auth_methods"`
+	Authenticated   bool     `json:"authenticated"`
+	Account         string   `json:"account,omitempty"`
+	LoginCommand    string   `json:"login_command,omitempty"`
 	Image           bool     `json:"image"`
 	Audio           bool     `json:"audio"`
 	HTTP            bool     `json:"http"`
@@ -34,6 +40,50 @@ type ProbeResult struct {
 	Error           string   `json:"error,omitempty"`
 }
 
+type LoginResult struct {
+	Started   bool   `json:"started"`
+	URL       string `json:"url,omitempty"`
+	Code      string `json:"code,omitempty"`
+	Command   string `json:"command,omitempty"`
+	Message   string `json:"message,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
 type Handler func(context.Context, string, json.RawMessage) (any, error)
 
-func ValidAgent(id string) bool { return id == "grok" || id == "agy" }
+// BuiltinAgentIDs lists the built-in ACP agent presets supported out of the box.
+var BuiltinAgentIDs = []string{"grok", "agy", "claude", "codex"}
+
+func IsBuiltinAgent(id string) bool {
+	switch id {
+	case "grok", "agy", "claude", "codex":
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidAgent reports whether id is a valid built-in or custom ACP agent identifier.
+// Custom IDs must be lowercase ASCII alphanumerics with optional '-' or '_' (2-48 chars)
+// and must not contain ':'.
+func ValidAgent(id string) bool {
+	if IsBuiltinAgent(id) {
+		return true
+	}
+	id = strings.TrimSpace(id)
+	if len(id) < 2 || len(id) > 48 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		isLower := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 && !isLower && !isDigit {
+			return false
+		}
+		if !isLower && !isDigit && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
+}

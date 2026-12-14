@@ -24,8 +24,11 @@ const CapabilityMCPRelay = "mcp_relay_v1"
 // CapabilityTeamworkV1 means the runner supports cross-runner subagent delegation and environment discovery.
 const CapabilityTeamworkV1 = "teamwork_v1"
 
+// CapabilityACPV1 means the runner supports Agent Client Protocol (ACP) agent probing, login, and execution.
+const CapabilityACPV1 = "acp_v1"
+
 // DefaultRunnerCapabilities advertises core runner capabilities for server-side compatibility gating.
-var DefaultRunnerCapabilities = []string{"self_update_v1", "ask_user_v2", "browser_v1", CapabilityMCPRelay, CapabilityTeamworkV1}
+var DefaultRunnerCapabilities = []string{"self_update_v1", "ask_user_v2", "browser_v1", CapabilityMCPRelay, CapabilityTeamworkV1, CapabilityACPV1}
 
 // IsDevVersion reports whether a runner or server build string represents a development build.
 func IsDevVersion(version string) bool {
@@ -76,6 +79,7 @@ const (
 	TypeSkillsDiscover     = "skills.discover"
 	TypeMCPDiscover        = "mcp.discover"
 	TypeACPProbe           = "acp.probe"
+	TypeACPLogin           = "acp.login"
 	TypeMCPProbe           = "mcp.probe"
 	TypeCronRunNow         = "cron.run_now"
 	TypeCronManage         = "cron.manage"

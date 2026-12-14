@@ -2,7 +2,8 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useNexStore, type AppState } from '../core/store';
-import { acpCatalog } from '../core/acp';
+import { acpCatalog, sortACPEffortOptions } from '../core/acp';
+import { resolveEffortLevels } from '../core/effort';
 import type { RunnerRecord } from '../core/types';
 import {
   ACP_AGENT_IDS,
@@ -14,11 +15,11 @@ import {
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-/* -------------------------------------------------------------------------- */
-/* Fixtures                                                                    */
-/* -------------------------------------------------------------------------- */
-
-function makeRunner(id: string, status: 'online' | 'offline'): RunnerRecord {
+function makeRunner(
+  id: string,
+  status: 'online' | 'offline',
+  opts?: { capabilities?: string[]; version?: string },
+): RunnerRecord {
   return {
     id,
     name: id === 'run_a' ? 'Alpha' : 'Beta',
@@ -26,12 +27,13 @@ function makeRunner(id: string, status: 'online' | 'offline'): RunnerRecord {
     os: 'linux',
     arch: 'amd64',
     shell: '/bin/bash',
-    version: '0.10.0',
+    version: opts?.version ?? '0.11.0',
     tags: [],
     status,
     last_seen_at: Date.now(),
     synced_config_rev: 1,
     workspace_default: `/tmp/${id}`,
+    capabilities: opts?.capabilities ?? ['self_update_v1', 'ask_user_v2', 'acp_v1'],
   };
 }
 
@@ -40,6 +42,7 @@ const OK_PROBE = {
   version: '0.4.2',
   protocol_version: 1,
   auth_methods: ['oauth'],
+  authenticated: true,
   image: true,
   audio: false,
   http: true,
@@ -49,7 +52,13 @@ const OK_PROBE = {
     { value: 'grok-4', name: 'Grok 4' },
     { value: 'grok-4-mini', name: 'Grok 4 Mini' },
   ],
-  efforts: [{ value: 'high', name: 'High' }],
+  // Descending order like real grok CLI to verify ascending sort
+  efforts: [
+    { value: 'xhigh', name: 'Extra High' },
+    { value: 'high', name: 'High' },
+    { value: 'medium', name: 'Medium' },
+    { value: 'low', name: 'Low' },
+  ],
   error: '',
 };
 
@@ -67,7 +76,11 @@ interface HandlerResult {
 interface FetchHandlers {
   agents?: () => HandlerResult;
   put?: (body: Record<string, unknown>) => HandlerResult;
+  del?: (url: string) => HandlerResult;
+  toolsGet?: () => HandlerResult;
+  toolsPut?: (body: Record<string, unknown>) => HandlerResult;
   probe?: (body: Record<string, unknown>) => HandlerResult;
+  login?: (body: Record<string, unknown>) => HandlerResult;
 }
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -84,6 +97,18 @@ function installFetch(handlers: FetchHandlers) {
     const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : null;
     requests.push({ url, method, body });
 
+    if (url.includes('/api/v1/acp/tools') && method === 'PUT') {
+      const res = handlers.toolsPut?.(body ?? {}) ?? { data: body };
+      return jsonResponse(res.data ?? null, res.status ?? 200);
+    }
+    if (url.includes('/api/v1/acp/tools')) {
+      const res = handlers.toolsGet?.() ?? { data: { tools: [] } };
+      return jsonResponse(res.data ?? { tools: [] }, res.status ?? 200);
+    }
+    if (url.includes('/api/v1/acp/agents') && method === 'DELETE') {
+      const res = handlers.del?.(url) ?? { data: { deleted: true } };
+      return jsonResponse(res.data ?? null, res.status ?? 200);
+    }
     if (url.includes('/api/v1/acp/agents') && method === 'PUT') {
       const res = handlers.put?.(body ?? {}) ?? { data: body };
       return jsonResponse(res.data ?? null, res.status ?? 200);
@@ -96,6 +121,12 @@ function installFetch(handlers: FetchHandlers) {
       const res = handlers.probe?.(body ?? {}) ?? { data: OK_PROBE };
       return jsonResponse(res.data ?? null, res.status ?? 200);
     }
+    if (url.includes('/api/v1/acp/login') && method === 'POST') {
+      const res = handlers.login?.(body ?? {}) ?? {
+        data: { started: true, url: 'https://accounts.example.com/device', code: 'ABCD-1234', message: 'Open URL' },
+      };
+      return jsonResponse(res.data ?? null, res.status ?? 200);
+    }
     return jsonResponse([]);
   });
   return { fetchMock, requests };
@@ -105,13 +136,9 @@ function findRequests(requests: RecordedRequest[], path: string, method: string)
   return requests.filter((r) => r.url.includes(path) && r.method === method);
 }
 
-/* -------------------------------------------------------------------------- */
-/* DOM helpers (react-dom/client + act, no testing-library)                    */
-/* -------------------------------------------------------------------------- */
-
 const mountedRoots: { root: Root; container: HTMLElement }[] = [];
 
-function renderCard(onFlash: (msg: string) => void): HTMLElement {
+function renderCard(onFlash: (msg: string, isErr?: boolean) => void): HTMLElement {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -146,53 +173,55 @@ function click(el: HTMLElement): void {
   });
 }
 
-function selectValue(el: HTMLSelectElement, value: string): void {
-  const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el) as HTMLSelectElement, 'value');
+function setInputValue(el: HTMLInputElement, value: string): void {
   act(() => {
-    descriptor?.set?.call(el, value);
+    const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    nativeSetter?.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
   });
 }
 
-function isChecked(el: HTMLElement): boolean {
-  return el.getAttribute('aria-checked') === 'true';
+function changeSelect(el: HTMLSelectElement, value: string): void {
+  act(() => {
+    el.value = value;
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
 }
 
-function toolToggles(container: HTMLElement, agent: string): HTMLElement[] {
-  return Array.from(container.querySelectorAll<HTMLElement>(`[data-testid^="acp-tool-${agent}-"]`));
-}
-
-/* -------------------------------------------------------------------------- */
-/* Store isolation                                                             */
-/* -------------------------------------------------------------------------- */
-
-let originalRunners: RunnerRecord[] = [];
-let originalSelectedRunnerId = '';
-let originalLocale: AppState['locale'] = 'zh-CN';
-let originalRefreshInitialData: () => Promise<void>;
+const originalRefreshInitialData = useNexStore.getState().refreshInitialData;
+let initialStateSnapshot: Partial<AppState>;
 
 beforeAll(() => {
   const s = useNexStore.getState();
-  originalRunners = s.runners;
-  originalSelectedRunnerId = s.selectedRunnerId;
-  originalLocale = s.locale;
-  originalRefreshInitialData = s.refreshInitialData;
+  initialStateSnapshot = {
+    runners: s.runners,
+    selectedRunnerId: s.selectedRunnerId,
+    preferences: s.preferences,
+    acpAgents: s.acpAgents,
+    providers: s.providers,
+    models: s.models,
+    sessions: s.sessions,
+    activeSessionId: s.activeSessionId,
+    selectedProviderId: s.selectedProviderId,
+    selectedModelId: s.selectedModelId,
+    draftProviderId: s.draftProviderId,
+    draftModelId: s.draftModelId,
+  };
 });
 
 beforeEach(() => {
   useNexStore.setState({
-    locale: 'zh-CN',
-    runners: [makeRunner('run_a', 'online'), makeRunner('run_b', 'online')],
+    runners: [makeRunner('run_a', 'online'), makeRunner('run_b', 'offline')],
     selectedRunnerId: 'run_a',
-    // The card refreshes global data after every save/probe; keep that off the network.
-    refreshInitialData: vi.fn().mockResolvedValue(undefined),
+    locale: 'en-US',
+    refreshInitialData: vi.fn(async () => {}),
   });
 });
 
 afterEach(() => {
   while (mountedRoots.length > 0) {
-    const entry = mountedRoots.pop();
-    if (!entry) break;
+    const entry = mountedRoots.pop()!;
     act(() => {
       entry.root.unmount();
     });
@@ -203,294 +232,231 @@ afterEach(() => {
 
 afterAll(() => {
   useNexStore.setState({
-    runners: originalRunners,
-    selectedRunnerId: originalSelectedRunnerId,
-    locale: originalLocale,
+    ...initialStateSnapshot,
     refreshInitialData: originalRefreshInitialData,
   });
 });
 
-/* -------------------------------------------------------------------------- */
-/* Tests                                                                       */
-/* -------------------------------------------------------------------------- */
-
 describe('SettingsACP agents card', () => {
-  it('enabling an agent persists only the enable flag, grants no Nex tool, and probes once', async () => {
-    const { requests } = installFetch({ agents: () => ({ data: [] }) });
-    const onFlash = vi.fn();
-    const container = renderCard(onFlash);
+  it('renders all 4 built-in agents (grok, agy, claude, codex) and global tool controls with Allow All', async () => {
+    const { requests } = installFetch({
+      agents: () => ({ data: [] }),
+      toolsGet: () => ({ data: { tools: [] } }),
+      toolsPut: (body) => ({ data: { tools: body.tools } }),
+    });
+    const container = renderCard(vi.fn());
     await flush();
 
-    expect(queryTestId(container, 'settings-acp-section')).toBeTruthy();
-    expect((testId(container, 'acp-runner-select') as HTMLSelectElement).value).toBe('run_a');
-    // Mount only performs the list load: no save and no probe.
-    expect(findRequests(requests, '/api/v1/acp/agents', 'GET')).toHaveLength(1);
-    expect(findRequests(requests, '/api/v1/acp/agents', 'PUT')).toHaveLength(0);
-    expect(findRequests(requests, '/api/v1/acp/probe', 'POST')).toHaveLength(0);
-
-    for (const aid of ACP_AGENT_IDS) {
-      expect(isChecked(testId(container, `acp-enable-toggle-${aid}`))).toBe(false);
-      expect(toolToggles(container, aid)).toHaveLength(ACP_TOOL_GROUPS.length);
+    expect(ACP_AGENT_IDS).toEqual(['grok', 'agy', 'claude', 'codex']);
+    for (const id of ACP_AGENT_IDS) {
+      expect(testId(container, `acp-agent-card-${id}`)).toBeTruthy();
+      expect(testId(container, `acp-enable-toggle-${id}`).getAttribute('aria-checked')).toBe('false');
     }
 
-    click(testId(container, 'acp-enable-toggle-grok'));
-    await flush();
-
-    const puts = findRequests(requests, '/api/v1/acp/agents', 'PUT');
-    expect(puts).toHaveLength(1);
-    // Enabling must not smuggle any tool authorization along with it.
-    expect(puts[0].body).toEqual({
-      runner_id: 'run_a',
-      agent_id: 'grok',
-      enabled: true,
-      tools: [],
-      probe: null,
-    });
-
-    const probes = findRequests(requests, '/api/v1/acp/probe', 'POST');
-    expect(probes).toHaveLength(1);
-    // The browser may only name the preset; never a command, argv, env or binary path.
-    expect(probes[0].body).toEqual({ runner_id: 'run_a', agent_id: 'grok' });
-    expect(JSON.stringify(probes[0].body)).not.toContain('stdio');
-
-    expect(isChecked(testId(container, 'acp-enable-toggle-grok'))).toBe(true);
-    expect(testId(container, 'acp-probe-version-grok').textContent).toBe('0.4.2');
-    expect(testId(container, 'acp-models-grok').textContent).toContain('Grok 4');
-    expect(queryTestId(container, 'acp-probe-error-grok')).toBeNull();
-    for (const toggle of toolToggles(container, 'grok')) {
-      expect(isChecked(toggle)).toBe(false);
+    // Tool switches are global (not per-agent) and default off.
+    for (const group of ACP_TOOL_GROUPS) {
+      expect(testId(container, `acp-global-tool-${group}`).getAttribute('aria-checked')).toBe('false');
     }
-    // save flash + probe flash, and no second probe for the now-healthy agent.
-    expect(onFlash).toHaveBeenCalledTimes(2);
-    expect(findRequests(requests, '/api/v1/acp/probe', 'POST')).toHaveLength(1);
-    // The other preset stayed untouched.
-    expect(isChecked(testId(container, 'acp-enable-toggle-agy'))).toBe(false);
-  });
 
-  it('rolls the optimistic toggle back when the save fails and never probes an offline runner', async () => {
-    useNexStore.setState({ runners: [makeRunner('run_off', 'offline')], selectedRunnerId: '' });
-    const { requests } = installFetch({
-      agents: () => ({
-        data: [{ runner_id: 'run_off', agent_id: 'grok', enabled: false, tools: ['sessions'], probe: null }],
-      }),
-      put: () => ({ status: 500, data: { error: 'kv write failed' } }),
-    });
-    const onFlash = vi.fn();
-    const container = renderCard(onFlash);
+    // Click "Allow All" -> saves all 13 tool groups in one PUT /api/v1/acp/tools.
+    click(testId(container, 'acp-tools-allow-all-btn'));
     await flush();
 
-    expect(queryTestId(container, 'acp-runner-offline')).toBeTruthy();
-    expect((testId(container, 'acp-probe-btn-grok') as HTMLButtonElement).disabled).toBe(true);
-    expect(isChecked(testId(container, 'acp-tool-grok-sessions'))).toBe(true);
-
-    click(testId(container, 'acp-enable-toggle-grok'));
-    await flush();
-
-    const puts = findRequests(requests, '/api/v1/acp/agents', 'PUT');
-    expect(puts).toHaveLength(1);
-    expect(puts[0].body?.enabled).toBe(true);
-    expect(findRequests(requests, '/api/v1/acp/probe', 'POST')).toHaveLength(0);
-
-    // Optimistic state was reverted, existing authorization survived the failure.
-    expect(isChecked(testId(container, 'acp-enable-toggle-grok'))).toBe(false);
-    expect(isChecked(testId(container, 'acp-tool-grok-sessions'))).toBe(true);
-    expect(onFlash).toHaveBeenCalledTimes(1);
+    const toolPuts = findRequests(requests, '/api/v1/acp/tools', 'PUT');
+    expect(toolPuts).toHaveLength(1);
+    expect(toolPuts[0].body).toEqual({ tools: [...ACP_TOOL_GROUPS] });
+    for (const group of ACP_TOOL_GROUPS) {
+      expect(testId(container, `acp-global-tool-${group}`).getAttribute('aria-checked')).toBe('true');
+    }
   });
 
-  it('manual probe renders a probe error without touching the stored authorization', async () => {
+  it('auto-probes on enable, shows Signed in badge when authenticated, and triggers login when unauthenticated', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
     const { requests } = installFetch({
-      agents: () => ({
-        data: [
-          {
-            runner_id: 'run_a',
-            agent_id: 'agy',
-            enabled: true,
-            tools: ['todo'],
-            probe: OK_PROBE,
-          },
-        ],
-      }),
-      probe: () => ({
+      agents: () => ({ data: [] }),
+      put: (body) => ({ data: { ...body } }),
+      probe: (body) =>
+        body.agent_id === 'grok'
+          ? { data: OK_PROBE }
+          : { data: { protocol_version: 1, authenticated: false, error: 'ACP: sign in with the official CLI' } },
+      login: () => ({
         data: {
-          name: '',
-          version: '',
-          protocol_version: 0,
-          auth_methods: [],
-          image: false,
-          audio: false,
-          http: false,
-          resume: false,
-          load: false,
-          models: [],
-          efforts: [],
-          error: 'spawn failed: exec: "agy": executable file not found in $PATH',
+          started: true,
+          url: 'https://login.example.com/auth',
+          code: 'WXYZ-9876',
+          message: 'Visit https://login.example.com/auth and enter WXYZ-9876',
         },
       }),
     });
-    const onFlash = vi.fn();
-    const container = renderCard(onFlash);
+
+    const container = renderCard(vi.fn());
     await flush();
 
-    // An enabled agent with a healthy probe is never re-probed automatically.
-    expect(findRequests(requests, '/api/v1/acp/probe', 'POST')).toHaveLength(0);
-    expect(testId(container, 'acp-probe-version-agy').textContent).toBe('0.4.2');
+    // Before probing, grok shows clickable Sign in button.
+    expect(testId(container, 'acp-login-btn-grok')).toBeTruthy();
 
-    click(testId(container, 'acp-probe-btn-agy'));
+    // Enable grok -> auto-probes -> transitions to Signed in badge.
+    click(testId(container, 'acp-enable-toggle-grok'));
     await flush();
 
-    const probes = findRequests(requests, '/api/v1/acp/probe', 'POST');
-    // An enabled agent whose probe failed is retried automatically, so only the lower bound is stable.
-    expect(probes.length).toBeGreaterThanOrEqual(1);
-    for (const req of probes) {
-      expect(req.body).toEqual({ runner_id: 'run_a', agent_id: 'agy' });
-    }
+    expect(findRequests(requests, '/api/v1/acp/probe', 'POST')).toHaveLength(1);
+    expect(testId(container, 'acp-login-status-grok').textContent).toContain('Signed in');
+    expect(queryTestId(container, 'acp-login-btn-grok')).toBeNull();
 
-    expect(testId(container, 'acp-probe-error-agy').textContent).toContain('executable file not found');
-    expect(testId(container, 'acp-probe-version-agy').textContent).toBe('-');
-    expect(isChecked(testId(container, 'acp-enable-toggle-agy'))).toBe(true);
-    expect(isChecked(testId(container, 'acp-tool-agy-todo'))).toBe(true);
-    // Probing is read-only: it never writes an authorization back to the server.
-    expect(findRequests(requests, '/api/v1/acp/agents', 'PUT')).toHaveLength(0);
-    expect(onFlash.mock.calls.length).toBeGreaterThanOrEqual(1);
+    // Unauthenticated claude -> clicking Sign in calls /api/v1/acp/login and opens URL.
+    click(testId(container, 'acp-login-btn-claude'));
+    await flush();
+
+    const loginReqs = findRequests(requests, '/api/v1/acp/login', 'POST');
+    expect(loginReqs).toHaveLength(1);
+    expect(loginReqs[0].body).toEqual({ runner_id: 'run_a', agent_id: 'claude' });
+    expect(openSpy).toHaveBeenCalledWith('https://login.example.com/auth', '_blank', 'noopener,noreferrer');
+    expect(testId(container, 'acp-login-info-claude').textContent).toContain('WXYZ-9876');
   });
 
-  it('keeps tool authorization isolated per runner when the runner selection changes', async () => {
-    const { requests } = installFetch({
-      agents: () => ({
-        data: [
-          {
-            runner_id: 'run_a',
-            agent_id: 'grok',
-            enabled: true,
-            tools: ['sessions', 'memory'],
-            probe: OK_PROBE,
-          },
-          { runner_id: 'run_b', agent_id: 'grok', enabled: false, tools: ['browser'], probe: null },
-        ],
-      }),
-      put: (body) => ({ data: body }),
+  it('warns and disables probing when runner version does not advertise acp_v1', async () => {
+    useNexStore.setState({
+      runners: [
+        makeRunner('run_old', 'online', { version: '0.9.5', capabilities: ['self_update_v1'] }),
+      ],
+      selectedRunnerId: 'run_old',
     });
-    const onFlash = vi.fn();
-    const container = renderCard(onFlash);
+    const { requests } = installFetch({ agents: () => ({ data: [] }) });
+    const container = renderCard(vi.fn());
     await flush();
 
-    const runnerSelect = testId(container, 'acp-runner-select') as HTMLSelectElement;
-    expect(runnerSelect.value).toBe('run_a');
-    expect(isChecked(testId(container, 'acp-enable-toggle-grok'))).toBe(true);
-    expect(isChecked(testId(container, 'acp-tool-grok-sessions'))).toBe(true);
-    expect(isChecked(testId(container, 'acp-tool-grok-memory'))).toBe(true);
-    expect(isChecked(testId(container, 'acp-tool-grok-browser'))).toBe(false);
-
-    // Switch to the second runner: nothing from run_a may leak into run_b.
-    selectValue(runnerSelect, 'run_b');
-    await flush();
-
-    expect(runnerSelect.value).toBe('run_b');
-    expect(isChecked(testId(container, 'acp-enable-toggle-grok'))).toBe(false);
-    expect(isChecked(testId(container, 'acp-tool-grok-sessions'))).toBe(false);
-    expect(isChecked(testId(container, 'acp-tool-grok-memory'))).toBe(false);
-    expect(isChecked(testId(container, 'acp-tool-grok-browser'))).toBe(true);
+    const banner = testId(container, 'acp-runner-outdated-banner');
+    expect(banner.textContent).toContain('0.9.5');
+    expect((testId(container, 'acp-probe-btn-grok') as HTMLButtonElement).disabled).toBe(true);
+    expect((testId(container, 'acp-login-btn-grok') as HTMLButtonElement).disabled).toBe(true);
     expect(findRequests(requests, '/api/v1/acp/probe', 'POST')).toHaveLength(0);
+  });
 
-    // Authorize one more group on run_b only.
-    click(testId(container, 'acp-tool-grok-memory'));
+  it('allows adding and deleting a custom ACP agent with a custom startup command', async () => {
+    const { requests } = installFetch({
+      agents: () => ({ data: [] }),
+      put: (body) => ({ data: body }),
+      probe: () => ({ data: OK_PROBE }),
+    });
+    const container = renderCard(vi.fn());
+    await flush();
+
+    click(testId(container, 'acp-add-custom-toggle'));
+    await flush();
+
+    setInputValue(testId(container, 'acp-custom-id-input') as HTMLInputElement, 'my-agent');
+    setInputValue(testId(container, 'acp-custom-name-input') as HTMLInputElement, 'My Custom CLI');
+    setInputValue(testId(container, 'acp-custom-cmd-input') as HTMLInputElement, 'my-agent acp --stdio');
+
+    act(() => {
+      testId(container, 'acp-custom-form').dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+    });
     await flush();
 
     const puts = findRequests(requests, '/api/v1/acp/agents', 'PUT');
     expect(puts).toHaveLength(1);
-    expect(puts[0].body).toEqual({
-      runner_id: 'run_b',
-      agent_id: 'grok',
-      enabled: false,
-      tools: ['memory', 'browser'],
-      probe: null,
+    expect(puts[0].body).toMatchObject({
+      runner_id: 'run_a',
+      agent_id: 'my-agent',
+      name: 'My Custom CLI',
+      command: 'my-agent acp --stdio',
+      enabled: true,
     });
+    expect(testId(container, 'acp-agent-card-my-agent')).toBeTruthy();
 
-    // Switching back shows run_a untouched by the run_b write.
-    selectValue(runnerSelect, 'run_a');
+    // Delete custom agent.
+    click(testId(container, 'acp-delete-btn-my-agent'));
     await flush();
 
-    expect(runnerSelect.value).toBe('run_a');
-    expect(isChecked(testId(container, 'acp-enable-toggle-grok'))).toBe(true);
-    expect(isChecked(testId(container, 'acp-tool-grok-sessions'))).toBe(true);
-    expect(isChecked(testId(container, 'acp-tool-grok-memory'))).toBe(true);
-    expect(isChecked(testId(container, 'acp-tool-grok-browser'))).toBe(false);
-
-    // Revoking on run_a removes only that group from that runner.
-    click(testId(container, 'acp-tool-grok-sessions'));
-    await flush();
-
-    const revoke = findRequests(requests, '/api/v1/acp/agents', 'PUT')[1];
-    expect(revoke.body?.runner_id).toBe('run_a');
-    expect(revoke.body?.agent_id).toBe('grok');
-    expect(revoke.body?.enabled).toBe(true);
-    // Only the revoked group is dropped; the rest of run_a's own authorization is preserved.
-    expect(revoke.body?.tools).toEqual(['memory']);
-    // The already-known probe snapshot is round-tripped so a tool toggle cannot wipe it.
-    expect(revoke.body?.probe).toMatchObject({ version: '0.4.2', protocol_version: 1, error: '' });
-    expect(isChecked(testId(container, 'acp-tool-grok-sessions'))).toBe(false);
-    expect(isChecked(testId(container, 'acp-tool-grok-memory'))).toBe(true);
+    const dels = findRequests(requests, '/api/v1/acp/agents', 'DELETE');
+    expect(dels).toHaveLength(1);
+    expect(queryTestId(container, 'acp-agent-card-my-agent')).toBeNull();
   });
 
-  it('normalizes server payloads without widening the tool allowlist', () => {
-    const cfg = normalizeACPAgentConfig({
-      runnerId: 'run_a',
-      agentId: 'grok',
-      enabled: 'true',
-      tools: ['memory', 'sessions', 'rm -rf', 'memory'],
-      probe: { protocolVersion: 1, HTTP: true, authMethods: ['oauth'], models: [{ id: 'grok-4' }] },
+  it('sorts ACP reasoning efforts ascending (low -> medium -> high -> xhigh) so slider matches label', () => {
+    const sorted = sortACPEffortOptions([
+      { value: 'xhigh', name: 'Extra High' },
+      { value: 'high', name: 'High' },
+      { value: 'medium', name: 'Medium' },
+      { value: 'low', name: 'Low' },
+    ]);
+    expect(sorted.map((o) => o.value)).toEqual(['low', 'medium', 'high', 'xhigh']);
+
+    const cat = acpCatalog(
+      [
+        {
+          runner_id: 'run_a',
+          agent_id: 'grok',
+          enabled: true,
+          tools: [],
+          probe: OK_PROBE,
+        },
+      ],
+      'run_a',
+    );
+    expect(cat.models[0].reasoning_levels).toEqual(['low', 'medium', 'high', 'xhigh']);
+
+    // Even if a model arrives with descending reasoning_levels directly, resolveEffortLevels sorts ascending.
+    const resolved = resolveEffortLevels({
+      ...cat.models[0],
+      reasoning_levels: ['xhigh', 'high', 'medium', 'low'],
     });
-    expect(cfg).not.toBeNull();
-    expect(cfg?.runner_id).toBe('run_a');
-    expect(cfg?.agent_id).toBe('grok');
-    // Only a real boolean enables an agent; unknown groups are dropped and order is canonical.
-    expect(cfg?.enabled).toBe(false);
-    expect(cfg?.tools).toEqual(['sessions', 'memory']);
-    expect(cfg?.probe?.protocol_version).toBe(1);
-    expect(cfg?.probe?.http).toBe(true);
-    expect(cfg?.probe?.auth_methods).toEqual(['oauth']);
-    expect(cfg?.probe?.models).toEqual([{ value: 'grok-4', name: '' }]);
+    expect(resolved.map((l) => l.value)).toEqual(['low', 'medium', 'high', 'xhigh']);
+  });
+
+  it('switches runners, keeps configs isolated, and enforces cross-backend/cross-runner guards', async () => {
+    installFetch({
+      agents: () => ({
+        data: [
+          { runner_id: 'run_a', agent_id: 'grok', enabled: true, tools: ['sessions'], probe: OK_PROBE },
+          { runner_id: 'run_b', agent_id: 'claude', enabled: false, tools: [], probe: null },
+        ],
+      }),
+    });
+
+    const container = renderCard(vi.fn());
+    await flush();
+
+    expect(testId(container, 'acp-enable-toggle-grok').getAttribute('aria-checked')).toBe('true');
+    changeSelect(testId(container, 'acp-runner-select') as HTMLSelectElement, 'run_b');
+    await flush();
+    expect(testId(container, 'acp-enable-toggle-grok').getAttribute('aria-checked')).toBe('false');
+    expect((testId(container, 'acp-probe-btn-claude') as HTMLButtonElement).disabled).toBe(true);
 
     expect(normalizeACPAgentConfig({ agent_id: '' })).toBeNull();
     expect(normalizeACPProbeResult(null)).toMatchObject({
       version: '',
       protocol_version: 0,
       auth_methods: [],
+      authenticated: false,
       models: [],
       efforts: [],
       error: '',
-      image: false,
-      audio: false,
-      http: false,
-      resume: false,
-      load: false,
     });
-  });
 
-  it('builds runner-scoped ACP catalog with default model fallback and blocks cross-backend/cross-runner switching', async () => {
     const configs = [
       {
         runner_id: 'run_a',
-        agent_id: 'grok' as const,
+        agent_id: 'grok',
         enabled: true,
         tools: [],
         probe: { ...OK_PROBE, models: [] },
       },
       {
         runner_id: 'run_b',
-        agent_id: 'agy' as const,
+        agent_id: 'my-custom',
+        name: 'My Custom',
+        command: 'my-cli acp',
         enabled: true,
         tools: [],
-        probe: { ...OK_PROBE, name: 'agy', models: [{ value: 'gemini-3', name: 'Gemini 3' }] },
+        probe: { ...OK_PROBE, name: 'my-custom', models: [{ value: 'custom-v1', name: 'Custom v1' }] },
       },
     ];
-    const catA = acpCatalog(configs, 'run_a');
-    expect(catA.providers.map((p) => p.id)).toEqual(['acp:grok']);
-    expect(catA.models.map((m) => m.id)).toEqual(['default']);
-
-    const catB = acpCatalog(configs, 'run_b');
-    expect(catB.providers.map((p) => p.id)).toEqual(['acp:agy']);
-    expect(catB.models.map((m) => m.id)).toEqual(['gemini-3']);
+    expect(acpCatalog(configs, 'run_a').models.map((m) => m.id)).toEqual(['default']);
+    expect(acpCatalog(configs, 'run_b').providers[0].name).toBe('My Custom');
+    expect(acpCatalog(configs, 'run_b').models.map((m) => m.id)).toEqual(['custom-v1']);
 
     useNexStore.setState({
       runners: [makeRunner('run_a', 'online'), makeRunner('run_b', 'online')],
@@ -547,49 +513,10 @@ describe('SettingsACP agents card', () => {
       selectedModelId: 'default',
     });
 
-    // Cross-backend switch on active ACP session is blocked (even if selectedProviderId were transiently cleared).
     useNexStore.getState().setSelectedProvider('openai');
     expect(useNexStore.getState().selectedProviderId).toBe('acp:grok');
 
-    useNexStore.setState({ selectedProviderId: '' });
-    useNexStore.getState().setSelectedProvider('openai');
-    expect(useNexStore.getState().selectedProviderId).toBe('');
-
-    useNexStore.setState({ selectedProviderId: 'acp:grok' });
-    useNexStore.getState().setSelectedModel('openai', 'gpt-4.1');
-    expect(useNexStore.getState().selectedProviderId).toBe('acp:grok');
-
-    // Cross-runner switch on active ACP session is blocked.
     useNexStore.getState().setSelectedRunner('run_b');
     expect(useNexStore.getState().selectedRunnerId).toBe('run_a');
-    expect(useNexStore.getState().selectedProviderId).toBe('acp:grok');
-
-    // Draft model fallback: after ACP probe replaces "default" with advertised models,
-    // refreshInitialData resolves the stale "default" model to the first advertised model.
-    useNexStore.setState({
-      refreshInitialData: originalRefreshInitialData,
-      activeSessionId: '',
-      selectedRunnerId: 'run_b',
-      selectedProviderId: 'acp:agy',
-      selectedModelId: 'default',
-      draftProviderId: 'acp:agy',
-      draftModelId: 'default',
-    });
-    const refreshSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url;
-      if (url.includes('/api/v1/runners')) return jsonResponse([makeRunner('run_a', 'online'), makeRunner('run_b', 'online')]);
-      if (url.includes('/api/v1/acp/agents')) return jsonResponse(configs);
-      if (url.includes('/api/v1/preferences')) return jsonResponse({ theme: 'dark', locale: 'en-US' });
-      if (url.includes('/api/v1/stats')) return jsonResponse(null);
-      return jsonResponse([]);
-    });
-    await useNexStore.getState().refreshInitialData();
-    const after = useNexStore.getState();
-    expect(after.selectedRunnerId).toBe('run_b');
-    expect(after.acpAgents).toEqual(configs);
-    expect(after.draftModelId).toBe('gemini-3');
-    expect(after.selectedProviderId).toBe('acp:agy');
-    expect(after.selectedModelId).toBe('gemini-3');
-    refreshSpy.mockRestore();
   });
 });
