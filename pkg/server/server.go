@@ -124,6 +124,7 @@ type Server struct {
 	remoteMgr   *remote.HostManager
 	reverseDial *reverseDialManager
 
+	acpMu            sync.Mutex
 	mu               sync.RWMutex
 	runners          map[string]*runnerConn
 	runnerMeta       map[string]*runnerRuntimeMeta
@@ -479,6 +480,7 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 	return &protocol.ConfigSnapshot{
 		ConfigRev:            rev,
 		ServerBaseURL:        s.cfg.PublicBaseURL,
+		ACPAgents:            s.acpConfigs(ctx, runnerID),
 		Providers:            sanitizedProviders,
 		Models:               models,
 		AgentProfiles:        profiles,

@@ -1,0 +1,330 @@
+package acp
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+const helperWait = 10 * time.Second
+
+// helperCommand re-executes this test binary as a fake ACP CLI speaking
+// newline-delimited JSON-RPC on stdin/stdout.
+func helperCommand(t *testing.T, mode string, extra ...string) *exec.Cmd {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestHelperProcess$", "-test.paniconexit0=false")
+	cmd.Env = append(os.Environ(), append([]string{"ACP_HELPER_MODE=" + mode}, extra...)...)
+	return cmd
+}
+
+func launchHelper(t *testing.T, mode string, h Handler, extra ...string) *Client {
+	t.Helper()
+	c, err := launch(context.Background(), helperCommand(t, mode, extra...), h)
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+// TestHelperProcess is the fake CLI. It is a no-op unless ACP_HELPER_MODE is
+// set, so it passes when the real suite runs it.
+func TestHelperProcess(t *testing.T) {
+	mode := os.Getenv("ACP_HELPER_MODE")
+	if mode == "" {
+		return
+	}
+	defer os.Exit(0)
+
+	in := bufio.NewScanner(os.Stdin)
+	in.Buffer(make([]byte, 64*1024), maxFrame)
+	out := bufio.NewWriter(os.Stdout)
+	emit := func(f rpcFrame) {
+		f.JSONRPC = "2.0"
+		b, err := json.Marshal(f)
+		if err != nil {
+			return
+		}
+		out.Write(b)
+		out.WriteByte('\n')
+		out.Flush()
+	}
+	next := func() (rpcFrame, bool) {
+		for in.Scan() {
+			var f rpcFrame
+			if json.Unmarshal(in.Bytes(), &f) == nil {
+				return f, true
+			}
+		}
+		return rpcFrame{}, false
+	}
+
+	switch mode {
+	case "reverse":
+		// Collect every request, then answer them in reverse order.
+		n, _ := strconv.Atoi(os.Getenv("ACP_HELPER_N"))
+		var reqs []rpcFrame
+		for len(reqs) < n {
+			f, ok := next()
+			if !ok {
+				return
+			}
+			reqs = append(reqs, f)
+		}
+		for i := len(reqs) - 1; i >= 0; i-- {
+			emit(rpcFrame{ID: reqs[i].ID, Result: reqs[i].Params})
+		}
+	case "events":
+		// One notification plus one agent->client request carrying a string id.
+		req, ok := next()
+		if !ok {
+			return
+		}
+		emit(rpcFrame{Method: "session/update", Params: json.RawMessage(`{"n":1}`)})
+		emit(rpcFrame{ID: json.RawMessage(`"agent-1"`), Method: "fs/read", Params: json.RawMessage(`{"path":"/tmp"}`)})
+		resp, ok := next()
+		if !ok {
+			return
+		}
+		if resp.Error != nil || string(resp.ID) != `"agent-1"` {
+			emit(rpcFrame{ID: req.ID, Error: &rpcError{Code: -32000, Message: "unexpected reverse response id " + string(resp.ID)}})
+			return
+		}
+		emit(rpcFrame{ID: req.ID, Result: json.RawMessage(`{"ok":true}`)})
+	case "garbage":
+		if _, ok := next(); !ok {
+			return
+		}
+		out.WriteString("{not json\n")
+		out.Flush()
+	case "hang":
+		if _, ok := next(); !ok {
+			return
+		}
+		emit(rpcFrame{Method: "helper/ready"})
+	case "eof":
+		if _, ok := next(); !ok {
+			return
+		}
+		return
+	}
+	// Stay alive until the client closes stdin so replies never race teardown.
+	for in.Scan() {
+	}
+}
+
+func TestCallPairsResponsesOutOfOrder(t *testing.T) {
+	const n = 8
+	c := launchHelper(t, "reverse", nil, "ACP_HELPER_N="+strconv.Itoa(n))
+
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), helperWait)
+			defer cancel()
+			var got struct {
+				N int `json:"n"`
+			}
+			if err := c.Call(ctx, "test/echo", map[string]int{"n": i}, &got); err != nil {
+				errs[i] = err
+				return
+			}
+			if got.N != i {
+				errs[i] = fmt.Errorf("response for %d delivered to caller %d", got.N, i)
+			}
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("call %d: %v", i, err)
+		}
+	}
+}
+
+func TestNotificationAndReverseRequest(t *testing.T) {
+	notes := make(chan string, 1)
+	reverse := make(chan string, 1)
+	h := func(_ context.Context, method string, params json.RawMessage) (any, error) {
+		switch method {
+		case "session/update":
+			notes <- string(params)
+			return nil, nil
+		case "fs/read":
+			reverse <- string(params)
+			return map[string]string{"content": "ok"}, nil
+		}
+		return nil, fmt.Errorf("unexpected method %q", method)
+	}
+	c := launchHelper(t, "events", h)
+
+	ctx, cancel := context.WithTimeout(context.Background(), helperWait)
+	defer cancel()
+	var res struct {
+		OK bool `json:"ok"`
+	}
+	if err := c.Call(ctx, "test/start", struct{}{}, &res); err != nil {
+		t.Fatalf("Call: %v", err)
+	}
+	if !res.OK {
+		t.Fatal("fake CLI did not accept the reverse response")
+	}
+	select {
+	case p := <-notes:
+		if p != `{"n":1}` {
+			t.Errorf("notification params = %s", p)
+		}
+	case <-time.After(helperWait):
+		t.Fatal("notification never reached the handler")
+	}
+	select {
+	case p := <-reverse:
+		if p != `{"path":"/tmp"}` {
+			t.Errorf("reverse request params = %s", p)
+		}
+	case <-time.After(helperWait):
+		t.Fatal("agent request never reached the handler")
+	}
+}
+
+func TestInvalidFrameFailsPendingCall(t *testing.T) {
+	c := launchHelper(t, "garbage", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), helperWait)
+	defer cancel()
+	var res json.RawMessage
+	err := c.Call(ctx, "test/echo", struct{}{}, &res)
+	if err == nil || !strings.Contains(err.Error(), "invalid JSON-RPC response") {
+		t.Fatalf("err = %v, want invalid JSON-RPC response", err)
+	}
+}
+
+func TestClosedConnectionFailsPendingCall(t *testing.T) {
+	c := launchHelper(t, "eof", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), helperWait)
+	defer cancel()
+	var res json.RawMessage
+	err := c.Call(ctx, "test/echo", struct{}{}, &res)
+	if err == nil || !strings.Contains(err.Error(), "agent connection closed") {
+		t.Fatalf("err = %v, want agent connection closed", err)
+	}
+}
+
+func TestCloseWakesPendingCall(t *testing.T) {
+	ready := make(chan struct{}, 1)
+	h := func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method == "helper/ready" {
+			ready <- struct{}{}
+		}
+		return nil, nil
+	}
+	c := launchHelper(t, "hang", h)
+
+	done := make(chan error, 1)
+	go func() { done <- c.Call(context.Background(), "test/hang", struct{}{}, nil) }()
+
+	select {
+	case <-ready:
+	case <-time.After(helperWait):
+		t.Fatal("fake CLI never received the request")
+	}
+
+	if err := c.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("pending Call returned nil after Close")
+		}
+	case <-time.After(helperWait):
+		t.Fatal("Close did not wake the pending Call")
+	}
+}
+
+func TestCommandRejectsUnknownAgent(t *testing.T) {
+	cmd, err := command("claude", t.TempDir())
+	if cmd != nil || err == nil || !strings.Contains(err.Error(), "unsupported ACP agent") {
+		t.Fatalf("got (%v, %v), want unsupported ACP agent", cmd, err)
+	}
+}
+
+func TestCommandRequiresInstalledCLI(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	cmd, err := command("grok", t.TempDir())
+	if cmd != nil || err == nil || !strings.Contains(err.Error(), "install grok") {
+		t.Fatalf("got (%v, %v), want install grok", cmd, err)
+	}
+}
+
+func TestCommandEnvIsAllowlisted(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "agy")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("ACP_TEST_SECRET", "s3cret")
+
+	cmd, err := command("agy", dir)
+	if err != nil {
+		t.Fatalf("command: %v", err)
+	}
+	if cmd.Process != nil {
+		t.Fatal("command() must not start the CLI")
+	}
+	if !filepath.IsAbs(cmd.Path) || filepath.Base(cmd.Path) != "agy" {
+		t.Fatalf("path = %q, want absolute path to agy", cmd.Path)
+	}
+	if cmd.Dir != dir {
+		t.Errorf("Dir = %q, want %q", cmd.Dir, dir)
+	}
+	if got := strings.Join(cmd.Args[1:], " "); got != "acp --process-per-session" {
+		t.Errorf("args = %q", got)
+	}
+
+	allowed := map[string]bool{
+		"HOME": true, "USER": true, "PATH": true, "TMPDIR": true, "TEMP": true, "TMP": true,
+		"LANG": true, "LC_ALL": true, "SYSTEMROOT": true, "USERPROFILE": true, "LOCALAPPDATA": true,
+		"APPDATA": true, "XDG_CONFIG_HOME": true, "XDG_DATA_HOME": true, "XDG_RUNTIME_DIR": true,
+		"SSL_CERT_FILE": true, "HTTPS_PROXY": true, "HTTP_PROXY": true, "NO_PROXY": true,
+		"AGY_CLI_DISABLE_AUTO_UPDATE": true, "TERM": true,
+	}
+	seen := map[string]string{}
+	for _, kv := range cmd.Env {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			t.Fatalf("malformed env entry %q", kv)
+		}
+		if !allowed[k] {
+			t.Errorf("untrusted env leaked: %q", k)
+		}
+		seen[k] = v
+	}
+	if _, ok := seen["ACP_TEST_SECRET"]; ok {
+		t.Error("secret env was injected into the CLI")
+	}
+	if seen["HOME"] != dir {
+		t.Errorf("HOME = %q, want %q", seen["HOME"], dir)
+	}
+	if seen["AGY_CLI_DISABLE_AUTO_UPDATE"] != "true" || seen["TERM"] != "dumb" {
+		t.Errorf("fixed env = %v", seen)
+	}
+}

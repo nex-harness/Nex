@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/nex-harness/nex/pkg/acp"
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/store"
 )
@@ -74,6 +75,7 @@ const (
 	TypeMCPRemoteResult      = "mcp.remote_result"
 	TypeSkillsDiscover     = "skills.discover"
 	TypeMCPDiscover        = "mcp.discover"
+	TypeACPProbe           = "acp.probe"
 	TypeMCPProbe           = "mcp.probe"
 	TypeCronRunNow         = "cron.run_now"
 	TypeCronManage         = "cron.manage"
@@ -554,6 +556,7 @@ type TurnLimitsConfigSync struct {
 type ConfigSnapshot struct {
 	ConfigRev            int64                                `json:"config_rev"`
 	ServerBaseURL        string                               `json:"server_base_url,omitempty"`
+	ACPAgents            []acp.Config                         `json:"acp_agents"`
 	Providers            []store.ProviderRecord               `json:"providers,omitempty"`
 	Models               []ai.ModelMeta                       `json:"models,omitempty"`
 	AgentProfiles        []store.AgentProfile                 `json:"agent_profiles,omitempty"`

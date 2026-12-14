@@ -55,6 +55,7 @@ import {
 } from 'lucide-react';
 import { type CSSProperties, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clampEffortIndex, formatEffortLabel, resolveEffortLevels } from '../core/effort';
+import { acpCatalog, changesRuntime, isACP } from '../core/acp';
 import { emptyStreamState } from '../core/reducer';
 import { getRunnerTint } from '../core/runnerColors';
 import {
@@ -1800,7 +1801,7 @@ function Composer({
   isDraft,
   locale,
   stream,
-  models,
+  models: nativeModels,
   runners,
   selectedProviderId,
   selectedModelId,
@@ -1887,7 +1888,12 @@ function Composer({
     return () => ro.disconnect();
   }, [syncTextareaHeight]);
 
-  const providers = useNexStore((s) => s.providers);
+  const nativeProviders = useNexStore((s) => s.providers);
+  const agents = useNexStore((s) => s.acpAgents);
+  const channels = useMemo(() => acpCatalog(agents, selectedRunnerId), [agents, selectedRunnerId]);
+  const providers = useMemo(() => [...nativeProviders, ...channels.providers], [nativeProviders, channels]);
+  const models = useMemo(() => [...nativeModels, ...channels.models], [nativeModels, channels]);
+  const external = isACP(selectedProviderId);
   const sessions = useNexStore((s) => s.sessions);
   const activeSessionId = useNexStore((s) => s.activeSessionId);
   const composerSessionRefs = useNexStore((s) => s.composerSessionRefs);
@@ -1960,7 +1966,7 @@ function Composer({
   }, [providers, providerOrder]);
 
   const activeProvider =
-    (selectedProviderId ? orderedProviders.find((p) => p.id === selectedProviderId) : undefined) || orderedProviders[0];
+    (selectedProviderId ? orderedProviders.find((p) => p.id === selectedProviderId) : undefined) || (external ? undefined : orderedProviders[0]);
   const effectiveProviderId = selectedProviderId || activeProvider?.id || '';
   const activeProviderName = activeProvider?.name || effectiveProviderId || formatMsg(locale, 'chat.model.providers');
 
@@ -2028,7 +2034,7 @@ function Composer({
 
   const modelLabel = activeModel
     ? activeModel.display_name || activeModel.id
-    : formatMsg(locale, 'chat.model.selectModel');
+    : formatMsg(locale, external ? 'composer.acp.unavailable' : 'chat.model.selectModel');
 
   // Deduplicated known workspaces (runner defaults + recent chosen folders + session folders)
   const knownProjects = useMemo(() => {
@@ -2433,12 +2439,15 @@ function Composer({
         ) : (
           orderedProviders.map((p) => {
             const isSelected = p.id === effectiveProviderId;
+            const locked = !isDraft && changesRuntime(selectedProviderId, p.id);
             const count = allVisibleModels.filter((m) => m.provider_id === p.id).length;
             return (
               <button
                 key={p.id}
                 type="button"
                 data-testid={`provider-option-${p.id}`}
+                disabled={locked}
+                title={locked ? formatMsg(locale, 'composer.acp.change') : undefined}
                 onClick={() => {
                   setSelectedProvider(p.id);
                   setProviderMenuOpen(false);
@@ -2451,7 +2460,7 @@ function Composer({
                   <Cpu className="size-3.5 shrink-0 text-foreground-subtle" />
                   <span className="truncate text-ui-base text-foreground">{p.name || p.id}</span>
                   <span className="shrink-0 rounded-full bg-surface px-1.5 py-px text-[10px] font-medium uppercase tracking-wide text-foreground-subtle">
-                    API
+                    {isACP(p.id) ? formatMsg(locale, 'composer.acp.badge') : 'API'}
                   </span>
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5">
@@ -2463,6 +2472,9 @@ function Composer({
           })
         )}
       </div>
+      {!isDraft && orderedProviders.some(p => changesRuntime(selectedProviderId, p.id)) && (
+        <p className="px-3 py-1 text-ui-xs text-foreground-subtle">{formatMsg(locale, 'composer.acp.change')}</p>
+      )}
       <div className="border-t border-border p-1">
         <button
           type="button"
@@ -2935,7 +2947,11 @@ function Composer({
           </div>
         )}
 
-        <button
+        {external ? (
+          <span title={formatMsg(locale, 'composer.acp.cliHint')} className="flex h-7 items-center gap-1 px-2 text-ui-sm text-foreground-subtle">
+            <ShieldAlert className="size-3.5" /> {formatMsg(locale, 'composer.acp.cli')}
+          </span>
+        ) : <button
           type="button"
           data-testid="permission-mode-btn"
           onClick={() => setOpenMenu((m) => (m === 'perm' ? null : 'perm'))}
@@ -2953,9 +2969,9 @@ function Composer({
           <PermissionIcon className="size-3.5 shrink-0" />
           <RollingLabel text={formatMsg(locale, permissionMeta.labelKey)} className="min-w-0 max-w-[92px] font-medium" />
           <ChevronDown className="size-3.5 shrink-0 opacity-70" />
-        </button>
+        </button>}
 
-        {openMenu === 'perm' && (
+        {!external && openMenu === 'perm' && (
           <div className="nex-popover-up absolute bottom-9 left-0 z-40 w-72 rounded-xl border border-border bg-popover p-1.5 shadow-md">
             {PERMISSION_OPTIONS.map((opt) => {
               const Icon = opt.icon;
@@ -2991,13 +3007,13 @@ function Composer({
 
       {/* Right: context ring + model/effort + send */}
       <div className="flex min-w-0 shrink items-center gap-0.5">
-        <ContextWindowsButton
+        {!external && <ContextWindowsButton
           telemetry={stream.latestTelemetry}
           turnTelemetries={stream.turnTelemetries}
           lastCompactedAt={stream.lastCompactedAt}
           sessionTitle={activeSessionTitle}
           contextLimit={activeModelLimit}
-        />
+        />}
 
         <div className="min-w-0 shrink">
           <button
@@ -3012,6 +3028,7 @@ function Composer({
               !hasValidModel ? 'text-amber-600 dark:text-amber-400' : 'text-foreground-subtle'
             }`}
           >
+            {external && <span className="text-ui-xs text-brand-blue">{formatMsg(locale, 'composer.acp.badge')}</span>}
             <span className="min-w-0 truncate">{modelLabel}</span>
             {effortSupported && (
               <RollingLabel
@@ -3058,7 +3075,7 @@ function Composer({
                       {activeProviderName}
                     </span>
                     <span className="shrink-0 rounded-full bg-surface px-1.5 py-px text-[10px] font-medium uppercase tracking-wide text-foreground-subtle">
-                      API
+                      {external ? formatMsg(locale, 'composer.acp.badge') : 'API'}
                     </span>
                   </div>
                   <ChevronRight
@@ -3134,7 +3151,7 @@ function Composer({
                           }`}
                         >
                           <span className="flex min-w-0 items-center gap-1.5">
-                            <span className="truncate text-ui-base text-foreground">{m.display_name || m.id}</span>
+                            <span className="truncate text-ui-base text-foreground">{external && m.id === 'default' ? formatMsg(locale, 'composer.acp.default') : m.display_name || m.id}</span>
                             {m.context_window > 0 && (
                               <span className="shrink-0 rounded bg-secondary/70 px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtle">
                                 {formatContextLabel(m.context_window)}
