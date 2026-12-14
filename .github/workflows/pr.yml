@@ -1,0 +1,61 @@
+name: PR Check (Test & Linux Build)
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-linux-build:
+    name: Test & Linux Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: clients/web/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install, Test & Build Web UI
+        run: |
+          npm --prefix clients/web ci
+          npm --prefix clients/web test
+          npm --prefix clients/web run build
+
+      - name: Run Go Unit Tests (CGO_ENABLED=0)
+        run: CGO_ENABLED=0 go test -race ./...
+
+      - name: Build Linux Binaries (amd64 & arm64, CGO_ENABLED=0)
+        run: |
+          SHORT_SHA="${GITHUB_SHA:-unknown}"
+          if [ "$SHORT_SHA" != "unknown" ]; then
+            SHORT_SHA="${SHORT_SHA:0:7}"
+          fi
+          mkdir -p dist/pr-check
+          for arch in amd64 arm64; do
+            for cmd in nex-server nex-runner nex-relay; do
+              CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
+                -ldflags="-s -w -X main.version=pr-check -X main.buildSHA=${SHORT_SHA}" \
+                -o "dist/pr-check/${cmd}-linux-${arch}" "./cmd/${cmd}"
+            done
+          done
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+            -ldflags="-s -w -X main.version=pr-check -X main.buildSHA=${SHORT_SHA}" \
+            -o "dist/pr-check/nex-app-linux-amd64" ./cmd/nex-app
+          ls -lh dist/pr-check/
