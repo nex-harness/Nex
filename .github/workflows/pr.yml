@@ -39,7 +39,7 @@ jobs:
           npm --prefix clients/web run build
 
       - name: Run Go Unit Tests (CGO_ENABLED=0)
-        run: CGO_ENABLED=0 go test -race ./...
+        run: CGO_ENABLED=0 go test ./...
 
       - name: Build Linux Binaries (amd64 & arm64, CGO_ENABLED=0)
         run: |
