@@ -41,6 +41,7 @@ import { ModelMeta, ProviderRecord, SettingsSectionId, UserPreferences } from '.
 import { hostBridge } from '../host/bridge';
 import { formatMsg, type LocaleCode, type MessageKey, SUPPORTED_LOCALES } from '../i18n/messages';
 import { HighlightedCode } from './MarkdownRenderer';
+import { ACPAgentsSettingsCard } from './SettingsACP';
 import { ArchivesSettingsSection, UsageAnalyticsSection } from './SettingsAnalyticsArchive';
 import { SettingsAppPlugins } from './SettingsAppPlugins';
 import {
@@ -1577,7 +1578,7 @@ function ProvidersAndModelsSection({
     setModelsDevUrlDraft(preferences.models_dev_url || '');
   }, [preferences.models_dev_url]);
 
-  const [providersTab, setProvidersTab] = useState<'chat' | 'image' | 'classifier' | 'voice'>('chat');
+  const [providersTab, setProvidersTab] = useState<'chat' | 'acp' | 'image' | 'classifier' | 'voice'>('chat');
   const [draft, setDraft] = useState<ProviderDraft | null>(null);
   const [showKey, setShowKey] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -2017,6 +2018,7 @@ function ProvidersAndModelsSection({
         {(
           [
             { id: 'chat', labelKey: 'settings.providersTabChat' },
+            { id: 'acp', labelKey: 'settings.acp.tab' },
             { id: 'image', labelKey: 'settings.providersTabImage' },
             { id: 'classifier', labelKey: 'settings.providersTabClassifier' },
             { id: 'voice', labelKey: 'settings.providersTabVoice' },
@@ -2042,7 +2044,9 @@ function ProvidersAndModelsSection({
         })}
       </div>
 
-      {providersTab === 'image' ? (
+      {providersTab === 'acp' ? (
+        <ACPAgentsSettingsCard onFlash={onFlash} />
+      ) : providersTab === 'image' ? (
         <ImageGenerationSettingsCard onFlash={onFlash} />
       ) : providersTab === 'classifier' ? (
         <ClassifierSettingsCard onFlash={onFlash} />

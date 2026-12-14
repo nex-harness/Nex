@@ -343,6 +343,11 @@ func (n *Node) ExecutePrompt(
 		}
 	}
 
+	sessRec, lookupErr := n.store.GetSession(parentCtx, p.SessionID)
+	if strings.HasPrefix(p.ProviderID, "acp:") || (sessRec != nil && strings.HasPrefix(sessRec.ProviderID, "acp:")) {
+		return n.executeACPPrompt(parentCtx, p, workDir, hasUI, sessRec, lookupErr)
+	}
+
 	prov, provID, modelID, modelMeta, err := n.resolveProviderAndModel(parentCtx, p.ProviderID, p.ModelID)
 	if err != nil {
 		if p.SessionID != "" {
@@ -376,8 +381,7 @@ func (n *Node) ExecutePrompt(
 
 	title, modelText := buildUserTurnText(p.Text)
 
-	sessRec, err := n.store.GetSession(parentCtx, p.SessionID)
-	if err != nil {
+	if lookupErr != nil {
 		created, cErr := n.store.CreateOrUpdateSession(parentCtx, store.SessionRecord{
 			ID:                 p.SessionID,
 			RunnerID:           n.cfg.RunnerID,

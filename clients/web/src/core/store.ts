@@ -2,6 +2,7 @@ import { applyDocumentLocale, detectBrowserLocale, formatMsg, type LocaleCode } 
 import { create } from 'zustand';
 import { hostBridge, type HostInfo, type TransportStatus } from '../host/bridge';
 import { resolveEffectiveEffort } from './effort';
+import { acpCatalog, changesRuntime, isACP, type ACPConfig } from './acp';
 import {
   apiFetch,
   safeStorageGet,
@@ -628,10 +629,21 @@ function resolveCatalogModel(
   models: ModelMeta[],
   providerId?: string,
   modelId?: string,
+  acpModels: ModelMeta[] = [],
 ): { providerId: string; modelId: string } {
   const p = (providerId || '').trim();
   const m = (modelId || '').trim();
   if (!p || !m) return { providerId: '', modelId: '' };
+  if (isACP(p)) {
+    if (acpModels.some((it) => it.provider_id === p && it.id === m)) {
+      return { providerId: p, modelId: m };
+    }
+    const first = acpModels.find((it) => it.provider_id === p);
+    if (first) {
+      return { providerId: first.provider_id, modelId: first.id };
+    }
+    return { providerId: p, modelId: m };
+  }
   if (models.some((it) => it.provider_id === p && it.id === m)) {
     return { providerId: p, modelId: m };
   }
@@ -690,6 +702,7 @@ export interface AppState {
 
   runners: RunnerRecord[];
   providers: ProviderRecord[];
+  acpAgents: ACPConfig[];
   models: ModelMeta[];
   preferences: UserPreferences;
   sessions: SessionRecord[];
@@ -1109,6 +1122,7 @@ export const useNexStore = create<AppState>((set, get) => ({
 
   runners: [],
   providers: [],
+  acpAgents: [],
   models: [],
   preferences: DEFAULT_PREFS,
   sessions: [],
@@ -1388,10 +1402,20 @@ export const useNexStore = create<AppState>((set, get) => ({
     }),
   setSelectedRunner: (id, workspacePath) => {
     const cur = get();
+    const activeSess = cur.activeSessionId
+      ? cur.sessions.find((sess) => sess.id === cur.activeSessionId)
+      : undefined;
+    const effectiveSessionProvider = activeSess?.provider_id || cur.selectedProviderId;
+    if (cur.activeSessionId && isACP(effectiveSessionProvider) && id && id !== (activeSess?.runner_id || cur.selectedRunnerId)) {
+      return;
+    }
     const r = cur.runners.find((it) => it.id === id);
     const resolvedPath = workspacePath ?? r?.workspace_default ?? '';
     const isProviderAllowedForRunner = (providerId: string): boolean => {
       if (!id) return true;
+      if (isACP(providerId)) {
+        return acpCatalog(cur.acpAgents, id).providers.some((p) => p.id === providerId);
+      }
       const p = cur.providers.find((it) => it.id === providerId);
       if (!p || !p.allowed_runner_ids || p.allowed_runner_ids.length === 0) return true;
       return p.allowed_runner_ids.includes(id);
@@ -1402,13 +1426,19 @@ export const useNexStore = create<AppState>((set, get) => ({
       const candidateModels = cur.models.filter(
         (m) => isProviderAllowedForRunner(m.provider_id) && !cur.hiddenModelKeys[`${m.provider_id}::${m.id}`],
       );
-      const fallback = candidateModels[0] || cur.models.find((m) => isProviderAllowedForRunner(m.provider_id));
+      const fallback =
+        candidateModels[0] ||
+        cur.models.find((m) => isProviderAllowedForRunner(m.provider_id)) ||
+        acpCatalog(cur.acpAgents, id).models[0];
       if (fallback) {
         nextProviderId = fallback.provider_id;
         nextModelId = fallback.id;
         if (!cur.activeSessionId) {
           persistDraftModel(nextProviderId, nextModelId);
         }
+      } else if (isACP(nextProviderId)) {
+        nextProviderId = '';
+        nextModelId = '';
       }
     }
     set((s) => {
@@ -1430,12 +1460,18 @@ export const useNexStore = create<AppState>((set, get) => ({
   },
   setSelectedProvider: (providerId) => {
     const cur = get();
-    const providerModels = cur.models.filter(
+    const activeSess = cur.activeSessionId
+      ? cur.sessions.find((sess) => sess.id === cur.activeSessionId)
+      : undefined;
+    const lockedProvider = activeSess?.provider_id || cur.selectedProviderId;
+    if (cur.activeSessionId && changesRuntime(lockedProvider, providerId)) return;
+    const catalog = isACP(providerId) ? acpCatalog(cur.acpAgents, cur.selectedRunnerId).models : cur.models;
+    const providerModels = catalog.filter(
       (m) => m.provider_id === providerId && !cur.hiddenModelKeys[`${m.provider_id}::${m.id}`],
     );
     const keepCurrent =
       cur.selectedProviderId === providerId && providerModels.some((m) => m.id === cur.selectedModelId);
-    const fallbackAll = cur.models.filter((m) => m.provider_id === providerId);
+    const fallbackAll = catalog.filter((m) => m.provider_id === providerId);
     const nextModelId = keepCurrent
       ? cur.selectedModelId
       : providerModels[0]?.id || fallbackAll[0]?.id || '';
@@ -1473,6 +1509,11 @@ export const useNexStore = create<AppState>((set, get) => ({
   },
   setSelectedModel: (providerId, modelId) => {
     const cur = get();
+    const activeSess = cur.activeSessionId
+      ? cur.sessions.find((sess) => sess.id === cur.activeSessionId)
+      : undefined;
+    const lockedProvider = activeSess?.provider_id || cur.selectedProviderId;
+    if (cur.activeSessionId && changesRuntime(lockedProvider, providerId)) return;
     if (!cur.activeSessionId) {
       persistDraftModel(providerId, modelId);
       set({
@@ -2274,7 +2315,8 @@ export const useNexStore = create<AppState>((set, get) => ({
             const boundModel = stNow.sessionModels[sid];
             const targetProviderId = boundModel?.providerId ?? sessMeta?.provider_id ?? stNow.selectedProviderId;
             const targetModelId = boundModel?.modelId ?? sessMeta?.model_id ?? stNow.selectedModelId;
-            const activeModel = stNow.models.find(
+            const catalog = isACP(targetProviderId) ? acpCatalog(stNow.acpAgents, sessMeta?.runner_id || stNow.selectedRunnerId).models : stNow.models;
+            const activeModel = catalog.find(
               (m) => m.provider_id === targetProviderId && m.id === targetModelId,
             );
             const targetEffort = resolveSessionEffort(sid, stNow.sessionEfforts, sessMeta, stNow.thinkingEffort);
@@ -2289,7 +2331,7 @@ export const useNexStore = create<AppState>((set, get) => ({
                 provider_id: targetProviderId,
                 model_id: targetModelId,
                 thinking_effort: effectiveThinkingEffort,
-                permission_mode: stNow.permissionMode,
+                permission_mode: isACP(targetProviderId) ? 'interactive' : stNow.permissionMode,
                 text: nextItem.text,
                 images: nextImages,
               },
@@ -2592,7 +2634,7 @@ export const useNexStore = create<AppState>((set, get) => ({
 
   refreshInitialData: async () => {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
-    const [runners, providers, models, prefs, allSessions, archives, todaySummary, appPlugins] = await Promise.all([
+    const [runners, providers, models, prefs, allSessions, archives, todaySummary, appPlugins, agents] = await Promise.all([
       apiFetch<RunnerRecord[]>('/api/v1/runners').catch(() => []),
       apiFetch<ProviderRecord[]>('/api/v1/providers').catch(() => []),
       apiFetch<ModelMeta[]>('/api/v1/models').catch(() => []),
@@ -2601,6 +2643,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       apiFetch<SessionRecord[]>('/api/v1/archives').catch(() => []),
       apiFetch<UsageSummary>(`/api/v1/stats?window=today&tz=${encodeURIComponent(tz)}`).catch(() => null),
       apiFetch<AppPluginRecord[]>('/api/v1/app-plugins').catch(() => []),
+      apiFetch<ACPConfig[] | { agents?: ACPConfig[] }>('/api/v1/acp/agents').catch(() => []),
     ]);
 
     const isSubagentSession = (s: SessionRecord) =>
@@ -2627,12 +2670,14 @@ export const useNexStore = create<AppState>((set, get) => ({
       const nextRunner = state.selectedRunnerId || onlineRunner?.id || '';
       const chosenRunnerObj = (runners || []).find((r) => r.id === nextRunner);
       const loadedModels = models || [];
-      const customModel = loadedModels.find((m) => m.source === 'custom') || loadedModels[0];
+      const acpAgents = Array.isArray(agents) ? agents : Array.isArray(agents?.agents) ? agents.agents : [];
+      const acpModelsForRunner = acpCatalog(acpAgents, nextRunner).models;
+      const customModel = loadedModels.find((m) => m.source === 'custom') || loadedModels[0] || acpModelsForRunner[0];
 
       // Resolve draft-mode default model without clobbering active session bindings.
       const hadDraftChoice = Boolean(state.draftProviderId || state.draftModelId);
       const resolvedDraft = hadDraftChoice
-        ? resolveCatalogModel(loadedModels, state.draftProviderId, state.draftModelId)
+        ? resolveCatalogModel(loadedModels, state.draftProviderId, state.draftModelId, acpModelsForRunner)
         : customModel
           ? { providerId: customModel.provider_id, modelId: customModel.id }
           : { providerId: '', modelId: '' };
@@ -2646,7 +2691,8 @@ export const useNexStore = create<AppState>((set, get) => ({
         const sessMeta = (allSessions || []).find((s) => s.id === state.activeSessionId);
         const rawProv = sessMeta?.provider_id || bound?.providerId || state.selectedProviderId;
         const rawMod = sessMeta?.model_id || bound?.modelId || state.selectedModelId;
-        const resolvedSess = resolveCatalogModel(loadedModels, rawProv, rawMod);
+        const sessAcpModels = acpCatalog(acpAgents, sessMeta?.runner_id || nextRunner).models;
+        const resolvedSess = resolveCatalogModel(loadedModels, rawProv, rawMod, sessAcpModels);
         nextProviderId = resolvedSess.providerId;
         nextModelId = resolvedSess.modelId;
         nextThinkingEffort = resolveSessionEffort(
@@ -2700,6 +2746,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       return {
         runners: runners || [],
         providers: providers || [],
+        acpAgents,
         models: loadedModels,
         appPlugins: appPlugins || [],
         preferences: loadedPrefs,
@@ -3011,7 +3058,9 @@ export const useNexStore = create<AppState>((set, get) => ({
     persistActiveSessionId('');
     persistViewState('workspace', get().settingsSection);
     set((s) => {
-      const resolvedDraft = resolveCatalogModel(s.models, s.draftProviderId, s.draftModelId);
+      const nextRunnerId = runnerId || s.selectedRunnerId;
+      const acpModelsForNextRunner = acpCatalog(s.acpAgents, nextRunnerId).models;
+      const resolvedDraft = resolveCatalogModel(s.models, s.draftProviderId, s.draftModelId, acpModelsForNextRunner);
       const prevKey = composerDraftKey(s.activeSessionId);
       const nextKey = composerDraftKey('');
       const savedSidePaneBySession =
@@ -3029,7 +3078,6 @@ export const useNexStore = create<AppState>((set, get) => ({
         prevKey !== nextKey
           ? savedSidePaneBySession[nextKey] || { sidePaneVisible: false, rightTabs: [], activeRightTabId: '' }
           : { sidePaneVisible: s.sidePaneVisible, rightTabs: s.rightTabs, activeRightTabId: s.activeRightTabId };
-      const nextRunnerId = runnerId || s.selectedRunnerId;
       const activeWasComputer =
         prevKey !== nextKey &&
         s.sidePaneVisible &&
@@ -3222,7 +3270,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         : overrideText === undefined
           ? s.composerAttachments
           : [];
-    const activeModel = s.models.find(
+    const activeModel = (isACP(s.selectedProviderId) ? acpCatalog(s.acpAgents, s.selectedRunnerId).models : s.models).find(
       (m) => m.provider_id === s.selectedProviderId && m.id === s.selectedModelId,
     );
     if ((!text && attachments.length === 0) || !s.selectedRunnerId || !activeModel) return;
@@ -3242,7 +3290,7 @@ export const useNexStore = create<AppState>((set, get) => ({
           provider_id: activeModel.provider_id,
           model_id: activeModel.id,
           thinking_effort: resolveEffectiveEffort(activeModel, s.thinkingEffort),
-          permission_mode: s.permissionMode,
+          permission_mode: isACP(s.selectedProviderId) ? 'interactive' : s.permissionMode,
           workspace_path: sessObj?.workspace_path || s.selectedWorkspacePath || '',
         };
         set((prev) => ({
@@ -3294,9 +3342,9 @@ export const useNexStore = create<AppState>((set, get) => ({
       return;
     }
 
-    let effectivePermMode = s.permissionMode;
+    let effectivePermMode = isACP(s.selectedProviderId) ? 'interactive' as const : s.permissionMode;
     let promptText = text;
-    if (/^\/plan(?:\s+|$)/i.test(text)) {
+    if (!isACP(s.selectedProviderId) && /^\/plan(?:\s+|$)/i.test(text)) {
       effectivePermMode = 'plan';
       promptText = text.replace(/^\/plan\s*/i, '').trim() || text;
     }
@@ -3512,7 +3560,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     if (cur?.running) {
       const sessObj = s.sessions.find((it) => it.id === sessionId);
       const targetRunnerId = sessObj?.runner_id || s.selectedRunnerId;
-      const activeModel = s.models.find(
+      const activeModel = (isACP(s.selectedProviderId) ? acpCatalog(s.acpAgents, s.selectedRunnerId).models : s.models).find(
         (m) => m.provider_id === s.selectedProviderId && m.id === s.selectedModelId,
       );
       const steerPayload = {
@@ -3521,7 +3569,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         provider_id: activeModel?.provider_id || sessObj?.provider_id || '',
         model_id: activeModel?.id || sessObj?.model_id || '',
         thinking_effort: resolveEffectiveEffort(activeModel, s.thinkingEffort),
-        permission_mode: s.permissionMode,
+        permission_mode: isACP(s.selectedProviderId) ? 'interactive' : s.permissionMode,
         workspace_path: sessObj?.workspace_path || s.selectedWorkspacePath || '',
       };
       set((prev) => ({

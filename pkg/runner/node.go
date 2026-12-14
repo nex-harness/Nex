@@ -155,9 +155,16 @@ type teamFrameHandler interface {
 	HandleTeamFrame(ctx context.Context, env protocol.Envelope) bool
 }
 
+type sessionControl interface {
+	Steer(ai.Message)
+	FollowUp(ai.Message)
+	EnqueueBackgroundNotification(string, ai.Message)
+	CancelBackgroundNotification(string) bool
+}
+
 type activeSession struct {
 	record store.SessionRecord
-	loop   *agent.Loop
+	loop   sessionControl
 	cancel context.CancelFunc
 }
 
@@ -1050,6 +1057,7 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 	if snap == nil {
 		return
 	}
+	n.syncACPAgents(ctx, snap.ACPAgents)
 	if snap.Providers != nil {
 		keep := make(map[string]bool, len(snap.Providers))
 		for _, p := range snap.Providers {
@@ -1711,6 +1719,9 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 			reply.ReplyTo = env.ID
 			_ = n.sendEnvelope(ctx, reply)
 		}()
+
+	case protocol.TypeACPProbe:
+		go n.handleACPProbe(ctx, env)
 
 	case protocol.TypeMCPProbe:
 		go func() {

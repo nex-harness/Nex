@@ -47,6 +47,10 @@ func (t *scheduleTaskTool) Definition() ai.ToolDefinition {
 					"enum": ["create", "list", "update", "delete", "run_now"],
 					"description": "Operation to perform."
 				},
+				"target_runner_id": {
+					"type": "string",
+					"description": "Runner ID from list_runners. Defaults to this runner. Remote tasks use the target's default workspace and require delegation access."
+				},
 				"job_id": {
 					"type": "string",
 					"description": "Target automation job ID (required for update, delete, run_now)."
@@ -79,13 +83,14 @@ func (t *scheduleTaskTool) Definition() ai.ToolDefinition {
 
 func (t *scheduleTaskTool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, _ tools.UpdateFunc) (tools.Result, error) {
 	var args struct {
-		Action   string `json:"action"`
-		JobID    string `json:"job_id"`
-		Title    string `json:"title"`
-		CronExpr string `json:"cron_expr"`
-		Timezone string `json:"timezone"`
-		Prompt   string `json:"prompt"`
-		Enabled  *bool  `json:"enabled"`
+		Action         string `json:"action"`
+		JobID          string `json:"job_id"`
+		TargetRunnerID string `json:"target_runner_id"`
+		Title          string `json:"title"`
+		CronExpr       string `json:"cron_expr"`
+		Timezone       string `json:"timezone"`
+		Prompt         string `json:"prompt"`
+		Enabled        *bool  `json:"enabled"`
 	}
 	if err := json.Unmarshal(rawArgs, &args); err != nil {
 		return tools.Result{Output: fmt.Sprintf("invalid arguments: %v", err), IsError: true}, nil
@@ -115,6 +120,10 @@ func (t *scheduleTaskTool) Execute(ctx context.Context, _ string, rawArgs json.R
 		},
 	}
 
+	if target := strings.TrimSpace(args.TargetRunnerID); target != "" && target != payload.Job.RunnerID {
+		payload.Job.RunnerID = target
+		payload.Job.WorkspacePath = ""
+	}
 	env, err := protocol.NewEnvelope(protocol.TypeCronManage, payload)
 	if err != nil {
 		return tools.Result{Output: fmt.Sprintf("encode request failed: %v", err), IsError: true}, nil

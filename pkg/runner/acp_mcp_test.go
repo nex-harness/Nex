@@ -1,0 +1,366 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/nex-harness/nex/pkg/acp"
+	"github.com/nex-harness/nex/pkg/ai"
+	"github.com/nex-harness/nex/pkg/harness/tools"
+	"github.com/nex-harness/nex/pkg/store"
+)
+
+// acpBridgeDescriptor mirrors the ACP `mcpServers` entry produced by serveACPMCP.
+type acpBridgeDescriptor struct {
+	Type    string `json:"type"`
+	Name    string `json:"name"`
+	URL     string `json:"url"`
+	Headers []struct {
+		Name  string `json:"name"`
+		Value string `json:"value"`
+	} `json:"headers"`
+}
+
+// newACPBridgeNode builds a local-only Runner (no Server connection) for ACP bridge tests.
+func newACPBridgeNode(t *testing.T) *Node {
+	t.Helper()
+	n, err := NewNode(Config{
+		RunnerID:         "test",
+		DataDir:          t.TempDir(),
+		WorkspaceDefault: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("NewNode: %v", err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+	return n
+}
+
+// acpBridgeSession is the ACP session record used by every bridge test.
+func acpBridgeSession(n *Node) store.SessionRecord {
+	return store.SessionRecord{
+		ID:             "sess_acp",
+		RunnerID:       "test",
+		WorkspacePath:  n.cfg.WorkspaceDefault,
+		ProviderID:     "acp:grok",
+		PermissionMode: "interactive",
+	}
+}
+
+// acpBridgeConfig is the minimal `sessions`-only ACP agent config.
+func acpBridgeConfig() acp.Config {
+	return acp.Config{RunnerID: "test", AgentID: "grok", Enabled: true, Tools: []string{"sessions"}}
+}
+
+// decodeACPBridgeServers round-trips the returned descriptor list through JSON,
+// exactly like the ACP client would when it receives the `mcpServers` payload.
+func decodeACPBridgeServers(t *testing.T, servers []map[string]any) (string, string) {
+	t.Helper()
+	if len(servers) != 1 {
+		t.Fatalf("want 1 mcpServers entry, got %d (%#v)", len(servers), servers)
+	}
+	raw, err := json.Marshal(servers)
+	if err != nil {
+		t.Fatalf("marshal descriptors: %v", err)
+	}
+	var descs []acpBridgeDescriptor
+	if err := json.Unmarshal(raw, &descs); err != nil {
+		t.Fatalf("unmarshal descriptors %s: %v", raw, err)
+	}
+	d := descs[0]
+	if d.Type != "http" || d.Name != "nex" {
+		t.Fatalf("unexpected descriptor: %s", raw)
+	}
+	if !strings.HasPrefix(d.URL, "http://127.0.0.1:") || !strings.HasSuffix(d.URL, "/mcp") {
+		t.Fatalf("unexpected endpoint url %q", d.URL)
+	}
+	if len(d.Headers) != 1 || d.Headers[0].Name != "Authorization" {
+		t.Fatalf("unexpected headers: %s", raw)
+	}
+	auth := d.Headers[0].Value
+	if !strings.HasPrefix(auth, "Bearer ") || len(auth) <= len("Bearer ") {
+		t.Fatalf("unexpected Authorization value %q", auth)
+	}
+	return d.URL, auth
+}
+
+// connectACPBridge connects a real MCP SDK client to the loopback endpoint.
+func connectACPBridge(t *testing.T, ctx context.Context, url, auth string) *mcp.ClientSession {
+	t.Helper()
+	hc := &http.Client{
+		Timeout:   20 * time.Second,
+		Transport: authRoundTripper{base: http.DefaultTransport, auth: auth},
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             url,
+		HTTPClient:           hc,
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("connect %s: %v", url, err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	return cs
+}
+
+// acpBridgeCallText invokes a tool and flattens the text content blocks.
+func acpBridgeCallText(t *testing.T, ctx context.Context, cs *mcp.ClientSession, name string, args map[string]any) (string, bool, error) {
+	t.Helper()
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		return "", false, err
+	}
+	var sb strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			sb.WriteString(tc.Text)
+		}
+	}
+	return sb.String(), res.IsError, nil
+}
+
+// TestACPMCPSystemToolBridgeE2E drives the ACP system-tool bridge with a real MCP
+// SDK client: only the authorized `sessions` group is exposed, the authorized tools
+// can reach pre-seeded local sessions, and unauthorized system tools are refused.
+func TestACPMCPSystemToolBridgeE2E(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	n := newACPBridgeNode(t)
+	sess := acpBridgeSession(n)
+	cfg := acpBridgeConfig()
+
+	n.syncACPAgents(ctx, []acp.Config{cfg})
+	if got, ok := n.acpAgentConfig(ctx, "grok"); !ok || got.RunnerID != "test" || !got.Enabled || len(got.Tools) != 1 || got.Tools[0] != "sessions" {
+		t.Fatalf("syncACPAgents did not persist the enabled agent: ok=%v cfg=%+v", ok, got)
+	}
+
+	// The current ACP session plus a prior local session in the same workspace.
+	if _, err := n.store.CreateOrUpdateSession(ctx, sess); err != nil {
+		t.Fatalf("seed current session: %v", err)
+	}
+	prior := store.SessionRecord{
+		ID:            "sess_prior",
+		RunnerID:      "test",
+		WorkspacePath: n.cfg.WorkspaceDefault,
+		ProviderID:    "prov-local",
+		Title:         "Prior local session",
+		Status:        "idle",
+	}
+	if _, err := n.store.CreateOrUpdateSession(ctx, prior); err != nil {
+		t.Fatalf("seed prior session: %v", err)
+	}
+	payload, err := json.Marshal(map[string]any{"message": ai.NewUserTextMessage("please inspect the zebrafish migration")})
+	if err != nil {
+		t.Fatalf("marshal seeded message: %v", err)
+	}
+	if _, err := n.store.AppendSessionEvent(ctx, store.SessionEvent{
+		SessionID: prior.ID,
+		TurnIdx:   0,
+		EventType: "message_end",
+		Payload:   payload,
+		CreatedAt: time.Now().UnixMilli(),
+	}, false); err != nil {
+		t.Fatalf("seed prior session event: %v", err)
+	}
+
+	servers, stop, err := n.startACPMCP(ctx, sess, cfg, false)
+	if err != nil {
+		t.Fatalf("startACPMCP: %v", err)
+	}
+	if stop == nil {
+		t.Fatal("startACPMCP returned nil stop func")
+	}
+	defer stop()
+
+	url, auth := decodeACPBridgeServers(t, servers)
+	cs := connectACPBridge(t, ctx, url, auth)
+
+	// 1. tools/list exposes exactly the authorized `sessions` group.
+	listRes, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	var names []string
+	for _, tool := range listRes.Tools {
+		names = append(names, tool.Name)
+	}
+	sort.Strings(names)
+	want := []string{"list_sessions", "read_session_context", "search_sessions"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("unexpected tool set: got %v want %v", names, want)
+	}
+
+	// 2. Authorized tools reach the pre-seeded local sessions.
+	out, isErr, err := acpBridgeCallText(t, ctx, cs, "list_sessions", map[string]any{})
+	if err != nil || isErr {
+		t.Fatalf("list_sessions: err=%v isError=%v out=%q", err, isErr, out)
+	}
+	if !strings.Contains(out, prior.ID) || !strings.Contains(out, "Prior local session") {
+		t.Fatalf("list_sessions did not return the seeded local session: %q", out)
+	}
+	if !strings.Contains(out, sess.ID+" (current)") {
+		t.Fatalf("list_sessions did not mark the current ACP session: %q", out)
+	}
+
+	out, isErr, err = acpBridgeCallText(t, ctx, cs, "search_sessions", map[string]any{"query": "zebrafish"})
+	if err != nil || isErr {
+		t.Fatalf("search_sessions: err=%v isError=%v out=%q", err, isErr, out)
+	}
+	if !strings.Contains(out, prior.ID) {
+		t.Fatalf("search_sessions did not find the seeded local session: %q", out)
+	}
+
+	out, isErr, err = acpBridgeCallText(t, ctx, cs, "read_session_context", map[string]any{"session_id": prior.ID})
+	if err != nil || isErr {
+		t.Fatalf("read_session_context: err=%v isError=%v out=%q", err, isErr, out)
+	}
+	if !strings.Contains(out, "session_id: "+prior.ID) || !strings.Contains(out, "zebrafish") {
+		t.Fatalf("read_session_context did not return the seeded transcript: %q", out)
+	}
+
+	// 3. Unauthorized system / coding / delegation tools must not be callable.
+	for _, name := range []string{"memory_list", "todo_write", "ask_user_question", "subagent", "bash", "read"} {
+		out, isErr, err := acpBridgeCallText(t, ctx, cs, name, map[string]any{"prompt": "hi", "path": "."})
+		if err == nil && !isErr {
+			t.Fatalf("unauthorized tool %q was executed: %q", name, out)
+		}
+	}
+}
+
+// TestACPMCPRejectsInvalidScope verifies the bridge refuses disabled agents,
+// cross-runner configs and sessions that do not belong to the configured ACP agent.
+func TestACPMCPRejectsInvalidScope(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	n := newACPBridgeNode(t)
+	sess := acpBridgeSession(n)
+
+	// A disabled agent is not even synced into the local ACP config.
+	disabled := acpBridgeConfig()
+	disabled.Enabled = false
+	n.syncACPAgents(ctx, []acp.Config{disabled})
+	if _, ok := n.acpAgentConfig(ctx, "grok"); ok {
+		t.Fatal("disabled ACP agent must not be exposed")
+	}
+
+	cases := []struct {
+		name string
+		sess store.SessionRecord
+		cfg  acp.Config
+	}{
+		{"disabled", sess, func() acp.Config { c := acpBridgeConfig(); c.Enabled = false; return c }()},
+		{"cross runner config", sess, func() acp.Config { c := acpBridgeConfig(); c.RunnerID = "other"; return c }()},
+		{"cross runner session", func() store.SessionRecord { s := sess; s.RunnerID = "other"; return s }(), acpBridgeConfig()},
+		{"foreign provider", func() store.SessionRecord { s := sess; s.ProviderID = "prov-native"; return s }(), acpBridgeConfig()},
+		{"other acp agent", func() store.SessionRecord { s := sess; s.ProviderID = "acp:agy"; return s }(), acpBridgeConfig()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			servers, stop, err := n.startACPMCP(ctx, tc.sess, tc.cfg, false)
+			if err == nil {
+				t.Fatalf("expected scope rejection, got servers=%#v", servers)
+			}
+			if servers != nil {
+				t.Fatalf("expected no mcpServers entry on rejection, got %#v", servers)
+			}
+			if stop == nil {
+				t.Fatal("expected a no-op stop func on rejection")
+			}
+			stop()
+		})
+	}
+
+	// No tool group configured: nothing is served, and nothing fails.
+	servers, stop, err := n.startACPMCP(ctx, sess, acp.Config{RunnerID: "test", AgentID: "grok", Enabled: true}, false)
+	if err != nil || servers != nil {
+		t.Fatalf("empty tool set must yield no endpoint: servers=%#v err=%v", servers, err)
+	}
+	stop()
+}
+
+// acpBridgeStubTool is a minimal tools.Tool used to exercise acpTool argument filtering.
+type acpBridgeStubTool struct {
+	name    string
+	schema  string
+	gotArgs json.RawMessage
+	called  bool
+}
+
+func (s *acpBridgeStubTool) Name() string     { return s.name }
+func (s *acpBridgeStubTool) Category() string { return "system" }
+func (s *acpBridgeStubTool) IsReadOnly(json.RawMessage) bool {
+	return true
+}
+
+func (s *acpBridgeStubTool) Definition() ai.ToolDefinition {
+	return ai.ToolDefinition{Name: s.name, Category: "system", InputSchema: json.RawMessage(s.schema)}
+}
+
+func (s *acpBridgeStubTool) Execute(_ context.Context, _ string, args json.RawMessage, _ tools.UpdateFunc) (tools.Result, error) {
+	s.called = true
+	s.gotArgs = args
+	return tools.Result{Output: "ok"}, nil
+}
+
+// TestACPToolBlocksSubagentPermissionArgs ensures the public subagent schema cannot
+// be used to smuggle internal SpawnRequest fields such as permission_mode / model.
+func TestACPToolBlocksSubagentPermissionArgs(t *testing.T) {
+	ctx := context.Background()
+	schema := `{"type":"object","properties":{"prompt":{"type":"string"},"name":{"type":"string"}}}`
+
+	blocked := []string{"permission_mode", "model", "model_id", "thinking_effort", "provider_id"}
+	for _, key := range blocked {
+		t.Run("blocks_"+key, func(t *testing.T) {
+			inner := &acpBridgeStubTool{name: "subagent", schema: schema}
+			raw := json.RawMessage(`{"prompt":"do it","` + key + `":"autonomous"}`)
+			res, err := acpTool{inner}.Execute(ctx, "", raw, nil)
+			if err == nil {
+				t.Fatalf("expected %q to be rejected, got result %+v", key, res)
+			}
+			if !strings.Contains(err.Error(), "unsupported subagent argument: "+key) {
+				t.Fatalf("unexpected error for %q: %v", key, err)
+			}
+			if inner.called {
+				t.Fatalf("underlying subagent tool must not run for %q", key)
+			}
+		})
+	}
+
+	t.Run("allows_declared_args", func(t *testing.T) {
+		inner := &acpBridgeStubTool{name: "subagent", schema: schema}
+		res, err := acpTool{inner}.Execute(ctx, "", json.RawMessage(`{"prompt":"do it","name":"worker"}`), nil)
+		if err != nil {
+			t.Fatalf("declared args must pass through: %v", err)
+		}
+		if !inner.called || res.Output != "ok" {
+			t.Fatalf("underlying subagent tool was not invoked: called=%v res=%+v", inner.called, res)
+		}
+	})
+
+	t.Run("rejects_invalid_json", func(t *testing.T) {
+		inner := &acpBridgeStubTool{name: "subagent", schema: schema}
+		if _, err := (acpTool{inner}).Execute(ctx, "", json.RawMessage(`not-json`), nil); err == nil {
+			t.Fatal("expected invalid subagent input to be rejected")
+		}
+		if inner.called {
+			t.Fatal("underlying subagent tool must not run on invalid input")
+		}
+	})
+
+	t.Run("does_not_filter_other_tools", func(t *testing.T) {
+		inner := &acpBridgeStubTool{name: "list_sessions", schema: `{"type":"object","properties":{}}`}
+		res, err := acpTool{inner}.Execute(ctx, "", json.RawMessage(`{"all_workspaces":true}`), nil)
+		if err != nil || !inner.called || res.Output != "ok" {
+			t.Fatalf("non-subagent tools must not be filtered: err=%v called=%v res=%+v", err, inner.called, res)
+		}
+	})
+}

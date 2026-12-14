@@ -32,26 +32,61 @@ func (s *Server) handleRunnerCronManage(ctx context.Context, rc *runnerConn, env
 		_ = rc.sendJSON(ctx, reply)
 	}
 
-	switch strings.ToLower(strings.TrimSpace(req.Action)) {
-	case "list":
-		jobs, err := s.store.ListCronJobs(ctx, "")
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	target := strings.TrimSpace(req.Job.RunnerID)
+	if target == "" {
+		target = rc.id
+	}
+	if target != rc.id {
+		r, err := s.store.GetRunner(ctx, target)
+		if err != nil || r == nil || (r.DelegationPolicy != "" && r.DelegationPolicy != "allow") {
+			replyErr(fmt.Sprintf("runner %q does not accept remote scheduling", target))
+			return
+		}
+		// Never transfer a source workspace or credentials to another node.
+		req.Job.WorkspacePath = r.WorkspaceDefault
+		req.Job.CredentialIDs = nil
+	}
+	var found *store.CronJobRecord
+	if action != "create" {
+		jobs, err := s.store.ListCronJobs(ctx, target)
 		if err != nil {
 			replyErr(err.Error())
 			return
 		}
-		replyOK(map[string]any{"jobs": jobs})
-
-	case "create", "update":
-		j := req.Job
-		if strings.TrimSpace(j.ID) == "" {
-			if strings.TrimSpace(req.JobID) != "" {
-				j.ID = strings.TrimSpace(req.JobID)
-			} else {
-				j.ID = "cron_" + uuid.NewString()[:8]
+		if action == "list" {
+			replyOK(map[string]any{"jobs": jobs})
+			return
+		}
+		id := strings.TrimSpace(req.JobID)
+		if id == "" {
+			id = strings.TrimSpace(req.Job.ID)
+		}
+		for i := range jobs {
+			if jobs[i].ID == id {
+				found = &jobs[i]
+				break
 			}
 		}
-		if strings.TrimSpace(j.RunnerID) == "" {
-			j.RunnerID = rc.id
+		if found == nil {
+			replyErr(fmt.Sprintf("cron job %q not found on runner %q", id, target))
+			return
+		}
+	}
+	switch action {
+	case "create", "update":
+		j := req.Job
+		j.RunnerID = target
+		if action == "create" {
+			j.ID = "cron_" + uuid.NewString()[:8]
+		} else {
+			j.ID = found.ID
+		}
+		if target != rc.id {
+			if err := s.checkCronProvider(ctx, target, j.ProviderID); err != nil {
+				replyErr(err.Error())
+				return
+			}
 		}
 		if strings.TrimSpace(j.CronExpr) == "" || strings.TrimSpace(j.Prompt) == "" {
 			replyErr("cron_expr and prompt are required")
@@ -66,7 +101,7 @@ func (s *Server) handleRunnerCronManage(ctx context.Context, rc *runnerConn, env
 		if strings.TrimSpace(j.PermissionMode) == "" {
 			j.PermissionMode = "autonomous"
 		}
-		if req.Action == "create" {
+		if action == "create" {
 			j.Enabled = true
 			j.Recurring = true
 		}
@@ -79,14 +114,7 @@ func (s *Server) handleRunnerCronManage(ctx context.Context, rc *runnerConn, env
 		replyOK(map[string]any{"ok": true, "job": saved})
 
 	case "delete":
-		id := strings.TrimSpace(req.JobID)
-		if id == "" {
-			id = strings.TrimSpace(req.Job.ID)
-		}
-		if id == "" {
-			replyErr("job_id is required")
-			return
-		}
+		id := found.ID
 		if err := s.store.DeleteCronJob(ctx, id); err != nil {
 			replyErr(err.Error())
 			return
@@ -95,30 +123,7 @@ func (s *Server) handleRunnerCronManage(ctx context.Context, rc *runnerConn, env
 		replyOK(map[string]any{"ok": true, "deleted": id})
 
 	case "run_now":
-		id := strings.TrimSpace(req.JobID)
-		if id == "" {
-			id = strings.TrimSpace(req.Job.ID)
-		}
-		jobs, err := s.store.ListCronJobs(ctx, "")
-		if err != nil {
-			replyErr(err.Error())
-			return
-		}
-		var found *store.CronJobRecord
-		for i := range jobs {
-			if jobs[i].ID == id {
-				found = &jobs[i]
-				break
-			}
-		}
-		if found == nil {
-			replyErr(fmt.Sprintf("cron job %q not found", id))
-			return
-		}
-		targetRunner := strings.TrimSpace(found.RunnerID)
-		if targetRunner == "" {
-			targetRunner = rc.id
-		}
+		id, targetRunner := found.ID, found.RunnerID
 		if !s.isRunnerOnline(targetRunner) {
 			replyErr(fmt.Sprintf("runner %q is offline", targetRunner))
 			return
@@ -134,4 +139,25 @@ func (s *Server) handleRunnerCronManage(ctx context.Context, rc *runnerConn, env
 	default:
 		replyErr("unsupported action: " + req.Action)
 	}
+}
+
+func (s *Server) checkCronProvider(ctx context.Context, target, provider string) error {
+	snap, err := s.buildConfigSnapshot(ctx, target)
+	if err != nil {
+		return err
+	}
+	if id, ok := strings.CutPrefix(provider, "acp:"); ok {
+		for _, cfg := range snap.ACPAgents {
+			if cfg.AgentID == id && cfg.Enabled && cfg.RunnerID == target {
+				return nil
+			}
+		}
+	} else {
+		for _, p := range snap.Providers {
+			if p.Enabled && (provider == "" || p.ID == provider) {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("provider %q is unavailable on runner %q", provider, target)
 }

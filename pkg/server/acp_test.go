@@ -1,0 +1,326 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/nex-harness/nex/pkg/acp"
+	"github.com/nex-harness/nex/pkg/protocol"
+	"github.com/nex-harness/nex/pkg/store"
+)
+
+func putACPJSON(t *testing.T, url string, body any) (int, []byte) {
+	t.Helper()
+	b, _ := json.Marshal(body)
+	req, _ := http.NewRequest(http.MethodPut, url, strings.NewReader(string(b)))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("PUT %s: %v", url, err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, raw
+}
+
+func TestACPAgentsPutGetValidation(t *testing.T) {
+	ctx := context.Background()
+	_, ts, st := newTestServer(t, http.DefaultClient)
+
+	if err := st.UpsertRunner(ctx, store.RunnerRecord{ID: "run_acp_1", Name: "node-1", Status: "offline"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// GET on an empty store returns an empty array.
+	resp, err := http.Get(ts.URL + "/api/v1/acp/agents")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET acp/agents failed: %v %v", resp, err)
+	}
+	var list []acp.Config
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if len(list) != 0 {
+		t.Fatalf("expected empty list, got %+v", list)
+	}
+
+	// Unknown agent id is rejected.
+	if code, _ := putACPJSON(t, ts.URL+"/api/v1/acp/agents", map[string]any{
+		"runner_id": "run_acp_1", "agent_id": "evil", "enabled": true,
+	}); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown agent, got %d", code)
+	}
+
+	// Unknown tool group is rejected.
+	if code, _ := putACPJSON(t, ts.URL+"/api/v1/acp/agents", map[string]any{
+		"runner_id": "run_acp_1", "agent_id": "grok", "enabled": true, "tools": []string{"shell"},
+	}); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown tool group, got %d", code)
+	}
+
+	// Unknown runner is rejected.
+	if code, _ := putACPJSON(t, ts.URL+"/api/v1/acp/agents", map[string]any{
+		"runner_id": "run_missing", "agent_id": "grok", "enabled": true,
+	}); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown runner, got %d", code)
+	}
+
+	// Valid upsert returns the stored Config.
+	code, raw := putACPJSON(t, ts.URL+"/api/v1/acp/agents", map[string]any{
+		"runner_id": "run_acp_1", "agent_id": "grok", "enabled": true,
+		"tools": []string{"sessions", "delegate", "sessions"},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("PUT acp/agents status %d: %s", code, raw)
+	}
+	var saved acp.Config
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.RunnerID != "run_acp_1" || saved.AgentID != "grok" || !saved.Enabled {
+		t.Fatalf("unexpected saved config: %+v", saved)
+	}
+	if len(saved.Tools) != 2 || saved.Tools[0] != "delegate" || saved.Tools[1] != "sessions" {
+		t.Fatalf("expected deduped sorted tools, got %+v", saved.Tools)
+	}
+
+	// Upsert the same runner_id + agent_id merges instead of appending. An omitted
+	// tools array means "no tool groups authorized", which is the safe default.
+	if code, _ := putACPJSON(t, ts.URL+"/api/v1/acp/agents", map[string]any{
+		"runner_id": "run_acp_1", "agent_id": "grok", "enabled": false,
+	}); code != http.StatusOK {
+		t.Fatalf("second PUT failed with %d", code)
+	}
+	if code, _ := putACPJSON(t, ts.URL+"/api/v1/acp/agents", map[string]any{
+		"runner_id": "run_acp_1", "agent_id": "agy", "enabled": true, "tools": []string{"runners"},
+	}); code != http.StatusOK {
+		t.Fatalf("agy PUT failed with %d", code)
+	}
+
+	all := map[string]acp.Config{}
+	resp2, err := http.Get(ts.URL + "/api/v1/acp/agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewDecoder(resp2.Body).Decode(&list); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp2.Body.Close()
+	for _, c := range list {
+		all[c.RunnerID+"/"+c.AgentID] = c
+	}
+	if len(all) != 2 {
+		t.Fatalf("expected 2 merged entries, got %+v", list)
+	}
+	if all["run_acp_1/grok"].Enabled {
+		t.Fatalf("grok should have been disabled by upsert: %+v", all["run_acp_1/grok"])
+	}
+	if len(all["run_acp_1/grok"].Tools) != 0 {
+		t.Fatalf("omitted tools must clear authorization, got %+v", all["run_acp_1/grok"].Tools)
+	}
+	if !all["run_acp_1/agy"].Enabled || len(all["run_acp_1/agy"].Tools) != 1 {
+		t.Fatalf("unexpected agy config: %+v", all["run_acp_1/agy"])
+	}
+}
+
+func TestACPConfigsFiltersByRunner(t *testing.T) {
+	ctx := context.Background()
+	_, _, st := newTestServer(t, http.DefaultClient)
+	for _, id := range []string{"run_a", "run_b"} {
+		if err := st.UpsertRunner(ctx, store.RunnerRecord{ID: id, Status: "offline"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := newACPTestServer(t, st)
+	if err := srv.saveACPConfigs(ctx, []acp.Config{
+		{RunnerID: "run_a", AgentID: "grok", Enabled: true, Tools: []string{"sessions"}},
+		{RunnerID: "run_b", AgentID: "agy", Enabled: true, Tools: []string{"team"}},
+		{RunnerID: "run_b", AgentID: "bogus", Enabled: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := srv.acpConfigs(ctx, "run_a"); len(got) != 1 || got[0].AgentID != "grok" {
+		t.Fatalf("expected only run_a/grok, got %+v", got)
+	}
+	if got := srv.acpConfigs(ctx, "run_b"); len(got) != 1 || got[0].AgentID != "agy" {
+		t.Fatalf("expected only run_b/agy (invalid agent filtered), got %+v", got)
+	}
+	if got := srv.acpConfigs(ctx, ""); len(got) != 2 {
+		t.Fatalf("empty runnerID should return all valid configs, got %+v", got)
+	}
+	if got := srv.acpConfigs(ctx, "run_unknown"); got != nil {
+		t.Fatalf("unknown runner should return nil, got %+v", got)
+	}
+}
+
+func newACPTestServer(t *testing.T, st *store.Store) *Server {
+	t.Helper()
+	srv, err := New(Config{Store: st, PublicBaseURL: "http://localhost:8080", HTTPClient: http.DefaultClient})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return srv
+}
+
+func TestACPProbeUsesRunnerRPCAndPersists(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	_, ts, st := newTestServer(t, http.DefaultClient)
+	if err := st.UpsertRunner(ctx, store.RunnerRecord{ID: "run_acp_probe", Name: "node", Status: "offline"}); err != nil {
+		t.Fatal(err)
+	}
+	srv := newACPTestServer(t, st)
+	if err := srv.saveACPConfigs(ctx, []acp.Config{
+		{RunnerID: "run_acp_probe", AgentID: "grok", Enabled: true, Tools: []string{"sessions"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http")
+	rws, _, err := websocket.Dial(ctx, wsBase+"/ws/runner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rws.Close(websocket.StatusNormalClosure, "")
+
+	hello, _ := protocol.NewEnvelope(protocol.TypeRunnerHello, protocol.RunnerHelloPayload{
+		RunnerID: "run_acp_probe",
+		Name:     "node",
+		OS:       "darwin",
+		Arch:     "arm64",
+	})
+	hb, _ := json.Marshal(hello)
+	if err := rws.Write(ctx, websocket.MessageText, hb); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := rws.Read(ctx); err != nil { // runner.welcome
+		t.Fatal(err)
+	}
+
+	gotAgentID := make(chan string, 1)
+	go func() {
+		for {
+			_, data, err := rws.Read(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Envelope
+			if json.Unmarshal(data, &req) != nil {
+				continue
+			}
+			if req.Type != protocol.TypeACPProbe {
+				continue
+			}
+			var p struct {
+				AgentID string `json:"agent_id"`
+			}
+			_ = json.Unmarshal(req.Payload, &p)
+			select {
+			case gotAgentID <- p.AgentID:
+			default:
+			}
+			resp, _ := protocol.NewEnvelope(protocol.TypeACPProbe, acp.ProbeResult{
+				Name: "Grok", Version: "1.2.3", ProtocolVersion: 1,
+				AuthMethods: []string{"cli_login"},
+				Resume:      true,
+				Models:      []acp.Option{{Value: "grok-code", Name: "Grok Code"}},
+				Efforts:     []acp.Option{{Value: "high", Name: "High"}},
+			})
+			resp.ReplyTo = req.ID
+			rb, _ := json.Marshal(resp)
+			_ = rws.Write(ctx, websocket.MessageText, rb)
+		}
+	}()
+
+	// Client-supplied probe data must be ignored.
+	body := strings.NewReader(`{"runner_id":"run_acp_probe","agent_id":"grok","probe":{"name":"spoofed","version":"9.9.9"}}`)
+	resp, err := http.Post(ts.URL+"/api/v1/acp/probe", "application/json", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw := make([]byte, 512)
+		n, _ := resp.Body.Read(raw)
+		t.Fatalf("probe status %d: %s", resp.StatusCode, raw[:n])
+	}
+	var result acp.ProbeResult
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Name != "Grok" || result.Version != "1.2.3" || !result.Resume || len(result.Models) != 1 {
+		t.Fatalf("unexpected probe result: %+v", result)
+	}
+	select {
+	case id := <-gotAgentID:
+		if id != "grok" {
+			t.Fatalf("runner received agent_id %q", id)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("runner never received acp.probe")
+	}
+
+	// Result is persisted onto the matching entry only.
+	stored := srv.acpConfigs(ctx, "run_acp_probe")
+	if len(stored) != 1 || stored[0].Probe == nil {
+		t.Fatalf("probe result not persisted: %+v", stored)
+	}
+	if stored[0].Probe.Name != "Grok" || stored[0].Probe.ProtocolVersion != 1 {
+		t.Fatalf("unexpected stored probe: %+v", stored[0].Probe)
+	}
+	if !stored[0].Enabled || len(stored[0].Tools) != 1 {
+		t.Fatalf("probe must not alter authorization: %+v", stored[0])
+	}
+}
+
+func TestACPProbeRejectsBadRequests(t *testing.T) {
+	ctx := context.Background()
+	_, ts, st := newTestServer(t, http.DefaultClient)
+	if err := st.UpsertRunner(ctx, store.RunnerRecord{ID: "run_acp_off", Status: "offline"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, _ := postACPStatus(t, ts.URL+"/api/v1/acp/probe", `{"runner_id":"run_acp_off","agent_id":"nope"}`); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown agent, got %d", code)
+	}
+	if code, _ := postACPStatus(t, ts.URL+"/api/v1/acp/probe", `{"agent_id":"grok"}`); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for missing runner_id, got %d", code)
+	}
+	if code, _ := postACPStatus(t, ts.URL+"/api/v1/acp/probe", `{"runner_id":"run_unknown","agent_id":"grok"}`); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown runner, got %d", code)
+	}
+	// Offline runner must not report a successful probe.
+	if code, _ := postACPStatus(t, ts.URL+"/api/v1/acp/probe", `{"runner_id":"run_acp_off","agent_id":"grok"}`); code != http.StatusBadGateway {
+		t.Fatalf("expected 502 for offline runner, got %d", code)
+	}
+
+	// GET on the probe route is not allowed.
+	resp, err := http.Get(ts.URL + "/api/v1/acp/probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for GET probe, got %d", resp.StatusCode)
+	}
+}
+
+func postACPStatus(t *testing.T, url, body string) (int, []byte) {
+	t.Helper()
+	resp, err := http.Post(url, "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, raw
+}
