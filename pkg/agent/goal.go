@@ -16,6 +16,9 @@ import (
 
 // GoalConfig controls the outer autonomous goal loop and independent verifier.
 type GoalConfig struct {
+	GoalID                   string      // optional stable goal ID (reused when resuming an interrupted goal)
+	StartRound               int         // optional 1-based starting round (default 1; >1 when resuming without resetting)
+	Resume                   bool        // true when resuming an interrupted/paused/capped goal
 	MaxRounds                int         // default 8, clamped 1..30
 	MaxTurnsPerRound         int         // default 40, clamped 10..100
 	MaxConsecutiveNoProgress int         // default 2, clamped 1..5
@@ -78,7 +81,14 @@ func RunGoal(
 		vModel = baseModel
 	}
 
-	goalID := "goal_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	goalID := strings.TrimSpace(cfg.GoalID)
+	if goalID == "" {
+		goalID = "goal_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	}
+	startRound := cfg.StartRound
+	if startRound < 1 {
+		startRound = 1
+	}
 	cleanObjective := strings.TrimSpace(objective)
 	if cleanObjective == "" {
 		cleanObjective = "Goal"
@@ -101,7 +111,7 @@ func RunGoal(
 			GoalID:    goalID,
 			Phase:     "started",
 			Objective: cleanObjective,
-			Round:     0,
+			Round:     startRound - 1,
 			MaxRounds: cfg.MaxRounds,
 		},
 	})
@@ -114,7 +124,7 @@ func RunGoal(
 	var lastReply *ai.Message
 	roundPrompt := initialMsg
 
-	for round := 1; round <= cfg.MaxRounds; round++ {
+	for round := startRound; round <= cfg.MaxRounds; round++ {
 		if err := ctx.Err(); err != nil {
 			endReason = "aborted"
 			loop.emit(Event{

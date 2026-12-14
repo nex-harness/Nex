@@ -3941,16 +3941,16 @@ function GoalDivider({
 
   switch (g.phase) {
     case 'round_start':
-      label = formatMsg(locale, 'chat.goal.roundStarted', { round, max: maxRounds });
+      label = formatMsg(locale, 'chat.goal.roundStarted', { round });
       break;
     case 'verifying':
-      label = `${formatMsg(locale, 'chat.goal.roundLabel', { round, max: maxRounds })} · ${formatMsg(locale, 'chat.goal.verifying')}`;
+      label = `${formatMsg(locale, 'chat.goal.roundLabel', { round })} · ${formatMsg(locale, 'chat.goal.verifying')}`;
       icon = <LoaderCircle className="size-3.5 animate-spin text-primary" />;
       toneClass = 'border-primary/30 bg-primary/8 text-foreground';
       break;
     case 'round_verified':
       if (g.achieved) {
-        label = `${formatMsg(locale, 'chat.goal.roundLabel', { round, max: maxRounds })} · ${formatMsg(locale, 'chat.goal.achieved')}`;
+        label = `${formatMsg(locale, 'chat.goal.roundLabel', { round })} · ${formatMsg(locale, 'chat.goal.achieved')}`;
         icon = <Check className="size-3.5 text-success" />;
         toneClass = 'border-success/30 bg-success/8 text-foreground';
       } else {
@@ -3958,13 +3958,13 @@ function GoalDivider({
           missingCount > 0
             ? formatMsg(locale, 'chat.goal.notYetMet', { count: missingCount })
             : formatMsg(locale, 'chat.goal.notYetMetPlain');
-        label = `${formatMsg(locale, 'chat.goal.roundLabel', { round, max: maxRounds })} · ${notMet}`;
+        label = `${formatMsg(locale, 'chat.goal.roundLabel', { round })} · ${notMet}`;
         icon = <RotateCcw className="size-3.5 text-amber-500" />;
         toneClass = 'border-amber-500/30 bg-amber-500/8 text-foreground';
       }
       break;
     case 'completed':
-      label = `${formatMsg(locale, 'chat.goal.roundLabel', { round, max: maxRounds })} · ${formatMsg(locale, 'chat.goal.achieved')}`;
+      label = `${formatMsg(locale, 'chat.goal.roundLabel', { round })} · ${formatMsg(locale, 'chat.goal.achieved')}`;
       icon = <Check className="size-3.5 text-success" />;
       toneClass = 'border-success/35 bg-success/10 text-foreground';
       break;

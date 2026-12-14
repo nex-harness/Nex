@@ -849,6 +849,7 @@ export interface AppState {
     mode?: 'follow_up' | 'steer',
     overrideAttachments?: ComposerAttachment[],
   ) => void;
+  resumeGoal: (goalId: string, objective: string) => void;
   editAndResendMessage: (sessionId: string, fromSeq: number, newText: string) => Promise<void>;
   deleteMessageFromSeq: (sessionId: string, fromSeq: number) => Promise<void>;
   queueFollowUp: (text: string) => void;
@@ -3424,6 +3425,56 @@ export const useNexStore = create<AppState>((set, get) => ({
         };
       });
     }
+  },
+
+  resumeGoal: (goalId, objective) => {
+    const s = get();
+    const sessionId = s.activeSessionId;
+    const cleanGoalId = goalId.trim();
+    const cleanObjective = objective.trim();
+    if (!sessionId || !cleanGoalId || !cleanObjective || !s.selectedRunnerId) return;
+    if (s.streams[sessionId]?.running) return;
+    const activeModel = s.models.find((m) => m.provider_id === s.selectedProviderId && m.id === s.selectedModelId);
+    if (!activeModel) return;
+
+    const effectiveThinkingEffort = activeModel.supports_reasoning ? s.thinkingEffort : 'off';
+    const effectivePermMode = s.permissionMode;
+    const storedEffort = activeModel.supports_reasoning ? s.thinkingEffort : '';
+    const nowMs = Date.now();
+
+    set((prev) => ({
+      sessions: prev.sessions.map((it) =>
+        it.id === sessionId
+          ? { ...it, status: 'running', thinking_effort: storedEffort, updated_at: nowMs, last_active_at: nowMs }
+          : it,
+      ),
+      streams: {
+        ...prev.streams,
+        [sessionId]: {
+          ...(prev.streams[sessionId] || emptyStreamState()),
+          running: true,
+        },
+      },
+    }));
+
+    hostBridge.haptic('light');
+    wsClient.sendEnvelope(
+      'session.prompt',
+      {
+        session_id: sessionId,
+        runner_id: s.selectedRunnerId,
+        workspace_path: s.selectedWorkspacePath || undefined,
+        provider_id: s.selectedProviderId,
+        model_id: s.selectedModelId,
+        thinking_effort: effectiveThinkingEffort,
+        permission_mode: effectivePermMode,
+        text: '',
+        resume_goal_id: cleanGoalId,
+        resume_objective: cleanObjective,
+        reset_goal_rounds: true,
+      },
+      { session_id: sessionId, runner_id: s.selectedRunnerId },
+    );
   },
 
   queueFollowUp: (text) => {

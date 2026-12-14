@@ -650,7 +650,7 @@ func (n *Node) ExecutePrompt(
 
 	// Dispatch plugin-registered `/slash` commands (e.g., `/deploy-check`) or Nex Workflows
 	// (built-in `/grill-me`, `/boost`, `/swarm`, or `.nex/workflows/*.{md,js,ts}`, or `/workflow <name> [args]`)
-	if _, isGoal := prompts.ParseGoalCommand(p.Text); !isGoal {
+	if _, isGoalCmd := prompts.ParseGoalCommand(p.Text); !isGoalCmd && strings.TrimSpace(p.ResumeGoalID) == "" {
 		if cmdName, cmdArgs, isSlash := parseSlashCommand(p.Text); isSlash {
 			if cmdExec, ok := hooks.(slashCommandExecutor); ok && cmdExec.HasCommand(cmdName) {
 				defer func() {
@@ -811,9 +811,22 @@ func (n *Node) ExecutePrompt(
 	}()
 
 	goalObjective, isGoal := prompts.ParseGoalCommand(p.Text)
+	isGoalResume := false
+	if !isGoal && strings.TrimSpace(p.ResumeGoalID) != "" && strings.TrimSpace(p.ResumeObjective) != "" {
+		isGoal = true
+		isGoalResume = true
+		goalObjective = strings.TrimSpace(p.ResumeObjective)
+	}
 	var goalCfg agent.GoalConfig
 	if isGoal {
 		goalCfg = n.resolveGoalConfig(parentCtx, prov, modelID)
+		if isGoalResume {
+			goalCfg.GoalID = strings.TrimSpace(p.ResumeGoalID)
+			goalCfg.Resume = true
+			// Resetting rounds on manual resume (default true unless caller opts out) starts a fresh round budget.
+			goalCfg.StartRound = 1
+			modelText = prompts.FormatGoalResumePrompt(goalObjective, p.Text)
+		}
 	}
 
 	loopCfg := agent.LoopConfig{

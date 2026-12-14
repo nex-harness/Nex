@@ -329,3 +329,49 @@ func TestDiscoverLocalPluginsPrecedenceAndFilters(t *testing.T) {
 		t.Fatalf("expected dir-plugin/index.ts, got %+v", byName["dir-plugin"])
 	}
 }
+
+func TestAgentStartHookResetsPluginRetryCounter(t *testing.T) {
+	ui := &stubUIBridge{hasUI: true}
+	reg := NewRegistry(t.TempDir(), ui)
+	src := `
+export default function (nex: any) {
+  let retries = 0;
+  nex.on("agent_start", (_ev: any, ctx: any) => {
+    retries = 0;
+    ctx.ui.setStatus("auto-continue", "");
+  });
+  nex.on("turn_end", (ev: any, ctx: any) => {
+    if (ev.willStop && ev.isEmpty && retries < 1) {
+      retries += 1;
+      ctx.ui.setStatus("auto-continue", "retry " + retries);
+      return { continue: true, message: "retry" };
+    }
+    if (ev.willStop && ev.isEmpty) {
+      ctx.ui.setStatus("auto-continue", "limit reached");
+    }
+  });
+}
+`
+	if err := reg.LoadTSPlugin("auto-continue-reset", src, ""); err != nil {
+		t.Fatalf("LoadTSPlugin: %v", err)
+	}
+	// Run 1: retry #1 succeeds, retry #2 hits limit
+	_ = reg.OnAgentStart(context.Background(), agent.AgentStartEvent{SessionID: "s1"})
+	d1, _ := reg.OnTurnEnd(context.Background(), agent.TurnEndEvent{WillStop: true, IsEmpty: true})
+	if !d1.Continue {
+		t.Fatalf("expected first retry to continue")
+	}
+	d2, _ := reg.OnTurnEnd(context.Background(), agent.TurnEndEvent{WillStop: true, IsEmpty: true})
+	if d2.Continue || ui.statuses["auto-continue"] != "limit reached" {
+		t.Fatalf("expected second retry to hit limit, got decision=%+v status=%q", d2, ui.statuses["auto-continue"])
+	}
+	// Run 2 (manual continue): agent_start resets counter & clears badge so retry #1 works again
+	_ = reg.OnAgentStart(context.Background(), agent.AgentStartEvent{SessionID: "s1"})
+	if ui.statuses["auto-continue"] != "" {
+		t.Fatalf("expected auto-continue status cleared on agent_start, got %q", ui.statuses["auto-continue"])
+	}
+	d3, _ := reg.OnTurnEnd(context.Background(), agent.TurnEndEvent{WillStop: true, IsEmpty: true})
+	if !d3.Continue || ui.statuses["auto-continue"] != "retry 1" {
+		t.Fatalf("expected manual run retry to work after agent_start reset, got decision=%+v status=%q", d3, ui.statuses["auto-continue"])
+	}
+}

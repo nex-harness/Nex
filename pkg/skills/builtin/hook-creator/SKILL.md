@@ -78,6 +78,10 @@ Invoked at the end of every LLM turn — including normal completions, tool-use 
   - `delayMs`: optional backoff sleep in milliseconds before the continuation request (capped at `60000` ms).
   - Safety limit: the Go runtime enforces a hard cap of `20` hook auto-continues per run and ignores `continue: true` when `ev.aborted` is `true`.
 
+### `nex.on("agent_start", (ev, ctx) => ...)`
+Invoked once at the start of every user-initiated `Loop.Run` (including manual continue/resume). Use it to reset per-run UI badges or counters cleanly.
+- `ev`: `{ sessionId: string }`
+
 ### `nex.on("agent_end", (ev, ctx) => ...)`
 Invoked once when `Loop.Run` exits.
 - `ev`: `{ error: string, aborted: boolean, stopReason: string, text: string, turnCount: number, autoContinueCount: number }`
@@ -152,6 +156,11 @@ function isTransientStreamFailure(ev: any): boolean {
 }
 
 export default function (nex: any) {
+  // Reset status badge whenever the user manually starts or resumes a run.
+  nex.on("agent_start", (_ev: any, ctx: any) => {
+    ctx.ui.setStatus("auto-continue", "");
+  });
+
   nex.on("turn_end", (ev: any, ctx: any) => {
     if (!ev.willStop || ev.aborted) return;
     if ((ev.autoContinueCount || 0) >= MAX_CONTINUES) {

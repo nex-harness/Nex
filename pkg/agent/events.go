@@ -182,6 +182,18 @@ type TurnEndHook interface {
 	OnTurnEnd(ctx context.Context, ev TurnEndEvent) (TurnEndDecision, error)
 }
 
+// AgentStartEvent carries context at the beginning of a user-initiated agent run.
+type AgentStartEvent struct {
+	SessionID string
+}
+
+// AgentStartHook is an optional extension hook interface invoked once when Loop.Run begins,
+// allowing stateful plugins (such as auto-continue counters) to reset per-run state when
+// the user manually starts or resumes a conversation.
+type AgentStartHook interface {
+	OnAgentStart(ctx context.Context, ev AgentStartEvent) error
+}
+
 // AgentEndEvent summarizes the completed agent run for observation hooks.
 type AgentEndEvent struct {
 	Error             string

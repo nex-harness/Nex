@@ -47,6 +47,28 @@ func GoalDisplaySummary(objective string) string {
 	return string(runes[:maxRunes]) + "..."
 }
 
+// FormatGoalResumePrompt wraps a resumed goal objective so the model continues directly
+// from existing conversation and workspace progress without redoing completed work.
+func FormatGoalResumePrompt(objective string, extraNote string) string {
+	objective = strings.TrimSpace(objective)
+	note := strings.TrimSpace(extraNote)
+
+	var sb strings.Builder
+	sb.WriteString("<system-reminder>\n")
+	sb.WriteString("The user resumed the paused or interrupted goal workflow with the objective below. Review the conversation history and current workspace state, then continue directly from where you left off without redoing already completed work.\n\n")
+	sb.WriteString("<untrusted_objective>\n")
+	sb.WriteString(objective)
+	sb.WriteString("\n</untrusted_objective>\n")
+	if note != "" {
+		sb.WriteString("\nAdditional user guidance:\n")
+		sb.WriteString(note)
+		sb.WriteString("\n")
+	}
+	sb.WriteString("\nKeep tracking remaining steps with `todo_write`, verify all deliverables with concrete evidence before concluding, and finish with a concise report.\n")
+	sb.WriteString("</system-reminder>")
+	return sb.String()
+}
+
 // FormatGoalTurnPrompt wraps a goal objective in the structured goal
 // framing. This is the model-facing text; the user's raw "/goal ..." input is
 // never shown to the model in this form.

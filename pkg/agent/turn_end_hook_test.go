@@ -342,7 +342,86 @@ func TestTurnEndHookEmitsUIStatusUpdatedOnContinue(t *testing.T) {
 	if _, err := loop.Run(context.Background(), userMsgPtr("go")); err != nil {
 		t.Fatalf("Run failed: %v", err)
 	}
-	if len(statusBadges) != 1 || statusBadges[0].UIStatusKey != "hook_continue" || statusBadges[0].UIStatusBadge != "#1" {
-		t.Fatalf("expected hook_continue #1 UI status event, got %+v", statusBadges)
+	if len(statusBadges) < 2 ||
+		statusBadges[0].UIStatusKey != "hook_continue" || statusBadges[0].UIStatusBadge != "" ||
+		statusBadges[1].UIStatusKey != "hook_continue" || statusBadges[1].UIStatusBadge != "#1" {
+		t.Fatalf("expected initial hook_continue reset followed by #1 UI status event, got %+v", statusBadges)
 	}
+}
+
+func TestAgentStartHookResetsAutoContinueBudgetAcrossManualRuns(t *testing.T) {
+	calls := 0
+	prov := &streamTimeoutMockProvider{
+		handler: func(_ int, _ context.Context, ch chan<- ai.StreamEvent) {
+			calls++
+			// Fail on first turn of each run, succeed on the retry turn.
+			if calls%2 == 1 {
+				ch <- ai.StreamEvent{Type: ai.StreamEventDone, Message: &ai.Message{Role: ai.RoleAssistant}, StopReason: ai.StopReasonEndTurn}
+				return
+			}
+			ch <- ai.StreamEvent{Type: ai.StreamEventTextDelta, TextDelta: "recovered"}
+			ch <- ai.StreamEvent{
+				Type:       ai.StreamEventDone,
+				Message:    &ai.Message{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("recovered")}},
+				StopReason: ai.StopReasonEndTurn,
+			}
+		},
+	}
+
+	startHookCount := 0
+	perRunCount := 0
+	type startAndTurnHooks struct {
+		*testTurnEndHooks
+		onStart func(ev AgentStartEvent) error
+	}
+	// Inline adapter implementing both TurnEndHook and AgentStartHook.
+	hooks := &testAgentStartAndTurnHooks{
+		testTurnEndHooks: &testTurnEndHooks{
+			onTurnEnd: func(ev TurnEndEvent) (TurnEndDecision, error) {
+				if ev.IsEmpty && ev.WillStop && perRunCount < 1 {
+					perRunCount++
+					return TurnEndDecision{Continue: true, Message: "retry once"}, nil
+				}
+				return TurnEndDecision{}, nil
+			},
+		},
+		onStart: func(_ AgentStartEvent) error {
+			startHookCount++
+			perRunCount = 0
+			return nil
+		},
+	}
+	_ = startAndTurnHooks{}
+
+	loop := NewLoop(LoopConfig{
+		SessionID: "sess_hook_reset",
+		Model:     "claude-sonnet-4-5",
+		Provider:  prov,
+		Hooks:     hooks,
+	}, nil)
+
+	for run := 1; run <= 2; run++ {
+		msg, err := loop.Run(context.Background(), userMsgPtr("continue"))
+		if err != nil {
+			t.Fatalf("run %d failed: %v", run, err)
+		}
+		if msg == nil || msg.PlainText() != "recovered" {
+			t.Fatalf("run %d expected recovered reply, got %+v", run, msg)
+		}
+	}
+	if startHookCount != 2 {
+		t.Fatalf("expected OnAgentStart called twice across 2 manual runs, got %d", startHookCount)
+	}
+}
+
+type testAgentStartAndTurnHooks struct {
+	*testTurnEndHooks
+	onStart func(ev AgentStartEvent) error
+}
+
+func (h *testAgentStartAndTurnHooks) OnAgentStart(_ context.Context, ev AgentStartEvent) error {
+	if h.onStart != nil {
+		return h.onStart(ev)
+	}
+	return nil
 }

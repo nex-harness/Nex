@@ -322,6 +322,17 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 	autoContinueCount := 0
 	var lastStopReason ai.StopReason
 
+	// Notify extension hooks that a new agent run has started (so per-run plugin counters reset).
+	if ash, ok := l.cfg.Hooks.(AgentStartHook); ok && ash != nil {
+		_ = ash.OnAgentStart(ctx, AgentStartEvent{SessionID: l.cfg.SessionID})
+	}
+	// Clear any previous run's hook_continue status badge when the user starts/continues a new run.
+	l.emit(Event{
+		Type:          EventUIStatusUpdated,
+		UIStatusKey:   "hook_continue",
+		UIStatusBadge: "",
+	})
+
 	defer func() {
 		if aeh, ok := l.cfg.Hooks.(AgentEndHook); ok && aeh != nil {
 			var errStr string

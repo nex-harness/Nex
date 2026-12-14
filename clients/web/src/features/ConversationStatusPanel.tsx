@@ -16,6 +16,8 @@ import {
   LoaderCircle,
   Maximize2,
   Minimize2,
+  Pause,
+  Play,
   Plug,
   RefreshCw,
   Square,
@@ -46,11 +48,19 @@ interface BackgroundBashEntry {
 function extractBackgroundBashEntries(items: ChatTurnItem[], sessionRunning: boolean): BackgroundBashEntry[] {
   const stoppedTaskIds = new Set<string>();
   for (const item of items) {
+    if (item.role === 'background' && item.backgroundNotice?.taskId) {
+      stoppedTaskIds.add(item.backgroundNotice.taskId);
+    }
     for (const tc of item.toolCalls) {
-      if (tc.name !== 'task_stop' || tc.status !== 'completed') continue;
-      const args = parseToolArgs(tc);
-      const tid = String(args.task_id || '').trim();
-      if (tid) stoppedTaskIds.add(tid);
+      if (tc.name === 'task_stop' && tc.status === 'completed') {
+        const args = parseToolArgs(tc);
+        const tid = String(args.task_id || '').trim();
+        if (tid) stoppedTaskIds.add(tid);
+      } else if (tc.name === 'task_output' && tc.status === 'completed') {
+        const out = tc.finalOutput || tc.streamOutput || '';
+        const m = /Task\s+([A-Za-z0-9_-]+)\s+\[(completed|failed|stopped|killed|exited)\]/i.exec(out);
+        if (m?.[1]) stoppedTaskIds.add(m[1]);
+      }
     }
   }
 
@@ -189,6 +199,7 @@ export function ConversationStatusPanel({
   const openRightTab = useNexStore((s) => s.openRightTab);
   const openSubagentTab = useNexStore((s) => s.openSubagentTab);
   const sendPromptOrSteer = useNexStore((s) => s.sendPromptOrSteer);
+  const resumeGoal = useNexStore((s) => s.resumeGoal);
   const refreshGitSummary = useNexStore((s) => s.refreshGitSummary);
   const closeBottomTerminal = useNexStore((s) => s.closeBottomTerminal);
   const closeRightTab = useNexStore((s) => s.closeRightTab);
@@ -432,9 +443,7 @@ export function ConversationStatusPanel({
           <div className="flex shrink-0 items-center gap-1.5 pt-0.5 tabular-nums text-ui-xs text-foreground-subtlest">
             {g.round && g.round > 0 && (
               <span data-testid="status-panel-goal-round" className="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground-subtle">
-                {g.maxRounds
-                  ? formatMsg(locale, 'chat.goal.roundLabel', { round: g.round, max: g.maxRounds })
-                  : formatMsg(locale, 'chat.goal.roundSimple', { round: g.round })}
+                {formatMsg(locale, 'chat.goal.roundSimple', { round: g.round })}
               </span>
             )}
             {g.totalTodos > 0 && (
@@ -727,18 +736,29 @@ export function ConversationStatusPanel({
                         </span>
                       )}
                     </div>
-                    {activeGoal?.status === 'running' && (
+                    {activeGoal?.status === 'running' ? (
                       <button
                         type="button"
                         data-testid="status-panel-goal-stop"
                         title={formatMsg(locale, 'chat.goal.stop')}
                         onClick={() => void abortActiveSession()}
-                        className="inline-flex h-5 items-center gap-1 rounded border border-border bg-surface px-1.5 text-[11px] font-medium text-foreground-subtle transition-colors hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive"
+                        className="inline-flex h-5 items-center gap-1 rounded border border-border bg-surface px-1.5 text-[11px] font-medium text-foreground-subtle transition-colors hover:border-amber-500/40 hover:bg-amber-500/10 hover:text-amber-600 dark:hover:text-amber-400"
                       >
-                        <Square className="size-2.5 fill-current" />
-                        <span>{formatMsg(locale, 'chat.statusPanel.stopTask')}</span>
+                        <Pause className="size-2.5" />
+                        <span>{formatMsg(locale, 'chat.goal.pause')}</span>
                       </button>
-                    )}
+                    ) : activeGoal && activeGoal.status !== 'completed' && !stream?.running ? (
+                      <button
+                        type="button"
+                        data-testid="status-panel-goal-resume"
+                        title={formatMsg(locale, 'chat.goal.resume')}
+                        onClick={() => resumeGoal(activeGoal.id, activeGoal.title)}
+                        className="inline-flex h-5 items-center gap-1 rounded border border-primary/40 bg-primary/10 px-1.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/20"
+                      >
+                        <Play className="size-2.5 fill-current" />
+                        <span>{formatMsg(locale, 'chat.goal.resume')}</span>
+                      </button>
+                    ) : null}
                   </div>
 
                   <div className="space-y-2">

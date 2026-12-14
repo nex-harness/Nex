@@ -48,8 +48,9 @@ type Registry struct {
 	contextHooks   []func(ctx context.Context, msgs []ai.Message) ([]ai.Message, error)
 	toolCallHooks  []func(ctx context.Context, toolName string, args json.RawMessage) (agent.ToolCallDecision, error)
 	toolResHooks   []func(ctx context.Context, toolName string, args json.RawMessage, res tools.Result) (agent.ToolResultMutation, error)
-	turnEndHooks   []func(ctx context.Context, ev agent.TurnEndEvent) (agent.TurnEndDecision, error)
-	agentEndHooks  []func(ctx context.Context, ev agent.AgentEndEvent) error
+	turnEndHooks    []func(ctx context.Context, ev agent.TurnEndEvent) (agent.TurnEndDecision, error)
+	agentStartHooks []func(ctx context.Context, ev agent.AgentStartEvent) error
+	agentEndHooks   []func(ctx context.Context, ev agent.AgentEndEvent) error
 	customTools    []tools.Tool
 	commands       map[string]SlashCommand
 }
@@ -92,6 +93,12 @@ func (r *Registry) OnTurnEndHook(fn func(ctx context.Context, ev agent.TurnEndEv
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.turnEndHooks = append(r.turnEndHooks, fn)
+}
+
+func (r *Registry) OnAgentStartHook(fn func(ctx context.Context, ev agent.AgentStartEvent) error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.agentStartHooks = append(r.agentStartHooks, fn)
 }
 
 func (r *Registry) OnAgentEndHook(fn func(ctx context.Context, ev agent.AgentEndEvent) error) {
@@ -231,6 +238,16 @@ func (r *Registry) OnTurnEnd(ctx context.Context, ev agent.TurnEndEvent) (agent.
 		}
 	}
 	return agent.TurnEndDecision{}, nil
+}
+
+func (r *Registry) OnAgentStart(ctx context.Context, ev agent.AgentStartEvent) error {
+	r.mu.Lock()
+	hooks := append([]func(context.Context, agent.AgentStartEvent) error(nil), r.agentStartHooks...)
+	r.mu.Unlock()
+	for _, h := range hooks {
+		_ = h(ctx, ev)
+	}
+	return nil
 }
 
 func (r *Registry) OnAgentEnd(ctx context.Context, ev agent.AgentEndEvent) error {
@@ -514,6 +531,17 @@ func (r *Registry) LoadTSPlugin(pluginName, sourceTS, compiledJS string) error {
 					return dec, nil
 				}
 				return agent.TurnEndDecision{}, nil
+			})
+
+		case "agent_start":
+			r.OnAgentStartHook(func(ctx context.Context, ev agent.AgentStartEvent) error {
+				vmMu.Lock()
+				defer vmMu.Unlock()
+				evMap := map[string]any{
+					"sessionId": ev.SessionID,
+				}
+				_, err := invokeJS(vm, fn, vm.ToValue(evMap), buildPluginCtx(ctx))
+				return err
 			})
 
 		case "agent_end":

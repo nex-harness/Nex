@@ -185,6 +185,35 @@ export function parseBackgroundNotice(text: string): BackgroundNoticeCard | null
   return null;
 }
 
+/**
+ * Normalizes a user message for optimistic-vs-authoritative reconciliation so a
+ * `/goal <objective>` optimistic bubble matches the runner-rewritten
+ * `<untrusted_objective>...</untrusted_objective>` authoritative user message
+ * instead of rendering duplicate user bubbles.
+ */
+function canonicalUserTextForMatch(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  const goalMatch = trimmed.match(/<untrusted_objective>\s*([\s\S]*?)\s*<\/untrusted_objective>/i);
+  if (goalMatch && goalMatch[1]) {
+    return `/goal ${goalMatch[1].trim()}`;
+  }
+  const slashGoal = trimmed.match(/^\/goal(?:\s+([\s\S]*))?$/i);
+  if (slashGoal) {
+    const obj = (slashGoal[1] || '').trim();
+    return obj ? `/goal ${obj}` : '/goal';
+  }
+  return trimmed;
+}
+
+function isOptimisticUserMatch(optimisticText: string, authText: string): boolean {
+  if (!optimisticText) return true;
+  if (optimisticText.trim() === authText.trim()) return true;
+  const optCanon = canonicalUserTextForMatch(optimisticText);
+  const authCanon = canonicalUserTextForMatch(authText);
+  return Boolean(optCanon && authCanon && optCanon === authCanon);
+}
+
 /** Seals any trailing streaming/optimistic turns and settles dangling running tool calls. */
 export function sealRunningItems(items: ChatTurnItem[]): ChatTurnItem[] {
   const needsSeal = items.some(
@@ -484,6 +513,12 @@ export function applySessionEvent(
       running = true;
       lastError = undefined;
       if (!runStartedAt) runStartedAt = eventTimestamp();
+      if (uiBadges['hook_continue'] || uiBadges['auto-continue']) {
+        const nextBadges = { ...uiBadges };
+        delete nextBadges['hook_continue'];
+        delete nextBadges['auto-continue'];
+        uiBadges = nextBadges;
+      }
       break;
 
     case 'agent_end': {
@@ -499,19 +534,25 @@ export function applySessionEvent(
         const completedAt = eventTimestamp();
         const reason = String(p.reason || '').trim().toLowerCase();
         const errText = typeof p.error === 'string' && p.error.trim() ? p.error.trim() : undefined;
-        const terminalStatus: GoalEntry['status'] =
-          reason === 'aborted' ? 'aborted' : errText || reason === 'error' ? 'failed' : 'completed';
-        goals = goals.map((g) =>
-          g.status === 'running'
-            ? {
-                ...g,
-                status: terminalStatus,
-                phase: terminalStatus,
-                ...(errText ? { error: errText } : {}),
-                completedAt,
-              }
-            : g,
-        );
+        goals = goals.map((g) => {
+          if (g.status !== 'running') return g;
+          // Legacy goals (without explicit goal_lifecycle phases) complete on clean agent_end;
+          // structured goals only reach 'completed' via goal_lifecycle(completed), so an
+          // unexpected agent_end while still running marks them 'failed' (resumable).
+          const terminalStatus: GoalEntry['status'] =
+            reason === 'aborted'
+              ? 'aborted'
+              : errText || reason === 'error' || Boolean(g.phase)
+                ? 'failed'
+                : 'completed';
+          return {
+            ...g,
+            status: terminalStatus,
+            phase: terminalStatus,
+            ...(errText ? { error: errText } : {}),
+            completedAt,
+          };
+        });
       }
       break;
     }
@@ -559,11 +600,11 @@ export function applySessionEvent(
       const mappedStatus: GoalEntry['status'] =
         phase === 'completed'
           ? 'completed'
-          : phase === 'failed' || phase === 'max_rounds'
+          : phase === 'failed'
             ? 'failed'
             : phase === 'aborted'
               ? 'aborted'
-              : phase === 'blocked'
+              : phase === 'blocked' || phase === 'max_rounds'
                 ? 'blocked'
                 : 'running';
 
@@ -573,19 +614,20 @@ export function applySessionEvent(
       if (existingIdx >= 0) {
         const nextGoals = goals.slice();
         const prevGoal = nextGoals[existingIdx];
+        const isResuming = phase === 'started' && prevGoal.status !== 'running';
         nextGoals[existingIdx] = {
           ...prevGoal,
           title: objective || prevGoal.title,
           status: mappedStatus,
           phase,
-          round: round ?? prevGoal.round,
+          round: isResuming ? (round ?? 0) : (round ?? prevGoal.round),
           maxRounds: maxRounds ?? prevGoal.maxRounds,
-          lastVerdict: verdict ?? prevGoal.lastVerdict,
-          missingItems: missingItems ?? (achieved ? undefined : prevGoal.missingItems),
-          error: errMsg ?? prevGoal.error,
+          lastVerdict: isResuming ? undefined : (verdict ?? prevGoal.lastVerdict),
+          missingItems: isResuming ? undefined : (missingItems ?? (achieved ? undefined : prevGoal.missingItems)),
+          error: isResuming ? undefined : (errMsg ?? prevGoal.error),
           completedTodos: counts.completed,
           totalTodos: counts.total,
-          completedAt: mappedStatus !== 'running' ? ts : prevGoal.completedAt,
+          completedAt: mappedStatus !== 'running' ? ts : undefined,
         };
         goals = nextGoals;
       } else {
@@ -816,7 +858,7 @@ export function applySessionEvent(
           for (let i = items.length - 1; i >= 0; i--) {
             const candidate = items[i];
             if (candidate.role === 'user' && candidate.optimistic) {
-              if (!candidate.text || candidate.text.trim() === text.trim()) {
+              if (isOptimisticUserMatch(candidate.text, text)) {
                 replacedIdx = i;
                 break;
               }
@@ -1585,6 +1627,14 @@ export function applySessionEvents(
         running = true;
         lastError = undefined;
         if (!runStartedAt) runStartedAt = eventTimestamp();
+        if (uiBadges['hook_continue'] || uiBadges['auto-continue']) {
+          if (!badgesCloned) {
+            uiBadges = { ...uiBadges };
+            badgesCloned = true;
+          }
+          delete uiBadges['hook_continue'];
+          delete uiBadges['auto-continue'];
+        }
         break;
 
       case 'agent_end': {
@@ -1611,19 +1661,22 @@ export function applySessionEvents(
           const completedAt = eventTimestamp();
           const reason = String(p.reason || '').trim().toLowerCase();
           const errText = typeof p.error === 'string' && p.error.trim() ? p.error.trim() : undefined;
-          const terminalStatus: GoalEntry['status'] =
-            reason === 'aborted' ? 'aborted' : errText || reason === 'error' ? 'failed' : 'completed';
-          goals = goals.map((g) =>
-            g.status === 'running'
-              ? {
-                  ...g,
-                  status: terminalStatus,
-                  phase: terminalStatus,
-                  ...(errText ? { error: errText } : {}),
-                  completedAt,
-                }
-              : g,
-          );
+          goals = goals.map((g) => {
+            if (g.status !== 'running') return g;
+            const terminalStatus: GoalEntry['status'] =
+              reason === 'aborted'
+                ? 'aborted'
+                : errText || reason === 'error' || Boolean(g.phase)
+                  ? 'failed'
+                  : 'completed';
+            return {
+              ...g,
+              status: terminalStatus,
+              phase: terminalStatus,
+              ...(errText ? { error: errText } : {}),
+              completedAt,
+            };
+          });
           goalsCloned = true;
         }
         break;
@@ -1670,11 +1723,11 @@ export function applySessionEvents(
         const mappedStatus: GoalEntry['status'] =
           phase === 'completed'
             ? 'completed'
-            : phase === 'failed' || phase === 'max_rounds'
+            : phase === 'failed'
               ? 'failed'
               : phase === 'aborted'
                 ? 'aborted'
-                : phase === 'blocked'
+                : phase === 'blocked' || phase === 'max_rounds'
                   ? 'blocked'
                   : 'running';
 
@@ -1687,19 +1740,20 @@ export function applySessionEvents(
         }
         if (existingIdx >= 0) {
           const prevGoal = goals[existingIdx];
+          const isResuming = phase === 'started' && prevGoal.status !== 'running';
           goals[existingIdx] = {
             ...prevGoal,
             title: objective || prevGoal.title,
             status: mappedStatus,
             phase,
-            round: round ?? prevGoal.round,
+            round: isResuming ? (round ?? 0) : (round ?? prevGoal.round),
             maxRounds: maxRounds ?? prevGoal.maxRounds,
-            lastVerdict: verdict ?? prevGoal.lastVerdict,
-            missingItems: missingItems ?? (achieved ? undefined : prevGoal.missingItems),
-            error: errMsg ?? prevGoal.error,
+            lastVerdict: isResuming ? undefined : (verdict ?? prevGoal.lastVerdict),
+            missingItems: isResuming ? undefined : (missingItems ?? (achieved ? undefined : prevGoal.missingItems)),
+            error: isResuming ? undefined : (errMsg ?? prevGoal.error),
             completedTodos: counts.completed,
             totalTodos: counts.total,
-            completedAt: mappedStatus !== 'running' ? ts : prevGoal.completedAt,
+            completedAt: mappedStatus !== 'running' ? ts : undefined,
           };
         } else {
           const lastGoal = goals[goals.length - 1];
@@ -1913,7 +1967,7 @@ export function applySessionEvents(
             for (let i = items.length - 1; i >= 0; i--) {
               const candidate = items[i];
               if (candidate.role === 'user' && candidate.optimistic) {
-                if (!candidate.text || candidate.text.trim() === text.trim()) {
+                if (isOptimisticUserMatch(candidate.text, text)) {
                   replacedIdx = i;
                   break;
                 }

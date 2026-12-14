@@ -6069,8 +6069,8 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     fireEvent.click(screen.getByTestId('goal-toggle-details'));
     expect(screen.getByTestId('goal-details-panel').textContent).toContain('Run npm test');
 
-    // Status panel shows real round badge + running stop button instead of static Pause
-    expect(screen.getByTestId('status-panel-goal-round').textContent).toContain('第 1/8 轮');
+    // Status panel shows round badge ("第 1 轮", without leaking /8 cap) + running pause button
+    expect(screen.getByTestId('status-panel-goal-round').textContent).toBe('第 1 轮');
     expect(screen.getByTestId('status-panel-goal-stop')).toBeTruthy();
 
     // agent_end with error MUST mark running goal failed, NOT completed!

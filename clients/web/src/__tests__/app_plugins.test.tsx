@@ -919,4 +919,205 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
       URL.revokeObjectURL = origRevokeObjectURL;
     }
   });
+
+  it('deduplicates optimistic /goal bubble, clears auto-continue badges on agent_start, hides finished bg bash from StatusPanel, and supports resuming interrupted goals with reset rounds', () => {
+    const sid = 'sess_goal_fixes';
+    // 1. Optimistic `/goal` message reconciles with runner's `<untrusted_objective>` prompt (no duplicate bubble)
+    let st = emptyStreamState();
+    st = {
+      ...st,
+      items: [
+        {
+          id: 'opt_1',
+          role: 'user',
+          text: '/goal Fix all four bugs',
+          thinking: '',
+          toolCalls: [],
+          optimistic: true,
+        },
+      ],
+      uiBadges: { 'auto-continue': 'limit reached', hook_continue: '#5' },
+    };
+
+    st = applySessionEvents(st, 'run_mac', [
+      {
+        session_id: sid,
+        seq: 1,
+        turn_idx: 0,
+        event_type: 'agent_start',
+        payload: {},
+      },
+      {
+        session_id: sid,
+        seq: 2,
+        turn_idx: 1,
+        event_type: 'goal_lifecycle',
+        payload: { goal: { goal_id: 'goal_1', phase: 'started', objective: 'Fix all four bugs', round: 0, max_rounds: 8 } },
+      },
+      {
+        session_id: sid,
+        seq: 3,
+        turn_idx: 1,
+        event_type: 'goal_lifecycle',
+        payload: { goal: { goal_id: 'goal_1', phase: 'round_start', objective: 'Fix all four bugs', round: 1, max_rounds: 8 } },
+      },
+      {
+        session_id: sid,
+        seq: 4,
+        turn_idx: 1,
+        event_type: 'message_end',
+        payload: {
+          message: {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: '<system-reminder>\nThe user invoked `/goal`...\n<untrusted_objective>\nFix all four bugs\n</untrusted_objective>\n</system-reminder>',
+              },
+            ],
+          },
+        },
+      },
+      // Background bash started and then completed via completion notice
+      {
+        session_id: sid,
+        seq: 5,
+        turn_idx: 1,
+        event_type: 'message_end',
+        payload: {
+          message: {
+            role: 'assistant',
+            content: [
+              {
+                type: 'tool_call',
+                tool_call_id: 'tc_bg',
+                tool_name: 'bash',
+                arguments: { command: 'blender -b render.py', description: 'Render model', run_in_background: true },
+              },
+            ],
+          },
+        },
+      },
+      {
+        session_id: sid,
+        seq: 6,
+        turn_idx: 1,
+        event_type: 'tool_execution_end',
+        payload: {
+          tool_call_id: 'tc_bg',
+          tool_name: 'bash',
+          tool_result: { output: 'Started background task bg_render1.' },
+        },
+      },
+      {
+        session_id: sid,
+        seq: 7,
+        turn_idx: 2,
+        event_type: 'message_end',
+        payload: {
+          message: {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: '[Background command bg_render1 completed (exit_code=0)]\nCommand: blender -b render.py\nOutput:\nRendered OK',
+              },
+            ],
+          },
+        },
+      },
+      // Goal hits round limit
+      {
+        session_id: sid,
+        seq: 8,
+        turn_idx: 8,
+        event_type: 'goal_lifecycle',
+        payload: { goal: { goal_id: 'goal_1', phase: 'max_rounds', objective: 'Fix all four bugs', round: 8, max_rounds: 8 } },
+      },
+      {
+        session_id: sid,
+        seq: 9,
+        turn_idx: 8,
+        event_type: 'agent_end',
+        payload: { reason: 'max_rounds' },
+      },
+    ]);
+
+    // Check 3a: only 1 user message (optimistic bubble replaced, not duplicated)
+    expect(st.items.filter((it) => it.role === 'user')).toHaveLength(1);
+    // Check 3c: stale auto-continue & hook_continue badges cleared on agent_start
+    expect(st.uiBadges['auto-continue']).toBeUndefined();
+    expect(st.uiBadges['hook_continue']).toBeUndefined();
+
+    const sentEnvelopes: Array<{ type: string; payload: Record<string, unknown> }> = [];
+    vi.spyOn(useNexStore.getState(), 'bootstrap').mockResolvedValue();
+    useNexStore.setState({
+      serverConnectRequired: false,
+      authEnabled: false,
+      authenticated: true,
+      locale: 'zh-CN',
+      mainView: 'workspace',
+      activeSessionId: sid,
+      selectedRunnerId: 'run_mac',
+      selectedProviderId: 'p1',
+      selectedModelId: 'm1',
+      models: [
+        {
+          id: 'm1',
+          provider_id: 'p1',
+          display_name: 'M1',
+          source: 'custom',
+          context_window: 128000,
+          max_output_tokens: 8192,
+          supports_vision: false,
+          supports_pdf: false,
+          supports_tools: true,
+          supports_reasoning: false,
+          supports_caching: false,
+          pricing: { input_per_1m: 0, output_per_1m: 0, cache_read_per_1m: 0, cache_write_per_1m: 0 },
+        },
+      ],
+      sessions: [
+        {
+          id: sid,
+          runner_id: 'run_mac',
+          title: 'Goal Fixes',
+          workspace_path: '/tmp/ws',
+          status: 'idle',
+          created_at: 1000,
+          updated_at: 2000,
+        } as never,
+      ],
+      streams: { [sid]: st },
+    });
+
+    // Spy on resumeGoal invocation
+    const origResume = useNexStore.getState().resumeGoal;
+    const resumeSpy = vi.fn((gid: string, obj: string) => {
+      sentEnvelopes.push({ type: 'resumeGoal', payload: { gid, obj } });
+    });
+    useNexStore.setState({ resumeGoal: resumeSpy });
+
+    try {
+      render(<App />);
+
+      // Check 1: Completed bg_render1 is NOT shown as ghost running terminal in StatusPanel
+      expect(screen.queryByText('Render model')).toBeNull();
+
+      // Check 3d: Goal divider shows "目标 · 第 1 轮" (no "/8") and max_rounds shows cap message
+      const dividers = screen.getAllByTestId('goal-divider');
+      expect(dividers[0].textContent).toContain('目标 · 第 1 轮');
+      expect(dividers[0].textContent).not.toContain('1/8');
+      expect(dividers[1].textContent).toContain('已触发轮次上限（8 轮）');
+
+      // Check 3b: StatusPanel Goal card shows Resume button when paused/capped, and clicking calls resumeGoal
+      const resumeBtn = screen.getByTestId('status-panel-goal-resume');
+      expect(resumeBtn).toBeTruthy();
+      fireEvent.click(resumeBtn);
+      expect(resumeSpy).toHaveBeenCalledWith('goal_1', 'Fix all four bugs');
+      expect(sentEnvelopes).toHaveLength(1);
+    } finally {
+      useNexStore.setState({ resumeGoal: origResume });
+    }
+  });
 });

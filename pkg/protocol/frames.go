@@ -632,6 +632,9 @@ type PromptPayload struct {
 	CronCredentialIDs []string          `json:"cron_credential_ids,omitempty"`
 	Text              string            `json:"text"`
 	Images            []ai.ContentBlock `json:"images,omitempty"`
+	ResumeGoalID      string            `json:"resume_goal_id,omitempty"`
+	ResumeObjective   string            `json:"resume_objective,omitempty"`
+	ResetGoalRounds   bool              `json:"reset_goal_rounds,omitempty"`
 }
 
 // CredentialLocalSetPayload writes or clears a runner-local encrypted credential value directly on a target Runner.

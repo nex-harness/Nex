@@ -467,4 +467,53 @@ func TestRunGoalAbortedOnContextCancel(t *testing.T) {
 	if lastPhase != "aborted" || endReason != "aborted" {
 		t.Fatalf("expected aborted phase & reason, got phase=%q endReason=%q", lastPhase, endReason)
 	}
+
+	// Resume the aborted goal with the same GoalID and reset round budget back to 1.
+	resumedPhases := []string{}
+	resumedGoalIDs := []string{}
+	resumedRounds := []int{}
+	loop.cfg.Provider = &retryScriptedProvider{
+		fn: func(_ int, req *ai.StreamRequest) (<-chan ai.StreamEvent, error) {
+			if isGoalVerifierCall(req) {
+				return makeDoneStream(&ai.Message{
+					Role:    ai.RoleAssistant,
+					Content: []ai.ContentBlock{ai.TextBlock(`{"achieved":true,"confidence":"high","summary":"done after resume"}`)},
+				}), nil
+			}
+			return makeDoneStream(&ai.Message{
+				Role:    ai.RoleAssistant,
+				Content: []ai.ContentBlock{ai.TextBlock("Completed on resume.")},
+			}), nil
+		},
+	}
+	loop.cfg.OnEvent = func(ev Event) {
+		if ev.Type == EventGoalLifecycle && ev.Goal != nil {
+			resumedPhases = append(resumedPhases, ev.Goal.Phase)
+			resumedGoalIDs = append(resumedGoalIDs, ev.Goal.GoalID)
+			if ev.Goal.Phase == "round_start" {
+				resumedRounds = append(resumedRounds, ev.Goal.Round)
+			}
+		}
+	}
+	reply, err := RunGoal(context.Background(), loop, "Cancelable task", ai.NewUserTextMessage("resume"), GoalConfig{
+		GoalID:     "goal_existing_123",
+		StartRound: 1,
+		Resume:     true,
+		MaxRounds:  3,
+	})
+	if err != nil {
+		t.Fatalf("resume failed: %v", err)
+	}
+	if reply == nil || reply.PlainText() != "Completed on resume." {
+		t.Fatalf("unexpected resumed reply: %+v", reply)
+	}
+	if len(resumedGoalIDs) == 0 || resumedGoalIDs[0] != "goal_existing_123" {
+		t.Fatalf("expected resumed goal to keep GoalID=goal_existing_123, got %v", resumedGoalIDs)
+	}
+	if len(resumedRounds) != 1 || resumedRounds[0] != 1 {
+		t.Fatalf("expected resumed goal to reset round counter to 1, got %v", resumedRounds)
+	}
+	if resumedPhases[len(resumedPhases)-1] != "completed" {
+		t.Fatalf("expected resumed goal to end completed, got %v", resumedPhases)
+	}
 }
