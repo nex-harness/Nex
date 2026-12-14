@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
+  Download,
   ExternalLink,
   LogIn,
   Plus,
   RefreshCw,
+  Server,
   ShieldAlert,
   Terminal,
   Trash2,
@@ -16,12 +18,14 @@ import { useNexStore } from '../core/store';
 import {
   acpBuiltinOrder,
   acpDefaultCommands,
+  acpDefaultInstallCommands,
   acpDefaultLoginCommands,
   acpDisplayName,
   isBuiltinACP,
   runnerSupportsACP,
   sortACPEffortOptions,
   type ACPConfig,
+  type ACPInstallResult,
   type ACPLoginResult,
   type ACPOption,
   type ACPProbeResult,
@@ -106,7 +110,7 @@ const TOOL_GROUP_KEYS: Record<ACPToolGroup, { title: MessageKey; desc: MessageKe
 const CUSTOM_ID_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
 
 /* -------------------------------------------------------------------------- */
-/* Normalization Helpers (tolerant to Go nil slices / missing fields)          */
+/* Normalization Helpers                                                       */
 /* -------------------------------------------------------------------------- */
 
 function normalizeOptions(raw: unknown): ACPOption[] {
@@ -129,6 +133,10 @@ export function normalizeACPProbeResult(raw: unknown): ACPProbeResult {
     : [];
   const protocolVersion = typeof obj.protocol_version === 'number' ? obj.protocol_version : 0;
   const errorStr = typeof obj.error === 'string' ? obj.error : '';
+  const installed =
+    typeof obj.installed === 'boolean'
+      ? obj.installed
+      : protocolVersion > 0 || (!errorStr && authMethods.length > 0);
   const authenticated =
     typeof obj.authenticated === 'boolean'
       ? obj.authenticated
@@ -138,9 +146,11 @@ export function normalizeACPProbeResult(raw: unknown): ACPProbeResult {
     version: typeof obj.version === 'string' ? obj.version : '',
     protocol_version: protocolVersion,
     auth_methods: authMethods,
+    installed,
     authenticated,
     account: typeof obj.account === 'string' ? obj.account : '',
     login_command: typeof obj.login_command === 'string' ? obj.login_command : '',
+    install_command: typeof obj.install_command === 'string' ? obj.install_command : '',
     image: Boolean(obj.image),
     audio: Boolean(obj.audio),
     http: Boolean(obj.http),
@@ -185,8 +195,24 @@ function defaultAgentConfig(runnerId: string, agentId: ACPAgentId): ACPAgentConf
   };
 }
 
-function looksUnauthenticated(probe: ACPProbeResult | null | undefined): boolean {
+function looksMissingBinary(probe: ACPProbeResult | null | undefined): boolean {
   if (!probe) return false;
+  if (probe.installed === false && probe.error) {
+    const lower = probe.error.toLowerCase();
+    if (
+      lower.includes('install ') ||
+      lower.includes('not found') ||
+      lower.includes('executable file not found') ||
+      lower.includes('no such file')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function looksUnauthenticated(probe: ACPProbeResult | null | undefined): boolean {
+  if (!probe || looksMissingBinary(probe)) return false;
   if (probe.authenticated === false && probe.error) return true;
   if (probe.error) {
     const lower = probe.error.toLowerCase();
@@ -211,7 +237,7 @@ function isSignedIn(probe: ACPProbeResult | null | undefined): boolean {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Reusable Switch Control                                                     */
+/* Reusable Switch Control (matches SettingsPage SettingsToggle)               */
 /* -------------------------------------------------------------------------- */
 
 function SwitchControl({
@@ -288,7 +314,9 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
   const [savingAgents, setSavingAgents] = useState<Record<string, boolean>>({});
   const [probingAgents, setProbingAgents] = useState<Record<string, boolean>>({});
   const [loggingInAgents, setLoggingInAgents] = useState<Record<string, boolean>>({});
+  const [installingAgents, setInstallingAgents] = useState<Record<string, boolean>>({});
   const [loginResults, setLoginResults] = useState<Record<string, ACPLoginResult>>({});
+  const [installOutputs, setInstallOutputs] = useState<Record<string, ACPInstallResult>>({});
   const [commandDrafts, setCommandDrafts] = useState<Record<string, string>>({});
   const [upgradingRunner, setUpgradingRunner] = useState(false);
 
@@ -379,7 +407,17 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
     void loadData();
   }, [loadData]);
 
-  // Build visible agent list for the selected Runner: all built-in presets + any custom agents for this runner.
+  // Count enabled ACP agents per runner for sidebar badge
+  const enabledCountByRunner = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const c of configs) {
+      if (c.enabled) {
+        map[c.runner_id] = (map[c.runner_id] || 0) + 1;
+      }
+    }
+    return map;
+  }, [configs]);
+
   const visibleAgents = useMemo(() => {
     if (!selectedRunnerId) return [];
     const byId = new Map<string, ACPAgentConfig>();
@@ -597,6 +635,41 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
     );
   };
 
+  const handleInstallAgent = async (cfg: ACPAgentConfig) => {
+    if (!selectedRunnerId || !isRunnerOnline || !runnerHasACP || !isBuiltinACP(cfg.agent_id)) return;
+    const key = `${selectedRunnerId}::${cfg.agent_id}`;
+    setInstallingAgents((prev) => ({ ...prev, [key]: true }));
+    try {
+      const res = await apiFetch<ACPInstallResult>('/api/v1/acp/install', {
+        method: 'POST',
+        body: JSON.stringify({ runner_id: selectedRunnerId, agent_id: cfg.agent_id }),
+      });
+      if (!mountedRef.current) return;
+      setInstallOutputs((prev) => ({ ...prev, [key]: res }));
+      if (res.error || !res.installed) {
+        flash(
+          formatMsg(locale, 'settings.acp.installFailed', { error: res.error || 'unknown error' }),
+          true,
+        );
+        return;
+      }
+      flash(
+        formatMsg(locale, 'settings.acp.installDone', {
+          agent: agentLabel(cfg),
+          runner: activeRunner?.name || selectedRunnerId,
+        }),
+      );
+      void runProbe(selectedRunnerId, cfg);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      flash(formatMsg(locale, 'settings.acp.installFailed', { error: msg }), true);
+    } finally {
+      if (mountedRef.current) {
+        setInstallingAgents((prev) => ({ ...prev, [key]: false }));
+      }
+    }
+  };
+
   const handleTriggerLogin = async (cfg: ACPAgentConfig) => {
     if (!selectedRunnerId || !isRunnerOnline || !runnerHasACP) return;
     const key = `${selectedRunnerId}::${cfg.agent_id}`;
@@ -709,102 +782,10 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
 
   return (
     <div className="space-y-4" data-testid="settings-acp-panel">
-      {/* Header & Runner selector */}
-      <div className="rounded-xl border border-line bg-surface p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1 space-y-1">
-            <h3 className="text-[14px] font-semibold text-ink">
-              {formatMsg(locale, 'settings.acp.title')}
-            </h3>
-            <p className="text-[12px] text-ink-muted leading-relaxed">
-              {formatMsg(locale, 'settings.acp.desc')}
-            </p>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <label htmlFor="acp-runner-select" className="text-[12px] text-ink-muted">
-              {formatMsg(locale, 'settings.acp.runnerLabel')}
-            </label>
-            {runners.length > 0 ? (
-              <select
-                id="acp-runner-select"
-                data-testid="acp-runner-select"
-                value={selectedRunnerId}
-                onChange={(e) => setSelectedRunnerId(e.target.value)}
-                className="h-8 rounded-lg border border-line bg-canvas px-2.5 text-[12px] text-ink focus:outline-none focus:border-accent"
-              >
-                {runners.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.name || r.id} ({r.status === 'online' ? 'online' : 'offline'})
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className="text-[12px] text-ink-muted">
-                {formatMsg(locale, 'settings.acp.noRunners')}
-              </span>
-            )}
-          </div>
-        </div>
-
-        <p className="text-[11px] text-ink-muted">
-          {formatMsg(locale, 'settings.acp.runnerDesc')}
-        </p>
-
-        {/* Outdated runner warning */}
-        {activeRunner && isRunnerOnline && !runnerHasACP && (
-          <div
-            data-testid="acp-runner-outdated-banner"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-500/35 bg-red-500/10 px-3.5 py-2.5 text-[12px] text-red-500"
-          >
-            <div className="flex items-start gap-2 min-w-0 flex-1">
-              <AlertTriangle size={15} className="shrink-0 mt-0.5" />
-              <p className="leading-relaxed">
-                {formatMsg(locale, 'settings.acp.runnerOutdated', {
-                  runner: activeRunner.name || activeRunner.id,
-                  version: activeRunner.version || 'unknown',
-                })}
-              </p>
-            </div>
-            <button
-              type="button"
-              data-testid="acp-upgrade-runner-btn"
-              disabled={upgradingRunner}
-              onClick={() => void handleUpgradeRunner()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-red-500 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-red-600 disabled:opacity-50"
-            >
-              {formatMsg(locale, 'settings.acp.upgradeRunnerBtn')}
-            </button>
-          </div>
-        )}
-
-        {/* Offline warning */}
-        {activeRunner && !isRunnerOnline && (
-          <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[12px] text-amber-600 dark:text-amber-400">
-            <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-            <span>
-              {formatMsg(locale, 'settings.acp.offlineDesc', {
-                runner: activeRunner.name || activeRunner.id,
-              })}
-            </span>
-          </div>
-        )}
-
-        {/* Security & permission boundary callout */}
-        <div className="flex items-start gap-2.5 rounded-lg border border-line bg-canvas/70 px-3 py-2.5 text-[11px] text-ink-muted leading-relaxed">
-          <ShieldAlert size={14} className="shrink-0 mt-0.5 text-ink-muted" />
-          <div>
-            <span className="font-medium text-ink">
-              {formatMsg(locale, 'settings.acp.securityLabel')}:{' '}
-            </span>
-            {formatMsg(locale, 'settings.acp.securityDesc')}
-          </div>
-        </div>
-      </div>
-
-      {/* Global Nex Tool Authorization (shared across all ACP agents) */}
+      {/* Global Nex Tool Authorization (shared across all Runners & ACP agents) */}
       <div
         data-testid="acp-global-tools-card"
-        className="rounded-xl border border-line bg-surface p-5 space-y-3"
+        className="rounded-2xl border border-border bg-card p-5 space-y-3"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-0.5 min-w-0 flex-1">
@@ -871,447 +852,639 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
         </div>
       </div>
 
-      {/* Load state */}
-      {loading && configs.length === 0 && (
-        <div className="rounded-xl border border-line bg-surface p-5 text-[12px] text-ink-muted">
-          {formatMsg(locale, 'settings.acp.loading')}
-        </div>
-      )}
-      {loadError && (
-        <div className="rounded-xl border border-red-500/30 bg-red-500/5 p-4 text-[12px] text-red-500">
-          {formatMsg(locale, 'settings.acp.loadFailed', { error: loadError })}
-        </div>
-      )}
-
-      {/* Agent cards */}
-      {selectedRunnerId &&
-        visibleAgents.map((cfg) => {
-          const agentId = cfg.agent_id;
-          const builtin = isBuiltinACP(agentId);
-          const key = `${selectedRunnerId}::${agentId}`;
-          const isSaving = Boolean(savingAgents[key]);
-          const isProbing = Boolean(probingAgents[key]);
-          const isLoggingIn = Boolean(loggingInAgents[key]);
-          const loginInfo = loginResults[key];
-          const probe = cfg.probe;
-          const name = agentLabel(cfg);
-          const defaultCmd = acpDefaultCommands[agentId] || '';
-          const cmdDraft = commandDrafts[key] ?? cfg.command ?? '';
-          const cmdDirty = cmdDraft.trim() !== (cfg.command || '').trim();
-          const signedIn = isSignedIn(probe);
-          const loginCmd = probe?.login_command || acpDefaultLoginCommands[agentId] || '';
-          const protocolMismatch =
-            probe && !probe.error && probe.protocol_version > 0 && probe.protocol_version !== 1;
-          const activeCaps = probe
-            ? CAPABILITY_KEYS.filter((c) => Boolean(probe[c.field]))
-            : [];
-          const sortedEfforts = sortACPEffortOptions(probe?.efforts);
-
-          return (
-            <div
-              key={agentId}
-              data-testid={`acp-agent-card-${agentId}`}
-              className="rounded-xl border border-line bg-surface p-5 space-y-4"
-            >
-              {/* Card top row: title + login button + probe button + enable toggle */}
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-canvas border border-line text-ink-muted">
-                    <Terminal size={15} />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[14px] font-semibold text-ink">{name}</span>
-                      <span className="font-mono text-[10px] text-ink-muted px-1.5 py-0.5 rounded bg-canvas border border-line">
-                        acp:{agentId}
-                      </span>
+      {/* Master-detail split layout: Left Runner Sidebar + Right Agent Detail Pane (same pattern as Providers & Chat Models) */}
+      <div className="grid grid-cols-1 overflow-hidden rounded-2xl border border-border bg-card md:grid-cols-[220px_minmax(0,1fr)]">
+        {/* Left Runner Sidebar */}
+        <aside
+          data-testid="acp-runner-sidebar"
+          className="border-b border-border bg-sidebar/40 p-2 md:border-r md:border-b-0"
+        >
+          <div className="px-2 pb-2 pt-1 text-[11px] font-medium text-muted-foreground">
+            {formatMsg(locale, 'settings.acp.runnerLabel')}
+          </div>
+          {runners.length === 0 ? (
+            <div className="px-2 py-4 text-[12px] text-muted-foreground">
+              {formatMsg(locale, 'settings.acp.noRunners')}
+            </div>
+          ) : (
+            <div className="space-y-1">
+              {runners.map((r) => {
+                const active = r.id === selectedRunnerId;
+                const online = r.status === 'online';
+                const supported = !online || runnerSupportsACP(r);
+                const enabledCount = enabledCountByRunner[r.id] || 0;
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    data-testid={`acp-runner-item-${r.id}`}
+                    aria-pressed={active}
+                    onClick={() => setSelectedRunnerId(r.id)}
+                    className={cn(
+                      'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[12px] transition-colors cursor-pointer',
+                      active
+                        ? 'bg-accent font-medium text-foreground'
+                        : 'text-muted-foreground hover:bg-hover hover:text-foreground',
+                    )}
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
                       <span
                         className={cn(
-                          'inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium',
-                          cfg.enabled
-                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                            : 'bg-surface-hover text-ink-muted',
+                          'h-2 w-2 shrink-0 rounded-full',
+                          !online
+                            ? 'bg-muted-foreground/40'
+                            : supported
+                              ? 'bg-emerald-500'
+                              : 'bg-red-500',
                         )}
-                      >
-                        {formatMsg(locale, cfg.enabled ? 'settings.acp.enabled' : 'settings.acp.disabled')}
+                      />
+                      <div className="min-w-0">
+                        <div className="truncate">{r.name || r.id}</div>
+                        <div className="truncate text-[10px] font-mono text-muted-foreground">
+                          {r.os}/{r.arch} {r.version ? `· v${r.version}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                    {enabledCount > 0 && (
+                      <span className="shrink-0 rounded-full bg-tag px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground">
+                        {enabledCount}
                       </span>
-                    </div>
-                    <div className="text-[11px] font-mono text-ink-muted truncate max-w-[460px]">
-                      {cfg.command || defaultCmd}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 flex-wrap">
-                  {/* Login button: signed-in status vs clickable sign-in action */}
-                  {signedIn ? (
-                    <span
-                      data-testid={`acp-login-status-${agentId}`}
-                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[12px] font-medium text-emerald-600 dark:text-emerald-400"
-                    >
-                      <CheckCircle2 size={13} />
-                      {formatMsg(locale, 'settings.acp.loggedInBtn')}
-                    </span>
-                  ) : (
-                    builtin && (
-                      <button
-                        type="button"
-                        data-testid={`acp-login-btn-${agentId}`}
-                        disabled={!isRunnerOnline || !runnerHasACP || isLoggingIn}
-                        onClick={() => void handleTriggerLogin(cfg)}
-                        className={cn(
-                          'inline-flex items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-[12px] font-medium text-primary transition-colors',
-                          !isRunnerOnline || !runnerHasACP || isLoggingIn
-                            ? 'opacity-50 cursor-not-allowed'
-                            : 'hover:bg-primary/20 cursor-pointer',
-                        )}
-                      >
-                        <LogIn size={13} />
-                        {formatMsg(
-                          locale,
-                          isLoggingIn ? 'settings.acp.loggingIn' : 'settings.acp.loginBtn',
-                        )}
-                      </button>
-                    )
-                  )}
-
-                  <button
-                    type="button"
-                    data-testid={`acp-probe-btn-${agentId}`}
-                    disabled={!isRunnerOnline || !runnerHasACP || isProbing}
-                    onClick={() => void runProbe(selectedRunnerId, cfg)}
-                    className={cn(
-                      'inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-[12px] text-ink transition-colors',
-                      !isRunnerOnline || !runnerHasACP || isProbing
-                        ? 'opacity-50 cursor-not-allowed'
-                        : 'hover:bg-surface-hover cursor-pointer',
                     )}
-                  >
-                    <RefreshCw size={12} className={cn(isProbing && 'animate-spin')} />
-                    {formatMsg(locale, isProbing ? 'settings.acp.probing' : 'settings.acp.probeBtn')}
                   </button>
+                );
+              })}
+            </div>
+          )}
+        </aside>
 
-                  {!builtin && (
-                    <button
-                      type="button"
-                      data-testid={`acp-delete-btn-${agentId}`}
-                      disabled={isSaving}
-                      onClick={() => void handleDeleteCustomAgent(cfg)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 bg-red-500/5 px-2.5 py-1.5 text-[12px] text-red-500 hover:bg-red-500/15 disabled:opacity-50"
-                    >
-                      <Trash2 size={12} />
-                      {formatMsg(locale, 'settings.acp.customDeleteBtn')}
-                    </button>
-                  )}
-
-                  <SwitchControl
-                    checked={cfg.enabled}
-                    disabled={isSaving}
-                    onToggle={() => handleToggleEnabled(cfg)}
-                    ariaLabel={`${name} ${formatMsg(locale, 'settings.acp.enabled')}`}
-                    testId={`acp-enable-toggle-${agentId}`}
-                  />
-                </div>
-              </div>
-
-              {/* Startup command override input */}
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="text-[11px] text-ink-muted shrink-0">
-                  {formatMsg(locale, 'settings.acp.commandLabel')}
-                </label>
-                <input
-                  type="text"
-                  data-testid={`acp-cmd-input-${agentId}`}
-                  value={cmdDraft}
-                  onChange={(e) =>
-                    setCommandDrafts((prev) => ({ ...prev, [key]: e.target.value }))
-                  }
-                  placeholder={
-                    defaultCmd
-                      ? formatMsg(locale, 'settings.acp.commandPlaceholder', { defaultCmd })
-                      : formatMsg(locale, 'settings.acp.customCmdPlaceholder')
-                  }
-                  className="flex-1 min-w-[200px] h-8 rounded-lg border border-line bg-canvas px-2.5 font-mono text-[11px] text-ink focus:outline-none focus:border-accent"
-                />
-                {cmdDirty && (
-                  <button
-                    type="button"
-                    data-testid={`acp-cmd-save-${agentId}`}
-                    disabled={isSaving}
-                    onClick={() => handleSaveCommand(cfg)}
-                    className="h-8 rounded-lg bg-primary px-3 text-[11px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-                  >
-                    {formatMsg(locale, 'settings.acp.commandSaveBtn')}
-                  </button>
+        {/* Right Detail Area for Selected Runner */}
+        <div className="min-w-0 p-5 space-y-4">
+          {/* Runner header + description */}
+          <div className="space-y-2 border-b border-border pb-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Server size={15} className="text-muted-foreground" />
+                <h3 className="text-[14px] font-semibold text-ink">
+                  {activeRunner ? activeRunner.name || activeRunner.id : formatMsg(locale, 'settings.acp.title')}
+                </h3>
+                {activeRunner && (
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    {activeRunner.id}
+                  </span>
                 )}
               </div>
-
-              {/* Active login URL / device code box when user clicked Sign in */}
-              {loginInfo && !loginInfo.error && (
-                <div
-                  data-testid={`acp-login-info-${agentId}`}
-                  className="rounded-lg border border-accent/30 bg-accent/5 px-3.5 py-2.5 space-y-1.5 text-[12px]"
+              {activeRunner && (
+                <span
+                  className={cn(
+                    'inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium',
+                    isRunnerOnline
+                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-surface-hover text-ink-muted',
+                  )}
                 >
-                  <div className="flex flex-wrap items-center gap-2">
-                    {loginInfo.url && (
-                      <a
-                        href={loginInfo.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 font-medium text-accent underline break-all"
-                      >
-                        <ExternalLink size={12} />
-                        {formatMsg(locale, 'settings.acp.loginOpenLink')}
-                      </a>
-                    )}
-                    {loginInfo.code && (
-                      <span className="rounded bg-surface border border-line px-2 py-0.5 font-mono text-[11px] font-semibold text-ink">
-                        {formatMsg(locale, 'settings.acp.loginCodeLabel', { code: loginInfo.code })}
-                      </span>
-                    )}
-                  </div>
-                  {loginInfo.message && (
-                    <pre className="whitespace-pre-wrap font-mono text-[11px] text-ink-muted leading-snug max-h-28 overflow-auto">
-                      {loginInfo.message}
-                    </pre>
-                  )}
-                </div>
-              )}
-
-              {/* Probe status section */}
-              {!probe ? (
-                <div className="rounded-lg border border-dashed border-line bg-canvas/40 px-3.5 py-2.5 text-[12px] text-ink-muted">
-                  {formatMsg(locale, 'settings.acp.notProbed')}
-                </div>
-              ) : probe.error ? (
-                <div
-                  data-testid={`acp-probe-error-${agentId}`}
-                  className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/5 px-3.5 py-2.5 text-[12px] text-red-500"
-                >
-                  <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-                  <div className="space-y-1">
-                    <div>{formatMsg(locale, 'settings.acp.probeFailed', { error: probe.error })}</div>
-                    {looksUnauthenticated(probe) && loginCmd && (
-                      <div className="text-[11px] text-ink-muted">
-                        {formatMsg(locale, 'settings.acp.loginRequired', {
-                          command: loginCmd,
-                          runner: activeRunner?.name || selectedRunnerId,
-                        })}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-3 rounded-lg border border-line bg-canvas/50 p-3.5">
-                  {protocolMismatch && (
-                    <div className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-[12px] text-red-500">
-                      <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-                      <span>
-                        {formatMsg(locale, 'settings.acp.protocolMismatch', {
-                          version: probe.protocol_version,
-                        })}
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Metadata grid */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[12px]">
-                    <div>
-                      <div className="text-[11px] text-ink-muted">
-                        {formatMsg(locale, 'settings.acp.versionLabel')}
-                      </div>
-                      <div className="font-mono text-ink mt-0.5">{probe.version || '—'}</div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] text-ink-muted">
-                        {formatMsg(locale, 'settings.acp.protocolLabel')}
-                      </div>
-                      <div className="font-mono text-ink mt-0.5">
-                        {probe.protocol_version ? `v${probe.protocol_version}` : '—'}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-[11px] text-ink-muted">
-                        {formatMsg(locale, 'settings.acp.authLabel')}
-                      </div>
-                      <div className="text-ink mt-0.5">
-                        {probe.auth_methods && probe.auth_methods.length > 0
-                          ? probe.auth_methods.join(', ')
-                          : formatMsg(locale, 'settings.acp.authNone')}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Capabilities */}
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-medium text-ink">
-                      {formatMsg(locale, 'settings.acp.capLabel')}
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {activeCaps.length > 0 ? (
-                        activeCaps.map((c) => (
-                          <span
-                            key={c.field}
-                            className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-0.5 text-[11px] text-ink"
-                          >
-                            <CheckCircle2 size={11} className="text-emerald-500" />
-                            {formatMsg(locale, c.labelKey)}
-                          </span>
-                        ))
-                      ) : (
-                        <span className="text-[11px] text-ink-muted">
-                          {formatMsg(locale, 'settings.acp.capNone')}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Advertised models */}
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-medium text-ink">
-                      {formatMsg(locale, 'settings.acp.modelsLabel')}
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {probe.models && probe.models.length > 0 ? (
-                        probe.models.map((m) => (
-                          <span
-                            key={m.value}
-                            title={m.value}
-                            className="rounded-md border border-line bg-surface px-2 py-0.5 text-[11px] text-ink"
-                          >
-                            {m.name || m.value}
-                          </span>
-                        ))
-                      ) : (
-                        <span className="text-[11px] text-ink-muted">
-                          {formatMsg(locale, 'settings.acp.modelsNone')}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Reasoning efforts (always sorted low -> high) */}
-                  {sortedEfforts.length > 0 && (
-                    <div className="space-y-1">
-                      <div className="text-[11px] font-medium text-ink">
-                        {formatMsg(locale, 'settings.acp.effortsLabel')}
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {sortedEfforts.map((e) => (
-                          <span
-                            key={e.value}
-                            className="rounded-md border border-line bg-surface px-2 py-0.5 text-[11px] text-ink"
-                          >
-                            {e.name || e.value}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Search paths note */}
-              <div className="text-[11px] text-ink-muted flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  {signedIn
-                    ? formatMsg(locale, 'settings.acp.loginReused', { agent: name })
-                    : loginCmd
-                      ? formatMsg(locale, 'settings.acp.loginRequired', {
-                          command: loginCmd,
-                          runner: activeRunner?.name || selectedRunnerId,
-                        })
-                      : ''}
+                  {isRunnerOnline ? 'online' : 'offline'}
                 </span>
-                <span>{formatMsg(locale, 'settings.acp.searchDirs')}</span>
+              )}
+            </div>
+            <p className="text-[12px] text-ink-muted leading-relaxed">
+              {formatMsg(locale, 'settings.acp.desc')}
+            </p>
+            <div className="flex items-start gap-2 rounded-lg border border-line bg-canvas/60 px-3 py-2 text-[11px] text-ink-muted leading-relaxed">
+              <ShieldAlert size={13} className="shrink-0 mt-0.5" />
+              <div>
+                <span className="font-medium text-ink">
+                  {formatMsg(locale, 'settings.acp.securityLabel')}:{' '}
+                </span>
+                {formatMsg(locale, 'settings.acp.securityDesc')}
               </div>
             </div>
-          );
-        })}
-
-      {/* Add custom ACP agent */}
-      {selectedRunnerId && (
-        <div className="rounded-xl border border-line bg-surface p-5 space-y-3">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <div className="text-[13px] font-semibold text-ink">
-                {formatMsg(locale, 'settings.acp.customTitle')}
-              </div>
-              <p className="text-[11px] text-ink-muted mt-0.5">
-                {formatMsg(locale, 'settings.acp.customDesc')}
-              </p>
-            </div>
-            <button
-              type="button"
-              data-testid="acp-add-custom-toggle"
-              onClick={() => setShowAddCustom((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-3 py-1.5 text-[12px] font-medium text-ink hover:bg-surface-hover"
-            >
-              <Plus size={13} />
-              {formatMsg(locale, 'settings.acp.customAddBtn')}
-            </button>
           </div>
 
-          {showAddCustom && (
-            <form
-              data-testid="acp-custom-form"
-              onSubmit={(e) => void handleAddCustomAgent(e)}
-              className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-line"
+          {/* Outdated runner warning */}
+          {activeRunner && isRunnerOnline && !runnerHasACP && (
+            <div
+              data-testid="acp-runner-outdated-banner"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-500/35 bg-red-500/10 px-3.5 py-2.5 text-[12px] text-red-500"
             >
-              <div className="space-y-1">
-                <label className="text-[11px] text-ink-muted">
-                  {formatMsg(locale, 'settings.acp.customIdLabel')}
-                </label>
-                <input
-                  type="text"
-                  data-testid="acp-custom-id-input"
-                  value={customId}
-                  onChange={(e) => setCustomId(e.target.value)}
-                  placeholder={formatMsg(locale, 'settings.acp.customIdPlaceholder')}
-                  className="w-full h-8 rounded-lg border border-line bg-canvas px-2.5 font-mono text-[12px] text-ink focus:outline-none focus:border-accent"
-                />
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+                <p className="leading-relaxed">
+                  {formatMsg(locale, 'settings.acp.runnerOutdated', {
+                    runner: activeRunner.name || activeRunner.id,
+                    version: activeRunner.version || 'unknown',
+                  })}
+                </p>
               </div>
-              <div className="space-y-1">
-                <label className="text-[11px] text-ink-muted">
-                  {formatMsg(locale, 'settings.acp.customNameLabel')}
-                </label>
-                <input
-                  type="text"
-                  data-testid="acp-custom-name-input"
-                  value={customName}
-                  onChange={(e) => setCustomName(e.target.value)}
-                  placeholder={formatMsg(locale, 'settings.acp.customNamePlaceholder')}
-                  className="w-full h-8 rounded-lg border border-line bg-canvas px-2.5 text-[12px] text-ink focus:outline-none focus:border-accent"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-[11px] text-ink-muted">
-                  {formatMsg(locale, 'settings.acp.customCmdLabel')}
-                </label>
-                <input
-                  type="text"
-                  data-testid="acp-custom-cmd-input"
-                  value={customCmd}
-                  onChange={(e) => setCustomCmd(e.target.value)}
-                  placeholder={formatMsg(locale, 'settings.acp.customCmdPlaceholder')}
-                  className="w-full h-8 rounded-lg border border-line bg-canvas px-2.5 font-mono text-[12px] text-ink focus:outline-none focus:border-accent"
-                />
-              </div>
-              <div className="sm:col-span-3 flex justify-end">
+              <button
+                type="button"
+                data-testid="acp-upgrade-runner-btn"
+                disabled={upgradingRunner}
+                onClick={() => void handleUpgradeRunner()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-red-500 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-red-600 disabled:opacity-50"
+              >
+                {formatMsg(locale, 'settings.acp.upgradeRunnerBtn')}
+              </button>
+            </div>
+          )}
+
+          {/* Offline warning */}
+          {activeRunner && !isRunnerOnline && (
+            <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-[12px] text-amber-600 dark:text-amber-400">
+              <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+              <span>
+                {formatMsg(locale, 'settings.acp.offlineDesc', {
+                  runner: activeRunner.name || activeRunner.id,
+                })}
+              </span>
+            </div>
+          )}
+
+          {loading && configs.length === 0 && (
+            <div className="rounded-xl border border-line bg-canvas/40 p-4 text-[12px] text-ink-muted">
+              {formatMsg(locale, 'settings.acp.loading')}
+            </div>
+          )}
+          {loadError && (
+            <div className="rounded-xl border border-red-500/30 bg-red-500/5 p-4 text-[12px] text-red-500">
+              {formatMsg(locale, 'settings.acp.loadFailed', { error: loadError })}
+            </div>
+          )}
+
+          {!selectedRunnerId && (
+            <div className="rounded-xl border border-dashed border-line p-6 text-center text-[12px] text-ink-muted">
+              {formatMsg(locale, 'settings.acp.selectRunnerHint')}
+            </div>
+          )}
+
+          {/* Agent cards for the selected Runner — single enable switch per card */}
+          {selectedRunnerId &&
+            visibleAgents.map((cfg) => {
+              const agentId = cfg.agent_id;
+              const builtin = isBuiltinACP(agentId);
+              const key = `${selectedRunnerId}::${agentId}`;
+              const isSaving = Boolean(savingAgents[key]);
+              const isProbing = Boolean(probingAgents[key]);
+              const isLoggingIn = Boolean(loggingInAgents[key]);
+              const isInstalling = Boolean(installingAgents[key]);
+              const loginInfo = loginResults[key];
+              const installInfo = installOutputs[key];
+              const probe = cfg.probe;
+              const name = agentLabel(cfg);
+              const defaultCmd = acpDefaultCommands[agentId] || '';
+              const cmdDraft = commandDrafts[key] ?? cfg.command ?? '';
+              const cmdDirty = cmdDraft.trim() !== (cfg.command || '').trim();
+              const missingBinary = looksMissingBinary(probe);
+              const signedIn = isSignedIn(probe);
+              const loginCmd = probe?.login_command || acpDefaultLoginCommands[agentId] || '';
+              const installCmd = probe?.install_command || acpDefaultInstallCommands[agentId] || '';
+              const protocolMismatch =
+                probe && !probe.error && probe.protocol_version > 0 && probe.protocol_version !== 1;
+              const activeCaps = probe
+                ? CAPABILITY_KEYS.filter((c) => Boolean(probe[c.field]))
+                : [];
+              const sortedEfforts = sortACPEffortOptions(probe?.efforts);
+
+              return (
+                <div
+                  key={agentId}
+                  data-testid={`acp-agent-card-${agentId}`}
+                  className="rounded-xl border border-line bg-surface/60 p-4 space-y-3"
+                >
+                  {/* Card header: single enable switch on right */}
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-canvas border border-line text-ink-muted">
+                        <Terminal size={15} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[13px] font-semibold text-ink">{name}</span>
+                          <span className="font-mono text-[10px] text-ink-muted px-1.5 py-0.5 rounded bg-canvas border border-line">
+                            acp:{agentId}
+                          </span>
+                          <span
+                            className={cn(
+                              'inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium',
+                              cfg.enabled
+                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                : 'bg-surface-hover text-ink-muted',
+                            )}
+                          >
+                            {formatMsg(
+                              locale,
+                              cfg.enabled ? 'settings.acp.enabled' : 'settings.acp.disabled',
+                            )}
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-mono text-ink-muted truncate max-w-[420px]">
+                          {cfg.command || defaultCmd}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {/* Install button when built-in CLI is missing (or not yet installed/probed) */}
+                      {builtin && !signedIn && (missingBinary || !probe) && (
+                        <button
+                          type="button"
+                          data-testid={`acp-install-btn-${agentId}`}
+                          disabled={!isRunnerOnline || !runnerHasACP || isInstalling}
+                          onClick={() => void handleInstallAgent(cfg)}
+                          className={cn(
+                            'inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-[12px] font-medium text-ink transition-colors',
+                            !isRunnerOnline || !runnerHasACP || isInstalling
+                              ? 'opacity-50 cursor-not-allowed'
+                              : 'hover:bg-surface-hover cursor-pointer',
+                          )}
+                        >
+                          <Download size={12} className={cn(isInstalling && 'animate-bounce')} />
+                          {formatMsg(
+                            locale,
+                            isInstalling ? 'settings.acp.installing' : 'settings.acp.installBtn',
+                          )}
+                        </button>
+                      )}
+
+                      {/* Login badge or button */}
+                      {signedIn ? (
+                        <span
+                          data-testid={`acp-login-status-${agentId}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[12px] font-medium text-emerald-600 dark:text-emerald-400"
+                        >
+                          <CheckCircle2 size={13} />
+                          {formatMsg(locale, 'settings.acp.loggedInBtn')}
+                        </span>
+                      ) : (
+                        builtin &&
+                        !missingBinary && (
+                          <button
+                            type="button"
+                            data-testid={`acp-login-btn-${agentId}`}
+                            disabled={!isRunnerOnline || !runnerHasACP || isLoggingIn}
+                            onClick={() => void handleTriggerLogin(cfg)}
+                            className={cn(
+                              'inline-flex items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-[12px] font-medium text-primary transition-colors',
+                              !isRunnerOnline || !runnerHasACP || isLoggingIn
+                                ? 'opacity-50 cursor-not-allowed'
+                                : 'hover:bg-primary/20 cursor-pointer',
+                            )}
+                          >
+                            <LogIn size={13} />
+                            {formatMsg(
+                              locale,
+                              isLoggingIn ? 'settings.acp.loggingIn' : 'settings.acp.loginBtn',
+                            )}
+                          </button>
+                        )
+                      )}
+
+                      <button
+                        type="button"
+                        data-testid={`acp-probe-btn-${agentId}`}
+                        disabled={!isRunnerOnline || !runnerHasACP || isProbing}
+                        onClick={() => void runProbe(selectedRunnerId, cfg)}
+                        className={cn(
+                          'inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-[12px] text-ink transition-colors',
+                          !isRunnerOnline || !runnerHasACP || isProbing
+                            ? 'opacity-50 cursor-not-allowed'
+                            : 'hover:bg-surface-hover cursor-pointer',
+                        )}
+                      >
+                        <RefreshCw size={12} className={cn(isProbing && 'animate-spin')} />
+                        {formatMsg(locale, isProbing ? 'settings.acp.probing' : 'settings.acp.probeBtn')}
+                      </button>
+
+                      {!builtin && (
+                        <button
+                          type="button"
+                          data-testid={`acp-delete-btn-${agentId}`}
+                          disabled={isSaving}
+                          onClick={() => void handleDeleteCustomAgent(cfg)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 bg-red-500/5 px-2.5 py-1.5 text-[12px] text-red-500 hover:bg-red-500/15 disabled:opacity-50"
+                        >
+                          <Trash2 size={12} />
+                          {formatMsg(locale, 'settings.acp.customDeleteBtn')}
+                        </button>
+                      )}
+
+                      <SwitchControl
+                        checked={cfg.enabled}
+                        disabled={isSaving}
+                        onToggle={() => handleToggleEnabled(cfg)}
+                        ariaLabel={`${name} ${formatMsg(locale, 'settings.acp.enabled')}`}
+                        testId={`acp-enable-toggle-${agentId}`}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Startup command override */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="text-[11px] text-ink-muted shrink-0">
+                      {formatMsg(locale, 'settings.acp.commandLabel')}
+                    </label>
+                    <input
+                      type="text"
+                      data-testid={`acp-cmd-input-${agentId}`}
+                      value={cmdDraft}
+                      onChange={(e) =>
+                        setCommandDrafts((prev) => ({ ...prev, [key]: e.target.value }))
+                      }
+                      placeholder={
+                        defaultCmd
+                          ? formatMsg(locale, 'settings.acp.commandPlaceholder', { defaultCmd })
+                          : formatMsg(locale, 'settings.acp.customCmdPlaceholder')
+                      }
+                      className="flex-1 min-w-[200px] h-8 rounded-lg border border-line bg-canvas px-2.5 font-mono text-[11px] text-ink focus:outline-none focus:border-accent"
+                    />
+                    {cmdDirty && (
+                      <button
+                        type="button"
+                        data-testid={`acp-cmd-save-${agentId}`}
+                        disabled={isSaving}
+                        onClick={() => handleSaveCommand(cfg)}
+                        className="h-8 rounded-lg bg-primary px-3 text-[11px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                      >
+                        {formatMsg(locale, 'settings.acp.commandSaveBtn')}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Install output log */}
+                  {installInfo && (
+                    <div
+                      data-testid={`acp-install-output-${agentId}`}
+                      className={cn(
+                        'rounded-lg border px-3 py-2 text-[11px] space-y-1',
+                        installInfo.error
+                          ? 'border-red-500/30 bg-red-500/5 text-red-500'
+                          : 'border-emerald-500/30 bg-emerald-500/5 text-emerald-600 dark:text-emerald-400',
+                      )}
+                    >
+                      {installInfo.command && (
+                        <div className="font-mono">$ {installInfo.command}</div>
+                      )}
+                      {installInfo.error && <div>{installInfo.error}</div>}
+                      {installInfo.output && (
+                        <pre className="whitespace-pre-wrap font-mono text-[10px] text-ink-muted max-h-28 overflow-auto">
+                          {installInfo.output}
+                        </pre>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Active login URL / device code box */}
+                  {loginInfo && !loginInfo.error && (
+                    <div
+                      data-testid={`acp-login-info-${agentId}`}
+                      className="rounded-lg border border-primary/30 bg-primary/5 px-3.5 py-2.5 space-y-1.5 text-[12px]"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        {loginInfo.url && (
+                          <a
+                            href={loginInfo.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-medium text-primary underline break-all"
+                          >
+                            <ExternalLink size={12} />
+                            {formatMsg(locale, 'settings.acp.loginOpenLink')}
+                          </a>
+                        )}
+                        {loginInfo.code && (
+                          <span className="rounded bg-surface border border-line px-2 py-0.5 font-mono text-[11px] font-semibold text-ink">
+                            {formatMsg(locale, 'settings.acp.loginCodeLabel', { code: loginInfo.code })}
+                          </span>
+                        )}
+                      </div>
+                      {loginInfo.message && (
+                        <pre className="whitespace-pre-wrap font-mono text-[11px] text-ink-muted leading-snug max-h-28 overflow-auto">
+                          {loginInfo.message}
+                        </pre>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Probe status */}
+                  {!probe ? (
+                    <div className="rounded-lg border border-dashed border-line bg-canvas/40 px-3 py-2 text-[12px] text-ink-muted">
+                      {formatMsg(locale, 'settings.acp.notProbed')}
+                    </div>
+                  ) : probe.error ? (
+                    <div
+                      data-testid={`acp-probe-error-${agentId}`}
+                      className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/5 px-3 py-2.5 text-[12px] text-red-500"
+                    >
+                      <div className="flex items-start gap-2 min-w-0 flex-1">
+                        <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                        <div className="space-y-1 min-w-0">
+                          <div>{formatMsg(locale, 'settings.acp.probeFailed', { error: probe.error })}</div>
+                          {missingBinary && installCmd && (
+                            <div className="text-[11px] text-ink-muted">
+                              {formatMsg(locale, 'settings.acp.notInstalled', {
+                                runner: activeRunner?.name || selectedRunnerId,
+                                command: installCmd,
+                              })}
+                            </div>
+                          )}
+                          {looksUnauthenticated(probe) && loginCmd && (
+                            <div className="text-[11px] text-ink-muted">
+                              {formatMsg(locale, 'settings.acp.loginRequired', {
+                                command: loginCmd,
+                                runner: activeRunner?.name || selectedRunnerId,
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5 rounded-lg border border-line bg-canvas/50 p-3">
+                      {protocolMismatch && (
+                        <div className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-[12px] text-red-500">
+                          <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                          <span>
+                            {formatMsg(locale, 'settings.acp.protocolMismatch', {
+                              version: probe.protocol_version,
+                            })}
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[12px]">
+                        <div>
+                          <div className="text-[11px] text-ink-muted">
+                            {formatMsg(locale, 'settings.acp.versionLabel')}
+                          </div>
+                          <div className="font-mono text-ink mt-0.5">{probe.version || '—'}</div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] text-ink-muted">
+                            {formatMsg(locale, 'settings.acp.protocolLabel')}
+                          </div>
+                          <div className="font-mono text-ink mt-0.5">
+                            {probe.protocol_version ? `v${probe.protocol_version}` : '—'}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] text-ink-muted">
+                            {formatMsg(locale, 'settings.acp.authLabel')}
+                          </div>
+                          <div className="text-ink mt-0.5">
+                            {probe.auth_methods && probe.auth_methods.length > 0
+                              ? probe.auth_methods.join(', ')
+                              : formatMsg(locale, 'settings.acp.authNone')}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-medium text-ink mr-1">
+                          {formatMsg(locale, 'settings.acp.capLabel')}:
+                        </span>
+                        {activeCaps.length > 0 ? (
+                          activeCaps.map((c) => (
+                            <span
+                              key={c.field}
+                              className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-0.5 text-[11px] text-ink"
+                            >
+                              <CheckCircle2 size={11} className="text-emerald-500" />
+                              {formatMsg(locale, c.labelKey)}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-[11px] text-ink-muted">
+                            {formatMsg(locale, 'settings.acp.capNone')}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-medium text-ink mr-1">
+                          {formatMsg(locale, 'settings.acp.modelsLabel')}:
+                        </span>
+                        {probe.models && probe.models.length > 0 ? (
+                          probe.models.map((m) => (
+                            <span
+                              key={m.value}
+                              title={m.value}
+                              className="rounded-md border border-line bg-surface px-2 py-0.5 text-[11px] text-ink"
+                            >
+                              {m.name || m.value}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-[11px] text-ink-muted">
+                            {formatMsg(locale, 'settings.acp.modelsNone')}
+                          </span>
+                        )}
+                      </div>
+
+                      {sortedEfforts.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] font-medium text-ink mr-1">
+                            {formatMsg(locale, 'settings.acp.effortsLabel')}:
+                          </span>
+                          {sortedEfforts.map((e) => (
+                            <span
+                              key={e.value}
+                              className="rounded-md border border-line bg-surface px-2 py-0.5 text-[11px] text-ink"
+                            >
+                              {e.name || e.value}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+          {/* Add custom ACP agent */}
+          {selectedRunnerId && (
+            <div className="rounded-xl border border-line bg-surface/60 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13px] font-semibold text-ink">
+                    {formatMsg(locale, 'settings.acp.customTitle')}
+                  </div>
+                  <p className="text-[11px] text-ink-muted mt-0.5">
+                    {formatMsg(locale, 'settings.acp.customDesc')}
+                  </p>
+                </div>
                 <button
-                  type="submit"
-                  data-testid="acp-custom-submit-btn"
-                  disabled={addingCustom}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-[12px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                  type="button"
+                  data-testid="acp-add-custom-toggle"
+                  onClick={() => setShowAddCustom((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-3 py-1.5 text-[12px] font-medium text-ink hover:bg-surface-hover"
                 >
                   <Plus size={13} />
                   {formatMsg(locale, 'settings.acp.customAddBtn')}
                 </button>
               </div>
-            </form>
+
+              {showAddCustom && (
+                <form
+                  data-testid="acp-custom-form"
+                  onSubmit={(e) => void handleAddCustomAgent(e)}
+                  className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-line"
+                >
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-ink-muted">
+                      {formatMsg(locale, 'settings.acp.customIdLabel')}
+                    </label>
+                    <input
+                      type="text"
+                      data-testid="acp-custom-id-input"
+                      value={customId}
+                      onChange={(e) => setCustomId(e.target.value)}
+                      placeholder={formatMsg(locale, 'settings.acp.customIdPlaceholder')}
+                      className="w-full h-8 rounded-lg border border-line bg-canvas px-2.5 font-mono text-[12px] text-ink focus:outline-none focus:border-accent"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-ink-muted">
+                      {formatMsg(locale, 'settings.acp.customNameLabel')}
+                    </label>
+                    <input
+                      type="text"
+                      data-testid="acp-custom-name-input"
+                      value={customName}
+                      onChange={(e) => setCustomName(e.target.value)}
+                      placeholder={formatMsg(locale, 'settings.acp.customNamePlaceholder')}
+                      className="w-full h-8 rounded-lg border border-line bg-canvas px-2.5 text-[12px] text-ink focus:outline-none focus:border-accent"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-ink-muted">
+                      {formatMsg(locale, 'settings.acp.customCmdLabel')}
+                    </label>
+                    <input
+                      type="text"
+                      data-testid="acp-custom-cmd-input"
+                      value={customCmd}
+                      onChange={(e) => setCustomCmd(e.target.value)}
+                      placeholder={formatMsg(locale, 'settings.acp.customCmdPlaceholder')}
+                      className="w-full h-8 rounded-lg border border-line bg-canvas px-2.5 font-mono text-[12px] text-ink focus:outline-none focus:border-accent"
+                    />
+                  </div>
+                  <div className="sm:col-span-3 flex justify-end">
+                    <button
+                      type="submit"
+                      data-testid="acp-custom-submit-btn"
+                      disabled={addingCustom}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-[12px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                    >
+                      <Plus size={13} />
+                      {formatMsg(locale, 'settings.acp.customAddBtn')}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
           )}
         </div>
-      )}
+      </div>
     </div>
   );
 };

@@ -27,9 +27,11 @@ type ProbeResult struct {
 	Version         string   `json:"version"`
 	ProtocolVersion int      `json:"protocol_version"`
 	AuthMethods     []string `json:"auth_methods"`
+	Installed       bool     `json:"installed"`
 	Authenticated   bool     `json:"authenticated"`
 	Account         string   `json:"account,omitempty"`
 	LoginCommand    string   `json:"login_command,omitempty"`
+	InstallCommand  string   `json:"install_command,omitempty"`
 	Image           bool     `json:"image"`
 	Audio           bool     `json:"audio"`
 	HTTP            bool     `json:"http"`
@@ -38,6 +40,13 @@ type ProbeResult struct {
 	Models          []Option `json:"models"`
 	Efforts         []Option `json:"efforts"`
 	Error           string   `json:"error,omitempty"`
+}
+
+type InstallResult struct {
+	Installed bool   `json:"installed"`
+	Command   string `json:"command,omitempty"`
+	Output    string `json:"output,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
 type LoginResult struct {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -74,6 +75,101 @@ func DefaultLoginCommand(agentID string) string {
 	}
 }
 
+// DefaultInstallCommand returns the official installation command for a built-in ACP agent.
+func DefaultInstallCommand(agentID string) string {
+	switch agentID {
+	case "grok":
+		if runtime.GOOS == "windows" {
+			return "irm https://x.ai/cli/install.ps1 | iex"
+		}
+		return "curl -fsSL https://x.ai/cli/install.sh | bash"
+	case "agy":
+		if runtime.GOOS == "windows" {
+			return "irm https://antigravity.google/cli/install.ps1 | iex"
+		}
+		return "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+	case "claude":
+		return "npm install -g @agentclientprotocol/claude-agent-acp"
+	case "codex":
+		return "npm install -g @agentclientprotocol/codex-acp"
+	default:
+		return ""
+	}
+}
+
+// InstallAgent runs the official installer for a built-in ACP agent on the current Runner.
+func InstallAgent(ctx context.Context, agentID, cwd string) (InstallResult, error) {
+	installCmd := DefaultInstallCommand(agentID)
+	if installCmd == "" {
+		return InstallResult{
+			Error: fmt.Sprintf("ACP: automatic installation is not available for %q", agentID),
+		}, nil
+	}
+
+	var cmd *exec.Cmd
+	switch agentID {
+	case "grok", "agy":
+		if runtime.GOOS == "windows" {
+			ps, err := lookBinary("powershell")
+			if err != nil {
+				ps, err = lookBinary("pwsh")
+			}
+			if err != nil {
+				return InstallResult{Command: installCmd, Error: "PowerShell not found on this runner"}, err
+			}
+			cmd = exec.CommandContext(ctx, ps, "-NoProfile", "-Command", installCmd)
+		} else {
+			bashBin, err := lookBinary("bash")
+			if err != nil {
+				bashBin, err = lookBinary("sh")
+			}
+			if err != nil {
+				return InstallResult{Command: installCmd, Error: "bash/sh not found on this runner"}, err
+			}
+			cmd = exec.CommandContext(ctx, bashBin, "-lc", installCmd)
+		}
+	case "claude":
+		npmBin, err := lookBinary("npm")
+		if err != nil {
+			return InstallResult{Command: installCmd, Error: "npm not found on this runner; please install Node.js first"}, err
+		}
+		cmd = exec.CommandContext(ctx, npmBin, "install", "-g", "@agentclientprotocol/claude-agent-acp")
+	case "codex":
+		npmBin, err := lookBinary("npm")
+		if err != nil {
+			return InstallResult{Command: installCmd, Error: "npm not found on this runner; please install Node.js first"}, err
+		}
+		cmd = exec.CommandContext(ctx, npmBin, "install", "-g", "@agentclientprotocol/codex-acp")
+	}
+
+	cmd.Dir = cwd
+	for _, k := range []string{"HOME", "USER", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "SYSTEMROOT", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "SSL_CERT_FILE", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "NPM_CONFIG_REGISTRY"} {
+		if v, ok := os.LookupEnv(k); ok {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+	}
+	cmd.Env = append(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE=true", "TERM=dumb")
+
+	rawOut, err := cmd.CombinedOutput()
+	cleanOut := strings.TrimSpace(ansiRe.ReplaceAllString(string(rawOut), ""))
+	if len(cleanOut) > 1500 {
+		cleanOut = cleanOut[len(cleanOut)-1500:]
+	}
+	if err != nil {
+		return InstallResult{
+			Installed: false,
+			Command:   installCmd,
+			Output:    cleanOut,
+			Error:     fmt.Sprintf("install failed: %v", err),
+		}, err
+	}
+	return InstallResult{
+		Installed: true,
+		Command:   installCmd,
+		Output:    cleanOut,
+	}, nil
+}
+
 // Probe makes no model request. A new, empty session supplies the options
 // offered to the currently signed-in account, including vendor-specific IDs.
 func Probe(ctx context.Context, agentID, cwd string) (ProbeResult, error) {
@@ -83,11 +179,17 @@ func Probe(ctx context.Context, agentID, cwd string) (ProbeResult, error) {
 func ProbeWithCommand(ctx context.Context, agentID, customCmd, cwd string) (ProbeResult, error) {
 	c, err := StartWithCommand(ctx, agentID, customCmd, cwd, nil)
 	if err != nil {
-		return ProbeResult{LoginCommand: DefaultLoginCommand(agentID)}, err
+		return ProbeResult{
+			Installed:      false,
+			LoginCommand:   DefaultLoginCommand(agentID),
+			InstallCommand: DefaultInstallCommand(agentID),
+		}, err
 	}
 	defer c.Close()
 	res := c.Capabilities()
+	res.Installed = true
 	res.LoginCommand = DefaultLoginCommand(agentID)
+	res.InstallCommand = DefaultInstallCommand(agentID)
 	var session struct {
 		ConfigOptions []struct {
 			ID       string `json:"id"`

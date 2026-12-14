@@ -10,9 +10,11 @@ export interface ACPProbeResult {
   version: string;
   protocol_version: number;
   auth_methods: string[] | null;
+  installed?: boolean;
   authenticated?: boolean;
   account?: string;
   login_command?: string;
+  install_command?: string;
   image: boolean;
   audio: boolean;
   http: boolean;
@@ -29,6 +31,13 @@ export interface ACPLoginResult {
   code?: string;
   command?: string;
   message?: string;
+  error?: string;
+}
+
+export interface ACPInstallResult {
+  installed: boolean;
+  command?: string;
+  output?: string;
   error?: string;
 }
 
@@ -65,6 +74,13 @@ export const acpDefaultLoginCommands: Record<string, string> = {
   agy: 'agy login',
   claude: 'claude auth login',
   codex: 'codex login',
+};
+
+export const acpDefaultInstallCommands: Record<string, string> = {
+  grok: 'curl -fsSL https://x.ai/cli/install.sh | bash',
+  agy: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+  claude: 'npm install -g @agentclientprotocol/claude-agent-acp',
+  codex: 'npm install -g @agentclientprotocol/codex-acp',
 };
 
 export const isBuiltinACP = (id?: string): id is BuiltinACPAgentId =>

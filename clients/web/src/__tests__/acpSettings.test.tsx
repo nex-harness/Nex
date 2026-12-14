@@ -81,6 +81,7 @@ interface FetchHandlers {
   toolsPut?: (body: Record<string, unknown>) => HandlerResult;
   probe?: (body: Record<string, unknown>) => HandlerResult;
   login?: (body: Record<string, unknown>) => HandlerResult;
+  install?: (body: Record<string, unknown>) => HandlerResult;
 }
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -124,6 +125,12 @@ function installFetch(handlers: FetchHandlers) {
     if (url.includes('/api/v1/acp/login') && method === 'POST') {
       const res = handlers.login?.(body ?? {}) ?? {
         data: { started: true, url: 'https://accounts.example.com/device', code: 'ABCD-1234', message: 'Open URL' },
+      };
+      return jsonResponse(res.data ?? null, res.status ?? 200);
+    }
+    if (url.includes('/api/v1/acp/install') && method === 'POST') {
+      const res = handlers.install?.(body ?? {}) ?? {
+        data: { installed: true, command: 'npm install -g @agentclientprotocol/claude-agent-acp', output: 'added 1 package' },
       };
       return jsonResponse(res.data ?? null, res.status ?? 200);
     }
@@ -178,13 +185,6 @@ function setInputValue(el: HTMLInputElement, value: string): void {
     const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
     nativeSetter?.call(el, value);
     el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-  });
-}
-
-function changeSelect(el: HTMLSelectElement, value: string): void {
-  act(() => {
-    el.value = value;
     el.dispatchEvent(new Event('change', { bubbles: true }));
   });
 }
@@ -249,7 +249,10 @@ describe('SettingsACP agents card', () => {
 
     expect(ACP_AGENT_IDS).toEqual(['grok', 'agy', 'claude', 'codex']);
     for (const id of ACP_AGENT_IDS) {
-      expect(testId(container, `acp-agent-card-${id}`)).toBeTruthy();
+      const card = testId(container, `acp-agent-card-${id}`);
+      expect(card).toBeTruthy();
+      // Exactly one enable switch per agent card.
+      expect(card.querySelectorAll('[role="switch"]')).toHaveLength(1);
       expect(testId(container, `acp-enable-toggle-${id}`).getAttribute('aria-checked')).toBe('false');
     }
 
@@ -406,7 +409,51 @@ describe('SettingsACP agents card', () => {
     expect(resolved.map((l) => l.value)).toEqual(['low', 'medium', 'high', 'xhigh']);
   });
 
-  it('switches runners, keeps configs isolated, and enforces cross-backend/cross-runner guards', async () => {
+  it('supports one-click install for missing ACP CLI and auto-probes after install', async () => {
+    const { requests } = installFetch({
+      agents: () => ({
+        data: [
+          {
+            runner_id: 'run_a',
+            agent_id: 'codex',
+            enabled: false,
+            tools: [],
+            probe: {
+              installed: false,
+              error: 'ACP: install codex-acp (or Node.js/npx) on this runner',
+              install_command: 'npm install -g @agentclientprotocol/codex-acp',
+            },
+          },
+        ],
+      }),
+      install: () => ({
+        data: {
+          installed: true,
+          command: 'npm install -g @agentclientprotocol/codex-acp',
+          output: 'installed codex-acp',
+        },
+      }),
+      probe: () => ({ data: { ...OK_PROBE, name: 'codex', version: '0.1.0' } }),
+    });
+
+    const container = renderCard(vi.fn());
+    await flush();
+
+    // Install button is shown and login button is hidden while binary is missing.
+    expect(testId(container, 'acp-install-btn-codex')).toBeTruthy();
+    expect(queryTestId(container, 'acp-login-btn-codex')).toBeNull();
+
+    click(testId(container, 'acp-install-btn-codex'));
+    await flush();
+
+    const installReqs = findRequests(requests, '/api/v1/acp/install', 'POST');
+    expect(installReqs).toHaveLength(1);
+    expect(installReqs[0].body).toEqual({ runner_id: 'run_a', agent_id: 'codex' });
+    expect(findRequests(requests, '/api/v1/acp/probe', 'POST')).toHaveLength(1);
+    expect(testId(container, 'acp-install-output-codex').textContent).toContain('installed codex-acp');
+  });
+
+  it('switches runners via left sidebar, keeps configs isolated, and enforces cross-backend/cross-runner guards', async () => {
     installFetch({
       agents: () => ({
         data: [
@@ -419,8 +466,9 @@ describe('SettingsACP agents card', () => {
     const container = renderCard(vi.fn());
     await flush();
 
+    expect(testId(container, 'acp-runner-sidebar')).toBeTruthy();
     expect(testId(container, 'acp-enable-toggle-grok').getAttribute('aria-checked')).toBe('true');
-    changeSelect(testId(container, 'acp-runner-select') as HTMLSelectElement, 'run_b');
+    click(testId(container, 'acp-runner-item-run_b'));
     await flush();
     expect(testId(container, 'acp-enable-toggle-grok').getAttribute('aria-checked')).toBe('false');
     expect((testId(container, 'acp-probe-btn-claude') as HTMLButtonElement).disabled).toBe(true);
