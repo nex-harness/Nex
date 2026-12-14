@@ -1723,6 +1723,9 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 	case protocol.TypeACPProbe:
 		go n.handleACPProbe(ctx, env)
 
+	case protocol.TypeACPLogin:
+		go n.handleACPLogin(ctx, env)
+
 	case protocol.TypeMCPProbe:
 		go func() {
 			var req protocol.MCPProbePayload

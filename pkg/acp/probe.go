@@ -1,8 +1,16 @@
 package acp
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"time"
 )
 
 func (c *Client) initialize(ctx context.Context) error {
@@ -50,15 +58,36 @@ func (c *Client) initialize(ctx context.Context) error {
 	return nil
 }
 
+// DefaultLoginCommand returns the recommended CLI login command for a built-in ACP agent.
+func DefaultLoginCommand(agentID string) string {
+	switch agentID {
+	case "grok":
+		return "grok login"
+	case "agy":
+		return "agy login"
+	case "claude":
+		return "claude auth login"
+	case "codex":
+		return "codex login"
+	default:
+		return ""
+	}
+}
+
 // Probe makes no model request. A new, empty session supplies the options
 // offered to the currently signed-in account, including vendor-specific IDs.
 func Probe(ctx context.Context, agentID, cwd string) (ProbeResult, error) {
-	c, err := Start(ctx, agentID, cwd, nil)
+	return ProbeWithCommand(ctx, agentID, "", cwd)
+}
+
+func ProbeWithCommand(ctx context.Context, agentID, customCmd, cwd string) (ProbeResult, error) {
+	c, err := StartWithCommand(ctx, agentID, customCmd, cwd, nil)
 	if err != nil {
-		return ProbeResult{}, err
+		return ProbeResult{LoginCommand: DefaultLoginCommand(agentID)}, err
 	}
 	defer c.Close()
 	res := c.Capabilities()
+	res.LoginCommand = DefaultLoginCommand(agentID)
 	var session struct {
 		ConfigOptions []struct {
 			ID       string `json:"id"`
@@ -79,8 +108,13 @@ func Probe(ctx context.Context, agentID, cwd string) (ProbeResult, error) {
 	}
 	err = c.Call(ctx, "session/new", map[string]any{"cwd": cwd, "mcpServers": []any{}}, &session)
 	if err != nil {
+		var rpcErr *rpcError
+		if errors.As(err, &rpcErr) && rpcErr.Code == -32000 {
+			res.Authenticated = false
+		}
 		return res, err
 	}
+	res.Authenticated = true
 	for _, o := range session.ConfigOptions {
 		opts := make([]Option, 0, len(o.Options))
 		for _, item := range o.Options {
@@ -112,3 +146,130 @@ func Probe(ctx context.Context, agentID, cwd string) (ProbeResult, error) {
 	}
 	return res, nil
 }
+
+var (
+	urlRe  = regexp.MustCompile(`https?://[^\s"'<>()]+`)
+	codeRe = regexp.MustCompile(`\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b`)
+)
+
+// TriggerLogin starts the official CLI login flow for a built-in ACP agent on the Runner.
+// When the CLI outputs a login URL (and optional device code) within a short window,
+// it is captured and returned so the Web UI can immediately open or display it.
+func TriggerLogin(ctx context.Context, agentID, cwd string) (LoginResult, error) {
+	loginCmd := DefaultLoginCommand(agentID)
+	var binName string
+	var args []string
+	switch agentID {
+	case "grok":
+		binName = "grok"
+		args = []string{"login", "--device-auth"}
+	case "agy":
+		binName = "agy"
+		args = []string{"login", "--no-browser"}
+	case "claude":
+		binName = "claude"
+		args = []string{"auth", "login"}
+	case "codex":
+		binName = "codex"
+		args = []string{"login", "--device-auth"}
+	default:
+		return LoginResult{Error: fmt.Sprintf("interactive login is not configured for %q; run the CLI login command on this runner", agentID)}, nil
+	}
+
+	path, err := lookBinary(binName)
+	if err != nil {
+		return LoginResult{Command: loginCmd, Error: err.Error()}, err
+	}
+
+	cmd := exec.Command(path, args...)
+	cmd.Dir = cwd
+	for _, k := range []string{"HOME", "USER", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "SYSTEMROOT", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "SSL_CERT_FILE", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "DISPLAY", "WAYLAND_DISPLAY"} {
+		if v, ok := os.LookupEnv(k); ok {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+	}
+	cmd.Env = append(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE=true", "BROWSER=echo")
+
+	var buf bytes.Buffer
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		return LoginResult{Command: loginCmd, Error: err.Error()}, err
+	}
+	cmd.Stdout = pw
+	cmd.Stderr = pw
+	if err := cmd.Start(); err != nil {
+		pr.Close()
+		pw.Close()
+		return LoginResult{Command: loginCmd, Error: err.Error()}, err
+	}
+	pw.Close()
+
+	// Read initial login prompt/URL for up to 5 seconds while letting the login
+	// process continue running in the background so the user can finish OAuth/device-auth.
+	type readResult struct {
+		text string
+	}
+	ch := make(chan readResult, 1)
+	go func() {
+		tmp := make([]byte, 4096)
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			_ = pr.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+			n, rErr := pr.Read(tmp)
+			if n > 0 {
+				buf.Write(tmp[:n])
+				text := buf.String()
+				if urlRe.FindString(text) != "" {
+					// Give a brief moment for any device code printed on the next line.
+					time.Sleep(350 * time.Millisecond)
+					_ = pr.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+					if n2, _ := pr.Read(tmp); n2 > 0 {
+						buf.Write(tmp[:n2])
+					}
+					break
+				}
+			}
+			if rErr != nil && !errors.Is(rErr, os.ErrDeadlineExceeded) {
+				break
+			}
+		}
+		ch <- readResult{text: buf.String()}
+		// Keep draining stdout/stderr until the background login process finishes.
+		_ = pr.SetReadDeadline(time.Time{})
+		_, _ = io.Copy(io.Discard, pr)
+		_ = pr.Close()
+		_ = cmd.Wait()
+	}()
+
+	var output string
+	select {
+	case r := <-ch:
+		output = strings.TrimSpace(r.text)
+	case <-ctx.Done():
+		_ = cmd.Process.Kill()
+		return LoginResult{Command: loginCmd, Error: ctx.Err().Error()}, ctx.Err()
+	}
+
+	// Clean up background login process after 5 minutes if user abandons login.
+	go func(p *os.Process) {
+		time.Sleep(5 * time.Minute)
+		_ = p.Kill()
+	}(cmd.Process)
+
+	loginURL := strings.TrimRight(urlRe.FindString(output), ".,;)")
+	code := codeRe.FindString(output)
+	// Strip ANSI escape codes from message.
+	cleanMsg := ansiRe.ReplaceAllString(output, "")
+	if len(cleanMsg) > 500 {
+		cleanMsg = cleanMsg[:500]
+	}
+	return LoginResult{
+		Started: true,
+		URL:     loginURL,
+		Code:    code,
+		Command: loginCmd,
+		Message: strings.TrimSpace(cleanMsg),
+	}, nil
+}
+
+var ansiRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)

@@ -17,6 +17,7 @@ const EFFORT_CATALOG: Record<string, EffortLevelOption> = {
   medium: { value: 'medium', labelKey: 'chat.thought.medium', rank: 3 },
   on: { value: 'on', labelKey: 'chat.thought.on', rank: 3 },
   high: { value: 'high', labelKey: 'chat.thought.high', rank: 4 },
+  extra: { value: 'extra', labelKey: 'chat.thought.xhigh', rank: 5 },
   xhigh: { value: 'xhigh', labelKey: 'chat.thought.xhigh', rank: 5 },
   max: { value: 'max', labelKey: 'chat.thought.max', rank: 6 },
 };
@@ -65,6 +66,7 @@ export function resolveEffortLevels(model?: ModelMeta): EffortLevelOption[] {
     seen.add(entry.value);
     resolved.push(entry);
   }
+  resolved.sort((a, b) => a.rank - b.rank);
   return resolved.length >= 1 ? resolved : DEFAULT_EFFORT_LEVELS;
 }
 

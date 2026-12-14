@@ -247,7 +247,7 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 	msg := ai.NewUserTextMessage(p.Text)
 	msg.Content = append(msg.Content, p.Images...)
 	emit(agent.Event{Type: agent.EventMessageEnd, Message: &msg})
-	client, err := acp.Start(ctx, agentID, cwd, r.handle)
+	client, err := acp.StartWithCommand(ctx, agentID, cfg.Command, cwd, r.handle)
 	if err != nil {
 		return nil, err
 	}

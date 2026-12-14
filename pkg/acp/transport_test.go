@@ -258,9 +258,28 @@ func TestCloseWakesPendingCall(t *testing.T) {
 }
 
 func TestCommandRejectsUnknownAgent(t *testing.T) {
-	cmd, err := command("claude", t.TempDir())
-	if cmd != nil || err == nil || !strings.Contains(err.Error(), "unsupported ACP agent") {
-		t.Fatalf("got (%v, %v), want unsupported ACP agent", cmd, err)
+	cmd, err := command("unknown-agent", t.TempDir())
+	if cmd != nil || err == nil || !strings.Contains(err.Error(), "requires a startup command") {
+		t.Fatalf("got (%v, %v), want custom agent startup command error", cmd, err)
+	}
+}
+
+func TestSplitCommandAndCustomCommand(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "my-acp")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	cmd, err := commandWithCustom("my-agent", `my-acp --mode "stdio v1" --flag`, dir)
+	if err != nil {
+		t.Fatalf("commandWithCustom: %v", err)
+	}
+	if filepath.Base(cmd.Path) != "my-acp" || len(cmd.Args) != 4 || cmd.Args[2] != "stdio v1" {
+		t.Fatalf("unexpected custom argv: %#v", cmd.Args)
+	}
+	if _, err := SplitCommand(`my-acp "unclosed`); err == nil {
+		t.Fatal("expected error for unclosed quote")
 	}
 }
 

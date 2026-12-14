@@ -40,20 +40,48 @@ func (n *Node) acpAgentConfig(ctx context.Context, id string) (acp.Config, bool)
 func (n *Node) handleACPProbe(ctx context.Context, env protocol.Envelope) {
 	var req struct {
 		AgentID string `json:"agent_id"`
+		Command string `json:"command,omitempty"`
 	}
 	var res acp.ProbeResult
 	if json.Unmarshal(env.Payload, &req) != nil || !acp.ValidAgent(req.AgentID) {
 		res.Error = "unknown ACP agent"
 	} else {
+		customCmd := req.Command
+		if customCmd == "" {
+			if cfg, ok := n.acpAgentConfig(ctx, req.AgentID); ok {
+				customCmd = cfg.Command
+			}
+		}
 		probeCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
 		var err error
-		res, err = acp.Probe(probeCtx, req.AgentID, n.cfg.WorkspaceDefault)
+		res, err = acp.ProbeWithCommand(probeCtx, req.AgentID, customCmd, n.cfg.WorkspaceDefault)
 		if err != nil {
 			res.Error = err.Error()
 		}
 	}
 	reply, _ := protocol.NewEnvelope(protocol.TypeACPProbe, res)
+	reply.ReplyTo = env.ID
+	_ = n.sendEnvelope(ctx, reply)
+}
+
+func (n *Node) handleACPLogin(ctx context.Context, env protocol.Envelope) {
+	var req struct {
+		AgentID string `json:"agent_id"`
+	}
+	var res acp.LoginResult
+	if json.Unmarshal(env.Payload, &req) != nil || !acp.ValidAgent(req.AgentID) {
+		res.Error = "unknown ACP agent"
+	} else {
+		loginCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		var err error
+		res, err = acp.TriggerLogin(loginCtx, req.AgentID, n.cfg.WorkspaceDefault)
+		if err != nil && res.Error == "" {
+			res.Error = err.Error()
+		}
+	}
+	reply, _ := protocol.NewEnvelope(protocol.TypeACPLogin, res)
 	reply.ReplyTo = env.ID
 	_ = n.sendEnvelope(ctx, reply)
 }

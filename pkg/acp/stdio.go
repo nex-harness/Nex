@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -60,35 +61,152 @@ type Client struct {
 	once     sync.Once
 }
 
-func command(agentID, cwd string) (*exec.Cmd, error) {
-	var args []string
-	switch agentID {
-	case "grok":
-		args = []string{"agent", "stdio"}
-	case "agy":
-		args = []string{"acp", "--process-per-session"}
-	default:
-		return nil, fmt.Errorf("unsupported ACP agent %q", agentID)
+// SplitCommand splits a command string into argv tokens respecting single/double quotes and backslash escapes.
+func SplitCommand(raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
 	}
-	path, err := exec.LookPath(agentID)
-	if err != nil {
-		home, _ := os.UserHomeDir()
-		for _, sub := range []string{".local/bin", ".grok/bin"} {
-			if !filepath.IsAbs(home) {
-				break
+	var out []string
+	var cur strings.Builder
+	var quote byte
+	escaped := false
+	inToken := false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if escaped {
+			cur.WriteByte(c)
+			escaped = false
+			inToken = true
+			continue
+		}
+		if quote != 0 {
+			if c == '\\' && quote == '"' && i+1 < len(raw) {
+				escaped = true
+				continue
 			}
-			path, err = exec.LookPath(filepath.Join(home, sub, agentID))
-			if err == nil {
-				break
+			if c == quote {
+				quote = 0
+				continue
 			}
+			cur.WriteByte(c)
+			continue
+		}
+		switch c {
+		case '\\':
+			escaped = true
+			inToken = true
+		case '\'', '"':
+			quote = c
+			inToken = true
+		case ' ', '\t', '\r', '\n':
+			if inToken {
+				out = append(out, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		default:
+			cur.WriteByte(c)
+			inToken = true
 		}
 	}
-	if err != nil || !filepath.IsAbs(path) {
-		return nil, fmt.Errorf("ACP: install %s on this runner", agentID)
+	if escaped || quote != 0 {
+		return nil, errors.New("ACP: invalid command syntax (unclosed quote or escape)")
 	}
-	cmd := exec.Command(path, args...)
+	if inToken {
+		out = append(out, cur.String())
+	}
+	return out, nil
+}
+
+func lookBinary(name string) (string, error) {
+	if filepath.IsAbs(name) {
+		if info, err := os.Stat(name); err == nil && !info.IsDir() {
+			return name, nil
+		}
+		return "", fmt.Errorf("binary %q not found", name)
+	}
+	if path, err := exec.LookPath(name); err == nil && filepath.IsAbs(path) {
+		return path, nil
+	}
+	home, _ := os.UserHomeDir()
+	searchDirs := []string{
+		"/opt/homebrew/bin",
+		"/usr/local/bin",
+	}
+	if filepath.IsAbs(home) {
+		searchDirs = append([]string{
+			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".grok", "bin"),
+			filepath.Join(home, ".npm-global", "bin"),
+			filepath.Join(home, ".bun", "bin"),
+			filepath.Join(home, ".cargo", "bin"),
+			filepath.Join(home, "bin"),
+		}, searchDirs...)
+	}
+	for _, dir := range searchDirs {
+		if path, err := exec.LookPath(filepath.Join(dir, name)); err == nil && filepath.IsAbs(path) {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("ACP: install %s on this runner", name)
+}
+
+func defaultCommand(agentID string) (string, []string, error) {
+	switch agentID {
+	case "grok":
+		p, err := lookBinary("grok")
+		return p, []string{"agent", "stdio"}, err
+	case "agy":
+		p, err := lookBinary("agy")
+		return p, []string{"acp", "--process-per-session"}, err
+	case "claude":
+		if p, err := lookBinary("claude-agent-acp"); err == nil {
+			return p, nil, nil
+		}
+		if npx, err := lookBinary("npx"); err == nil {
+			return npx, []string{"-y", "@agentclientprotocol/claude-agent-acp"}, nil
+		}
+		return "", nil, errors.New("ACP: install claude-agent-acp (or Node.js/npx) on this runner")
+	case "codex":
+		if p, err := lookBinary("codex-acp"); err == nil {
+			return p, nil, nil
+		}
+		if npx, err := lookBinary("npx"); err == nil {
+			return npx, []string{"-y", "@agentclientprotocol/codex-acp"}, nil
+		}
+		return "", nil, errors.New("ACP: install codex-acp (or Node.js/npx) on this runner")
+	default:
+		return "", nil, fmt.Errorf("ACP: custom agent %q requires a startup command", agentID)
+	}
+}
+
+func commandWithCustom(agentID, customCmd, cwd string) (*exec.Cmd, error) {
+	var bin string
+	var args []string
+	var err error
+	if strings.TrimSpace(customCmd) != "" {
+		argv, parseErr := SplitCommand(customCmd)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		if len(argv) == 0 {
+			return nil, errors.New("ACP: startup command is empty")
+		}
+		bin, err = lookBinary(argv[0])
+		if err != nil {
+			return nil, err
+		}
+		args = argv[1:]
+	} else {
+		bin, args, err = defaultCommand(agentID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	cmd := exec.Command(bin, args...)
 	cmd.Dir = cwd
-	for _, k := range []string{"HOME", "USER", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "SYSTEMROOT", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "SSL_CERT_FILE", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"} {
+	for _, k := range []string{"HOME", "USER", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "SYSTEMROOT", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "SSL_CERT_FILE", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY", "CLAUDE_CODE_EXECUTABLE", "CODEX_PATH"} {
 		if v, ok := os.LookupEnv(k); ok {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
@@ -97,8 +215,16 @@ func command(agentID, cwd string) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
+func command(agentID, cwd string) (*exec.Cmd, error) {
+	return commandWithCustom(agentID, "", cwd)
+}
+
 func Start(ctx context.Context, agentID, cwd string, handler Handler) (*Client, error) {
-	cmd, err := command(agentID, cwd)
+	return StartWithCommand(ctx, agentID, "", cwd, handler)
+}
+
+func StartWithCommand(ctx context.Context, agentID, customCmd, cwd string, handler Handler) (*Client, error) {
+	cmd, err := commandWithCustom(agentID, customCmd, cwd)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +232,12 @@ func Start(ctx context.Context, agentID, cwd string, handler Handler) (*Client, 
 	if err != nil {
 		return nil, err
 	}
-	initCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	timeout := 20 * time.Second
+	if strings.Contains(filepath.Base(cmd.Path), "npx") {
+		// npx cold download on first launch can take slightly longer.
+		timeout = 45 * time.Second
+	}
+	initCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err = c.initialize(initCtx); err != nil {
 		c.Close()

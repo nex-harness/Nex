@@ -142,7 +142,7 @@ func TestACPConfigsFiltersByRunner(t *testing.T) {
 	if err := srv.saveACPConfigs(ctx, []acp.Config{
 		{RunnerID: "run_a", AgentID: "grok", Enabled: true, Tools: []string{"sessions"}},
 		{RunnerID: "run_b", AgentID: "agy", Enabled: true, Tools: []string{"team"}},
-		{RunnerID: "run_b", AgentID: "bogus", Enabled: true},
+		{RunnerID: "run_b", AgentID: "BAD:ID", Enabled: true},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -193,10 +193,12 @@ func TestACPProbeUsesRunnerRPCAndPersists(t *testing.T) {
 	defer rws.Close(websocket.StatusNormalClosure, "")
 
 	hello, _ := protocol.NewEnvelope(protocol.TypeRunnerHello, protocol.RunnerHelloPayload{
-		RunnerID: "run_acp_probe",
-		Name:     "node",
-		OS:       "darwin",
-		Arch:     "arm64",
+		RunnerID:     "run_acp_probe",
+		Name:         "node",
+		OS:           "darwin",
+		Arch:         "arm64",
+		Version:      "0.11.0",
+		Capabilities: append([]string(nil), protocol.DefaultRunnerCapabilities...),
 	})
 	hb, _ := json.Marshal(hello)
 	if err := rws.Write(ctx, websocket.MessageText, hb); err != nil {
@@ -289,8 +291,8 @@ func TestACPProbeRejectsBadRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if code, _ := postACPStatus(t, ts.URL+"/api/v1/acp/probe", `{"runner_id":"run_acp_off","agent_id":"nope"}`); code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for unknown agent, got %d", code)
+	if code, _ := postACPStatus(t, ts.URL+"/api/v1/acp/probe", `{"runner_id":"run_acp_off","agent_id":"BAD:ID"}`); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid agent id, got %d", code)
 	}
 	if code, _ := postACPStatus(t, ts.URL+"/api/v1/acp/probe", `{"agent_id":"grok"}`); code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for missing runner_id, got %d", code)
@@ -312,6 +314,123 @@ func TestACPProbeRejectsBadRequests(t *testing.T) {
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405 for GET probe, got %d", resp.StatusCode)
 	}
+}
+
+func TestACPOldRunnerReturnsUpgradeError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	_, ts, st := newTestServer(t, http.DefaultClient)
+	if err := st.UpsertRunner(ctx, store.RunnerRecord{ID: "run_old", Name: "legacy", Status: "offline"}); err != nil {
+		t.Fatal(err)
+	}
+	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http")
+	rws, _, err := websocket.Dial(ctx, wsBase+"/ws/runner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rws.Close(websocket.StatusNormalClosure, "")
+
+	hello, _ := protocol.NewEnvelope(protocol.TypeRunnerHello, protocol.RunnerHelloPayload{
+		RunnerID:     "run_old",
+		Name:         "legacy",
+		OS:           "linux",
+		Arch:         "amd64",
+		Version:      "0.9.5",
+		Capabilities: []string{"self_update_v1", "ask_user_v2"},
+	})
+	hb, _ := json.Marshal(hello)
+	if err := rws.Write(ctx, websocket.MessageText, hb); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := rws.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := http.Post(ts.URL+"/api/v1/acp/probe", "application/json", strings.NewReader(`{"runner_id":"run_old","agent_id":"grok"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with upgrade error payload, got %d", resp.StatusCode)
+	}
+	var out acp.ProbeResult
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.Error, "upgrade nex-runner") || !strings.Contains(out.Error, "0.9.5") {
+		t.Fatalf("expected runner upgrade error with version, got %q", out.Error)
+	}
+}
+
+func TestACPGlobalToolsAndCustomAgentCRUD(t *testing.T) {
+	ctx := context.Background()
+	_, ts, st := newTestServer(t, http.DefaultClient)
+	if err := st.UpsertRunner(ctx, store.RunnerRecord{ID: "run_x", Name: "X", Status: "online"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Custom agent requires a command.
+	if code, _ := putACPStatus(t, ts.URL+"/api/v1/acp/agents", `{"runner_id":"run_x","agent_id":"my-agent","name":"My Agent","enabled":true}`); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when custom agent lacks command, got %d", code)
+	}
+
+	// Create custom agent with startup command.
+	if code, body := putACPStatus(t, ts.URL+"/api/v1/acp/agents", `{"runner_id":"run_x","agent_id":"my-agent","name":"My Agent","command":"my-cli acp","enabled":true}`); code != http.StatusOK {
+		t.Fatalf("expected 200 creating custom agent, got %d: %s", code, body)
+	}
+
+	// Set global ACP tools and verify it propagates to all agents.
+	if code, body := putACPStatus(t, ts.URL+"/api/v1/acp/tools", `{"tools":["sessions","runners","browser"]}`); code != http.StatusOK {
+		t.Fatalf("expected 200 setting global tools, got %d: %s", code, body)
+	}
+	resp, err := http.Get(ts.URL + "/api/v1/acp/agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var agents []acp.Config
+	if err := json.NewDecoder(resp.Body).Decode(&agents); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if len(agents) != 1 || agents[0].AgentID != "my-agent" || agents[0].Command != "my-cli acp" || len(agents[0].Tools) != 3 {
+		t.Fatalf("unexpected agents after global tools update: %+v", agents)
+	}
+
+	// Deleting built-in agent is rejected; deleting custom agent succeeds.
+	reqBad, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/acp/agents?runner_id=run_x&agent_id=claude", nil)
+	resBad, err := http.DefaultClient.Do(reqBad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resBad.Body.Close()
+	if resBad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 deleting built-in agent, got %d", resBad.StatusCode)
+	}
+
+	reqDel, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/acp/agents?runner_id=run_x&agent_id=my-agent", nil)
+	resDel, err := http.DefaultClient.Do(reqDel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resDel.Body.Close()
+	if resDel.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 deleting custom agent, got %d", resDel.StatusCode)
+	}
+}
+
+func putACPStatus(t *testing.T, url, body string) (int, []byte) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPut, url, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, raw
 }
 
 func postACPStatus(t *testing.T, url, body string) (int, []byte) {
