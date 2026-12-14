@@ -643,3 +643,33 @@ func TestEnqueueOutboxEventDoesNotDuplicateSessionEvent(t *testing.T) {
 		t.Fatalf("expected 1 unacked outbox row for seq=%d, got %+v", saved.Seq, outbox)
 	}
 }
+
+func TestListSessionsExcludesOrphanSubagentSessions(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	_, _ = st.CreateOrUpdateSession(ctx, SessionRecord{ID: "sess_root", RunnerID: "run_1", Title: "Root"})
+	_, _ = st.CreateOrUpdateSession(ctx, SessionRecord{ID: "sess_sub_normal", RunnerID: "run_1", ParentSessionID: "sess_root", Depth: 1, Title: "Child"})
+	_, _ = st.CreateOrUpdateSession(ctx, SessionRecord{ID: "sess_sub_orphan", RunnerID: "run_1", Depth: 1, Title: "Orphan Subagent"})
+	_, _ = st.CreateOrUpdateSession(ctx, SessionRecord{ID: "sess_depth_only", RunnerID: "run_1", Depth: 1, Title: "Depth Child"})
+
+	roots, err := st.ListSessions(ctx, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(roots) != 1 || roots[0].ID != "sess_root" {
+		t.Fatalf("expected only sess_root when includeChildren=false, got %+v", roots)
+	}
+
+	all, err := st.ListSessions(ctx, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 4 {
+		t.Fatalf("expected all 4 sessions when includeChildren=true, got %d", len(all))
+	}
+}

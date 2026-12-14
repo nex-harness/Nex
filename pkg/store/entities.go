@@ -550,7 +550,7 @@ func (s *Store) ListSessions(ctx context.Context, runnerID string, includeChildr
 	      FROM sessions WHERE 1=1`
 	var args []any
 	if !includeChildren {
-		q += ` AND parent_session_id = ''`
+		q += ` AND parent_session_id = '' AND depth = 0 AND id NOT LIKE 'sess_sub_%'`
 	}
 	if runnerID != "" {
 		q += ` AND runner_id = ?`

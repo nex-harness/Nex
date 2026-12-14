@@ -1120,4 +1120,64 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
       useNexStore.setState({ resumeGoal: origResume });
     }
   });
+
+  it('bootstrap filters out orphan subagent sessions lacking parent_session_id', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      let body: unknown = [];
+      if (url.includes('/api/v1/preferences')) {
+        body = { locale: 'en-US', theme: 'dark' };
+      } else if (url.includes('/api/v1/sessions')) {
+        body = [
+          {
+            id: 'sess_root',
+            runner_id: 'run_mac',
+            title: 'Root Session',
+            depth: 0,
+            status: 'idle',
+            created_at: 1000,
+            updated_at: 2000,
+            last_active_at: 2000,
+          },
+          {
+            id: 'sess_sub_child',
+            runner_id: 'run_mac',
+            parent_session_id: 'sess_root',
+            title: '[worker] Child',
+            depth: 1,
+            status: 'idle',
+            created_at: 1100,
+            updated_at: 2100,
+            last_active_at: 2100,
+          },
+          {
+            id: 'sess_sub_dd04cb79',
+            runner_id: 'run_mac',
+            parent_session_id: '',
+            title: '[worker] Orphan Subagent',
+            depth: 1,
+            status: 'idle',
+            created_at: 1200,
+            updated_at: 2200,
+            last_active_at: 2200,
+          },
+        ];
+      } else if (url.includes('/api/v1/stats')) {
+        body = null;
+      }
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    try {
+      await useNexStore.getState().refreshInitialData();
+      const state = useNexStore.getState();
+      expect(state.sessions.map((s) => s.id)).toEqual(['sess_root']);
+      expect(state.childSessionsByParent.sess_root?.map((s) => s.id)).toEqual(['sess_sub_child']);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
 });

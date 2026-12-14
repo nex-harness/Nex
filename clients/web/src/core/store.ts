@@ -2603,7 +2603,9 @@ export const useNexStore = create<AppState>((set, get) => ({
       apiFetch<AppPluginRecord[]>('/api/v1/app-plugins').catch(() => []),
     ]);
 
-    const sessions = (allSessions || []).filter((s) => !s.parent_session_id);
+    const isSubagentSession = (s: SessionRecord) =>
+      Boolean(s.parent_session_id) || (s.depth ?? 0) > 0 || s.id.startsWith('sess_sub_');
+    const sessions = (allSessions || []).filter((s) => !isSubagentSession(s));
     const childSessionsByParent: Record<string, SessionRecord[]> = {};
     for (const s of allSessions || []) {
       if (s.parent_session_id) {

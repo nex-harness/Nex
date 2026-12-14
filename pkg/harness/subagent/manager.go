@@ -72,6 +72,7 @@ type RunningSubagentSnapshot struct {
 type runningEntry struct {
 	subagentID      string
 	parentSessionID string
+	parentDepth     int
 	sessionID       string
 	targetRunnerID  string
 	agentType       string
@@ -202,6 +203,7 @@ func (m *Manager) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 	entry := &runningEntry{
 		subagentID:      subID,
 		parentSessionID: req.ParentSessionID,
+		parentDepth:     req.ParentDepth,
 		sessionID:       childSessID,
 		agentType:       agentType,
 		prompt:          req.Prompt,
@@ -322,6 +324,7 @@ func (m *Manager) spawnRemote(ctx context.Context, rem RemoteExecutor, req Spawn
 	entry := &runningEntry{
 		subagentID:      subID,
 		parentSessionID: req.ParentSessionID,
+		parentDepth:     req.ParentDepth,
 		targetRunnerID:  req.TargetRunnerID,
 		agentType:       agentType,
 		prompt:          req.Prompt,
@@ -588,6 +591,7 @@ func (m *Manager) SendMessage(ctx context.Context, subagentID, message string) (
 		Prompt:          message,
 		WorkDir:         entry.workDir,
 		ParentSessionID: entry.parentSessionID,
+		ParentDepth:     entry.parentDepth,
 		AgentType:       entry.agentType,
 	}, readOnly, entry.workDir)
 	return out, err
