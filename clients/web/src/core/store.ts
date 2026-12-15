@@ -869,6 +869,7 @@ export interface AppState {
   appUpdateError: string;
   updateDownload: UpdateDownloadProgress | null;
   updateBannerDismissed: boolean;
+  serverRestarting: boolean;
 
   rightTabs: WorkbenchTab[];
   activeRightTabId: string;
@@ -928,6 +929,7 @@ export interface AppState {
   skipAppUpdateVersion: (version: string) => Promise<void>;
   dismissUpdateBanner: () => void;
   setUpdateDownload: (progress: UpdateDownloadProgress | null) => void;
+  setServerRestarting: (restarting: boolean) => void;
 
   bootstrap: () => Promise<void>;
   connectToServer: (rawUrl: string) => Promise<{ ok: boolean; error?: string }>;
@@ -1357,6 +1359,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   appUpdateError: '',
   updateDownload: null,
   updateBannerDismissed: false,
+  serverRestarting: false,
 
   openSettings: (section) => {
     const nextSection = normalizeSettingsSection(section || get().settingsSection);
@@ -1790,6 +1793,8 @@ export const useNexStore = create<AppState>((set, get) => ({
   setUpdateDownload: (progress) => set({ updateDownload: progress }),
 
   dismissUpdateBanner: () => set({ updateBannerDismissed: true }),
+
+  setServerRestarting: (restarting) => set({ serverRestarting: restarting }),
 
   setAutoCheckUpdates: async (enabled) => {
     const nextPrefs = { ...get().preferences, auto_check_updates: enabled };

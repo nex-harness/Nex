@@ -4,6 +4,7 @@ import { apiFetch } from '../core/protocol';
 import { useNexStore } from '../core/store';
 import { hostBridge } from '../host/bridge';
 import { formatMsg } from '../i18n/messages';
+import { ServerRestartOverlay } from './ServerRestartOverlay';
 
 export function UpdateBanner() {
   const locale = useNexStore((s) => s.locale);
@@ -16,11 +17,16 @@ export function UpdateBanner() {
   const setAutoDownloadUpdates = useNexStore((s) => s.setAutoDownloadUpdates);
   const skipAppUpdateVersion = useNexStore((s) => s.skipAppUpdateVersion);
   const dismissUpdateBanner = useNexStore((s) => s.dismissUpdateBanner);
+  const serverRestarting = useNexStore((s) => s.serverRestarting);
+  const setServerRestarting = useNexStore((s) => s.setServerRestarting);
   const [applyingStaged, setApplyingStaged] = useState(false);
   const [stagedError, setStagedError] = useState('');
   const [updatingServer, setUpdatingServer] = useState(false);
   const [serverUpdateError, setServerUpdateError] = useState('');
 
+  if (serverRestarting) {
+    return <ServerRestartOverlay />;
+  }
   if (!appUpdate || updateBannerDismissed) return null;
   const hasStaged = Boolean(appUpdate.staged_server_update);
   if (!hasStaged && !appUpdate.client_has_update && !appUpdate.server_has_update) return null;
@@ -38,9 +44,7 @@ export function UpdateBanner() {
     setStagedError('');
     try {
       await apiFetch('/api/v1/updates/apply-staged', { method: 'POST' });
-      window.setTimeout(() => {
-        window.location.reload();
-      }, 2500);
+      setServerRestarting(true);
     } catch (err) {
       setStagedError(err instanceof Error ? err.message : String(err));
       setApplyingStaged(false);
@@ -52,9 +56,7 @@ export function UpdateBanner() {
     setServerUpdateError('');
     try {
       await apiFetch('/api/v1/updates/self-update', { method: 'POST' });
-      window.setTimeout(() => {
-        window.location.reload();
-      }, 3000);
+      setServerRestarting(true);
     } catch (err) {
       setServerUpdateError(err instanceof Error ? err.message : String(err));
       setUpdatingServer(false);
