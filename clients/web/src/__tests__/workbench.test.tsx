@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { App } from '../App';
 import { MarkdownRenderer } from '../features/MarkdownRenderer';
 import { BROWSER_BINARY_SCREENCAST, decodePTYBinaryFrame, encodePTYBinaryFrame, PTY_BINARY_STDOUT } from '../core/protocol';
-import { applySessionEvent, emptyStreamState } from '../core/reducer';
+import { applySessionEvent, applySessionEvents, emptyStreamState } from '../core/reducer';
 import {
   sessionSubscriptionIds,
   pruneSessionStreams,
@@ -116,6 +116,44 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     });
     expect(st.latestTelemetry?.window_utilization_pct).toBe(6.8);
     expect(st.latestTelemetry?.breakdown).toHaveLength(6);
+  });
+
+  it('renders compact display_text for workflow-expanded user prompts while keeping full content in history', () => {
+    const expanded = 'You are executing the **Nex-v3 Release Workflow (`/release`)**.\n\nFollow these steps strictly...';
+    const ev = {
+      session_id: 's_wf',
+      seq: 1,
+      turn_idx: 0,
+      event_type: 'message_end',
+      payload: {
+        message: {
+          role: 'user',
+          content: [{ type: 'text', text: expanded }],
+          display_text: '/release patch',
+          timestamp: 1763452800000,
+        },
+      },
+    };
+    const single = applySessionEvent(emptyStreamState(), 'run_1', ev);
+    expect(single.items).toHaveLength(1);
+    expect(single.items[0].text).toBe('/release patch');
+
+    const batch = applySessionEvents(emptyStreamState(), 'run_1', [ev]);
+    expect(batch.items).toHaveLength(1);
+    expect(batch.items[0].text).toBe('/release patch');
+
+    // Without display_text the full user content is still rendered unchanged.
+    const plain = applySessionEvent(emptyStreamState(), 'run_1', {
+      ...ev,
+      payload: {
+        message: {
+          role: 'user',
+          content: [{ type: 'text', text: 'plain prompt' }],
+          timestamp: 1763452800000,
+        },
+      },
+    });
+    expect(plain.items[0].text).toBe('plain prompt');
   });
 
   it('starts with Side Pane closed by default, opens New Tab launcher on demand, and navigates Settings Center', () => {
