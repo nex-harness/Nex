@@ -175,13 +175,12 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { id: 'general', icon: Settings2, titleKey: 'settings.general.title', descKey: 'settings.general.desc', groupKey: 'settings.group.basics' },
   { id: 'appearance', icon: Palette, titleKey: 'settings.appearance.title', descKey: 'settings.appearance.desc', groupKey: 'settings.group.basics' },
-  { id: 'providers', icon: Package, titleKey: 'settings.modelProvider.title', descKey: 'settings.modelProvider.desc', groupKey: 'settings.group.basics' },
-  { id: 'runners', icon: HardDrive, titleKey: 'settings.remoteDevices.title', descKey: 'settings.remoteDevices.desc', groupKey: 'settings.group.basics' },
-  { id: 'credentials', icon: KeyRound, titleKey: 'settings.credentials.title', descKey: 'settings.credentials.desc', groupKey: 'settings.group.basics' },
-  { id: 'remote', icon: Radio, titleKey: 'settings.remote.title', descKey: 'settings.remote.desc', groupKey: 'settings.group.basics' },
 
-  { id: 'browser', icon: Globe, titleKey: 'settings.browser.title', descKey: 'settings.browser.desc', groupKey: 'settings.group.agentCapabilities' },
-  { id: 'computer', icon: Monitor, titleKey: 'settings.computer.title', descKey: 'settings.computer.desc', groupKey: 'settings.group.agentCapabilities' },
+  { id: 'providers', icon: Package, titleKey: 'settings.modelProvider.title', descKey: 'settings.modelProvider.desc', groupKey: 'settings.group.modelsAndInfra' },
+  { id: 'runners', icon: HardDrive, titleKey: 'settings.remoteDevices.title', descKey: 'settings.remoteDevices.desc', groupKey: 'settings.group.modelsAndInfra' },
+  { id: 'remote', icon: Radio, titleKey: 'settings.remote.title', descKey: 'settings.remote.desc', groupKey: 'settings.group.modelsAndInfra' },
+  { id: 'credentials', icon: KeyRound, titleKey: 'settings.credentials.title', descKey: 'settings.credentials.desc', groupKey: 'settings.group.modelsAndInfra' },
+
   { id: 'agents', icon: Bot, titleKey: 'settings.subagents.title', descKey: 'settings.subagents.desc', groupKey: 'settings.group.agentCapabilities' },
   { id: 'memories', icon: Brain, titleKey: 'settings.memories.title', descKey: 'settings.memories.desc', groupKey: 'settings.group.agentCapabilities' },
   { id: 'plugins', icon: Blocks, titleKey: 'settings.plugins.title', descKey: 'settings.plugins.desc', groupKey: 'settings.group.agentCapabilities' },
@@ -189,6 +188,8 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'skills', icon: WandSparkles, titleKey: 'settings.skills.title', descKey: 'settings.skills.desc', groupKey: 'settings.group.agentCapabilities' },
   { id: 'workflows', icon: Workflow, titleKey: 'settings.workflows.title', descKey: 'settings.workflows.desc', groupKey: 'settings.group.agentCapabilities' },
   { id: 'automations', icon: AlarmClock, titleKey: 'settings.automations.title', descKey: 'settings.automations.desc', groupKey: 'settings.group.agentCapabilities' },
+  { id: 'browser', icon: Globe, titleKey: 'settings.browser.title', descKey: 'settings.browser.desc', groupKey: 'settings.group.agentCapabilities' },
+  { id: 'computer', icon: Monitor, titleKey: 'settings.computer.title', descKey: 'settings.computer.desc', groupKey: 'settings.group.agentCapabilities' },
 
   { id: 'usage', icon: BarChart3, titleKey: 'settings.usage.title', descKey: 'settings.usage.desc', groupKey: 'settings.group.dataAndStats' },
   { id: 'archives', icon: Archive, titleKey: 'settings.archives.title', descKey: 'settings.archives.desc', groupKey: 'settings.group.dataAndStats' },
@@ -197,6 +198,7 @@ const NAV_ITEMS: NavItem[] = [
 
 const GROUP_KEYS: MessageKey[] = [
   'settings.group.basics',
+  'settings.group.modelsAndInfra',
   'settings.group.agentCapabilities',
   'settings.group.dataAndStats',
 ];
@@ -399,18 +401,10 @@ export function SettingsPage() {
 /* General                                                                    */
 /* -------------------------------------------------------------------------- */
 
-const THEME_OPTIONS = [
-  { id: 'system' as const, icon: Monitor, labelKey: 'settings.theme.system' as MessageKey },
-  { id: 'light' as const, icon: Sun, labelKey: 'settings.theme.light' as MessageKey },
-  { id: 'dark' as const, icon: Moon, labelKey: 'settings.theme.dark' as MessageKey },
-];
-
 function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void }) {
   const {
     locale,
     setLocale,
-    defaultPermissionMode,
-    setDefaultPermissionMode,
     preferences,
     hostInfo,
     remoteTransportStatus,
@@ -422,55 +416,9 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
     checkingAppUpdate,
     checkForAppUpdates,
     refreshInitialData,
-    updateThemeQuick,
-    providers,
-    models,
   } = useNexStore();
 
-  const [autoArchiveEnabled, setAutoArchiveEnabled] = useState(
-    preferences.auto_archive_after_days > 0,
-  );
-  const [archiveDays, setArchiveDays] = useState(
-    preferences.auto_archive_after_days > 0 ? preferences.auto_archive_after_days : 30,
-  );
   const [notifyPerm, setNotifyPerm] = useState(() => hostBridge.getNotificationPermission());
-  const [globalInstr, setGlobalInstr] = useState('');
-  const [globalInstrPath, setGlobalInstrPath] = useState('~/.nex/AGENTS.md');
-  const [globalInstrLoading, setGlobalInstrLoading] = useState(true);
-  const [globalInstrSaving, setGlobalInstrSaving] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    apiFetch<{ content: string; path: string }>('/api/v1/instructions/global')
-      .then((res) => {
-        if (cancelled) return;
-        setGlobalInstr(res?.content ?? '');
-        if (res?.path) setGlobalInstrPath(res.path);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (!cancelled) setGlobalInstrLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const saveGlobalInstructions = async () => {
-    setGlobalInstrSaving(true);
-    try {
-      const res = await apiFetch<{ content: string; path: string }>('/api/v1/instructions/global', {
-        method: 'PUT',
-        body: JSON.stringify({ content: globalInstr }),
-      });
-      if (res?.path) setGlobalInstrPath(res.path);
-      onFlash(formatMsg(locale, 'settings.instructions.saved'));
-    } catch (err) {
-      onFlash(formatMsg(locale, 'settings.multimodalSaveFailed', { error: String(err) }));
-    } finally {
-      setGlobalInstrSaving(false);
-    }
-  };
 
   const notifyEnabled = preferences.notify_enabled !== false;
   const notifyOnComplete = preferences.notify_on_complete !== false;
@@ -510,31 +458,6 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
       body: JSON.stringify(next),
     }).catch(() => {});
     await refreshInitialData();
-  };
-
-  const enabledProviderIds = new Set(providers.filter((p) => p.enabled).map((p) => p.id));
-  const selectableGoalVerifierModels = models.filter(
-    (m) => enabledProviderIds.size === 0 || enabledProviderIds.has(m.provider_id),
-  );
-  const chatMaxTurns = preferences.chat_max_turns ?? 0;
-  const subagentMaxTurns = preferences.subagent_max_turns ?? 40;
-  const cronMaxTurns = preferences.cron_max_turns ?? 40;
-  const goalMaxRounds = preferences.goal_max_rounds ?? 8;
-  const goalMaxTurnsPerRound = preferences.goal_max_turns_per_round ?? 40;
-  const goalMaxNoProgress = preferences.goal_max_consecutive_no_progress ?? 2;
-  const goalVerifierValue =
-    preferences.goal_verifier_provider_id && preferences.goal_verifier_model_id
-      ? `${preferences.goal_verifier_provider_id}::${preferences.goal_verifier_model_id}`
-      : '';
-
-  const toggleAutoArchive = (enabled: boolean) => {
-    setAutoArchiveEnabled(enabled);
-    void savePreferences({ auto_archive_after_days: enabled ? archiveDays : 0 });
-  };
-
-  const changeArchiveDays = (days: number) => {
-    setArchiveDays(days);
-    if (autoArchiveEnabled) void savePreferences({ auto_archive_after_days: days });
   };
 
   return (
@@ -636,28 +559,6 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
 
       <SettingsGroupCard>
         <SettingsRow
-          label={formatMsg(locale, 'about.checkUpdates')}
-          description={
-            appUpdate?.latest_version
-              ? `${hostInfo?.version || appUpdate.server_version || ''} · ${appUpdate.latest_version}`
-              : hostInfo?.version || ''
-          }
-        >
-          <button
-            type="button"
-            data-testid="settings-check-updates-btn"
-            disabled={checkingAppUpdate}
-            onClick={() => void checkForAppUpdates(true)}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
-          >
-            <RefreshCw className={`size-3.5 ${checkingAppUpdate ? 'animate-spin' : ''}`} />
-            <span>{formatMsg(locale, 'about.checkUpdates')}</span>
-          </button>
-        </SettingsRow>
-      </SettingsGroupCard>
-
-      <SettingsGroupCard>
-        <SettingsRow
           label={formatMsg(locale, 'settings.locale')}
           description={
             formatMsg(locale, 'settings.displayLanguageForTheApp')
@@ -675,121 +576,57 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
             ))}
           </select>
         </SettingsRow>
-
-        <SettingsRow
-          label={formatMsg(locale, 'settings.themeMode')}
-          description={
-            formatMsg(locale, 'settings.useLightDarkOrMatch')
-          }
-        >
-          <div className="inline-flex w-full items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5">
-            {THEME_OPTIONS.map(({ id, icon: Icon, labelKey }) => {
-              const active = preferences.theme === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => {
-                    void updateThemeQuick(id);
-                    onFlash(formatMsg(locale, 'settings.themeUpdated'));
-                  }}
-                  className={`flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md text-ui-sm transition-colors ${
-                    active
-                      ? 'bg-card font-medium text-foreground shadow-2xs'
-                      : 'text-foreground-subtle hover:text-foreground'
-                  }`}
-                >
-                  <Icon className="size-3.5 shrink-0" />
-                  <span className="truncate">{formatMsg(locale, labelKey)}</span>
-                </button>
-              );
-            })}
-          </div>
-        </SettingsRow>
-
-        <SettingsRow
-          label={formatMsg(locale, 'settings.defaultPermissionMode')}
-          description={
-            formatMsg(locale, 'settings.appliedToNewSessionsUntil')
-          }
-        >
-          <select
-            value={defaultPermissionMode}
-            onChange={(e) =>
-              setDefaultPermissionMode(e.target.value as 'full_access' | 'interactive' | 'read_only' | 'plan')
-            }
-            className={settingsSelectClass}
-          >
-            <option value="interactive">{formatMsg(locale, 'mode.default')}</option>
-            <option value="full_access">{formatMsg(locale, 'mode.fullAccess')}</option>
-            <option value="read_only">{formatMsg(locale, 'mode.readOnly')}</option>
-            <option value="plan">{formatMsg(locale, 'mode.plan')}</option>
-          </select>
-        </SettingsRow>
-
-        <SettingsRow
-          label={formatMsg(locale, 'settings.autoCheckUpdates')}
-          description={formatMsg(locale, 'settings.autoCheckUpdatesDesc')}
-        >
-          <Toggle
-            checked={preferences.auto_check_updates !== false}
-            onChange={(checked) => void useNexStore.getState().setAutoCheckUpdates(checked)}
-            label={formatMsg(locale, 'settings.autoCheckUpdates')}
-          />
-        </SettingsRow>
-
-        {hostBridge.kind !== 'browser' && (
-          <SettingsRow
-            label={formatMsg(locale, 'settings.autoDownloadUpdates')}
-            description={formatMsg(locale, 'settings.autoDownloadUpdatesDesc')}
-          >
-            <Toggle
-              checked={Boolean(preferences.auto_download_updates)}
-              onChange={(checked) => void useNexStore.getState().setAutoDownloadUpdates(checked)}
-              label={formatMsg(locale, 'settings.autoDownloadUpdates')}
-            />
-          </SettingsRow>
-        )}
       </SettingsGroupCard>
 
-      <div data-testid="settings-global-instructions" className="space-y-3">
+      <div className="space-y-3">
         <SectionHeading
-          title={formatMsg(locale, 'settings.instructions.title')}
-          description={formatMsg(locale, 'settings.instructions.desc')}
+          title={formatMsg(locale, 'settings.updates.title')}
+          description={formatMsg(locale, 'settings.updates.desc')}
         />
         <SettingsGroupCard>
-          <div className="space-y-3 p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-ui-xs text-foreground-subtle">
-              <span className="font-mono text-foreground-subtlest">
-                {globalInstrPath || formatMsg(locale, 'settings.instructions.path')}
-              </span>
-              <span>{formatMsg(locale, 'settings.instructions.hint')}</span>
-            </div>
-            <textarea
-              rows={8}
-              value={globalInstr}
-              disabled={globalInstrLoading}
-              onChange={(e) => setGlobalInstr(e.target.value)}
-              placeholder={
-                globalInstrLoading
-                  ? formatMsg(locale, 'settings.instructions.loading')
-                  : formatMsg(locale, 'settings.instructions.placeholder')
-              }
-              className="w-full resize-y rounded-lg border border-border bg-input p-3 font-mono text-ui-sm text-foreground placeholder-foreground-subtlest outline-none focus:border-primary"
+          <SettingsRow
+            label={formatMsg(locale, 'about.checkUpdates')}
+            description={
+              appUpdate?.latest_version
+                ? `${hostInfo?.version || appUpdate.server_version || ''} · ${appUpdate.latest_version}`
+                : hostInfo?.version || ''
+            }
+          >
+            <button
+              type="button"
+              data-testid="settings-check-updates-btn"
+              disabled={checkingAppUpdate}
+              onClick={() => void checkForAppUpdates(true)}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
+            >
+              <RefreshCw className={`size-3.5 ${checkingAppUpdate ? 'animate-spin' : ''}`} />
+              <span>{formatMsg(locale, 'about.checkUpdates')}</span>
+            </button>
+          </SettingsRow>
+
+          <SettingsRow
+            label={formatMsg(locale, 'settings.autoCheckUpdates')}
+            description={formatMsg(locale, 'settings.autoCheckUpdatesDesc')}
+          >
+            <Toggle
+              checked={preferences.auto_check_updates !== false}
+              onChange={(checked) => void useNexStore.getState().setAutoCheckUpdates(checked)}
+              label={formatMsg(locale, 'settings.autoCheckUpdates')}
             />
-            <div className="flex items-center justify-end">
-              <button
-                type="button"
-                disabled={globalInstrLoading || globalInstrSaving}
-                onClick={() => void saveGlobalInstructions()}
-                className="h-8 rounded-lg bg-primary px-4 text-ui-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-              >
-                {globalInstrSaving
-                  ? formatMsg(locale, 'settings.saving')
-                  : formatMsg(locale, 'settings.saveChanges')}
-              </button>
-            </div>
-          </div>
+          </SettingsRow>
+
+          {hostBridge.kind !== 'browser' && (
+            <SettingsRow
+              label={formatMsg(locale, 'settings.autoDownloadUpdates')}
+              description={formatMsg(locale, 'settings.autoDownloadUpdatesDesc')}
+            >
+              <Toggle
+                checked={Boolean(preferences.auto_download_updates)}
+                onChange={(checked) => void useNexStore.getState().setAutoDownloadUpdates(checked)}
+                label={formatMsg(locale, 'settings.autoDownloadUpdates')}
+              />
+            </SettingsRow>
+          )}
         </SettingsGroupCard>
       </div>
 
@@ -945,226 +782,6 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
           </SettingsRow>
         </SettingsGroupCard>
       </div>
-
-      <SectionHeading
-        title={formatMsg(locale, 'settings.sessionStorage')}
-        description={
-          formatMsg(locale, 'settings.keepTheActiveWorkspaceLean')
-        }
-      />
-
-      <SettingsGroupCard>
-        <SettingsRow
-          label={formatMsg(locale, 'settings.autoArchiveOldSessions')}
-          description={
-            formatMsg(locale, 'settings.idleSessionsMoveToArchive')
-          }
-        >
-          <Toggle
-            checked={autoArchiveEnabled}
-            onChange={toggleAutoArchive}
-            label={formatMsg(locale, 'settings.autoArchiveOldSessions')}
-          />
-        </SettingsRow>
-
-        {autoArchiveEnabled ? (
-          <SettingsRow
-            label={formatMsg(locale, 'settings.archiveAfter')}
-            description={
-              formatMsg(locale, 'settings.sessionsOlderThanThisThreshold')
-            }
-          >
-            <select
-              value={archiveDays}
-              onChange={(e) => changeArchiveDays(Number(e.target.value))}
-              className={settingsSelectClass}
-            >
-              {[3, 7, 14, 30].map((d) => (
-                <option key={d} value={d}>
-                  {formatMsg(locale, 'settings.days', { d })}
-                </option>
-              ))}
-            </select>
-          </SettingsRow>
-        ) : null}
-      </SettingsGroupCard>
-
-      <SectionHeading
-        title={formatMsg(locale, 'settings.turnLimits.title')}
-        description={formatMsg(locale, 'settings.turnLimits.desc')}
-      />
-
-      <SettingsGroupCard>
-        <SettingsRow
-          label={formatMsg(locale, 'settings.turnLimits.chat')}
-          description={formatMsg(locale, 'settings.turnLimits.chatDesc')}
-        >
-          <div className="flex items-center gap-2">
-            <input
-              type="number"
-              min={0}
-              max={500}
-              data-testid="settings-chat-max-turns"
-              value={chatMaxTurns}
-              onChange={(e) => {
-                const raw = Number(e.target.value);
-                const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(500, Math.round(raw))) : 0;
-                void savePreferences({ chat_max_turns: clamped });
-              }}
-              className={`${settingsInputClass} w-24 text-right tabular-nums`}
-            />
-            {chatMaxTurns === 0 && (
-              <span className="text-ui-xs text-foreground-subtlest">
-                {formatMsg(locale, 'settings.turnLimits.unlimited')}
-              </span>
-            )}
-          </div>
-        </SettingsRow>
-
-        <SettingsRow
-          label={formatMsg(locale, 'settings.turnLimits.subagent')}
-          description={formatMsg(locale, 'settings.turnLimits.subagentDesc')}
-        >
-          <div className="flex items-center gap-2">
-            <input
-              type="number"
-              min={0}
-              max={500}
-              data-testid="settings-subagent-max-turns"
-              value={subagentMaxTurns}
-              onChange={(e) => {
-                const raw = Number(e.target.value);
-                const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(500, Math.round(raw))) : 40;
-                void savePreferences({ subagent_max_turns: clamped });
-              }}
-              className={`${settingsInputClass} w-24 text-right tabular-nums`}
-            />
-            {subagentMaxTurns === 0 && (
-              <span className="text-ui-xs text-foreground-subtlest">
-                {formatMsg(locale, 'settings.turnLimits.unlimited')}
-              </span>
-            )}
-          </div>
-        </SettingsRow>
-
-        <SettingsRow
-          label={formatMsg(locale, 'settings.turnLimits.cron')}
-          description={formatMsg(locale, 'settings.turnLimits.cronDesc')}
-        >
-          <div className="flex items-center gap-2">
-            <input
-              type="number"
-              min={0}
-              max={500}
-              data-testid="settings-cron-max-turns"
-              value={cronMaxTurns}
-              onChange={(e) => {
-                const raw = Number(e.target.value);
-                const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(500, Math.round(raw))) : 40;
-                void savePreferences({ cron_max_turns: clamped });
-              }}
-              className={`${settingsInputClass} w-24 text-right tabular-nums`}
-            />
-            {cronMaxTurns === 0 && (
-              <span className="text-ui-xs text-foreground-subtlest">
-                {formatMsg(locale, 'settings.turnLimits.unlimited')}
-              </span>
-            )}
-          </div>
-        </SettingsRow>
-      </SettingsGroupCard>
-
-      <SectionHeading
-        title={formatMsg(locale, 'settings.goal.title')}
-        description={formatMsg(locale, 'settings.goal.desc')}
-      />
-
-      <SettingsGroupCard>
-        <SettingsRow
-          label={formatMsg(locale, 'settings.goal.maxRounds')}
-          description={formatMsg(locale, 'settings.goal.maxRoundsDesc')}
-        >
-          <input
-            type="number"
-            min={1}
-            max={30}
-            data-testid="settings-goal-max-rounds"
-            value={goalMaxRounds}
-            onChange={(e) => {
-              const raw = Number(e.target.value);
-              const clamped = Number.isFinite(raw) ? Math.max(1, Math.min(30, Math.round(raw))) : 8;
-              void savePreferences({ goal_max_rounds: clamped });
-            }}
-            className={`${settingsInputClass} w-24 text-right tabular-nums`}
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          label={formatMsg(locale, 'settings.goal.maxTurnsPerRound')}
-          description={formatMsg(locale, 'settings.goal.maxTurnsPerRoundDesc')}
-        >
-          <input
-            type="number"
-            min={10}
-            max={100}
-            data-testid="settings-goal-max-turns"
-            value={goalMaxTurnsPerRound}
-            onChange={(e) => {
-              const raw = Number(e.target.value);
-              const clamped = Number.isFinite(raw) ? Math.max(10, Math.min(100, Math.round(raw))) : 40;
-              void savePreferences({ goal_max_turns_per_round: clamped });
-            }}
-            className={`${settingsInputClass} w-24 text-right tabular-nums`}
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          label={formatMsg(locale, 'settings.goal.maxNoProgress')}
-          description={formatMsg(locale, 'settings.goal.maxNoProgressDesc')}
-        >
-          <input
-            type="number"
-            min={1}
-            max={5}
-            data-testid="settings-goal-max-no-progress"
-            value={goalMaxNoProgress}
-            onChange={(e) => {
-              const raw = Number(e.target.value);
-              const clamped = Number.isFinite(raw) ? Math.max(1, Math.min(5, Math.round(raw))) : 2;
-              void savePreferences({ goal_max_consecutive_no_progress: clamped });
-            }}
-            className={`${settingsInputClass} w-24 text-right tabular-nums`}
-          />
-        </SettingsRow>
-
-        <SettingsRow
-          label={formatMsg(locale, 'settings.goal.verifierModel')}
-          description={formatMsg(locale, 'settings.goal.verifierModelDesc')}
-        >
-          <select
-            data-testid="settings-goal-verifier-model"
-            value={goalVerifierValue}
-            onChange={(e) => {
-              const val = e.target.value;
-              if (!val) {
-                void savePreferences({ goal_verifier_provider_id: '', goal_verifier_model_id: '' });
-              } else {
-                const [pid, mid] = val.split('::');
-                void savePreferences({ goal_verifier_provider_id: pid, goal_verifier_model_id: mid });
-              }
-            }}
-            className={settingsSelectClass}
-          >
-            <option value="">{formatMsg(locale, 'capabilities.followActiveSessionModel')}</option>
-            {selectableGoalVerifierModels.map((m) => (
-              <option key={`${m.provider_id}::${m.id}`} value={`${m.provider_id}::${m.id}`}>
-                {m.display_name || m.id} ({m.provider_id})
-              </option>
-            ))}
-          </select>
-        </SettingsRow>
-      </SettingsGroupCard>
-
     </div>
   );
 }

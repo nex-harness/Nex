@@ -7,6 +7,7 @@ import { SessionRecord, UsageSummary, UsageTimePoint } from '../core/types';
 import {
   SettingsGroupCard,
   SettingsRow,
+  Toggle,
   settingsInputClass,
   settingsSelectClass,
 } from './SettingsPage';
@@ -602,7 +603,12 @@ export function ArchivesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
     deleteArchivedPermanently,
   } = useNexStore();
 
-  const [days, setDays] = useState(preferences.auto_archive_after_days);
+  const [autoArchiveEnabled, setAutoArchiveEnabled] = useState(
+    preferences.auto_archive_after_days > 0,
+  );
+  const [days, setDays] = useState(
+    preferences.auto_archive_after_days > 0 ? preferences.auto_archive_after_days : 7,
+  );
   const [search, setSearch] = useState('');
   const [sortOrder, setSortOrder] = useState<'updated' | 'created'>('updated');
 
@@ -616,44 +622,64 @@ export function ArchivesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
       )
     : sortedSessions;
 
-  const savePolicy = async () => {
+  const savePolicy = async (nextDays: number) => {
     await apiFetch('/api/v1/preferences', {
       method: 'PUT',
-      body: JSON.stringify({ ...preferences, auto_archive_after_days: days }),
+      body: JSON.stringify({ ...preferences, auto_archive_after_days: nextDays }),
     }).catch(() => {});
     await refreshInitialData();
     onFlash(
-      formatMsg(locale, 'analytics.autoArchivePolicyUpdatedDays', { days }),
+      formatMsg(locale, 'analytics.autoArchivePolicyUpdatedDays', { days: nextDays }),
     );
+  };
+
+  const toggleAutoArchive = (enabled: boolean) => {
+    setAutoArchiveEnabled(enabled);
+    const targetDays = enabled ? Math.max(1, days || 7) : 0;
+    if (enabled && targetDays !== days) {
+      setDays(targetDays);
+    }
+    void savePolicy(targetDays);
   };
 
   return (
     <div className="space-y-6">
       <SettingsGroupCard>
         <SettingsRow
-          label={formatMsg(locale, 'analytics.autoArchivePolicy')}
-          description={
-            formatMsg(locale, 'analytics.idleSessionsMoveFromMain')
-          }
+          label={formatMsg(locale, 'settings.autoArchiveOldSessions')}
+          description={formatMsg(locale, 'settings.idleSessionsMoveToArchive')}
         >
-          <input
-            type="number"
-            min={0}
-            value={days}
-            onChange={(e) => setDays(Number(e.target.value))}
-            className="h-9 w-20 rounded-lg border border-border bg-input px-3 font-mono text-ui-base tabular-nums text-foreground"
+          <Toggle
+            checked={autoArchiveEnabled}
+            onChange={toggleAutoArchive}
+            label={formatMsg(locale, 'settings.autoArchiveOldSessions')}
           />
-          <span className="shrink-0 text-ui-sm text-foreground-subtle">
-            {formatMsg(locale, 'analytics.days')}
-          </span>
-          <button
-            type="button"
-            onClick={() => void savePolicy()}
-            className="h-8 shrink-0 rounded-lg bg-primary px-3.5 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
-          >
-            {formatMsg(locale, 'common.save')}
-          </button>
         </SettingsRow>
+
+        {autoArchiveEnabled ? (
+          <SettingsRow
+            label={formatMsg(locale, 'analytics.autoArchivePolicy')}
+            description={formatMsg(locale, 'analytics.idleSessionsMoveFromMain')}
+          >
+            <input
+              type="number"
+              min={1}
+              value={days}
+              onChange={(e) => setDays(Math.max(1, Number(e.target.value) || 1))}
+              className="h-9 w-20 rounded-lg border border-border bg-input px-3 font-mono text-ui-base tabular-nums text-foreground"
+            />
+            <span className="shrink-0 text-ui-sm text-foreground-subtle">
+              {formatMsg(locale, 'analytics.days')}
+            </span>
+            <button
+              type="button"
+              onClick={() => void savePolicy(Math.max(1, days || 7))}
+              className="h-8 shrink-0 rounded-lg bg-primary px-3.5 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
+            >
+              {formatMsg(locale, 'common.save')}
+            </button>
+          </SettingsRow>
+        ) : null}
       </SettingsGroupCard>
 
       <div className="flex flex-wrap items-center justify-between gap-2">

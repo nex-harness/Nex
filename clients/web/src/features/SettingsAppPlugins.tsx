@@ -23,7 +23,13 @@ import {
   PluginCatalogResponse,
 } from '../core/types';
 import { formatMsg, formatRelativeTimeShort } from '../i18n/messages';
-import { SectionHeading, SettingsGroupCard, Toggle } from './SettingsPage';
+import {
+  SectionHeading,
+  SettingsGroupCard,
+  Toggle,
+  settingsInputClass,
+  settingsSelectClass,
+} from './SettingsPage';
 
 type PluginCategory = 'all' | 'providers' | 'workflows' | 'builtin' | 'tools' | 'apps';
 type MarketTab = 'official' | 'community';
@@ -456,17 +462,17 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
         })}
       />
 
-      {/* Magpie-inspired Plugin Marketplace */}
+      {/* Marketplace */}
       <div data-testid="app-plugins-marketplace" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex rounded-lg border border-border bg-card p-0.5 text-ui-xs">
+          <div className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5 text-ui-xs">
             <button
               type="button"
               data-testid="app-plugins-market-tab-official"
               onClick={() => setMarketTab('official')}
-              className={`rounded-md px-3 py-1 font-medium transition-colors ${
+              className={`rounded-md px-3 py-1 transition-colors ${
                 marketTab === 'official'
-                  ? 'bg-brand-blue text-white'
+                  ? 'bg-card font-medium text-foreground shadow-2xs'
                   : 'text-foreground-subtle hover:text-foreground'
               }`}
             >
@@ -476,9 +482,9 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
               type="button"
               data-testid="app-plugins-market-tab-community"
               onClick={() => setMarketTab('community')}
-              className={`rounded-md px-3 py-1 font-medium transition-colors ${
+              className={`rounded-md px-3 py-1 transition-colors ${
                 marketTab === 'community'
-                  ? 'bg-brand-blue text-white'
+                  ? 'bg-card font-medium text-foreground shadow-2xs'
                   : 'text-foreground-subtle hover:text-foreground'
               }`}
             >
@@ -495,7 +501,7 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                 value={marketSearch}
                 onChange={(e) => setMarketSearch(e.target.value)}
                 placeholder={formatMsg(locale, 'appPlugins.marketSearchPlaceholder')}
-                className="h-8 w-56 rounded-lg border border-border bg-background pl-8 pr-2.5 text-ui-xs text-foreground focus:outline-none"
+                className="h-8 w-56 rounded-lg border border-border bg-input pl-8 pr-2.5 text-ui-sm text-foreground placeholder-foreground-subtlest focus:outline-none"
               />
             </div>
             <button
@@ -503,7 +509,7 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
               data-testid="app-plugins-catalog-refresh"
               disabled={catalogLoading}
               onClick={() => void fetchCatalog()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 text-ui-xs font-medium text-foreground hover:bg-hover disabled:opacity-60"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
             >
               <RefreshCw className={`size-3.5 ${catalogLoading ? 'animate-spin' : ''}`} />
               <span>{formatMsg(locale, catalogLoading ? 'appPlugins.marketRefreshing' : 'appPlugins.marketRefresh')}</span>
@@ -520,9 +526,9 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                 type="button"
                 data-testid={`app-plugins-market-filter-${tab.id}`}
                 onClick={() => setMarketCategory(tab.id)}
-                className={`rounded-full border px-3 py-1 text-ui-xs font-medium transition-colors ${
+                className={`rounded-lg border px-2.5 py-1 text-ui-xs font-medium transition-colors ${
                   active
-                    ? 'border-brand-blue bg-brand-blue text-white'
+                    ? 'border-transparent bg-primary text-primary-foreground'
                     : 'border-border bg-card text-foreground-subtle hover:bg-hover hover:text-foreground'
                 }`}
               >
@@ -533,8 +539,8 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
         </div>
 
         {catalog?.error && (
-          <div className="flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-ui-xs text-foreground-subtle">
-            <AlertCircle className="size-3.5 shrink-0 text-destructive" />
+          <div className="flex items-center gap-2 rounded-xl border border-border bg-card px-4 py-2.5 text-ui-sm text-foreground-subtle">
+            <AlertCircle className="size-4 shrink-0 text-destructive" />
             <span>{formatMsg(locale, 'appPlugins.marketError', { error: catalog.error })}</span>
           </div>
         )}
@@ -543,7 +549,7 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
           <SettingsGroupCard>
             <div
               data-testid={marketTab === 'community' ? 'app-plugins-community-empty' : 'app-plugins-official-empty'}
-              className="p-6 text-center text-ui-xs text-foreground-subtlest"
+              className="px-5 py-10 text-center text-ui-sm text-foreground-subtlest"
             >
               {formatMsg(
                 locale,
@@ -553,12 +559,12 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
           </SettingsGroupCard>
         ) : activeCatalog.length === 0 ? (
           <SettingsGroupCard>
-            <div className="p-6 text-center text-ui-xs text-foreground-subtlest">
+            <div className="px-5 py-10 text-center text-ui-sm text-foreground-subtlest">
               {formatMsg(locale, 'appPlugins.marketEmptySearch')}
             </div>
           </SettingsGroupCard>
         ) : (
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {activeCatalog.map((item) => {
               const busy = installingCatalogId === item.id;
               return (
@@ -566,17 +572,17 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                   key={item.id}
                   data-testid={`app-plugins-catalog-card-${item.id}`}
                   onClick={() => setSelectedCatalogItem(item)}
-                  className="flex cursor-pointer flex-col justify-between gap-3 rounded-xl border border-border bg-card p-3.5 transition-colors hover:border-brand-blue/50 hover:bg-hover/40"
+                  className="flex cursor-pointer flex-col justify-between gap-3 rounded-2xl border border-border bg-card p-5 transition-colors hover:border-border-hover hover:bg-hover/30"
                 >
-                  <div className="space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand-blue/10 text-brand-blue">
+                  <div className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-border bg-surface text-foreground-subtle">
                           <Puzzle className="size-4" />
                         </div>
                         <div className="min-w-0">
-                          <div className="truncate text-ui-sm font-semibold text-foreground">{item.name}</div>
-                          <div className="flex items-center gap-1 text-[11px] text-success-surface-fg">
+                          <div className="truncate text-ui-base font-medium text-foreground">{item.name}</div>
+                          <div className="flex items-center gap-1 text-ui-xs text-success-surface-fg">
                             <ShieldCheck className="size-3 shrink-0" />
                             <span className="truncate">
                               {formatMsg(
@@ -596,11 +602,11 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                           e.stopPropagation();
                           void handleInstallCatalogItem(item);
                         }}
-                        className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2.5 text-ui-xs font-medium transition-colors ${
+                        className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-ui-xs font-medium transition-colors ${
                           item.installed && !item.update_available
-                            ? 'border border-border bg-surface text-foreground-subtle'
-                            : 'border border-border bg-background text-foreground hover:border-brand-blue hover:text-brand-blue'
-                        } disabled:opacity-70`}
+                            ? 'border-border bg-surface text-foreground-subtle'
+                            : 'border-border bg-card text-foreground hover:bg-hover'
+                        } disabled:opacity-60`}
                       >
                         {item.installed && !item.update_available ? (
                           <>
@@ -626,21 +632,23 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                     </div>
 
                     {item.description && (
-                      <p className="line-clamp-2 text-ui-xs text-foreground-subtle">{item.description}</p>
+                      <p className="line-clamp-2 text-ui-sm leading-relaxed text-foreground-subtle">
+                        {item.description}
+                      </p>
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-border/60 pt-2 text-[11px] text-foreground-subtlest">
-                    <div className="flex flex-wrap items-center gap-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3 text-ui-xs text-foreground-subtlest">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {(item.provides || []).slice(0, 3).map((cap) => (
                         <span
                           key={cap}
-                          className="rounded border border-border/70 px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtle"
+                          className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle"
                         >
                           {cap}
                         </span>
                       ))}
-                      <span className="font-mono text-[10px]">v{item.version}</span>
+                      <span className="font-mono text-ui-xs">v{item.version}</span>
                     </div>
                     <button
                       type="button"
@@ -649,7 +657,7 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                         e.stopPropagation();
                         setSelectedCatalogItem(item);
                       }}
-                      className="text-[11px] font-medium text-brand-blue hover:underline"
+                      className="text-ui-xs font-medium text-foreground-subtle hover:text-foreground hover:underline"
                     >
                       {formatMsg(locale, 'appPlugins.marketDetails')}
                     </button>
@@ -662,10 +670,8 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
       </div>
 
       {/* Installed & Built-in Plugins */}
-      <div className="space-y-3 pt-2">
-        <div className="text-ui-sm font-semibold text-foreground">
-          {formatMsg(locale, 'appPlugins.installedHeading')}
-        </div>
+      <div className="space-y-3">
+        <SectionHeading title={formatMsg(locale, 'appPlugins.installedHeading')} />
 
         {appPlugins.length > 0 && (
           <div data-testid="app-plugins-category-tabs" className="flex flex-wrap items-center gap-1.5">
@@ -677,9 +683,9 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                   type="button"
                   data-testid={`app-plugins-filter-${tab.id}`}
                   onClick={() => setCategoryFilter(tab.id)}
-                  className={`rounded-full border px-3 py-1 text-ui-xs font-medium transition-colors ${
+                  className={`rounded-lg border px-2.5 py-1 text-ui-xs font-medium transition-colors ${
                     active
-                      ? 'border-brand-blue bg-brand-blue text-white'
+                      ? 'border-transparent bg-primary text-primary-foreground'
                       : 'border-border bg-card text-foreground-subtle hover:bg-hover hover:text-foreground'
                   }`}
                 >
@@ -692,13 +698,13 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
 
         {appPlugins.length === 0 ? (
           <SettingsGroupCard>
-            <div className="p-5 text-center text-ui-xs text-foreground-subtlest">
+            <div className="px-5 py-10 text-center text-ui-sm text-foreground-subtlest">
               {formatMsg(locale, 'appPlugins.empty')}
             </div>
           </SettingsGroupCard>
         ) : filteredPlugins.length === 0 ? (
           <SettingsGroupCard>
-            <div className="p-5 text-center text-ui-xs text-foreground-subtlest">
+            <div className="px-5 py-10 text-center text-ui-sm text-foreground-subtlest">
               {formatMsg(locale, 'appPlugins.filterEmpty')}
             </div>
           </SettingsGroupCard>
@@ -725,41 +731,41 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
 
             return (
               <SettingsGroupCard key={p.id}>
-                <div data-testid={`app-plugin-card-${p.id}`} className="divide-y divide-border/70">
-                  <div className="flex flex-wrap items-center justify-between gap-2 p-4">
-                    <div className="min-w-0 flex-1 space-y-1">
+                <div data-testid={`app-plugin-card-${p.id}`} className="divide-y divide-border">
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+                    <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
-                        <Puzzle className="size-4 text-brand-blue" />
-                        <span className="text-ui-sm font-semibold text-foreground">{p.name}</span>
-                        <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtle">
+                        <Puzzle className="size-4 shrink-0 text-foreground-subtle" />
+                        <span className="text-ui-base font-medium text-foreground">{p.name}</span>
+                        <span className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle">
                           v{p.version}
                         </span>
                         {isBuiltin && (
                           <span
                             data-testid={`app-plugin-builtin-badge-${p.id}`}
-                            className="rounded bg-brand-blue/15 px-1.5 py-0.5 text-[10px] font-medium text-brand-blue"
+                            className="rounded-md border border-border bg-surface px-1.5 py-0.5 text-ui-xs font-medium text-foreground"
                           >
                             {formatMsg(locale, 'appPlugins.badgeBuiltin')}
                           </span>
                         )}
                         <span
                           data-testid={`app-plugin-runtime-badge-${p.id}`}
-                          className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtle"
+                          className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle"
                         >
                           {formatMsg(locale, 'appPlugins.badgeRuntime', { runtime: p.runtime || 'js' })}
                         </span>
-                        <span className="rounded bg-surface px-1.5 py-0.5 text-[10px] text-foreground-subtle">
+                        <span className="rounded-md border border-border bg-surface px-1.5 py-0.5 text-ui-xs text-foreground-subtle">
                           {formatMsg(locale, hasUi ? 'appPlugins.badgeUi' : 'appPlugins.badgeHeadless')}
                         </span>
                         {!isBuiltin && (
-                          <span className="rounded bg-surface px-1.5 py-0.5 text-[10px] text-foreground-subtlest">
+                          <span className="rounded-md border border-border bg-surface px-1.5 py-0.5 text-ui-xs text-foreground-subtlest">
                             {formatMsg(locale, p.source_kind === 'archive' ? 'appPlugins.badgeArchive' : 'appPlugins.badgeDevDir')}
                           </span>
                         )}
                         {provides.map((cap) => (
                           <span
                             key={cap}
-                            className="rounded border border-border/70 px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtle"
+                            className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle"
                           >
                             {cap}
                           </span>
@@ -767,29 +773,31 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                         {isProviderPlugin && providerDriver && (
                           <span
                             data-testid={`app-plugin-provider-driver-${p.id}`}
-                            className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtle"
+                            className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle"
                           >
                             {formatMsg(locale, 'appPlugins.providerDriver', { driver: providerDriver })}
                           </span>
                         )}
                       </div>
-                      {p.description && <p className="text-ui-xs text-foreground-subtle">{p.description}</p>}
+                      {p.description && (
+                        <p className="text-ui-sm leading-relaxed text-foreground-subtle">{p.description}</p>
+                      )}
                       {bundledWorkflows.length > 0 && (
-                        <div data-testid={`app-plugin-workflows-${p.id}`} className="font-mono text-[11px] text-foreground-subtle">
+                        <div data-testid={`app-plugin-workflows-${p.id}`} className="font-mono text-ui-xs text-foreground-subtle">
                           {formatMsg(locale, 'appPlugins.bundledWorkflows', {
                             list: bundledWorkflows.map((w) => `/${w.name}`).join(', '),
                           })}
                         </div>
                       )}
                       {bundledSkills.length > 0 && (
-                        <div data-testid={`app-plugin-skills-${p.id}`} className="text-[11px] text-foreground-subtlest">
+                        <div data-testid={`app-plugin-skills-${p.id}`} className="text-ui-xs text-foreground-subtlest">
                           {formatMsg(locale, 'appPlugins.bundledSkills', {
                             count: bundledSkills.length,
                           })}
                         </div>
                       )}
                       {(p.manifest?.permissions || []).length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-foreground-subtlest">
+                        <div className="flex flex-wrap items-center gap-1.5 text-ui-xs text-foreground-subtlest">
                           <span>
                             {formatMsg(locale, 'appPlugins.permissionsLabel', {
                               perms: (p.manifest?.permissions || []).join(', '),
@@ -798,7 +806,7 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                         </div>
                       )}
                       {isBuiltin && (
-                        <div className="text-[11px] text-foreground-subtlest">
+                        <div className="text-ui-xs text-foreground-subtlest">
                           {formatMsg(locale, 'appPlugins.builtinProtected')}
                         </div>
                       )}
@@ -810,7 +818,7 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                           type="button"
                           data-testid={`app-plugin-open-${p.id}`}
                           onClick={() => (hasRail ? openPluginView(p.id) : openPluginRightTab(p.id))}
-                          className="inline-flex h-7 items-center rounded-lg border border-border bg-card px-2.5 text-ui-xs font-medium text-foreground hover:bg-hover"
+                          className="inline-flex h-8 items-center rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover"
                         >
                           {formatMsg(locale, 'appPlugins.openUi')}
                         </button>
@@ -827,16 +835,16 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                           data-testid={`app-plugin-uninstall-${p.id}`}
                           title={formatMsg(locale, 'appPlugins.uninstall')}
                           onClick={() => void handleUninstall(p.id)}
-                          className="flex size-7 items-center justify-center rounded-lg text-foreground-subtlest hover:bg-destructive/10 hover:text-destructive"
+                          className="flex size-8 items-center justify-center rounded-lg text-foreground-subtlest transition-colors hover:bg-destructive/10 hover:text-destructive"
                         >
-                          <Trash2 className="size-3.5" />
+                          <Trash2 className="size-4" />
                         </button>
                       )}
                     </div>
                   </div>
 
                   {(schema.length > 0 || actions.length > 0 || hasRunnerTarget || isProviderPlugin) && (
-                    <div className="space-y-3 p-4 text-ui-xs">
+                    <div className="space-y-4 px-5 py-4 text-ui-sm">
                       {schema.length > 0 && (
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           {schema.map((field) => {
@@ -844,10 +852,12 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                             if (field.type === 'boolean') {
                               const boolVal = Boolean(cfg[field.key] ?? field.default);
                               return (
-                                <div key={field.key} className="flex items-center justify-between rounded-lg border border-border/70 px-3 py-2 sm:col-span-2">
-                                  <div>
-                                    <div className="font-medium text-foreground">{field.label}</div>
-                                    {field.description && <div className="text-[11px] text-foreground-subtlest">{field.description}</div>}
+                                <div key={field.key} className="flex items-center justify-between gap-4 rounded-xl border border-border px-4 py-3 sm:col-span-2">
+                                  <div className="min-w-0">
+                                    <div className="text-ui-sm font-medium text-foreground">{field.label}</div>
+                                    {field.description && (
+                                      <div className="mt-0.5 text-ui-xs text-foreground-subtle">{field.description}</div>
+                                    )}
                                   </div>
                                   <Toggle
                                     testId={testId}
@@ -867,12 +877,12 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                                   : [];
                               return (
                                 <div key={field.key} className="space-y-1.5 sm:col-span-2">
-                                  <div className="font-medium text-foreground-subtle">{field.label}</div>
+                                  <div className="text-ui-xs font-medium text-foreground-subtle">{field.label}</div>
                                   <div className="flex flex-wrap gap-3">
                                     {field.options.map((opt) => {
                                       const checked = selected.includes(opt.value);
                                       return (
-                                        <label key={opt.value} className="inline-flex cursor-pointer items-center gap-1.5 text-ui-xs">
+                                        <label key={opt.value} className="inline-flex cursor-pointer items-center gap-1.5 text-ui-sm text-foreground">
                                           <input
                                             type="checkbox"
                                             checked={checked}
@@ -896,12 +906,14 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                               const selVal = String(cfg[field.key] ?? field.default ?? '');
                               return (
                                 <div key={field.key}>
-                                  <label className="mb-1 block font-medium text-foreground-subtle">{field.label}</label>
+                                  <label className="mb-1.5 block text-ui-xs font-medium text-foreground-subtle">
+                                    {field.label}
+                                  </label>
                                   <select
                                     data-testid={testId}
                                     value={selVal}
                                     onChange={(e) => updateFieldVal(p.id, field, e.target.value)}
-                                    className="h-8 w-full rounded-lg border border-border bg-background px-2.5 text-ui-xs text-foreground focus:outline-none"
+                                    className={settingsSelectClass}
                                   >
                                     {field.options.map((opt) => (
                                       <option key={opt.value} value={opt.value}>
@@ -925,7 +937,9 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
 
                             return (
                               <div key={field.key}>
-                                <label className="mb-1 block font-medium text-foreground-subtle">{field.label}</label>
+                                <label className="mb-1.5 block text-ui-xs font-medium text-foreground-subtle">
+                                  {field.label}
+                                </label>
                                 <input
                                   type={isSecret ? 'password' : field.type === 'number' ? 'number' : 'text'}
                                   data-testid={testId}
@@ -942,10 +956,10 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                                       ? formatMsg(locale, 'appPlugins.secretSetPlaceholder')
                                       : field.placeholder || ''
                                   }
-                                  className="h-8 w-full rounded-lg border border-border bg-background px-2.5 text-ui-xs text-foreground focus:outline-none"
+                                  className={settingsInputClass}
                                 />
                                 {field.description && (
-                                  <div className="mt-0.5 text-[11px] text-foreground-subtlest">{field.description}</div>
+                                  <div className="mt-1 text-ui-xs text-foreground-subtlest">{field.description}</div>
                                 )}
                               </div>
                             );
@@ -954,9 +968,9 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                       )}
 
                       {hasRunnerTarget && (
-                        <div className="space-y-2 rounded-lg border border-border/70 p-3">
+                        <div className="space-y-2.5 rounded-xl border border-border p-4">
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-medium text-foreground-subtle">
+                            <span className="text-ui-xs font-medium text-foreground-subtle">
                               {formatMsg(locale, 'appPlugins.scopeLabel')}
                             </span>
                             <select
@@ -968,7 +982,7 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                                   [p.id]: e.target.value === 'runners' ? 'runners' : 'global',
                                 }))
                               }
-                              className="h-7 rounded-lg border border-border bg-background px-2 text-ui-xs text-foreground focus:outline-none"
+                              className={`${settingsSelectClass} h-8 w-auto min-w-[140px] text-ui-xs`}
                             >
                               <option value="global">{formatMsg(locale, 'appPlugins.scopeGlobal')}</option>
                               <option value="runners">{formatMsg(locale, 'appPlugins.scopeRunners')}</option>
@@ -976,7 +990,7 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                           </div>
                           {scopeVal === 'runners' &&
                             (runners.length === 0 ? (
-                              <div className="text-[11px] text-foreground-subtlest">
+                              <div className="text-ui-xs text-foreground-subtlest">
                                 {formatMsg(locale, 'appPlugins.scopeNoRunners')}
                               </div>
                             ) : (
@@ -984,7 +998,7 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                                 {runners.map((r) => {
                                   const checked = allowedRunnerIds.includes(r.id);
                                   return (
-                                    <label key={r.id} className="inline-flex cursor-pointer items-center gap-1.5 text-ui-xs">
+                                    <label key={r.id} className="inline-flex cursor-pointer items-center gap-1.5 text-ui-sm text-foreground">
                                       <input
                                         type="checkbox"
                                         data-testid={`app-plugin-runner-${p.id}-${r.id}`}
@@ -1006,13 +1020,13 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                       )}
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <div className="space-y-0.5 text-[11px]">
+                        <div className="space-y-0.5 text-ui-xs">
                           {fb && (
                             <div
                               data-testid={`app-plugin-feedback-${p.id}`}
                               className={`flex items-center gap-1 ${fb.ok ? 'text-success-surface-fg' : 'text-destructive'}`}
                             >
-                              {fb.ok ? <Check className="size-3" /> : <AlertCircle className="size-3" />}
+                              {fb.ok ? <Check className="size-3.5" /> : <AlertCircle className="size-3.5" />}
                               <span>{fb.text}</span>
                             </div>
                           )}
@@ -1037,9 +1051,9 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                               data-testid={`app-plugin-sync-models-${p.id}`}
                               disabled={syncingModelsId === p.id || savingId === p.id || Boolean(invokingKey)}
                               onClick={() => void handleSyncProviderModels(p)}
-                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground hover:bg-hover disabled:opacity-60"
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
                             >
-                              <RefreshCw className="size-3" />
+                              <RefreshCw className="size-3.5" />
                               <span>
                                 {formatMsg(locale, syncingModelsId === p.id ? 'appPlugins.syncingModels' : 'appPlugins.syncModels')}
                               </span>
@@ -1051,9 +1065,9 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                               data-testid={`app-plugin-oauth-start-${p.id}`}
                               disabled={oauthStartingId === p.id || savingId === p.id || Boolean(invokingKey)}
                               onClick={() => void handleOAuthStart(p)}
-                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground hover:bg-hover disabled:opacity-60"
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
                             >
-                              <KeyRound className="size-3" />
+                              <KeyRound className="size-3.5" />
                               <span>
                                 {formatMsg(locale, oauthStartingId === p.id ? 'appPlugins.oauthStarting' : 'appPlugins.oauthConnect')}
                               </span>
@@ -1068,9 +1082,9 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                                 data-testid={`app-plugin-action-${p.id}-${act.id}`}
                                 disabled={Boolean(invokingKey) || savingId === p.id}
                                 onClick={() => void handleInvokeAction(p, act.id, act.label)}
-                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground hover:bg-hover disabled:opacity-60"
+                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
                               >
-                                <Play className="size-3" />
+                                <Play className="size-3.5" />
                                 <span>{act.label}</span>
                                 {busy && <span>…</span>}
                               </button>
@@ -1083,7 +1097,7 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                               data-testid={`app-plugin-save-${p.id}`}
                               disabled={savingId === p.id || Boolean(invokingKey)}
                               onClick={() => void handleSavePlugin(p)}
-                              className="inline-flex h-8 items-center rounded-lg bg-brand-blue px-3 text-ui-xs font-medium text-white disabled:opacity-60"
+                              className="inline-flex h-8 items-center rounded-lg bg-primary px-3.5 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
                             >
                               {formatMsg(locale, savingId === p.id ? 'appPlugins.saving' : 'appPlugins.saveConfig')}
                             </button>
@@ -1099,59 +1113,61 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
         )}
       </div>
 
-      {/* Bottom Quick-Install Bar (matches Magpie bottom bar: local folder / URL / .nexapp archive) */}
-      <SettingsGroupCard>
-        <div className="space-y-2.5 p-4 text-ui-xs">
-          <div className="font-medium text-foreground-subtle">{formatMsg(locale, 'appPlugins.quickInstallLabel')}</div>
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              data-testid="app-plugins-install-dir-input"
-              value={dirInput}
-              onChange={(e) => setDirInput(e.target.value)}
-              placeholder={formatMsg(locale, 'appPlugins.quickInstallPlaceholder')}
-              className="h-8 min-w-[220px] flex-1 rounded-lg border border-border bg-background px-2.5 text-ui-xs text-foreground focus:outline-none"
-            />
-            <button
-              type="button"
-              data-testid="app-plugins-mount-btn"
-              disabled={mounting || !dirInput.trim()}
-              onClick={() => void handleMountDir()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-brand-blue px-3 text-ui-xs font-medium text-white disabled:opacity-60"
-            >
-              <FolderInput className="size-3.5" />
-              <span>{formatMsg(locale, mounting ? 'appPlugins.mounting' : 'appPlugins.marketInstall')}</span>
-            </button>
+      {/* Quick-Install Bar (local folder / URL / .nexapp archive) */}
+      <div className="space-y-3">
+        <SectionHeading title={formatMsg(locale, 'appPlugins.quickInstallLabel')} />
+        <SettingsGroupCard>
+          <div className="space-y-3 p-5 text-ui-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                data-testid="app-plugins-install-dir-input"
+                value={dirInput}
+                onChange={(e) => setDirInput(e.target.value)}
+                placeholder={formatMsg(locale, 'appPlugins.quickInstallPlaceholder')}
+                className={`${settingsInputClass} min-w-[220px] flex-1`}
+              />
+              <button
+                type="button"
+                data-testid="app-plugins-mount-btn"
+                disabled={mounting || !dirInput.trim()}
+                onClick={() => void handleMountDir()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                <FolderInput className="size-3.5" />
+                <span>{formatMsg(locale, mounting ? 'appPlugins.mounting' : 'appPlugins.marketInstall')}</span>
+              </button>
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".nexapp,.zip"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                e.target.value = '';
-                if (f) void handleUploadArchive(f);
-              }}
-            />
-            <button
-              type="button"
-              data-testid="app-plugins-upload-btn"
-              disabled={uploading}
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground hover:bg-hover disabled:opacity-60"
-            >
-              <Upload className="size-3.5" />
-              <span>{formatMsg(locale, uploading ? 'appPlugins.uploading' : 'appPlugins.uploadArchiveBtn')}</span>
-            </button>
-          </div>
-          {installError && (
-            <div className="flex items-center gap-1.5 text-destructive">
-              <AlertCircle className="size-3.5 shrink-0" />
-              <span>{installError}</span>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".nexapp,.zip"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  if (f) void handleUploadArchive(f);
+                }}
+              />
+              <button
+                type="button"
+                data-testid="app-plugins-upload-btn"
+                disabled={uploading}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
+              >
+                <Upload className="size-3.5" />
+                <span>{formatMsg(locale, uploading ? 'appPlugins.uploading' : 'appPlugins.uploadArchiveBtn')}</span>
+              </button>
             </div>
-          )}
-        </div>
-      </SettingsGroupCard>
+            {installError && (
+              <div className="flex items-center gap-1.5 text-ui-xs text-destructive">
+                <AlertCircle className="size-3.5 shrink-0" />
+                <span>{installError}</span>
+              </div>
+            )}
+          </div>
+        </SettingsGroupCard>
+      </div>
 
       {/* Catalog Plugin Detail Modal */}
       {selectedCatalogItem && (
@@ -1161,21 +1177,21 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
           onClick={() => setSelectedCatalogItem(null)}
         >
           <div
-            className="w-full max-w-lg space-y-4 rounded-xl border border-border bg-card p-5 shadow-xl"
+            className="w-full max-w-lg space-y-4 rounded-2xl border border-border bg-card p-6 shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3">
-                <div className="flex size-10 items-center justify-center rounded-xl bg-brand-blue/10 text-brand-blue">
+                <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-border bg-surface text-foreground-subtle">
                   <Puzzle className="size-5" />
                 </div>
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-ui-base font-semibold text-foreground">{selectedCatalogItem.name}</h3>
-                    <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtle">
+                    <h3 className="text-ui-lg font-semibold text-foreground">{selectedCatalogItem.name}</h3>
+                    <span className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle">
                       v{selectedCatalogItem.version}
                     </span>
-                    <span className="rounded bg-success-surface px-1.5 py-0.5 text-[10px] font-medium text-success-surface-fg">
+                    <span className="rounded-md bg-success-surface px-2 py-0.5 text-ui-xs font-medium text-success-surface-fg">
                       {formatMsg(
                         locale,
                         selectedCatalogItem.official
@@ -1184,7 +1200,7 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                       )}
                     </span>
                   </div>
-                  <div className="text-[11px] text-foreground-subtlest">
+                  <div className="mt-0.5 text-ui-xs text-foreground-subtlest">
                     {formatMsg(locale, 'appPlugins.marketAuthor', {
                       author: selectedCatalogItem.author || 'Nex Official',
                     })}{' '}
@@ -1196,23 +1212,23 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                 type="button"
                 aria-label={formatMsg(locale, 'appPlugins.marketClose')}
                 onClick={() => setSelectedCatalogItem(null)}
-                className="rounded-lg p-1 text-foreground-subtlest hover:bg-hover hover:text-foreground"
+                className="rounded-lg p-1 text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground"
               >
                 <X className="size-4" />
               </button>
             </div>
 
             {selectedCatalogItem.description && (
-              <p className="text-ui-xs leading-relaxed text-foreground-subtle">{selectedCatalogItem.description}</p>
+              <p className="text-ui-sm leading-relaxed text-foreground-subtle">{selectedCatalogItem.description}</p>
             )}
 
-            <div className="space-y-2 rounded-lg border border-border/70 bg-background/50 p-3 text-ui-xs">
+            <div className="space-y-2 rounded-xl border border-border bg-surface/60 p-4 text-ui-xs">
               {(selectedCatalogItem.provides || []).length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   {(selectedCatalogItem.provides || []).map((cap) => (
                     <span
                       key={cap}
-                      className="rounded border border-border/70 px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtle"
+                      className="rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle"
                     >
                       {cap}
                     </span>
@@ -1220,26 +1236,26 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                 </div>
               )}
               {(selectedCatalogItem.targets || []).length > 0 && (
-                <div className="text-[11px] text-foreground-subtle">
+                <div className="text-ui-xs text-foreground-subtle">
                   {formatMsg(locale, 'appPlugins.marketTargets', {
                     targets: (selectedCatalogItem.targets || []).join(', '),
                   })}
                 </div>
               )}
               {(selectedCatalogItem.permissions || []).length > 0 && (
-                <div className="text-[11px] text-foreground-subtlest">
+                <div className="text-ui-xs text-foreground-subtlest">
                   {formatMsg(locale, 'appPlugins.permissionsLabel', {
                     perms: (selectedCatalogItem.permissions || []).join(', '),
                   })}
                 </div>
               )}
               {selectedCatalogItem.provider?.driver && (
-                <div className="text-[11px] text-foreground-subtle">
+                <div className="text-ui-xs text-foreground-subtle">
                   {formatMsg(locale, 'appPlugins.providerDriver', { driver: selectedCatalogItem.provider.driver })}
                 </div>
               )}
               {(selectedCatalogItem.provider?.models || []).length > 0 && (
-                <div className="text-[11px] text-foreground-subtlest">
+                <div className="text-ui-xs text-foreground-subtlest">
                   {formatMsg(locale, 'appPlugins.marketModels', {
                     models: (selectedCatalogItem.provider?.models || [])
                       .map((m) => m.display_name || m.id)
@@ -1248,14 +1264,14 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                 </div>
               )}
               {(selectedCatalogItem.workflows || []).length > 0 && (
-                <div className="font-mono text-[11px] text-foreground-subtle">
+                <div className="font-mono text-ui-xs text-foreground-subtle">
                   {formatMsg(locale, 'appPlugins.bundledWorkflows', {
                     list: (selectedCatalogItem.workflows || []).map((w) => `/${w.name}`).join(', '),
                   })}
                 </div>
               )}
               {(selectedCatalogItem.skills || []).length > 0 && (
-                <div className="text-[11px] text-foreground-subtlest">
+                <div className="text-ui-xs text-foreground-subtlest">
                   {formatMsg(locale, 'appPlugins.bundledSkills', {
                     count: (selectedCatalogItem.skills || []).length,
                   })}
@@ -1267,7 +1283,7 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
               <button
                 type="button"
                 onClick={() => setSelectedCatalogItem(null)}
-                className="inline-flex h-8 items-center rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground hover:bg-hover"
+                className="inline-flex h-8 items-center rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover"
               >
                 {formatMsg(locale, 'appPlugins.marketClose')}
               </button>
@@ -1280,7 +1296,7 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                   !selectedCatalogItem.download_url
                 }
                 onClick={() => void handleInstallCatalogItem(selectedCatalogItem)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-brand-blue px-4 text-ui-xs font-medium text-white disabled:opacity-60"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-4 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
               >
                 <Download className="size-3.5" />
                 <span>

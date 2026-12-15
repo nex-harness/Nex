@@ -2,16 +2,24 @@ import { formatEffortLabel, resolveEffortLevels } from '../core/effort';
 import { formatMsg, type LocaleCode } from '../i18n/messages';
 import type { MessageKey } from '../i18n/locales/en-US';
 import { ChevronRight, LoaderCircle, MessageSquarePlus, Pencil, Play, Search, Sparkles, Trash2, X } from 'lucide-react';
-import { type ReactNode, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '../core/protocol';
 import { useNexStore } from '../core/store';
-import type { AgentProfile, CronJobRecord, ModelMeta, ProviderRecord, ThinkingEffort } from '../core/types';
+import type {
+  AgentProfile,
+  CronJobRecord,
+  ModelMeta,
+  ProviderRecord,
+  ThinkingEffort,
+  UserPreferences,
+} from '../core/types';
 import { CodeEditorWithHighlight, HighlightedCode } from './MarkdownRenderer';
 import { MCPManagerSection } from './SettingsMCP';
 import { SkillsManagerSection } from './SettingsSkills';
 import {
   SectionHeading,
   SettingsGroupCard,
+  SettingsRow,
   Toggle,
   settingsInputClass,
   settingsMonoInputClass,
@@ -243,7 +251,80 @@ function SubagentModelControl({
 }
 
 export function AgentsSettingsSection({ onFlash }: { onFlash: (msg: string) => void }) {
-  const { locale, agentProfiles, providers, models, refreshRegistries } = useNexStore();
+  const {
+    locale,
+    agentProfiles,
+    providers,
+    models,
+    refreshRegistries,
+    defaultPermissionMode,
+    setDefaultPermissionMode,
+    preferences,
+    refreshInitialData,
+  } = useNexStore();
+
+  const [globalInstr, setGlobalInstr] = useState('');
+  const [globalInstrPath, setGlobalInstrPath] = useState('~/.nex/AGENTS.md');
+  const [globalInstrLoading, setGlobalInstrLoading] = useState(true);
+  const [globalInstrSaving, setGlobalInstrSaving] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<{ content: string; path: string }>('/api/v1/instructions/global')
+      .then((res) => {
+        if (cancelled) return;
+        setGlobalInstr(res?.content ?? '');
+        if (res?.path) setGlobalInstrPath(res.path);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setGlobalInstrLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const saveGlobalInstructions = async () => {
+    setGlobalInstrSaving(true);
+    try {
+      const res = await apiFetch<{ content: string; path: string }>('/api/v1/instructions/global', {
+        method: 'PUT',
+        body: JSON.stringify({ content: globalInstr }),
+      });
+      if (res?.path) setGlobalInstrPath(res.path);
+      onFlash(formatMsg(locale, 'settings.instructions.saved'));
+    } catch (err) {
+      onFlash(formatMsg(locale, 'settings.multimodalSaveFailed', { error: String(err) }));
+    } finally {
+      setGlobalInstrSaving(false);
+    }
+  };
+
+  const savePreferences = async (patch: Partial<UserPreferences>) => {
+    const next = { ...preferences, ...patch };
+    useNexStore.setState({ preferences: next });
+    await apiFetch('/api/v1/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(next),
+    }).catch(() => {});
+    await refreshInitialData();
+  };
+
+  const enabledProviderIds = new Set(providers.filter((p) => p.enabled).map((p) => p.id));
+  const selectableGoalVerifierModels = models.filter(
+    (m) => enabledProviderIds.size === 0 || enabledProviderIds.has(m.provider_id),
+  );
+  const chatMaxTurns = preferences.chat_max_turns ?? 0;
+  const subagentMaxTurns = preferences.subagent_max_turns ?? 40;
+  const cronMaxTurns = preferences.cron_max_turns ?? 40;
+  const goalMaxRounds = preferences.goal_max_rounds ?? 8;
+  const goalMaxTurnsPerRound = preferences.goal_max_turns_per_round ?? 40;
+  const goalMaxNoProgress = preferences.goal_max_consecutive_no_progress ?? 2;
+  const goalVerifierValue =
+    preferences.goal_verifier_provider_id && preferences.goal_verifier_model_id
+      ? `${preferences.goal_verifier_provider_id}::${preferences.goal_verifier_model_id}`
+      : '';
 
   const [slug, setSlug] = useState('code-reviewer');
   const [name, setName] = useState('Code Reviewer');
@@ -350,6 +431,251 @@ export function AgentsSettingsSection({ onFlash }: { onFlash: (msg: string) => v
 
   return (
     <div className="space-y-6">
+      <div className="space-y-3">
+        <SectionHeading
+          title={formatMsg(locale, 'settings.agentDefaults.title')}
+          description={formatMsg(locale, 'settings.agentDefaults.desc')}
+        />
+        <SettingsGroupCard>
+          <SettingsRow
+            label={formatMsg(locale, 'settings.defaultPermissionMode')}
+            description={formatMsg(locale, 'settings.appliedToNewSessionsUntil')}
+          >
+            <select
+              value={defaultPermissionMode}
+              onChange={(e) =>
+                setDefaultPermissionMode(e.target.value as 'full_access' | 'interactive' | 'read_only' | 'plan')
+              }
+              className={settingsSelectClass}
+            >
+              <option value="interactive">{formatMsg(locale, 'mode.default')}</option>
+              <option value="full_access">{formatMsg(locale, 'mode.fullAccess')}</option>
+              <option value="read_only">{formatMsg(locale, 'mode.readOnly')}</option>
+              <option value="plan">{formatMsg(locale, 'mode.plan')}</option>
+            </select>
+          </SettingsRow>
+        </SettingsGroupCard>
+      </div>
+
+      <div data-testid="settings-global-instructions" className="space-y-3">
+        <SectionHeading
+          title={formatMsg(locale, 'settings.instructions.title')}
+          description={formatMsg(locale, 'settings.instructions.desc')}
+        />
+        <SettingsGroupCard>
+          <div className="space-y-3 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-ui-xs text-foreground-subtle">
+              <span className="font-mono text-foreground-subtlest">
+                {globalInstrPath || formatMsg(locale, 'settings.instructions.path')}
+              </span>
+              <span>{formatMsg(locale, 'settings.instructions.hint')}</span>
+            </div>
+            <textarea
+              rows={8}
+              value={globalInstr}
+              disabled={globalInstrLoading}
+              onChange={(e) => setGlobalInstr(e.target.value)}
+              placeholder={
+                globalInstrLoading
+                  ? formatMsg(locale, 'settings.instructions.loading')
+                  : formatMsg(locale, 'settings.instructions.placeholder')
+              }
+              className="w-full resize-y rounded-lg border border-border bg-input p-3 font-mono text-ui-sm text-foreground placeholder-foreground-subtlest outline-none focus:border-primary"
+            />
+            <div className="flex items-center justify-end">
+              <button
+                type="button"
+                disabled={globalInstrLoading || globalInstrSaving}
+                onClick={() => void saveGlobalInstructions()}
+                className="h-8 rounded-lg bg-primary px-4 text-ui-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+              >
+                {globalInstrSaving
+                  ? formatMsg(locale, 'settings.saving')
+                  : formatMsg(locale, 'settings.saveChanges')}
+              </button>
+            </div>
+          </div>
+        </SettingsGroupCard>
+      </div>
+
+      <div className="space-y-3">
+        <SectionHeading
+          title={formatMsg(locale, 'settings.turnLimits.title')}
+          description={formatMsg(locale, 'settings.turnLimits.desc')}
+        />
+        <SettingsGroupCard>
+          <SettingsRow
+            label={formatMsg(locale, 'settings.turnLimits.chat')}
+            description={formatMsg(locale, 'settings.turnLimits.chatDesc')}
+          >
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={0}
+                max={500}
+                data-testid="settings-chat-max-turns"
+                value={chatMaxTurns}
+                onChange={(e) => {
+                  const raw = Number(e.target.value);
+                  const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(500, Math.round(raw))) : 0;
+                  void savePreferences({ chat_max_turns: clamped });
+                }}
+                className={`${settingsInputClass} w-24 text-right tabular-nums`}
+              />
+              {chatMaxTurns === 0 && (
+                <span className="text-ui-xs text-foreground-subtlest">
+                  {formatMsg(locale, 'settings.turnLimits.unlimited')}
+                </span>
+              )}
+            </div>
+          </SettingsRow>
+
+          <SettingsRow
+            label={formatMsg(locale, 'settings.turnLimits.subagent')}
+            description={formatMsg(locale, 'settings.turnLimits.subagentDesc')}
+          >
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={0}
+                max={500}
+                data-testid="settings-subagent-max-turns"
+                value={subagentMaxTurns}
+                onChange={(e) => {
+                  const raw = Number(e.target.value);
+                  const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(500, Math.round(raw))) : 40;
+                  void savePreferences({ subagent_max_turns: clamped });
+                }}
+                className={`${settingsInputClass} w-24 text-right tabular-nums`}
+              />
+              {subagentMaxTurns === 0 && (
+                <span className="text-ui-xs text-foreground-subtlest">
+                  {formatMsg(locale, 'settings.turnLimits.unlimited')}
+                </span>
+              )}
+            </div>
+          </SettingsRow>
+
+          <SettingsRow
+            label={formatMsg(locale, 'settings.turnLimits.cron')}
+            description={formatMsg(locale, 'settings.turnLimits.cronDesc')}
+          >
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min={0}
+                max={500}
+                data-testid="settings-cron-max-turns"
+                value={cronMaxTurns}
+                onChange={(e) => {
+                  const raw = Number(e.target.value);
+                  const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(500, Math.round(raw))) : 40;
+                  void savePreferences({ cron_max_turns: clamped });
+                }}
+                className={`${settingsInputClass} w-24 text-right tabular-nums`}
+              />
+              {cronMaxTurns === 0 && (
+                <span className="text-ui-xs text-foreground-subtlest">
+                  {formatMsg(locale, 'settings.turnLimits.unlimited')}
+                </span>
+              )}
+            </div>
+          </SettingsRow>
+        </SettingsGroupCard>
+      </div>
+
+      <div className="space-y-3">
+        <SectionHeading
+          title={formatMsg(locale, 'settings.goal.title')}
+          description={formatMsg(locale, 'settings.goal.desc')}
+        />
+        <SettingsGroupCard>
+          <SettingsRow
+            label={formatMsg(locale, 'settings.goal.maxRounds')}
+            description={formatMsg(locale, 'settings.goal.maxRoundsDesc')}
+          >
+            <input
+              type="number"
+              min={1}
+              max={30}
+              data-testid="settings-goal-max-rounds"
+              value={goalMaxRounds}
+              onChange={(e) => {
+                const raw = Number(e.target.value);
+                const clamped = Number.isFinite(raw) ? Math.max(1, Math.min(30, Math.round(raw))) : 8;
+                void savePreferences({ goal_max_rounds: clamped });
+              }}
+              className={`${settingsInputClass} w-24 text-right tabular-nums`}
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            label={formatMsg(locale, 'settings.goal.maxTurnsPerRound')}
+            description={formatMsg(locale, 'settings.goal.maxTurnsPerRoundDesc')}
+          >
+            <input
+              type="number"
+              min={10}
+              max={100}
+              data-testid="settings-goal-max-turns"
+              value={goalMaxTurnsPerRound}
+              onChange={(e) => {
+                const raw = Number(e.target.value);
+                const clamped = Number.isFinite(raw) ? Math.max(10, Math.min(100, Math.round(raw))) : 40;
+                void savePreferences({ goal_max_turns_per_round: clamped });
+              }}
+              className={`${settingsInputClass} w-24 text-right tabular-nums`}
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            label={formatMsg(locale, 'settings.goal.maxNoProgress')}
+            description={formatMsg(locale, 'settings.goal.maxNoProgressDesc')}
+          >
+            <input
+              type="number"
+              min={1}
+              max={5}
+              data-testid="settings-goal-max-no-progress"
+              value={goalMaxNoProgress}
+              onChange={(e) => {
+                const raw = Number(e.target.value);
+                const clamped = Number.isFinite(raw) ? Math.max(1, Math.min(5, Math.round(raw))) : 2;
+                void savePreferences({ goal_max_consecutive_no_progress: clamped });
+              }}
+              className={`${settingsInputClass} w-24 text-right tabular-nums`}
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            label={formatMsg(locale, 'settings.goal.verifierModel')}
+            description={formatMsg(locale, 'settings.goal.verifierModelDesc')}
+          >
+            <select
+              data-testid="settings-goal-verifier-model"
+              value={goalVerifierValue}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (!val) {
+                  void savePreferences({ goal_verifier_provider_id: '', goal_verifier_model_id: '' });
+                } else {
+                  const [pid, mid] = val.split('::');
+                  void savePreferences({ goal_verifier_provider_id: pid, goal_verifier_model_id: mid });
+                }
+              }}
+              className={settingsSelectClass}
+            >
+              <option value="">{formatMsg(locale, 'capabilities.followActiveSessionModel')}</option>
+              {selectableGoalVerifierModels.map((m) => (
+                <option key={`${m.provider_id}::${m.id}`} value={`${m.provider_id}::${m.id}`}>
+                  {m.display_name || m.id} ({m.provider_id})
+                </option>
+              ))}
+            </select>
+          </SettingsRow>
+        </SettingsGroupCard>
+      </div>
+
       <SectionHeading
         title={formatMsg(locale, 'capabilities.builtInSubagents')}
         description={formatMsg(locale, 'capabilities.builtInSubagentsDesc')}
