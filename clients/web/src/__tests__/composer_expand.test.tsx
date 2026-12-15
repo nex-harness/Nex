@@ -125,20 +125,26 @@ describe('Composer resize and half-screen expanded input', () => {
     expect(textarea.style.height).toBe('180px');
   });
 
-  it('expands to half-screen input where Enter inserts a newline and Cmd/Ctrl+Enter sends, and Esc collapses', async () => {
+  it('expands to half-screen height in-flow where Enter inserts a newline and Cmd/Ctrl+Enter sends, and Esc collapses', async () => {
     const sendSpy = vi.fn();
     useNexStore.setState({ sendPromptOrSteer: sendSpy as never, composerText: '批量多行文本' });
 
     render(<ConversationPane />);
     const expandBtn = screen.getByTestId('composer-expand-btn');
-    expect(screen.queryByTestId('composer-expand-backdrop')).toBeNull();
+    const textarea = screen.getByTestId('composer-input') as HTMLTextAreaElement;
+    const expectedExpandedHeight = Math.min(
+      560,
+      Math.max(140, Math.round(window.innerHeight * 0.5) - 118),
+    );
+    expect(textarea.className).toContain('transition-[height]');
 
     fireEvent.click(expandBtn);
-    expect(screen.getByTestId('composer-expand-backdrop')).toBeTruthy();
+    // No modal backdrop: the composer simply grows in flow.
+    expect(screen.queryByTestId('composer-expand-backdrop')).toBeNull();
     expect(screen.getByTestId('composer-expanded-hint')).toBeTruthy();
     expect(expandBtn.getAttribute('aria-expanded')).toBe('true');
-
-    const textarea = screen.getByTestId('composer-input');
+    expect(textarea.style.height).toBe(`${expectedExpandedHeight}px`);
+    expect(textarea.style.overflowY).toBe('auto');
 
     // Plain Enter in expanded mode must not be intercepted (browser inserts a newline).
     const plainEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
@@ -160,13 +166,14 @@ describe('Composer resize and half-screen expanded input', () => {
     });
     expect(modEnter.defaultPrevented).toBe(true);
     expect(sendSpy).toHaveBeenCalledWith(undefined, 'follow_up');
-    await waitFor(() => expect(screen.queryByTestId('composer-expand-backdrop')).toBeNull());
+    await waitFor(() => expect(expandBtn.getAttribute('aria-expanded')).toBe('false'));
+    expect(screen.queryByTestId('composer-expanded-hint')).toBeNull();
 
     // Re-open and collapse with Escape.
     fireEvent.click(expandBtn);
-    expect(screen.getByTestId('composer-expand-backdrop')).toBeTruthy();
+    expect(expandBtn.getAttribute('aria-expanded')).toBe('true');
     fireEvent.keyDown(window, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByTestId('composer-expand-backdrop')).toBeNull());
+    await waitFor(() => expect(expandBtn.getAttribute('aria-expanded')).toBe('false'));
   });
 
   it('still sends on plain Enter in the normal composer mode', () => {

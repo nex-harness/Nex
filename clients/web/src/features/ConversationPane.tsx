@@ -1916,14 +1916,21 @@ function Composer({
   manualHeightRef.current = manualHeight;
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
+  const isDraftRef = useRef(isDraft);
+  isDraftRef.current = isDraft;
 
   const MAX_COMPOSER_HEIGHT = 200;
   const syncTextareaHeight = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
     if (expandedRef.current) {
-      // Expanded half-screen mode lets flexbox own the height.
-      el.style.height = '';
+      // Expanded mode grows in-flow to roughly half the viewport, like a manual drag.
+      const halfScreen = Math.round(window.innerHeight * 0.5);
+      const target = Math.min(
+        COMPOSER_MANUAL_MAX_HEIGHT,
+        Math.max(140, halfScreen - (isDraftRef.current ? 118 : 70)),
+      );
+      el.style.height = `${target}px`;
       el.style.overflowY = 'auto';
       return;
     }
@@ -1956,10 +1963,19 @@ function Composer({
     return () => ro.disconnect();
   }, [syncTextareaHeight]);
 
+  useEffect(() => {
+    if (!expanded) return;
+    const onWindowResize = () => syncTextareaHeight();
+    window.addEventListener('resize', onWindowResize);
+    return () => window.removeEventListener('resize', onWindowResize);
+  }, [expanded, syncTextareaHeight]);
+
   const startComposerResize = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
     const el = textareaRef.current;
+    // Height transitions make dragging lag; disable them until pointer up.
+    if (el) el.style.transition = 'none';
     const startHeight = manualHeightRef.current ?? (el ? Math.round(el.getBoundingClientRect().height) : 96);
     const startY = e.clientY;
     const maxHeight = Math.min(
@@ -1976,6 +1992,7 @@ function Composer({
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      if (el) el.style.transition = '';
       persistComposerHeight(latest);
     };
     window.addEventListener('pointermove', onMove);
@@ -2905,7 +2922,8 @@ function Composer({
         </div>
       )}
       {attachmentStrip}
-      <div className={`relative w-full ${expanded ? 'min-h-0 flex-1' : ''}`}>
+      <div className="pr-6">
+        <div className="relative w-full">
         {hasSpecialTokens && (
           <div
             ref={backdropRef}
@@ -3051,14 +3069,11 @@ function Composer({
             ? formatMsg(locale, 'chat.askNexAnythingFileSession')
             : formatMsg(locale, 'chat.askForFollowUpFile')
         }
-        className={`${isDraft ? 'min-h-[52px]' : 'min-h-[24px]'} relative block w-full resize-none bg-transparent pr-7 text-ui-base leading-relaxed placeholder-foreground-subtlest ${
-          expanded
-            ? 'h-full overflow-y-auto'
-            : manualHeight != null
-              ? 'overflow-y-auto'
-              : 'max-h-[200px] overflow-y-hidden'
+        className={`${isDraft ? 'min-h-[52px]' : 'min-h-[24px]'} relative block w-full resize-none bg-transparent text-ui-base leading-relaxed placeholder-foreground-subtlest transition-[height] duration-200 ease-out ${
+          expanded || manualHeight != null ? 'overflow-y-auto' : 'max-h-[200px] overflow-y-hidden'
         } ${hasSpecialTokens ? 'text-transparent caret-foreground' : 'text-foreground'}`}
       />
+      </div>
       </div>
     </>
   );
@@ -3747,13 +3762,7 @@ function Composer({
 
   const cardClass = `group/composer relative rounded-2xl border bg-input px-4 transition-colors focus-within:border-border-hover composer-shadow ${
     isDraggingImage ? 'border-brand-blue ring-2 ring-brand-blue/25' : 'border-border'
-  } ${
-    expanded
-      ? 'flex h-[50dvh] max-h-[680px] min-h-[240px] flex-col pb-2.5 pt-3 shadow-2xl'
-      : isDraft
-        ? 'py-3'
-        : 'pb-2.5 pt-3'
-  }`;
+  } ${isDraft ? 'py-3' : 'pb-2.5 pt-3'}`;
 
   const cardChrome = (
     <>
@@ -3789,14 +3798,6 @@ function Composer({
     </>
   );
 
-  const expandBackdrop = expanded ? (
-    <div
-      data-testid="composer-expand-backdrop"
-      onClick={() => setExpanded(false)}
-      className="fixed inset-0 z-40 bg-black/35"
-    />
-  ) : null;
-
   const card = (
     <div {...dropProps} className={cardClass}>
       {autocompletePopover}
@@ -3809,25 +3810,10 @@ function Composer({
 
   if (isDraft) {
     return (
-      <>
-        {expandBackdrop}
-        <div
-          ref={rootRef}
-          className={
-            expanded
-              ? 'fixed inset-x-0 bottom-0 z-50 mx-auto w-full max-w-4xl px-4 pb-4'
-              : 'nex-bottom-dock relative z-30 mx-auto w-full max-w-4xl'
-          }
-        >
+      <div ref={rootRef} className="nex-bottom-dock relative z-30 mx-auto w-full max-w-4xl">
         {offlineRunnerBanner}
         {incompatibleRunnerBanner}
-        <div
-          className={
-            expanded
-              ? 'w-full rounded-2xl border border-border bg-card p-1.5 shadow-2xl'
-              : 'w-full rounded-2xl bg-black/[0.035] p-1.5 dark:bg-white/[0.04]'
-          }
-        >
+        <div className="w-full rounded-2xl bg-black/[0.035] p-1.5 dark:bg-white/[0.04]">
           <div className="relative flex items-center px-2.5 py-1.5">
             <button
               type="button"
@@ -3971,27 +3957,16 @@ function Composer({
           }}
           onClose={() => setDirBrowserOpen(false)}
         />
-        </div>
-      </>
+      </div>
     );
   }
 
   return (
-    <>
-      {expandBackdrop}
-      <div
-        ref={rootRef}
-        className={
-          expanded
-            ? 'fixed inset-x-0 bottom-0 z-50 mx-auto w-full max-w-4xl px-4 pb-4'
-            : 'nex-bottom-dock mx-auto w-full max-w-4xl'
-        }
-      >
-        {offlineRunnerBanner}
-        {incompatibleRunnerBanner}
-        {card}
-      </div>
-    </>
+    <div ref={rootRef} className="nex-bottom-dock mx-auto w-full max-w-4xl">
+      {offlineRunnerBanner}
+      {incompatibleRunnerBanner}
+      {card}
+    </div>
   );
 }
 
@@ -4728,6 +4703,8 @@ export function ConversationPane() {
   const statusPanelAutoCollapsed = useConversationStatusPanelAutoCollapsed();
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const scrollViewportRef = useRef<HTMLDivElement | null>(null);
+  const draftHeroRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const followingRef = useRef(true);
   const headerMenuRef = useRef<HTMLDivElement | null>(null);
@@ -4764,6 +4741,43 @@ export function ConversationPane() {
     ro.observe(el);
     return () => ro.disconnect();
   }, [isDraft]);
+
+  // Keep the content above the composer anchored while it grows or shrinks
+  // (manual drag, expand/collapse, attachment strip): conversations stay
+  // bottom-pinned when following the latest turn, and the draft hero pins its
+  // bottom so the greeting above shifts up instead of being clipped.
+  useEffect(() => {
+    const scrollEl = scrollRef.current;
+    if (!scrollEl || typeof ResizeObserver === 'undefined') return;
+    let lastSize = 0;
+    const ro = new ResizeObserver(() => {
+      if (isDraft) {
+        const hero = draftHeroRef.current;
+        if (!hero) return;
+        const next = hero.offsetHeight;
+        if (next === lastSize) return;
+        lastSize = next;
+        const maxScroll = scrollEl.scrollHeight - scrollEl.clientHeight;
+        if (maxScroll > 0) scrollEl.scrollTop = maxScroll;
+        return;
+      }
+      const viewport = scrollViewportRef.current;
+      if (!viewport) return;
+      const next = viewport.clientHeight;
+      if (next === lastSize) return;
+      lastSize = next;
+      const distFromBottom = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
+      if (followingRef.current || distFromBottom <= 48) {
+        scrollEl.scrollTop = scrollEl.scrollHeight;
+      }
+    });
+    if (isDraft) {
+      if (draftHeroRef.current) ro.observe(draftHeroRef.current);
+    } else if (scrollViewportRef.current) {
+      ro.observe(scrollViewportRef.current);
+    }
+    return () => ro.disconnect();
+  }, [isDraft, activeSessionId]);
 
   const railBudgetPx =
     timelineHeight > 0
@@ -5438,7 +5452,7 @@ export function ConversationPane() {
       )}
 
       {/* Scrollable conversation timeline */}
-      <div className="relative min-h-0 flex-1">
+      <div ref={scrollViewportRef} className="relative min-h-0 flex-1">
         <div
           ref={scrollRef}
           data-testid="chat-stream"
@@ -5496,7 +5510,7 @@ export function ConversationPane() {
           className={`absolute inset-0 overflow-y-auto px-4 sm:px-8 [overflow-anchor:none] transition-[padding] duration-200 ease-out ${statusTopClearanceClass} ${statusRightReserveClass} ${findOpen ? '!pt-16' : ''}`}
         >
           {isDraft ? (
-            <div className="flex h-full flex-col items-center justify-center pb-10">
+            <div ref={draftHeroRef} className="flex min-h-full flex-col items-center justify-center pb-10">
               <div className="nex-draft-hero flex flex-col items-center">
                 <h1 className="mb-7 text-center text-[26px] font-semibold tracking-tight text-foreground">
                   {formatMsg(locale, getGreetingKey(new Date().getHours()))}
