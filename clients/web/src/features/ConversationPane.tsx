@@ -4952,8 +4952,8 @@ export function ConversationPane() {
   // on Windows/Linux Ctrl+F is the standard find shortcut.
   useEffect(() => {
     if (isDraft) return;
-    const isMac = isMacOSPlatform();
     const onKeyDown = (e: KeyboardEvent) => {
+      const isMac = isMacOSPlatform();
       const isFindModifier = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (isFindModifier && !e.altKey && e.key.toLowerCase() === 'f') {
         const st = useNexStore.getState();
