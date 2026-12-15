@@ -28,6 +28,29 @@ func validSessionMode(providerID, mode string) bool {
 	return agent.PermissionMode(mode).ClientSelectable()
 }
 
+// validACPModeToken validates an agent-defined ACP permission mode id (e.g.
+// "default", "accept-edits", "auto", "plan"). The Runner additionally verifies
+// the requested mode against the modes advertised by the agent and fails closed
+// when it is not offered.
+func validACPModeToken(mode string) bool {
+	mode = strings.TrimSpace(mode)
+	if len(mode) == 0 || len(mode) > 48 {
+		return false
+	}
+	for i := 0; i < len(mode); i++ {
+		c := mode[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 && !isAlpha && !isDigit {
+			return false
+		}
+		if !isAlpha && !isDigit && c != '-' && c != '_' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
 // forwardSessionConfig synchronizes a composer setting for the next turn.
 func (s *Server) forwardSessionConfig(ctx context.Context, runnerID, sessionID, permissionMode string) {
 	if strings.TrimSpace(runnerID) == "" || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(permissionMode) == "" {
@@ -1037,6 +1060,7 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 			var patch struct {
 				Title          *string `json:"title"`
 				PermissionMode *string `json:"permission_mode"`
+				AcpMode        *string `json:"acp_mode"`
 				ProviderID     *string `json:"provider_id"`
 				ModelID        *string `json:"model_id"`
 				ThinkingEffort *string `json:"thinking_effort"`
@@ -1057,6 +1081,20 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 					}
 					sess.PermissionMode = mode
 				}
+			}
+			if patch.AcpMode != nil {
+				mode := strings.TrimSpace(*patch.AcpMode)
+				if mode != "" {
+					if !strings.HasPrefix(sess.ProviderID, "acp:") {
+						writeErr(w, http.StatusBadRequest, fmt.Errorf("acp_mode is only supported for ACP sessions"))
+						return
+					}
+					if !validACPModeToken(mode) {
+						writeErr(w, http.StatusBadRequest, fmt.Errorf("unsupported acp_mode %q", mode))
+						return
+					}
+				}
+				sess.AcpMode = mode
 			}
 			if patch.ProviderID != nil && *patch.ProviderID != "" {
 				sess.ProviderID = *patch.ProviderID
@@ -1209,6 +1247,7 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 			ModelID        string            `json:"model_id,omitempty"`
 			ThinkingEffort ai.ThinkingEffort `json:"thinking_effort,omitempty"`
 			PermissionMode string            `json:"permission_mode,omitempty"`
+			ACPMode        string            `json:"acp_mode,omitempty"`
 			WorkspacePath  string            `json:"workspace_path,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || (strings.TrimSpace(body.Text) == "" && len(body.Images) == 0) {
@@ -1218,6 +1257,20 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 		if body.PermissionMode != "" && !validSessionMode(sess.ProviderID, body.PermissionMode) {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("unsupported permission_mode %q", body.PermissionMode))
 			return
+		}
+		if body.ACPMode != "" {
+			if !strings.HasPrefix(sess.ProviderID, "acp:") {
+				writeErr(w, http.StatusBadRequest, errors.New("acp_mode is only supported for ACP sessions"))
+				return
+			}
+			if !validACPModeToken(body.ACPMode) {
+				writeErr(w, http.StatusBadRequest, fmt.Errorf("unsupported acp_mode %q", body.ACPMode))
+				return
+			}
+			sess.AcpMode = body.ACPMode
+			_, _ = s.store.CreateOrUpdateSession(r.Context(), *sess)
+		} else if sess.AcpMode != "" {
+			body.ACPMode = sess.AcpMode
 		}
 		runnerID := sess.RunnerID
 		s.mu.RLock()

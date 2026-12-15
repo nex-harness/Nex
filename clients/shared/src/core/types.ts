@@ -440,6 +440,7 @@ export interface SessionRecord {
   provider_id: string;
   thinking_effort?: string;
   permission_mode: 'full_access' | 'interactive' | 'autonomous' | 'read_only' | 'plan';
+  acp_mode?: string;
   status: string;
   latest_context_tokens: number;
   context_window_limit: number;

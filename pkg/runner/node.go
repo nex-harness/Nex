@@ -1509,6 +1509,7 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 			ModelID        string            `json:"model_id,omitempty"`
 			ThinkingEffort ai.ThinkingEffort `json:"thinking_effort,omitempty"`
 			PermissionMode string            `json:"permission_mode,omitempty"`
+			ACPMode        string            `json:"acp_mode,omitempty"`
 			WorkspacePath  string            `json:"workspace_path,omitempty"`
 		}
 		if json.Unmarshal(env.Payload, &body) == nil && (strings.TrimSpace(body.Text) != "" || len(body.Images) > 0) {
@@ -1539,6 +1540,7 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 					ModelID:        body.ModelID,
 					ThinkingEffort: body.ThinkingEffort,
 					PermissionMode: body.PermissionMode,
+					ACPMode:        body.ACPMode,
 					Text:           body.Text,
 					Images:         body.Images,
 				}
@@ -1557,6 +1559,9 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 					}
 					if p.PermissionMode == "" {
 						p.PermissionMode = sess.PermissionMode
+					}
+					if p.ACPMode == "" {
+						p.ACPMode = sess.AcpMode
 					}
 				}
 				go func() {

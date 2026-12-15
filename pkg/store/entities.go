@@ -354,6 +354,7 @@ type SessionRecord struct {
 	ProviderID          string `json:"provider_id"`
 	ThinkingEffort      string `json:"thinking_effort,omitempty"`
 	PermissionMode      string `json:"permission_mode"`
+	AcpMode             string `json:"acp_mode,omitempty"`
 	Status              string `json:"status"`
 	LatestContextTokens int    `json:"latest_context_tokens"`
 	ContextWindowLimit  int    `json:"context_window_limit"`
@@ -393,9 +394,9 @@ func (s *Store) CreateOrUpdateSession(ctx context.Context, sess SessionRecord) (
 	_, err := s.mainDB.ExecContext(ctx, `
 		INSERT INTO sessions (
 			id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path,
-			agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, status,
+			agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode, status,
 			latest_context_tokens, context_window_limit, created_at, updated_at, last_active_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			parent_session_id=CASE WHEN sessions.parent_session_id = '' AND excluded.parent_session_id != '' THEN excluded.parent_session_id ELSE sessions.parent_session_id END,
 			parent_tool_call_id=CASE WHEN sessions.parent_tool_call_id = '' AND excluded.parent_tool_call_id != '' THEN excluded.parent_tool_call_id ELSE sessions.parent_tool_call_id END,
@@ -407,11 +408,12 @@ func (s *Store) CreateOrUpdateSession(ctx context.Context, sess SessionRecord) (
 			provider_id=CASE WHEN excluded.provider_id != '' THEN excluded.provider_id ELSE sessions.provider_id END,
 			thinking_effort=CASE WHEN excluded.thinking_effort != '' THEN excluded.thinking_effort ELSE sessions.thinking_effort END,
 			permission_mode=excluded.permission_mode,
+			acp_mode=excluded.acp_mode,
 			latest_context_tokens=CASE WHEN excluded.latest_context_tokens > 0 THEN excluded.latest_context_tokens ELSE sessions.latest_context_tokens END,
 			context_window_limit=CASE WHEN excluded.context_window_limit > 0 THEN excluded.context_window_limit ELSE sessions.context_window_limit END,
 			updated_at=excluded.updated_at, last_active_at=excluded.last_active_at
 	`, sess.ID, sess.RunnerID, sess.ParentSessionID, sess.ParentToolCallID, sess.Depth, sess.Title, sess.WorkspacePath,
-		sess.AgentProfileSlug, sess.ModelID, sess.ProviderID, sess.ThinkingEffort, sess.PermissionMode, sess.Status,
+		sess.AgentProfileSlug, sess.ModelID, sess.ProviderID, sess.ThinkingEffort, sess.PermissionMode, sess.AcpMode, sess.Status,
 		sess.LatestContextTokens, sess.ContextWindowLimit, sess.CreatedAt, sess.UpdatedAt, sess.LastActiveAt)
 	return sess, err
 }
@@ -419,7 +421,7 @@ func (s *Store) CreateOrUpdateSession(ctx context.Context, sess SessionRecord) (
 func (s *Store) GetSession(ctx context.Context, id string) (*SessionRecord, error) {
 	return scanSessionRow(s.mainDB.QueryRowContext(ctx, `
 		SELECT id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path,
-		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, status,
+		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode, status,
 		       latest_context_tokens, context_window_limit, created_at, updated_at, last_active_at
 		FROM sessions WHERE id = ?
 	`, id))
@@ -545,7 +547,7 @@ func (s *Store) DeleteResourceByName(ctx context.Context, table, keyCol, val str
 
 func (s *Store) ListSessions(ctx context.Context, runnerID string, includeChildren bool) ([]SessionRecord, error) {
 	q := `SELECT id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path,
-	             agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, status,
+	             agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode, status,
 	             latest_context_tokens, context_window_limit, created_at, updated_at, last_active_at
 	      FROM sessions WHERE 1=1`
 	var args []any
@@ -566,7 +568,7 @@ func (s *Store) ListSessions(ctx context.Context, runnerID string, includeChildr
 	for rows.Next() {
 		var r SessionRecord
 		if err := rows.Scan(&r.ID, &r.RunnerID, &r.ParentSessionID, &r.ParentToolCallID, &r.Depth, &r.Title, &r.WorkspacePath,
-			&r.AgentProfileSlug, &r.ModelID, &r.ProviderID, &r.ThinkingEffort, &r.PermissionMode, &r.Status,
+			&r.AgentProfileSlug, &r.ModelID, &r.ProviderID, &r.ThinkingEffort, &r.PermissionMode, &r.AcpMode, &r.Status,
 			&r.LatestContextTokens, &r.ContextWindowLimit, &r.CreatedAt, &r.UpdatedAt, &r.LastActiveAt); err != nil {
 			return nil, err
 		}
@@ -603,7 +605,7 @@ func (s *Store) ListSessions(ctx context.Context, runnerID string, includeChildr
 func (s *Store) ListChildSessions(ctx context.Context, parentSessionID string) ([]SessionRecord, error) {
 	rows, err := s.mainDB.QueryContext(ctx, `
 		SELECT id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path,
-		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, status,
+		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode, status,
 		       latest_context_tokens, context_window_limit, created_at, updated_at, last_active_at
 		FROM sessions WHERE parent_session_id = ? ORDER BY created_at ASC
 	`, parentSessionID)
@@ -615,7 +617,7 @@ func (s *Store) ListChildSessions(ctx context.Context, parentSessionID string) (
 	for rows.Next() {
 		var r SessionRecord
 		if err := rows.Scan(&r.ID, &r.RunnerID, &r.ParentSessionID, &r.ParentToolCallID, &r.Depth, &r.Title, &r.WorkspacePath,
-			&r.AgentProfileSlug, &r.ModelID, &r.ProviderID, &r.ThinkingEffort, &r.PermissionMode, &r.Status,
+			&r.AgentProfileSlug, &r.ModelID, &r.ProviderID, &r.ThinkingEffort, &r.PermissionMode, &r.AcpMode, &r.Status,
 			&r.LatestContextTokens, &r.ContextWindowLimit, &r.CreatedAt, &r.UpdatedAt, &r.LastActiveAt); err != nil {
 			return nil, err
 		}
@@ -627,7 +629,7 @@ func (s *Store) ListChildSessions(ctx context.Context, parentSessionID string) (
 func scanSessionRow(row *sql.Row) (*SessionRecord, error) {
 	var r SessionRecord
 	err := row.Scan(&r.ID, &r.RunnerID, &r.ParentSessionID, &r.ParentToolCallID, &r.Depth, &r.Title, &r.WorkspacePath,
-		&r.AgentProfileSlug, &r.ModelID, &r.ProviderID, &r.ThinkingEffort, &r.PermissionMode, &r.Status,
+		&r.AgentProfileSlug, &r.ModelID, &r.ProviderID, &r.ThinkingEffort, &r.PermissionMode, &r.AcpMode, &r.Status,
 		&r.LatestContextTokens, &r.ContextWindowLimit, &r.CreatedAt, &r.UpdatedAt, &r.LastActiveAt)
 	if err != nil {
 		return nil, err

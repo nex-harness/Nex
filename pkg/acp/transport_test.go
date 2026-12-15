@@ -104,6 +104,21 @@ func TestHelperProcess(t *testing.T) {
 			return
 		}
 		emit(rpcFrame{ID: req.ID, Result: json.RawMessage(`{"ok":true}`)})
+	case "probe":
+		for {
+			req, ok := next()
+			if !ok {
+				return
+			}
+			switch req.Method {
+			case "initialize":
+				emit(rpcFrame{ID: req.ID, Result: json.RawMessage(`{"protocolVersion":1,"agentInfo":{"name":"Fake","version":"1.2.3"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true},"mcpCapabilities":{"http":true},"sessionCapabilities":{"resume":{}}}}`)})
+			case "session/new":
+				emit(rpcFrame{ID: req.ID, Result: json.RawMessage(`{"sessionId":"s1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default","description":"Ask first"},{"id":"plan","name":"Plan","description":"Plan only"}]},"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"m1","options":[{"value":"m1","name":"M1"}]},{"id":"mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default","description":"Ask first"},{"value":"accept-edits","name":"Accept edits","description":"Auto accept edits"},{"value":"plan","name":"Plan"}]}]}`)})
+			default:
+				emit(rpcFrame{ID: req.ID, Error: &rpcError{Code: -32601, Message: "method not found"}})
+			}
+		}
 	case "garbage":
 		if _, ok := next(); !ok {
 			return
@@ -254,6 +269,37 @@ func TestCloseWakesPendingCall(t *testing.T) {
 		}
 	case <-time.After(helperWait):
 		t.Fatal("Close did not wake the pending Call")
+	}
+}
+
+func TestProbeWithCommandParsesModes(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "fake-acp-probe")
+	body := fmt.Sprintf("#!/bin/sh\nexport ACP_HELPER_MODE=probe\nexec %q -test.run=^TestHelperProcess$ -test.paniconexit0=false\n", exe)
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ProbeWithCommand(context.Background(), "custom-agent", script, t.TempDir())
+	if err != nil {
+		t.Fatalf("ProbeWithCommand: %v", err)
+	}
+	if !res.Installed || !res.Authenticated || res.Version != "1.2.3" {
+		t.Fatalf("unexpected probe result: %+v", res)
+	}
+	if len(res.Models) != 1 || res.Models[0].Value != "m1" {
+		t.Fatalf("unexpected models: %+v", res.Models)
+	}
+	if res.CurrentMode != "default" {
+		t.Fatalf("current mode = %q, want default", res.CurrentMode)
+	}
+	if len(res.Modes) != 3 {
+		t.Fatalf("expected 3 modes, got %+v", res.Modes)
+	}
+	if res.Modes[1].ID != "accept-edits" || res.Modes[1].Name != "Accept edits" || res.Modes[1].Description != "Auto accept edits" {
+		t.Fatalf("unexpected mode option: %+v", res.Modes[1])
 	}
 }
 

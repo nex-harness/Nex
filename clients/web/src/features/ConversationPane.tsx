@@ -55,7 +55,7 @@ import {
 } from 'lucide-react';
 import { type CSSProperties, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clampEffortIndex, formatEffortLabel, resolveEffortLevels } from '../core/effort';
-import { acpCatalog, changesRuntime, isACP } from '../core/acp';
+import { acpCatalog, changesRuntime, isACP, resolveACPMode } from '../core/acp';
 import { emptyStreamState } from '../core/reducer';
 import { getRunnerTint } from '../core/runnerColors';
 import {
@@ -1896,6 +1896,23 @@ function Composer({
   const external = isACP(selectedProviderId);
   const sessions = useNexStore((s) => s.sessions);
   const activeSessionId = useNexStore((s) => s.activeSessionId);
+  const acpModeDraft = useNexStore((s) => s.acpMode);
+  const setAcpMode = useNexStore((s) => s.setAcpMode);
+  const activeChannelProvider = external
+    ? channels.providers.find((p) => p.id === selectedProviderId)
+    : undefined;
+  const acpModes = activeChannelProvider?.probe?.modes || [];
+  const activeSessionRec = activeSessionId
+    ? sessions.find((sess) => sess.id === activeSessionId)
+    : undefined;
+  const currentAcpModeId = external
+    ? resolveACPMode(
+        acpModes,
+        activeChannelProvider?.probe?.current_mode,
+        activeSessionRec ? activeSessionRec.acp_mode || '' : acpModeDraft,
+      )
+    : '';
+  const currentAcpModeMeta = acpModes.find((m) => m.id === currentAcpModeId);
   const composerSessionRefs = useNexStore((s) => s.composerSessionRefs);
   const registerComposerSessionRef = useNexStore((s) => s.registerComposerSessionRef);
   const runnerBadgeStyle = useNexStore((s) => s.preferences.runner_badge_style);
@@ -2948,9 +2965,30 @@ function Composer({
         )}
 
         {external ? (
-          <span title={formatMsg(locale, 'composer.acp.cliHint')} className="flex h-7 items-center gap-1 px-2 text-ui-sm text-foreground-subtle">
-            <ShieldAlert className="size-3.5" /> {formatMsg(locale, 'composer.acp.cli')}
-          </span>
+          acpModes.length > 0 ? (
+            <button
+              type="button"
+              data-testid="acp-mode-btn"
+              onClick={() => setOpenMenu((m) => (m === 'perm' ? null : 'perm'))}
+              title={formatMsg(locale, 'composer.acp.modeHint')}
+              className="flex h-7 min-w-0 shrink items-center gap-1 rounded-lg px-2 text-ui-sm text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+            >
+              <ShieldAlert className="size-3.5 shrink-0" />
+              <RollingLabel
+                text={
+                  currentAcpModeMeta?.name ||
+                  currentAcpModeId ||
+                  formatMsg(locale, 'composer.acp.cli')
+                }
+                className="min-w-0 max-w-[110px] font-medium"
+              />
+              <ChevronDown className="size-3.5 shrink-0 opacity-70" />
+            </button>
+          ) : (
+            <span title={formatMsg(locale, 'composer.acp.cliHint')} className="flex h-7 items-center gap-1 px-2 text-ui-sm text-foreground-subtle">
+              <ShieldAlert className="size-3.5" /> {formatMsg(locale, 'composer.acp.cli')}
+            </span>
+          )
         ) : <button
           type="button"
           data-testid="permission-mode-btn"
@@ -2996,6 +3034,44 @@ function Composer({
                     <span className="mt-0.5 block text-ui-xs text-foreground-subtlest">
                       {formatMsg(locale, opt.descKey)}
                     </span>
+                  </span>
+                  {active && <Check className="ml-auto mt-0.5 size-3.5 shrink-0 text-success" />}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {external && acpModes.length > 0 && openMenu === 'perm' && (
+          <div
+            data-testid="acp-mode-menu"
+            className="nex-popover-up absolute bottom-9 left-0 z-40 w-72 rounded-xl border border-border bg-popover p-1.5 shadow-md"
+          >
+            {acpModes.map((mode) => {
+              const active = mode.id === currentAcpModeId;
+              return (
+                <button
+                  key={mode.id}
+                  type="button"
+                  data-testid={`acp-mode-option-${mode.id}`}
+                  onClick={() => {
+                    setAcpMode(mode.id);
+                    setOpenMenu(null);
+                  }}
+                  className={`flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-menu-hover ${
+                    active ? 'bg-selected' : ''
+                  }`}
+                >
+                  <ShieldAlert className="mt-0.5 size-4 shrink-0 text-foreground-subtle" />
+                  <span className="min-w-0">
+                    <span className="block text-ui-sm font-medium text-foreground">
+                      {mode.name || mode.id}
+                    </span>
+                    {mode.description && (
+                      <span className="mt-0.5 block text-ui-xs text-foreground-subtlest">
+                        {mode.description}
+                      </span>
+                    )}
                   </span>
                   {active && <Check className="ml-auto mt-0.5 size-3.5 shrink-0 text-success" />}
                 </button>

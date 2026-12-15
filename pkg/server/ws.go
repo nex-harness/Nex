@@ -990,6 +990,7 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 			var cfg struct {
 				protocol.SessionConfigPayload
 				ProviderID string `json:"provider_id"`
+				ACPMode    string `json:"acp_mode"`
 			}
 			err := json.Unmarshal(env.Payload, &cfg)
 			if env.Type == protocol.TypeSessionSteer && cfg.PermissionMode != "" {
@@ -998,6 +999,7 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if err != nil || (cfg.PermissionMode != "" && !validSessionMode(cfg.ProviderID, cfg.PermissionMode)) ||
+				(cfg.ACPMode != "" && !validACPModeToken(cfg.ACPMode)) ||
 				(cfg.SessionID != "" && env.SessionID != "" && cfg.SessionID != env.SessionID) {
 				reply, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "invalid session or permission_mode"})
 				reply.ReplyTo, reply.SessionID = env.ID, env.SessionID
@@ -1101,6 +1103,7 @@ func (s *Server) routeClientPrompt(ctx context.Context, cc *clientConn, env prot
 			ModelID:          p.ModelID,
 			ThinkingEffort:   effortToSave,
 			PermissionMode:   p.PermissionMode,
+			AcpMode:          p.ACPMode,
 			Status:           "running",
 		})
 	} else {
@@ -1116,6 +1119,11 @@ func (s *Server) routeClientPrompt(ctx context.Context, cc *clientConn, env prot
 		}
 		if p.PermissionMode != "" {
 			existing.PermissionMode = p.PermissionMode
+		}
+		if p.ACPMode != "" {
+			existing.AcpMode = p.ACPMode
+		} else if existing.AcpMode != "" {
+			p.ACPMode = existing.AcpMode
 		}
 		existing.ThinkingEffort = effortToSave
 		existing.Status = "running"

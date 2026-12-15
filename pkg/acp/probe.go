@@ -192,12 +192,14 @@ func ProbeWithCommand(ctx context.Context, agentID, customCmd, cwd string) (Prob
 	res.InstallCommand = DefaultInstallCommand(agentID)
 	var session struct {
 		ConfigOptions []struct {
-			ID       string `json:"id"`
-			Category string `json:"category"`
-			Options  []struct {
-				Value string `json:"value"`
-				ID    string `json:"id"`
-				Name  string `json:"name"`
+			ID           string `json:"id"`
+			Category     string `json:"category"`
+			CurrentValue string `json:"currentValue"`
+			Options      []struct {
+				Value       string `json:"value"`
+				ID          string `json:"id"`
+				Name        string `json:"name"`
+				Description string `json:"description"`
 			} `json:"options"`
 		} `json:"configOptions"`
 		Models struct {
@@ -207,6 +209,14 @@ func ProbeWithCommand(ctx context.Context, agentID, customCmd, cwd string) (Prob
 				Name    string `json:"name"`
 			} `json:"availableModels"`
 		} `json:"models"`
+		Modes *struct {
+			CurrentModeID  string `json:"currentModeId"`
+			AvailableModes []struct {
+				ID          string `json:"id"`
+				Name        string `json:"name"`
+				Description string `json:"description"`
+			} `json:"availableModes"`
+		} `json:"modes"`
 	}
 	err = c.Call(ctx, "session/new", map[string]any{"cwd": cwd, "mcpServers": []any{}}, &session)
 	if err != nil {
@@ -217,23 +227,63 @@ func ProbeWithCommand(ctx context.Context, agentID, customCmd, cwd string) (Prob
 		return res, err
 	}
 	res.Authenticated = true
+	modeDescByID := map[string]string{}
+	if session.Modes != nil {
+		for _, m := range session.Modes.AvailableModes {
+			if m.ID != "" && m.Description != "" {
+				modeDescByID[m.ID] = m.Description
+			}
+		}
+	}
+	configModeFound := false
 	for _, o := range session.ConfigOptions {
 		opts := make([]Option, 0, len(o.Options))
+		modeOpts := make([]ModeOption, 0, len(o.Options))
 		for _, item := range o.Options {
 			val := item.Value
 			if val == "" {
 				val = item.ID
 			}
-			if val != "" {
-				opts = append(opts, Option{Value: val, Name: item.Name})
+			if val == "" {
+				continue
 			}
+			name := item.Name
+			if name == "" {
+				name = val
+			}
+			opts = append(opts, Option{Value: val, Name: item.Name})
+			desc := item.Description
+			if desc == "" {
+				desc = modeDescByID[val]
+			}
+			modeOpts = append(modeOpts, ModeOption{ID: val, Name: name, Description: desc})
 		}
 		switch {
 		case o.Category == "model" || o.ID == "model":
 			res.Models = opts
 		case o.Category == "thought_level" || o.ID == "reasoning_effort" || o.ID == "thought_level":
 			res.Efforts = opts
+		case o.Category == "mode" || o.ID == "mode" || o.ID == "permission_mode":
+			res.Modes = modeOpts
+			res.CurrentMode = o.CurrentValue
+			configModeFound = true
 		}
+	}
+	if !configModeFound && session.Modes != nil && len(session.Modes.AvailableModes) > 0 {
+		for _, m := range session.Modes.AvailableModes {
+			if m.ID == "" {
+				continue
+			}
+			name := m.Name
+			if name == "" {
+				name = m.ID
+			}
+			res.Modes = append(res.Modes, ModeOption{ID: m.ID, Name: name, Description: m.Description})
+		}
+		res.CurrentMode = session.Modes.CurrentModeID
+	}
+	if res.CurrentMode == "" && len(res.Modes) > 0 {
+		res.CurrentMode = res.Modes[0].ID
 	}
 	if len(res.Models) == 0 {
 		for _, m := range session.Models.AvailableModels {

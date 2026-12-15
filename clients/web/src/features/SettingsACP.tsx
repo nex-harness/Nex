@@ -30,6 +30,7 @@ import {
   type ACPConfig,
   type ACPInstallResult,
   type ACPLoginResult,
+  type ACPModeOption,
   type ACPOption,
   type ACPProbeResult,
   type ACPUsageBucket,
@@ -145,6 +146,20 @@ export function normalizeACPProbeResult(raw: unknown): ACPProbeResult {
     typeof obj.authenticated === 'boolean'
       ? obj.authenticated
       : protocolVersion === 1 && !errorStr;
+  const rawModes = Array.isArray(obj.modes) ? obj.modes : [];
+  const modes: ACPModeOption[] = [];
+  for (const item of rawModes) {
+    if (!item || typeof item !== 'object') continue;
+    const mobj = item as Record<string, unknown>;
+    const id =
+      (typeof mobj.id === 'string' && mobj.id.trim()) ||
+      (typeof mobj.value === 'string' && mobj.value.trim()) ||
+      '';
+    if (!id) continue;
+    const name = (typeof mobj.name === 'string' && mobj.name.trim()) || id;
+    const description = typeof mobj.description === 'string' ? mobj.description.trim() : '';
+    modes.push({ id, name, description: description || undefined });
+  }
   return {
     name: typeof obj.name === 'string' ? obj.name : '',
     version: typeof obj.version === 'string' ? obj.version : '',
@@ -162,6 +177,8 @@ export function normalizeACPProbeResult(raw: unknown): ACPProbeResult {
     load: Boolean(obj.load),
     models: normalizeOptions(obj.models),
     efforts: sortACPEffortOptions(normalizeOptions(obj.efforts)),
+    modes,
+    current_mode: typeof obj.current_mode === 'string' ? obj.current_mode.trim() : '',
     error: errorStr,
   };
 }
@@ -1537,6 +1554,27 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
                                     className="rounded-md border border-border bg-surface px-2 py-0.5 text-ui-xs text-foreground-subtle"
                                   >
                                     {e.name || e.value}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
+                            {probe.modes && probe.modes.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="mr-1 text-ui-xs font-medium text-foreground-subtle">
+                                  {formatMsg(locale, 'settings.acp.modesLabel')}:
+                                </span>
+                                {probe.modes.map((m) => (
+                                  <span
+                                    key={m.id}
+                                    title={m.description || m.id}
+                                    className={`rounded-md border px-2 py-0.5 text-ui-xs ${
+                                      m.id === probe.current_mode
+                                        ? 'border-primary/40 bg-primary/5 text-foreground'
+                                        : 'border-border bg-surface text-foreground-subtle'
+                                    }`}
+                                  >
+                                    {m.name || m.id}
                                   </span>
                                 ))}
                               </div>

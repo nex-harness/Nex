@@ -5,6 +5,12 @@ export interface ACPOption {
   name: string;
 }
 
+export interface ACPModeOption {
+  id: string;
+  name: string;
+  description?: string;
+}
+
 export interface ACPProbeResult {
   name: string;
   version: string;
@@ -22,6 +28,8 @@ export interface ACPProbeResult {
   resume: boolean;
   models: ACPOption[] | null;
   efforts: ACPOption[] | null;
+  modes?: ACPModeOption[] | null;
+  current_mode?: string;
   error?: string;
 }
 
@@ -130,6 +138,25 @@ export const changesRuntime = (from: string, to: string) =>
 export function runnerSupportsACP(runner?: RunnerRecord | null): boolean {
   if (!runner) return false;
   return Array.isArray(runner.capabilities) && runner.capabilities.includes('acp_v1');
+}
+
+/**
+ * Resolve the effective ACP permission mode id for an agent.
+ * Prefers the user's explicit selection when the agent still advertises it,
+ * then the agent's current mode, then the first advertised mode.
+ */
+export function resolveACPMode(
+  modes: ACPModeOption[] | null | undefined,
+  currentMode: string | undefined,
+  preferred?: string,
+): string {
+  const list = Array.isArray(modes) ? modes.filter((m) => m && m.id) : [];
+  if (list.length === 0) return '';
+  const pref = (preferred || '').trim();
+  if (pref && list.some((m) => m.id === pref)) return pref;
+  const cur = (currentMode || '').trim();
+  if (cur && list.some((m) => m.id === cur)) return cur;
+  return list[0].id;
 }
 
 const EFFORT_RANK: Record<string, number> = {

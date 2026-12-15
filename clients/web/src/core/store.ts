@@ -2,7 +2,7 @@ import { applyDocumentLocale, detectBrowserLocale, formatMsg, type LocaleCode } 
 import { create } from 'zustand';
 import { hostBridge, type HostInfo, type TransportStatus } from '../host/bridge';
 import { resolveEffectiveEffort } from './effort';
-import { acpCatalog, changesRuntime, isACP, type ACPConfig } from './acp';
+import { acpCatalog, changesRuntime, isACP, resolveACPMode, type ACPConfig } from './acp';
 import {
   apiFetch,
   safeStorageGet,
@@ -190,6 +190,7 @@ export function pruneSidePaneCache<T>(
 const UNREAD_SESSIONS_STORAGE_KEY = 'nex.unread.sessions';
 const DRAFT_MODEL_STORAGE_KEY = 'nex.draftModel';
 const DRAFT_EFFORT_STORAGE_KEY = 'nex.draftThinkingEffort';
+const DRAFT_ACP_MODE_STORAGE_KEY = 'nex.acpMode';
 const FOLLOW_UP_QUEUES_STORAGE_KEY = 'nex.follow_up_queues.v1';
 const PENDING_PROMPTS_STORAGE_KEY = 'nex.pending_prompts.v1';
 const PENDING_PROMPT_TTL_MS = 10 * 60 * 1000;
@@ -283,6 +284,24 @@ function resolveSessionPermissionMode(meta?: SessionRecord, fallback?: Permissio
   const fromMeta = normalizePermissionMode(meta?.permission_mode);
   if (fromMeta) return fromMeta;
   return fallback || readDraftPermissionMode();
+}
+
+function resolveCurrentAcpMode(
+  state: Pick<
+    AppState,
+    'acpAgents' | 'selectedRunnerId' | 'selectedProviderId' | 'acpMode' | 'activeSessionId' | 'sessions'
+  >,
+  providerId: string,
+  sessionId?: string,
+  runnerId?: string,
+): string {
+  if (!isACP(providerId)) return '';
+  const rid = runnerId || state.selectedRunnerId;
+  const probe = acpCatalog(state.acpAgents, rid).providers.find((p) => p.id === providerId)?.probe;
+  const sid = sessionId === undefined ? state.activeSessionId : sessionId;
+  const sess = sid ? state.sessions.find((x) => x.id === sid) : undefined;
+  const preferred = sess ? sess.acp_mode || '' : state.acpMode;
+  return resolveACPMode(probe?.modes, probe?.current_mode, preferred);
 }
 
 function persistUnreadSessions(next: Record<string, boolean>): void {
@@ -812,6 +831,8 @@ export interface AppState {
   permissionMode: 'full_access' | 'interactive' | 'read_only' | 'plan';
   /** Default mode applied to brand-new sessions (persisted in localStorage). */
   defaultPermissionMode: 'full_access' | 'interactive' | 'read_only' | 'plan';
+  /** Draft ACP permission mode id for new ACP conversations. */
+  acpMode: string;
   activeSessionId: string;
   composerText: string;
   composerSessionRefs: Record<string, string>;
@@ -883,6 +904,7 @@ export interface AppState {
   setThinkingEffort: (effort: ThinkingEffort) => void;
   setPermissionMode: (mode: 'full_access' | 'interactive' | 'read_only' | 'plan') => void;
   setDefaultPermissionMode: (mode: 'full_access' | 'interactive' | 'read_only' | 'plan') => void;
+  setAcpMode: (mode: string) => void;
   updateThemeQuick: (theme: UserPreferences['theme']) => Promise<void>;
   pushNotificationToast: (toast: Omit<InAppNotificationToast, 'id' | 'createdAt'>) => void;
   dismissNotificationToast: (id: string) => void;
@@ -1287,6 +1309,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     return 'interactive';
   })(),
   defaultPermissionMode: readDraftPermissionMode(),
+  acpMode: safeStorageGet(DRAFT_ACP_MODE_STORAGE_KEY) || '',
   activeSessionId: '',
   composerText: readPersistedComposerDraft(''),
   composerSessionRefs: {},
@@ -1565,12 +1588,15 @@ export const useNexStore = create<AppState>((set, get) => ({
       ? cur.selectedModelId
       : providerModels[0]?.id || fallbackAll[0]?.id || '';
     if (!cur.activeSessionId) {
+      const nextAcpMode = isACP(providerId) && providerId !== cur.selectedProviderId ? '' : cur.acpMode;
+      if (nextAcpMode !== cur.acpMode) safeStorageRemove(DRAFT_ACP_MODE_STORAGE_KEY);
       persistDraftModel(providerId, nextModelId);
       set({
         selectedProviderId: providerId,
         selectedModelId: nextModelId,
         draftProviderId: providerId,
         draftModelId: nextModelId,
+        acpMode: nextAcpMode,
       });
       return;
     }
@@ -1712,6 +1738,30 @@ export const useNexStore = create<AppState>((set, get) => ({
       defaultPermissionMode: mode,
       ...(s.activeSessionId ? {} : { permissionMode: mode }),
     }));
+  },
+  setAcpMode: (mode) => {
+    const cur = get();
+    const clean = (mode || '').trim();
+    if (!cur.activeSessionId) {
+      if (clean) safeStorageSet(DRAFT_ACP_MODE_STORAGE_KEY, clean);
+      else safeStorageRemove(DRAFT_ACP_MODE_STORAGE_KEY);
+      set({ acpMode: clean });
+      return;
+    }
+    const sid = cur.activeSessionId;
+    const hasSession = cur.sessions.some((sess) => sess.id === sid);
+    set((s) => ({
+      acpMode: clean,
+      sessions: hasSession
+        ? s.sessions.map((sess) => (sess.id === sid ? { ...sess, acp_mode: clean } : sess))
+        : s.sessions,
+    }));
+    if (hasSession) {
+      void apiFetch(`/api/v1/sessions/${encodeURIComponent(sid)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ acp_mode: clean }),
+      }).catch(() => {});
+    }
   },
 
   updateThemeQuick: async (theme) => {
@@ -2524,6 +2574,9 @@ export const useNexStore = create<AppState>((set, get) => ({
                 model_id: targetModelId,
                 thinking_effort: effectiveThinkingEffort,
                 permission_mode: isACP(targetProviderId) ? 'interactive' : resolveSessionPermissionMode(sessMeta, sid === stNow.activeSessionId ? stNow.permissionMode : 'interactive'),
+                acp_mode: isACP(targetProviderId)
+                  ? resolveCurrentAcpMode(stNow, targetProviderId, sid, sessMeta?.runner_id) || undefined
+                  : undefined,
                 text: nextItem.text,
                 images: nextImages,
               },
@@ -3551,6 +3604,9 @@ export const useNexStore = create<AppState>((set, get) => ({
           model_id: activeModel.id,
           thinking_effort: resolveEffectiveEffort(activeModel, s.thinkingEffort),
           permission_mode: isACP(s.selectedProviderId) ? 'interactive' : s.permissionMode,
+          acp_mode: isACP(s.selectedProviderId)
+            ? resolveCurrentAcpMode(s, s.selectedProviderId, sessionId, targetRunnerId) || undefined
+            : undefined,
           workspace_path: sessObj?.workspace_path || s.selectedWorkspacePath || '',
         };
         set((prev) => ({
@@ -3603,6 +3659,9 @@ export const useNexStore = create<AppState>((set, get) => ({
     }
 
     let effectivePermMode = isACP(s.selectedProviderId) ? 'interactive' as const : s.permissionMode;
+    const effectiveAcpMode = isACP(s.selectedProviderId)
+      ? resolveCurrentAcpMode(s, s.selectedProviderId, sessionId)
+      : '';
     let promptText = text;
     if (!isACP(s.selectedProviderId) && /^\/plan(?:\s+|$)/i.test(text)) {
       effectivePermMode = 'plan';
@@ -3633,6 +3692,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         provider_id: activeModel.provider_id,
         thinking_effort: storedEffort,
         permission_mode: effectivePermMode,
+        acp_mode: effectiveAcpMode || undefined,
         status: 'running',
         latest_context_tokens: 0,
         context_window_limit: activeModel.context_window || 128000,
@@ -3647,6 +3707,7 @@ export const useNexStore = create<AppState>((set, get) => ({
           mainView: 'workspace',
           activeSessionId: sessionId,
           permissionMode: effectivePermMode,
+          acpMode: effectiveAcpMode || s.acpMode,
           draftProviderId: activeModel.provider_id,
           draftModelId: activeModel.id,
           draftThinkingEffort: s.thinkingEffort,
@@ -3672,9 +3733,17 @@ export const useNexStore = create<AppState>((set, get) => ({
         persistSessionEfforts(nextEfforts);
         return {
           permissionMode: effectivePermMode,
+          acpMode: effectiveAcpMode || prev.acpMode,
           sessions: prev.sessions.map((it) =>
             it.id === sessionId
-              ? { ...it, status: 'running', thinking_effort: storedEffort, updated_at: nowMs, last_active_at: nowMs }
+              ? {
+                  ...it,
+                  status: 'running',
+                  thinking_effort: storedEffort,
+                  ...(effectiveAcpMode ? { acp_mode: effectiveAcpMode } : {}),
+                  updated_at: nowMs,
+                  last_active_at: nowMs,
+                }
               : it,
           ),
           sessionModels: {
@@ -3715,6 +3784,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         model_id: s.selectedModelId,
         thinking_effort: effectiveThinkingEffort,
         permission_mode: effectivePermMode,
+        acp_mode: effectiveAcpMode || undefined,
         text: promptText,
         images,
       },
@@ -3749,6 +3819,7 @@ export const useNexStore = create<AppState>((set, get) => ({
 
     const effectiveThinkingEffort = activeModel.supports_reasoning ? s.thinkingEffort : 'off';
     const effectivePermMode = s.permissionMode;
+    const effectiveAcpMode = resolveCurrentAcpMode(s, s.selectedProviderId, sessionId);
     const storedEffort = activeModel.supports_reasoning ? s.thinkingEffort : '';
     const nowMs = Date.now();
 
@@ -3778,6 +3849,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         model_id: s.selectedModelId,
         thinking_effort: effectiveThinkingEffort,
         permission_mode: effectivePermMode,
+        acp_mode: effectiveAcpMode || undefined,
         text: '',
         resume_goal_id: cleanGoalId,
         resume_objective: cleanObjective,
@@ -3830,6 +3902,9 @@ export const useNexStore = create<AppState>((set, get) => ({
         model_id: activeModel?.id || sessObj?.model_id || '',
         thinking_effort: resolveEffectiveEffort(activeModel, s.thinkingEffort),
         permission_mode: isACP(s.selectedProviderId) ? 'interactive' : s.permissionMode,
+        acp_mode: isACP(s.selectedProviderId)
+          ? resolveCurrentAcpMode(s, s.selectedProviderId, sessionId, targetRunnerId) || undefined
+          : undefined,
         workspace_path: sessObj?.workspace_path || s.selectedWorkspacePath || '',
       };
       set((prev) => ({
