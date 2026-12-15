@@ -8768,7 +8768,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     }
   });
 
-  it('searches text in the current conversation with match counter, navigation, and Cmd/Ctrl+F', async () => {
+  it('searches text in the current conversation with match counter, navigation, and macOS Cmd+F', async () => {
     useNexStore.setState({
       locale: 'zh-CN',
       mainView: 'workspace',
@@ -8861,10 +8861,82 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(screen.queryByTestId('conversation-find-bar')).toBeNull();
 
-    // Cmd/Ctrl+F opens the find bar and focuses its input
-    fireEvent.keyDown(window, { key: 'f', metaKey: true });
-    expect(screen.getByTestId('conversation-find-bar')).toBeTruthy();
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('conversation-find-input')));
+    // On macOS only Cmd+F opens the find bar; Ctrl+F stays available for Emacs cursor movement
+    const origPlatform = Object.getOwnPropertyDescriptor(window.navigator, 'platform');
+    Object.defineProperty(window.navigator, 'platform', { value: 'MacIntel', configurable: true });
+    try {
+      fireEvent.keyDown(window, { key: 'f', ctrlKey: true, metaKey: false });
+      expect(screen.queryByTestId('conversation-find-bar')).toBeNull();
+
+      fireEvent.keyDown(window, { key: 'f', metaKey: true, ctrlKey: false });
+      expect(screen.getByTestId('conversation-find-bar')).toBeTruthy();
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('conversation-find-input')));
+    } finally {
+      if (origPlatform) Object.defineProperty(window.navigator, 'platform', origPlatform);
+      else delete (window.navigator as unknown as Record<string, unknown>).platform;
+    }
+  });
+
+  it('uses Ctrl+F instead of Cmd+F on non-macOS platforms', () => {
+    const origPlatform = Object.getOwnPropertyDescriptor(window.navigator, 'platform');
+    Object.defineProperty(window.navigator, 'platform', { value: 'Win32', configurable: true });
+    try {
+      useNexStore.setState({
+        locale: 'zh-CN',
+        mainView: 'workspace',
+        sidebarVisible: false,
+        sidePaneVisible: false,
+        rightTabs: [],
+        activeSessionId: 'sess_find_win',
+        selectedRunnerId: 'run_1',
+        selectedProviderId: 'p1',
+        selectedModelId: 'm1',
+        selectedWorkspacePath: '/tmp/ws',
+        sessions: [
+          {
+            id: 'sess_find_win',
+            runner_id: 'run_1',
+            depth: 0,
+            title: 'Find Windows Test',
+            workspace_path: '/tmp/ws',
+            agent_profile_slug: 'main',
+            model_id: 'm1',
+            provider_id: 'p1',
+            permission_mode: 'full_access',
+            status: 'idle',
+            latest_context_tokens: 0,
+            context_window_limit: 128000,
+            created_at: 1000,
+            updated_at: 2000,
+            last_active_at: 2000,
+          },
+        ],
+        streams: {
+          sess_find_win: {
+            lastSeq: 1,
+            running: false,
+            items: [{ id: 'usr_win_1', seq: 1, role: 'user', text: 'Windows find target', thinking: '', toolCalls: [] }],
+            latestTelemetry: null,
+            turnTelemetries: [],
+            uiBadges: {},
+            pendingApproval: null,
+            pendingUIPrompt: null,
+            todos: [],
+            goals: [],
+          },
+        },
+      });
+
+      render(<App />);
+      fireEvent.keyDown(window, { key: 'f', metaKey: true, ctrlKey: false });
+      expect(screen.queryByTestId('conversation-find-bar')).toBeNull();
+
+      fireEvent.keyDown(window, { key: 'f', ctrlKey: true, metaKey: false });
+      expect(screen.getByTestId('conversation-find-bar')).toBeTruthy();
+    } finally {
+      if (origPlatform) Object.defineProperty(window.navigator, 'platform', origPlatform);
+      else delete (window.navigator as unknown as Record<string, unknown>).platform;
+    }
   });
 
   it('expands hidden earlier turns when the find query matches text in older turns', async () => {

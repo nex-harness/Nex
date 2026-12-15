@@ -94,6 +94,14 @@ import { MarkdownRenderer } from './MarkdownRenderer';
 import { buildTurnTimeline, partitionTurnTimeline, type TurnTimelineNode } from './turnTimeline';
 import { VoiceInputButton } from './VoiceInputButton';
 
+function isMacOSPlatform(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const platform = (navigator.platform || '').toLowerCase();
+  if (platform) return platform.includes('mac');
+  const ua = (navigator.userAgent || '').toLowerCase();
+  return ua.includes('macintosh') || ua.includes('mac os x') || ua.includes('darwin');
+}
+
 function getGreetingKey(hour: number): MessageKey {
   if (hour >= 5 && hour < 9) return 'chat.empty.greeting.morningEarly';
   if (hour >= 9 && hour < 12) return 'chat.empty.greeting.morning';
@@ -4931,17 +4939,23 @@ export function ConversationPane() {
       }
     }
     setFindOpen(true);
-    window.requestAnimationFrame(() => {
-      findInputRef.current?.focus();
-      findInputRef.current?.select();
-    });
   }, [isDraft, findOpen]);
 
-  // Cmd/Ctrl+F opens (or refocuses) the in-conversation find bar.
+  // Focus/select the find input once the bar is mounted (native keydown updates may commit after rAF).
+  useEffect(() => {
+    if (!findOpen) return;
+    findInputRef.current?.focus();
+    findInputRef.current?.select();
+  }, [findOpen]);
+
+  // On macOS only Cmd+F opens the find bar (Ctrl+F stays free for Emacs cursor movement);
+  // on Windows/Linux Ctrl+F is the standard find shortcut.
   useEffect(() => {
     if (isDraft) return;
+    const isMac = isMacOSPlatform();
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'f') {
+      const isFindModifier = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (isFindModifier && !e.altKey && e.key.toLowerCase() === 'f') {
         const st = useNexStore.getState();
         if (st.quickSearchOpen || st.previewImage) return;
         e.preventDefault();
@@ -5147,7 +5161,9 @@ export function ConversationPane() {
               </div>
               <div className="flex items-center justify-between gap-3">
                 <span>{formatMsg(locale, 'chat.findInConversation')}</span>
-                <kbd className="rounded bg-tag px-1.5 font-mono text-ui-xs">⌘F</kbd>
+                <kbd className="rounded bg-tag px-1.5 font-mono text-ui-xs">
+                  {isMacOSPlatform() ? '⌘F' : 'Ctrl+F'}
+                </kbd>
               </div>
             </div>
             <div className="my-1.5 h-px bg-border" />
