@@ -127,3 +127,121 @@ func TestAppPluginArchiveInstallPermissionsAndPrimitives(t *testing.T) {
 		t.Fatalf("expected archive install dir removed: %s", instDir)
 	}
 }
+
+func TestUnifiedManifestValidationAndSeedBuiltins(t *testing.T) {
+	t.Parallel()
+
+	// Declarative provider preset infers server + ui targets and validates driver/proxy_mode.
+	provManifest, err := ParseManifest([]byte(`{
+		"id": "openrouter-preset",
+		"name": "OpenRouter",
+		"runtime": "declarative",
+		"provides": ["ai.provider"],
+		"provider": {
+			"driver": "openai_chat",
+			"base_url": "https://openrouter.ai/api/v1",
+			"proxy_mode": "direct"
+		},
+		"settings_schema": [{"key": "api_key", "label": "API Key", "type": "password"}]
+	}`))
+	if err != nil {
+		t.Fatalf("parse declarative provider manifest: %v", err)
+	}
+	if provManifest.Runtime != RuntimeDeclarative {
+		t.Fatalf("expected declarative runtime, got %q", provManifest.Runtime)
+	}
+	if !provManifest.HasTarget(TargetServer) || !provManifest.HasTarget(TargetUI) || provManifest.HasTarget(TargetRunner) {
+		t.Fatalf("unexpected inferred targets: %+v", provManifest.Targets)
+	}
+
+	// Sidecar + workflow manifest infers runner target.
+	wfManifest, err := ParseManifest([]byte(`{
+		"id": "code-review-wf",
+		"name": "Code Review",
+		"runtime": "sidecar",
+		"provides": ["workflow"],
+		"workflows": [{"name": "review", "kind": "prompt", "body": "Review {{args}}"}],
+		"sidecar": {"command": "review-sidecar", "transport": "stdio"}
+	}`))
+	if err != nil {
+		t.Fatalf("parse sidecar workflow manifest: %v", err)
+	}
+	if wfManifest.Runtime != RuntimeSidecar || !wfManifest.HasTarget(TargetRunner) {
+		t.Fatalf("unexpected sidecar manifest: %+v", wfManifest)
+	}
+
+	// Invalid provider driver fails validation.
+	if _, err := ParseManifest([]byte(`{
+		"id": "bad-prov",
+		"name": "Bad",
+		"runtime": "declarative",
+		"provider": {"driver": "unknown_wire"}
+	}`)); err == nil {
+		t.Fatalf("expected error for unsupported provider driver")
+	}
+
+	// SeedBuiltins is idempotent, preserves user state, and protects against uninstall.
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	host := NewHost(st, nil)
+	ctx := context.Background()
+
+	defs := []BuiltinDefinition{
+		{
+			Manifest: Manifest{
+				ID:          "browser-use",
+				Name:        "Browser Use",
+				Version:     "1.0.0",
+				Description: "Automate Chromium",
+				Targets:     []string{TargetServer, TargetRunner, TargetUI},
+				Provides:    []string{"agent.tool", "ui.stream"},
+				Permissions: []string{"os:browser"},
+				SettingsSchema: []SettingField{
+					{Key: "headless", Label: "Headless", Type: "boolean", Default: true},
+				},
+			},
+			DefaultEnabled: true,
+			DefaultConfig:  map[string]any{"headless": true},
+		},
+	}
+	if err := host.SeedBuiltins(ctx, defs); err != nil {
+		t.Fatalf("first SeedBuiltins: %v", err)
+	}
+	rec, err := st.GetAppPlugin(ctx, "browser-use")
+	if err != nil || rec == nil {
+		t.Fatalf("get seeded builtin: rec=%v err=%v", rec, err)
+	}
+	if !rec.Builtin || !rec.Enabled || rec.Runtime != RuntimeBuiltin || rec.Config["headless"] != true {
+		t.Fatalf("unexpected seeded builtin record: %+v", rec)
+	}
+
+	// User disables plugin and overrides config + scope.
+	rec.Enabled = false
+	rec.Config["headless"] = false
+	rec.Scope = "runners"
+	rec.AllowedRunnerIDs = []string{"run_1"}
+	if err := st.UpsertAppPlugin(ctx, *rec, nil); err != nil {
+		t.Fatalf("update builtin user state: %v", err)
+	}
+
+	// Re-seeding updates metadata version while preserving user Enabled/Config/Scope.
+	defs[0].Manifest.Version = "1.1.0"
+	if err := host.SeedBuiltins(ctx, defs); err != nil {
+		t.Fatalf("second SeedBuiltins: %v", err)
+	}
+	after, err := st.GetAppPlugin(ctx, "browser-use")
+	if err != nil || after == nil {
+		t.Fatalf("get re-seeded builtin: %v", err)
+	}
+	if after.Version != "1.1.0" || after.Enabled || after.Config["headless"] != false || after.Scope != "runners" || len(after.AllowedRunnerIDs) != 1 || after.AllowedRunnerIDs[0] != "run_1" {
+		t.Fatalf("expected user state preserved after SeedBuiltins, got %+v", after)
+	}
+
+	// Builtin cannot be uninstalled.
+	if err := host.Uninstall(ctx, "browser-use"); err != ErrBuiltinUninstall {
+		t.Fatalf("expected ErrBuiltinUninstall, got %v", err)
+	}
+}

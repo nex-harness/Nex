@@ -9,26 +9,31 @@ import (
 	"time"
 )
 
-// AppPluginRecord stores an installed external Nex App Plugin (.nexapp or mounted dir).
+// AppPluginRecord stores an installed or builtin Nex App Plugin.
 type AppPluginRecord struct {
-	ID           string          `json:"id"`
-	Name         string          `json:"name"`
-	Version      string          `json:"version"`
-	Description  string          `json:"description"`
-	Icon         string          `json:"icon,omitempty"`
-	Runtime      string          `json:"runtime"`
-	SourceKind   string          `json:"source_kind"` // "dir" | "archive"
-	SourcePath   string          `json:"source_path,omitempty"`
-	InstallDir   string          `json:"install_dir"`
-	ManifestJSON json.RawMessage `json:"manifest"`
-	Enabled      bool            `json:"enabled"`
-	Config       map[string]any  `json:"config"`
-	HasSecrets   map[string]bool `json:"has_secrets"`
-	LastStatus   string          `json:"last_status,omitempty"`
-	LastError    string          `json:"last_error,omitempty"`
-	LastRunAt    int64           `json:"last_run_at"`
-	CreatedAt    int64           `json:"created_at"`
-	UpdatedAt    int64           `json:"updated_at"`
+	ID               string          `json:"id"`
+	Name             string          `json:"name"`
+	Version          string          `json:"version"`
+	Description      string          `json:"description"`
+	Icon             string          `json:"icon,omitempty"`
+	Runtime          string          `json:"runtime"`
+	Builtin          bool            `json:"builtin"`
+	Targets          []string        `json:"targets"`
+	Provides         []string        `json:"provides"`
+	Scope            string          `json:"scope"` // "global" | "runners"
+	AllowedRunnerIDs []string        `json:"allowed_runner_ids,omitempty"`
+	SourceKind       string          `json:"source_kind"` // "dir" | "archive" | "builtin"
+	SourcePath       string          `json:"source_path,omitempty"`
+	InstallDir       string          `json:"install_dir"`
+	ManifestJSON     json.RawMessage `json:"manifest"`
+	Enabled          bool            `json:"enabled"`
+	Config           map[string]any  `json:"config"`
+	HasSecrets       map[string]bool `json:"has_secrets"`
+	LastStatus       string          `json:"last_status,omitempty"`
+	LastError        string          `json:"last_error,omitempty"`
+	LastRunAt        int64           `json:"last_run_at"`
+	CreatedAt        int64           `json:"created_at"`
+	UpdatedAt        int64           `json:"updated_at"`
 }
 
 func (s *Store) decodeAppPluginSecrets(enc string) (map[string]string, error) {
@@ -49,9 +54,46 @@ func (s *Store) decodeAppPluginSecrets(enc string) (map[string]string, error) {
 	return out, nil
 }
 
+func decodeStringSliceJSON(raw string) []string {
+	var out []string
+	if strings.TrimSpace(raw) != "" {
+		_ = json.Unmarshal([]byte(raw), &out)
+	}
+	if out == nil {
+		return []string{}
+	}
+	return out
+}
+
+func encodeStringSliceJSON(items []string) string {
+	if len(items) == 0 {
+		return "[]"
+	}
+	clean := make([]string, 0, len(items))
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
+		t := strings.TrimSpace(item)
+		if t != "" && !seen[t] {
+			seen[t] = true
+			clean = append(clean, t)
+		}
+	}
+	if len(clean) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(clean)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
 func scanAppPluginRow(
 	s *Store,
-	id, name, version, description, icon, runtime, sourceKind, sourcePath, installDir, manifestJSON string,
+	id, name, version, description, icon, runtime string,
+	builtinInt int,
+	targetsJSON, providesJSON, scope, allowedRunnersJSON string,
+	sourceKind, sourcePath, installDir, manifestJSON string,
 	enabledInt int,
 	configJSON, secretsEnc, lastStatus, lastError string,
 	lastRunAt, createdAt, updatedAt int64,
@@ -59,25 +101,33 @@ func scanAppPluginRow(
 	if strings.TrimSpace(manifestJSON) == "" {
 		manifestJSON = "{}"
 	}
+	if strings.TrimSpace(scope) == "" {
+		scope = "global"
+	}
 	rec := AppPluginRecord{
-		ID:           id,
-		Name:         name,
-		Version:      version,
-		Description:  description,
-		Icon:         icon,
-		Runtime:      runtime,
-		SourceKind:   sourceKind,
-		SourcePath:   sourcePath,
-		InstallDir:   installDir,
-		ManifestJSON: json.RawMessage(manifestJSON),
-		Enabled:      enabledInt != 0,
-		Config:       map[string]any{},
-		HasSecrets:   map[string]bool{},
-		LastStatus:   lastStatus,
-		LastError:    lastError,
-		LastRunAt:    lastRunAt,
-		CreatedAt:    createdAt,
-		UpdatedAt:    updatedAt,
+		ID:               id,
+		Name:             name,
+		Version:          version,
+		Description:      description,
+		Icon:             icon,
+		Runtime:          runtime,
+		Builtin:          builtinInt != 0,
+		Targets:          decodeStringSliceJSON(targetsJSON),
+		Provides:         decodeStringSliceJSON(providesJSON),
+		Scope:            scope,
+		AllowedRunnerIDs: decodeStringSliceJSON(allowedRunnersJSON),
+		SourceKind:       sourceKind,
+		SourcePath:       sourcePath,
+		InstallDir:       installDir,
+		ManifestJSON:     json.RawMessage(manifestJSON),
+		Enabled:          enabledInt != 0,
+		Config:           map[string]any{},
+		HasSecrets:       map[string]bool{},
+		LastStatus:       lastStatus,
+		LastError:        lastError,
+		LastRunAt:        lastRunAt,
+		CreatedAt:        createdAt,
+		UpdatedAt:        updatedAt,
 	}
 	if strings.TrimSpace(configJSON) != "" {
 		_ = json.Unmarshal([]byte(configJSON), &rec.Config)
@@ -95,14 +145,16 @@ func scanAppPluginRow(
 	return rec
 }
 
-// ListAppPlugins lists all installed app plugins ordered by created_at ascending.
+// ListAppPlugins lists all installed and builtin app plugins ordered by builtin desc, created_at asc.
 func (s *Store) ListAppPlugins(ctx context.Context) ([]AppPluginRecord, error) {
 	rows, err := s.mainDB.QueryContext(ctx, `
-		SELECT id, name, version, description, icon, runtime, source_kind, source_path, install_dir,
+		SELECT id, name, version, description, icon, runtime,
+		       builtin, targets_json, provides_json, scope, allowed_runners_json,
+		       source_kind, source_path, install_dir,
 		       manifest_json, enabled, config_json, secrets_enc_json, last_status, last_error,
 		       last_run_at, created_at, updated_at
 		FROM app_plugins
-		ORDER BY created_at ASC, name ASC`)
+		ORDER BY builtin DESC, created_at ASC, name ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -110,32 +162,38 @@ func (s *Store) ListAppPlugins(ctx context.Context) ([]AppPluginRecord, error) {
 
 	out := make([]AppPluginRecord, 0)
 	for rows.Next() {
-		var id, name, version, desc, icon, rt, srcKind, srcPath, instDir, manJSON, cfgJSON, secEnc, lastStatus, lastErr string
-		var enabledInt int
+		var id, name, version, desc, icon, rt, targetsJSON, providesJSON, scope, allowedJSON, srcKind, srcPath, instDir, manJSON, cfgJSON, secEnc, lastStatus, lastErr string
+		var builtinInt, enabledInt int
 		var lastRunAt, createdAt, updatedAt int64
 		if err := rows.Scan(
-			&id, &name, &version, &desc, &icon, &rt, &srcKind, &srcPath, &instDir,
+			&id, &name, &version, &desc, &icon, &rt,
+			&builtinInt, &targetsJSON, &providesJSON, &scope, &allowedJSON,
+			&srcKind, &srcPath, &instDir,
 			&manJSON, &enabledInt, &cfgJSON, &secEnc, &lastStatus, &lastErr,
 			&lastRunAt, &createdAt, &updatedAt,
 		); err != nil {
 			return nil, err
 		}
-		out = append(out, scanAppPluginRow(s, id, name, version, desc, icon, rt, srcKind, srcPath, instDir, manJSON, enabledInt, cfgJSON, secEnc, lastStatus, lastErr, lastRunAt, createdAt, updatedAt))
+		out = append(out, scanAppPluginRow(s, id, name, version, desc, icon, rt, builtinInt, targetsJSON, providesJSON, scope, allowedJSON, srcKind, srcPath, instDir, manJSON, enabledInt, cfgJSON, secEnc, lastStatus, lastErr, lastRunAt, createdAt, updatedAt))
 	}
 	return out, rows.Err()
 }
 
-// GetAppPlugin fetches a single installed app plugin by ID without plaintext secrets.
+// GetAppPlugin fetches a single installed or builtin app plugin by ID without plaintext secrets.
 func (s *Store) GetAppPlugin(ctx context.Context, id string) (*AppPluginRecord, error) {
-	var name, version, desc, icon, rt, srcKind, srcPath, instDir, manJSON, cfgJSON, secEnc, lastStatus, lastErr string
-	var enabledInt int
+	var name, version, desc, icon, rt, targetsJSON, providesJSON, scope, allowedJSON, srcKind, srcPath, instDir, manJSON, cfgJSON, secEnc, lastStatus, lastErr string
+	var builtinInt, enabledInt int
 	var lastRunAt, createdAt, updatedAt int64
 	err := s.mainDB.QueryRowContext(ctx, `
-		SELECT name, version, description, icon, runtime, source_kind, source_path, install_dir,
+		SELECT name, version, description, icon, runtime,
+		       builtin, targets_json, provides_json, scope, allowed_runners_json,
+		       source_kind, source_path, install_dir,
 		       manifest_json, enabled, config_json, secrets_enc_json, last_status, last_error,
 		       last_run_at, created_at, updated_at
 		FROM app_plugins WHERE id = ?`, id).Scan(
-		&name, &version, &desc, &icon, &rt, &srcKind, &srcPath, &instDir,
+		&name, &version, &desc, &icon, &rt,
+		&builtinInt, &targetsJSON, &providesJSON, &scope, &allowedJSON,
+		&srcKind, &srcPath, &instDir,
 		&manJSON, &enabledInt, &cfgJSON, &secEnc, &lastStatus, &lastErr,
 		&lastRunAt, &createdAt, &updatedAt,
 	)
@@ -145,7 +203,7 @@ func (s *Store) GetAppPlugin(ctx context.Context, id string) (*AppPluginRecord, 
 	if err != nil {
 		return nil, err
 	}
-	rec := scanAppPluginRow(s, id, name, version, desc, icon, rt, srcKind, srcPath, instDir, manJSON, enabledInt, cfgJSON, secEnc, lastStatus, lastErr, lastRunAt, createdAt, updatedAt)
+	rec := scanAppPluginRow(s, id, name, version, desc, icon, rt, builtinInt, targetsJSON, providesJSON, scope, allowedJSON, srcKind, srcPath, instDir, manJSON, enabledInt, cfgJSON, secEnc, lastStatus, lastErr, lastRunAt, createdAt, updatedAt)
 	return &rec, nil
 }
 
@@ -167,6 +225,9 @@ func (s *Store) UpsertAppPlugin(ctx context.Context, rec AppPluginRecord, newSec
 	now := time.Now().UnixMilli()
 	if rec.Runtime == "" {
 		rec.Runtime = "js"
+	}
+	if rec.Scope == "" {
+		rec.Scope = "global"
 	}
 	if rec.SourceKind == "" {
 		rec.SourceKind = "dir"
@@ -219,23 +280,37 @@ func (s *Store) UpsertAppPlugin(ctx context.Context, rec AppPluginRecord, newSec
 	if err != nil {
 		return err
 	}
+	builtinInt := 0
+	if rec.Builtin {
+		builtinInt = 1
+	}
 	enabledInt := 0
 	if rec.Enabled {
 		enabledInt = 1
 	}
+	targetsJSON := encodeStringSliceJSON(rec.Targets)
+	providesJSON := encodeStringSliceJSON(rec.Provides)
+	allowedJSON := encodeStringSliceJSON(rec.AllowedRunnerIDs)
 
 	_, err = s.mainDB.ExecContext(ctx, `
 		INSERT INTO app_plugins (
-			id, name, version, description, icon, runtime, source_kind, source_path, install_dir,
+			id, name, version, description, icon, runtime,
+			builtin, targets_json, provides_json, scope, allowed_runners_json,
+			source_kind, source_path, install_dir,
 			manifest_json, enabled, config_json, secrets_enc_json, last_status, last_error,
 			last_run_at, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name = excluded.name,
 			version = excluded.version,
 			description = excluded.description,
 			icon = excluded.icon,
 			runtime = excluded.runtime,
+			builtin = excluded.builtin,
+			targets_json = excluded.targets_json,
+			provides_json = excluded.provides_json,
+			scope = excluded.scope,
+			allowed_runners_json = excluded.allowed_runners_json,
 			source_kind = excluded.source_kind,
 			source_path = excluded.source_path,
 			install_dir = excluded.install_dir,
@@ -244,7 +319,9 @@ func (s *Store) UpsertAppPlugin(ctx context.Context, rec AppPluginRecord, newSec
 			config_json = excluded.config_json,
 			secrets_enc_json = excluded.secrets_enc_json,
 			updated_at = excluded.updated_at`,
-		rec.ID, rec.Name, rec.Version, rec.Description, rec.Icon, rec.Runtime, rec.SourceKind, rec.SourcePath, rec.InstallDir,
+		rec.ID, rec.Name, rec.Version, rec.Description, rec.Icon, rec.Runtime,
+		builtinInt, targetsJSON, providesJSON, rec.Scope, allowedJSON,
+		rec.SourceKind, rec.SourcePath, rec.InstallDir,
 		string(rec.ManifestJSON), enabledInt, string(cfgBytes), secretsEnc, rec.LastStatus, rec.LastError,
 		rec.LastRunAt, rec.CreatedAt, rec.UpdatedAt,
 	)

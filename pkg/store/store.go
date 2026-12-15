@@ -116,6 +116,11 @@ func applyMigrations(mainDB, archiveDB *sql.DB) {
 	_, _ = mainDB.Exec(`ALTER TABLE runners ADD COLUMN color TEXT NOT NULL DEFAULT ''`)
 	_, _ = mainDB.Exec(`ALTER TABLE runners ADD COLUMN description TEXT NOT NULL DEFAULT ''`)
 	_, _ = mainDB.Exec(`ALTER TABLE runners ADD COLUMN delegation_policy TEXT NOT NULL DEFAULT 'allow'`)
+	_, _ = mainDB.Exec(`ALTER TABLE app_plugins ADD COLUMN builtin INTEGER NOT NULL DEFAULT 0`)
+	_, _ = mainDB.Exec(`ALTER TABLE app_plugins ADD COLUMN targets_json TEXT NOT NULL DEFAULT '[]'`)
+	_, _ = mainDB.Exec(`ALTER TABLE app_plugins ADD COLUMN provides_json TEXT NOT NULL DEFAULT '[]'`)
+	_, _ = mainDB.Exec(`ALTER TABLE app_plugins ADD COLUMN scope TEXT NOT NULL DEFAULT 'global'`)
+	_, _ = mainDB.Exec(`ALTER TABLE app_plugins ADD COLUMN allowed_runners_json TEXT NOT NULL DEFAULT '[]'`)
 }
 
 func openSQLite(path, ddl string) (*sql.DB, error) {

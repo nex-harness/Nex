@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nex-harness/nex/pkg/appplugin"
 	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/store"
 )
@@ -415,4 +416,109 @@ func TestAppPluginAssetAuthBoundary(t *testing.T) {
 		t.Fatalf("expected 401 for unauthenticated RPC, got resp=%v err=%v", rpcResp, err)
 	}
 	rpcResp.Body.Close()
+}
+
+func TestAppPluginFilteringScopeSnapshotAndBuiltinProtection(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer srv.Close()
+
+	ctx := context.Background()
+	if err := srv.appPluginHost.SeedBuiltins(ctx, []appplugin.BuiltinDefinition{
+		{
+			Manifest: appplugin.Manifest{
+				ID:          "browser-use",
+				Name:        "Browser Use",
+				Version:     "1.0.0",
+				Targets:     []string{appplugin.TargetServer, appplugin.TargetRunner, appplugin.TargetUI},
+				Provides:    []string{"agent.tool", "ui.stream"},
+				Permissions: []string{"os:browser"},
+			},
+			DefaultEnabled: true,
+		},
+	}); err != nil {
+		t.Fatalf("seed builtin: %v", err)
+	}
+
+	provDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(provDir, "manifest.json"), []byte(`{
+		"id": "deepseek-preset",
+		"name": "DeepSeek",
+		"version": "1.0.0",
+		"runtime": "declarative",
+		"provides": ["ai.provider"],
+		"provider": {"driver": "openai_chat", "base_url": "https://api.deepseek.com/v1"}
+	}`), 0o600)
+	if _, err := srv.appPluginHost.InstallFromDir(ctx, provDir); err != nil {
+		t.Fatalf("install provider plugin: %v", err)
+	}
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Filter by provide=ai.provider
+	resp, err := http.Get(ts.URL + "/api/v1/app-plugins?provide=ai.provider")
+	if err != nil {
+		t.Fatalf("list filtered by provide: %v", err)
+	}
+	var filtered []store.AppPluginRecord
+	_ = json.NewDecoder(resp.Body).Decode(&filtered)
+	resp.Body.Close()
+	if len(filtered) != 1 || filtered[0].ID != "deepseek-preset" {
+		t.Fatalf("expected only deepseek-preset for provide=ai.provider, got %+v", filtered)
+	}
+
+	// Filter by target=runner
+	resp2, err := http.Get(ts.URL + "/api/v1/app-plugins?target=runner")
+	if err != nil {
+		t.Fatalf("list filtered by target: %v", err)
+	}
+	var runnerList []store.AppPluginRecord
+	_ = json.NewDecoder(resp2.Body).Decode(&runnerList)
+	resp2.Body.Close()
+	if len(runnerList) != 1 || runnerList[0].ID != "browser-use" {
+		t.Fatalf("expected only browser-use for target=runner, got %+v", runnerList)
+	}
+
+	// Update scope & allowed_runner_ids on browser-use
+	putBody := []byte(`{"enabled":false,"scope":"runners","allowed_runner_ids":["run_a"]}`)
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/app-plugins/browser-use", bytes.NewReader(putBody))
+	putResp, err := http.DefaultClient.Do(req)
+	if err != nil || putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT browser-use failed: resp=%v err=%v", putResp, err)
+	}
+	putResp.Body.Close()
+
+	snapA, err := srv.buildConfigSnapshot(ctx, "run_a")
+	if err != nil {
+		t.Fatalf("snapshot run_a: %v", err)
+	}
+	if !snapA.PluginBundlesSynced || len(snapA.PluginBundles) != 1 || snapA.PluginBundles[0].ID != "browser-use" || snapA.PluginBundles[0].Enabled {
+		t.Fatalf("unexpected snapshot PluginBundles for run_a: synced=%v bundles=%+v", snapA.PluginBundlesSynced, snapA.PluginBundles)
+	}
+
+	snapB, err := srv.buildConfigSnapshot(ctx, "run_b")
+	if err != nil {
+		t.Fatalf("snapshot run_b: %v", err)
+	}
+	if len(snapB.PluginBundles) != 0 {
+		t.Fatalf("expected run_b excluded by scope=runners, got %+v", snapB.PluginBundles)
+	}
+
+	// Builtin uninstall returns 400 Bad Request
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/app-plugins/browser-use", nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil || delResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 deleting builtin plugin, got resp=%v err=%v", delResp, err)
+	}
+	delResp.Body.Close()
 }

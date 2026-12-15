@@ -516,6 +516,49 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		}
 	}
 
+	allAppPlugins, appPluginsErr := s.store.ListAppPlugins(ctx)
+	pluginBundles := make([]protocol.PluginBundleSync, 0)
+	appPluginAllowed := func(rec store.AppPluginRecord) bool {
+		if rec.Scope == "" || rec.Scope == "global" || runnerID == "" {
+			return true
+		}
+		for _, rid := range rec.AllowedRunnerIDs {
+			if rid == runnerID {
+				return true
+			}
+		}
+		return false
+	}
+	for _, ap := range allAppPlugins {
+		man, pErr := appplugin.ParseManifest(ap.ManifestJSON)
+		hasRunnerTarget := sliceContainsFold(ap.Targets, appplugin.TargetRunner)
+		if !hasRunnerTarget && pErr == nil {
+			hasRunnerTarget = man.HasTarget(appplugin.TargetRunner)
+		}
+		if !hasRunnerTarget || !appPluginAllowed(ap) {
+			continue
+		}
+		var perms []string
+		provides := ap.Provides
+		if pErr == nil {
+			perms = man.Permissions
+			if len(provides) == 0 {
+				provides = man.Provides
+			}
+		}
+		pluginBundles = append(pluginBundles, protocol.PluginBundleSync{
+			ID:          ap.ID,
+			Name:        ap.Name,
+			Version:     ap.Version,
+			Runtime:     ap.Runtime,
+			Builtin:     ap.Builtin,
+			Provides:    provides,
+			Permissions: perms,
+			Enabled:     ap.Enabled,
+			Config:      ap.Config,
+		})
+	}
+
 	return &protocol.ConfigSnapshot{
 		ConfigRev:            rev,
 		ServerBaseURL:        s.cfg.PublicBaseURL,
@@ -528,6 +571,8 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		SkillVisibilityRules: skillVisRules,
 		Plugins:              plugins,
 		PluginsSynced:        true,
+		PluginBundles:        pluginBundles,
+		PluginBundlesSynced:  appPluginsErr == nil,
 		Workflows:            allWorkflows,
 		MCPServers:           mcps,
 		CronJobs:             crons,

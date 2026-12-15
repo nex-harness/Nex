@@ -7,9 +7,81 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"github.com/nex-harness/nex/pkg/ai"
+)
+
+const (
+	RuntimeDeclarative = "declarative"
+	RuntimeJS          = "js"
+	RuntimeBuiltin     = "builtin"
+	RuntimeSidecar     = "sidecar"
+	RuntimeWasm        = "wasm"
+)
+
+const (
+	TargetServer = "server"
+	TargetRunner = "runner"
+	TargetUI     = "ui"
 )
 
 var validPluginIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+// OAuthManifest describes OAuth2 / Device Flow configuration for an ai.provider plugin.
+type OAuthManifest struct {
+	Flow          string   `json:"flow,omitempty"` // "authorization_code" | "device_code"
+	AuthURL       string   `json:"auth_url,omitempty"`
+	TokenURL      string   `json:"token_url,omitempty"`
+	DeviceAuthURL string   `json:"device_auth_url,omitempty"`
+	ClientID      string   `json:"client_id,omitempty"`
+	Scopes        []string `json:"scopes,omitempty"`
+	RedirectPath  string   `json:"redirect_path,omitempty"`
+}
+
+// ProviderManifest declares model provider presets for `provides: ["ai.provider"]`.
+type ProviderManifest struct {
+	Driver         ai.Driver         `json:"driver,omitempty"`
+	BaseURL        string            `json:"base_url,omitempty"`
+	DefaultHeaders map[string]string `json:"default_headers,omitempty"`
+	ProxyURL       string            `json:"proxy_url,omitempty"`
+	ProxyMode      string            `json:"proxy_mode,omitempty"` // "direct" (default) | "server_proxy"
+	AuthMode       string            `json:"auth_mode,omitempty"`  // "api_key" | "oauth" | "custom" | "none"
+	OAuth          *OAuthManifest    `json:"oauth,omitempty"`
+	Models         []ai.ModelMeta    `json:"models,omitempty"`
+}
+
+// WorkflowManifest declares a workflow bundled inside a plugin package.
+type WorkflowManifest struct {
+	Name           string `json:"name"`
+	Title          string `json:"title,omitempty"`
+	Description    string `json:"description,omitempty"`
+	Kind           string `json:"kind,omitempty"` // "prompt" (default) | "code"
+	Entry          string `json:"entry,omitempty"`
+	Body           string `json:"body,omitempty"`
+	ThinkingEffort string `json:"thinking_effort,omitempty"`
+	PermissionMode string `json:"permission_mode,omitempty"`
+}
+
+// SkillManifest declares a markdown skill bundled inside a plugin package.
+type SkillManifest struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Entry       string `json:"entry"`
+}
+
+// StreamManifest declares a live media stream & handoff slot for `provides: ["ui.stream"]`.
+type StreamManifest struct {
+	Kind            string `json:"kind,omitempty"` // "screencast" | "webrtc" | "iframe"
+	SupportsHandoff bool   `json:"supports_handoff,omitempty"`
+	ToolPrefix      string `json:"tool_prefix,omitempty"`
+}
+
+// SidecarManifest declares an external process sidecar configuration (reserved).
+type SidecarManifest struct {
+	Command   string   `json:"command,omitempty"`
+	Args      []string `json:"args,omitempty"`
+	Transport string   `json:"transport,omitempty"` // "stdio" | "unix" | "mcp"
+}
 
 // UIManifest declares optional iframe micro-app slots for a plugin.
 type UIManifest struct {
@@ -46,18 +118,25 @@ type PluginAction struct {
 
 // Manifest defines the metadata, runtime, permissions, settings schema, and UI slots of a .nexapp plugin.
 type Manifest struct {
-	ID             string         `json:"id"`
-	Name           string         `json:"name"`
-	Version        string         `json:"version"`
-	Description    string         `json:"description,omitempty"`
-	Icon           string         `json:"icon,omitempty"`
-	Runtime        string         `json:"runtime,omitempty"` // "js" (default) | "wasm" (reserved)
-	Backend        string         `json:"backend,omitempty"`
-	UI             *UIManifest    `json:"ui,omitempty"`
-	Provides       []string       `json:"provides,omitempty"`    // e.g. "notify.channel", "sync.provider"
-	Permissions    []string       `json:"permissions,omitempty"` // e.g. "http:*", "fs:scope:notes", "secrets", "kv", "scheduler"
-	SettingsSchema []SettingField `json:"settings_schema,omitempty"`
-	Actions        []PluginAction `json:"actions,omitempty"`
+	ID             string            `json:"id"`
+	Name           string            `json:"name"`
+	Version        string            `json:"version"`
+	Description    string            `json:"description,omitempty"`
+	Icon           string            `json:"icon,omitempty"`
+	Runtime        string            `json:"runtime,omitempty"`      // "declarative" | "js" (default) | "builtin" | "sidecar" | "wasm"
+	Targets        []string          `json:"targets,omitempty"`      // "server" | "runner" | "ui"
+	Backend        string            `json:"backend,omitempty"`      // Server-side JS entry
+	RunnerEntry    string            `json:"runner_entry,omitempty"` // Runner-side JS/TS entry
+	UI             *UIManifest       `json:"ui,omitempty"`
+	Provides       []string          `json:"provides,omitempty"`    // e.g. "ai.provider", "workflow", "notify.channel", "sync.provider"
+	Permissions    []string          `json:"permissions,omitempty"` // e.g. "http:*", "fs:scope:notes", "secrets", "kv", "scheduler"
+	SettingsSchema []SettingField    `json:"settings_schema,omitempty"`
+	Actions        []PluginAction    `json:"actions,omitempty"`
+	Provider       *ProviderManifest `json:"provider,omitempty"`
+	Workflows      []WorkflowManifest `json:"workflows,omitempty"`
+	Skills         []SkillManifest   `json:"skills,omitempty"`
+	Stream         *StreamManifest   `json:"stream,omitempty"`
+	Sidecar        *SidecarManifest  `json:"sidecar,omitempty"`
 }
 
 // ParseManifest parses and validates manifest.json bytes.
@@ -71,7 +150,7 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 	m.Version = strings.TrimSpace(m.Version)
 	m.Runtime = strings.ToLower(strings.TrimSpace(m.Runtime))
 	if m.Runtime == "" {
-		m.Runtime = "js"
+		m.Runtime = RuntimeJS
 	}
 	if !validPluginIDRe.MatchString(m.ID) {
 		return nil, fmt.Errorf("appplugin: invalid plugin id %q", m.ID)
@@ -82,7 +161,9 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 	if m.Version == "" {
 		m.Version = "0.1.0"
 	}
-	if m.Runtime != "js" && m.Runtime != "wasm" {
+	switch m.Runtime {
+	case RuntimeJS, RuntimeDeclarative, RuntimeBuiltin, RuntimeSidecar, RuntimeWasm:
+	default:
 		return nil, fmt.Errorf("appplugin: unsupported runtime %q", m.Runtime)
 	}
 	if m.Backend != "" {
@@ -91,6 +172,13 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 			return nil, fmt.Errorf("appplugin: invalid backend path: %w", err)
 		}
 		m.Backend = clean
+	}
+	if m.RunnerEntry != "" {
+		clean, err := cleanSafeAssetPath(m.RunnerEntry)
+		if err != nil {
+			return nil, fmt.Errorf("appplugin: invalid runner_entry path: %w", err)
+		}
+		m.RunnerEntry = clean
 	}
 	if m.UI != nil {
 		if strings.TrimSpace(m.UI.Entry) == "" {
@@ -102,7 +190,118 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 		}
 		m.UI.Entry = clean
 	}
+	if m.Provider != nil {
+		if m.Provider.Driver != "" {
+			switch m.Provider.Driver {
+			case ai.DriverOpenAIChat, ai.DriverOpenAIResponses, ai.DriverAnthropic:
+			default:
+				return nil, fmt.Errorf("appplugin: unsupported provider driver %q", m.Provider.Driver)
+			}
+		}
+		pm := strings.ToLower(strings.TrimSpace(m.Provider.ProxyMode))
+		if pm == "" {
+			pm = "direct"
+		}
+		if pm != "direct" && pm != "server_proxy" {
+			return nil, fmt.Errorf("appplugin: unsupported provider proxy_mode %q", m.Provider.ProxyMode)
+		}
+		m.Provider.ProxyMode = pm
+	}
+	for i := range m.Workflows {
+		wf := &m.Workflows[i]
+		wf.Name = strings.TrimPrefix(strings.TrimSpace(wf.Name), "/")
+		if wf.Name == "" {
+			return nil, fmt.Errorf("appplugin: workflows[%d].name is required", i)
+		}
+		wf.Kind = strings.ToLower(strings.TrimSpace(wf.Kind))
+		if wf.Kind == "" {
+			wf.Kind = "prompt"
+		}
+		if wf.Kind != "prompt" && wf.Kind != "code" {
+			return nil, fmt.Errorf("appplugin: workflows[%d].kind %q must be prompt or code", i, wf.Kind)
+		}
+		if strings.TrimSpace(wf.Entry) != "" {
+			clean, err := cleanSafeAssetPath(wf.Entry)
+			if err != nil {
+				return nil, fmt.Errorf("appplugin: invalid workflows[%d].entry path: %w", i, err)
+			}
+			wf.Entry = clean
+		}
+	}
+	for i := range m.Skills {
+		sk := &m.Skills[i]
+		sk.Name = strings.TrimSpace(sk.Name)
+		if sk.Name == "" {
+			return nil, fmt.Errorf("appplugin: skills[%d].name is required", i)
+		}
+		if strings.TrimSpace(sk.Entry) == "" {
+			return nil, fmt.Errorf("appplugin: skills[%d].entry is required", i)
+		}
+		clean, err := cleanSafeAssetPath(sk.Entry)
+		if err != nil {
+			return nil, fmt.Errorf("appplugin: invalid skills[%d].entry path: %w", i, err)
+		}
+		sk.Entry = clean
+	}
+
+	targets, err := normalizeAndInferTargets(&m)
+	if err != nil {
+		return nil, err
+	}
+	m.Targets = targets
 	return &m, nil
+}
+
+func normalizeAndInferTargets(m *Manifest) ([]string, error) {
+	if len(m.Targets) > 0 {
+		seen := make(map[string]bool, len(m.Targets))
+		out := make([]string, 0, len(m.Targets))
+		for _, t := range m.Targets {
+			norm := strings.ToLower(strings.TrimSpace(t))
+			if norm == "" {
+				continue
+			}
+			switch norm {
+			case TargetServer, TargetRunner, TargetUI:
+			default:
+				return nil, fmt.Errorf("appplugin: unsupported target %q", t)
+			}
+			if !seen[norm] {
+				seen[norm] = true
+				out = append(out, norm)
+			}
+		}
+		if len(out) > 0 {
+			return out, nil
+		}
+	}
+
+	var inferred []string
+	addTarget := func(t string) {
+		for _, existing := range inferred {
+			if existing == t {
+				return
+			}
+		}
+		inferred = append(inferred, t)
+	}
+
+	if m.Backend != "" || m.Provider != nil ||
+		m.ProvidesAny("notify.channel", "sync.provider", "ai.provider", "im.channel", "trigger", "telemetry.exporter") {
+		addTarget(TargetServer)
+	}
+	if m.RunnerEntry != "" || len(m.Workflows) > 0 || len(m.Skills) > 0 ||
+		m.ProvidesAny("agent.tool", "agent.hook", "agent.skill", "agent.command", "agent.acp", "workflow") {
+		addTarget(TargetRunner)
+	}
+	if m.UI != nil || len(m.SettingsSchema) > 0 || m.Stream != nil ||
+		m.ProvidesAny("ui.slot", "ui.renderer", "ui.stream") {
+		addTarget(TargetUI)
+	}
+	if len(inferred) == 0 {
+		inferred = []string{TargetServer}
+	}
+	return inferred, nil
 }
 
 func cleanSafeAssetPath(rel string) (string, error) {
@@ -147,6 +346,29 @@ func (m *Manifest) ProvidesCapability(capName string) bool {
 	}
 	for _, p := range m.Provides {
 		if strings.EqualFold(strings.TrimSpace(p), strings.TrimSpace(capName)) {
+			return true
+		}
+	}
+	return false
+}
+
+// ProvidesAny reports whether the manifest declares at least one of the given capabilities.
+func (m *Manifest) ProvidesAny(caps ...string) bool {
+	for _, c := range caps {
+		if m.ProvidesCapability(c) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasTarget reports whether the manifest targets the given runtime domain ("server" | "runner" | "ui").
+func (m *Manifest) HasTarget(target string) bool {
+	if m == nil {
+		return false
+	}
+	for _, t := range m.Targets {
+		if strings.EqualFold(strings.TrimSpace(t), strings.TrimSpace(target)) {
 			return true
 		}
 	}

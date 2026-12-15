@@ -6,13 +6,44 @@ import { AppPluginRecord, AppPluginSettingField } from '../core/types';
 import { formatMsg, formatRelativeTimeShort } from '../i18n/messages';
 import { SectionHeading, SettingsGroupCard, Toggle } from './SettingsPage';
 
+type PluginCategory = 'all' | 'providers' | 'workflows' | 'builtin' | 'tools' | 'apps';
+
+function getPluginProvides(p: AppPluginRecord): string[] {
+  const list = p.provides && p.provides.length > 0 ? p.provides : p.manifest?.provides || [];
+  return list;
+}
+
+function getPluginTargets(p: AppPluginRecord): string[] {
+  return p.targets && p.targets.length > 0 ? p.targets : p.manifest?.targets || [];
+}
+
+function matchesPluginCategory(p: AppPluginRecord, cat: PluginCategory): boolean {
+  if (cat === 'all') return true;
+  const provides = getPluginProvides(p).map((s) => s.toLowerCase());
+  if (cat === 'providers') return provides.includes('ai.provider');
+  if (cat === 'workflows') return provides.includes('workflow') || (p.manifest?.workflows?.length || 0) > 0;
+  if (cat === 'builtin') return Boolean(p.builtin || p.runtime === 'builtin');
+  if (cat === 'tools') {
+    return provides.some((c) => c.startsWith('agent.') || c === 'ui.stream');
+  }
+  if (cat === 'apps') {
+    return Boolean(
+      p.manifest?.ui?.entry ||
+        provides.some((c) => c === 'ui.slot' || c === 'ui.renderer' || c === 'im.channel' || c === 'notify.channel' || c === 'sync.provider'),
+    );
+  }
+  return true;
+}
+
 export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void }) {
   const locale = useNexStore((s) => s.locale);
   const appPlugins = useNexStore((s) => s.appPlugins);
+  const runners = useNexStore((s) => s.runners);
   const refreshAppPlugins = useNexStore((s) => s.refreshAppPlugins);
   const openPluginView = useNexStore((s) => s.openPluginView);
   const openPluginRightTab = useNexStore((s) => s.openPluginRightTab);
 
+  const [categoryFilter, setCategoryFilter] = useState<PluginCategory>('all');
   const [dirInput, setDirInput] = useState('');
   const [mounting, setMounting] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -21,6 +52,8 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
 
   const [draftConfig, setDraftConfig] = useState<Record<string, Record<string, unknown>>>({});
   const [draftSecrets, setDraftSecrets] = useState<Record<string, Record<string, string>>>({});
+  const [draftScope, setDraftScope] = useState<Record<string, 'global' | 'runners'>>({});
+  const [draftAllowedRunners, setDraftAllowedRunners] = useState<Record<string, string[]>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
   const [invokingKey, setInvokingKey] = useState<string | null>(null);
   const [feedbackById, setFeedbackById] = useState<Record<string, { ok: boolean; text: string }>>({});
@@ -35,6 +68,24 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
       for (const p of appPlugins) {
         if (!next[p.id]) {
           next[p.id] = { ...(p.config || {}) };
+        }
+      }
+      return next;
+    });
+    setDraftScope((prev) => {
+      const next = { ...prev };
+      for (const p of appPlugins) {
+        if (!next[p.id]) {
+          next[p.id] = p.scope === 'runners' ? 'runners' : 'global';
+        }
+      }
+      return next;
+    });
+    setDraftAllowedRunners((prev) => {
+      const next = { ...prev };
+      for (const p of appPlugins) {
+        if (!next[p.id]) {
+          next[p.id] = [...(p.allowed_runner_ids || [])];
         }
       }
       return next;
@@ -94,16 +145,22 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
     try {
       const cfg = draftConfig[p.id] || p.config || {};
       const secs = draftSecrets[p.id] || {};
+      const scope = draftScope[p.id] ?? (p.scope === 'runners' ? 'runners' : 'global');
+      const allowedRunners = draftAllowedRunners[p.id] ?? p.allowed_runner_ids ?? [];
       const saved = await apiFetch<AppPluginRecord>(`/api/v1/app-plugins/${encodeURIComponent(p.id)}`, {
         method: 'PUT',
         body: JSON.stringify({
           enabled: overrideEnabled !== undefined ? overrideEnabled : p.enabled,
           config: cfg,
           secrets: secs,
+          scope,
+          allowed_runner_ids: allowedRunners,
         }),
       });
       setDraftConfig((prev) => ({ ...prev, [p.id]: { ...(saved.config || {}) } }));
       setDraftSecrets((prev) => ({ ...prev, [p.id]: {} }));
+      setDraftScope((prev) => ({ ...prev, [p.id]: saved.scope === 'runners' ? 'runners' : 'global' }));
+      setDraftAllowedRunners((prev) => ({ ...prev, [p.id]: [...(saved.allowed_runner_ids || [])] }));
       setFeedbackById((prev) => ({
         ...prev,
         [p.id]: { ok: true, text: formatMsg(locale, 'appPlugins.saved', { name: p.name }) },
@@ -174,6 +231,16 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
     await refreshAppPlugins();
   };
 
+  const categoryTabs = [
+    { id: 'all', labelKey: 'appPlugins.filterAll' },
+    { id: 'providers', labelKey: 'appPlugins.filterProviders' },
+    { id: 'workflows', labelKey: 'appPlugins.filterWorkflows' },
+    { id: 'builtin', labelKey: 'appPlugins.filterBuiltin' },
+    { id: 'tools', labelKey: 'appPlugins.filterTools' },
+    { id: 'apps', labelKey: 'appPlugins.filterApps' },
+  ] as const;
+  const filteredPlugins = appPlugins.filter((p) => matchesPluginCategory(p, categoryFilter));
+
   return (
     <div data-testid="settings-app-plugins" className="space-y-4">
       <SectionHeading
@@ -234,21 +301,56 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
         </div>
       </SettingsGroupCard>
 
+      {appPlugins.length > 0 && (
+        <div data-testid="app-plugins-category-tabs" className="flex flex-wrap items-center gap-1.5">
+          {categoryTabs.map((tab) => {
+            const active = categoryFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                data-testid={`app-plugins-filter-${tab.id}`}
+                onClick={() => setCategoryFilter(tab.id)}
+                className={`rounded-full border px-3 py-1 text-ui-xs font-medium transition-colors ${
+                  active
+                    ? 'border-brand-blue bg-brand-blue text-white'
+                    : 'border-border bg-card text-foreground-subtle hover:bg-hover hover:text-foreground'
+                }`}
+              >
+                {formatMsg(locale, tab.labelKey)}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {appPlugins.length === 0 ? (
         <SettingsGroupCard>
           <div className="p-5 text-center text-ui-xs text-foreground-subtlest">
             {formatMsg(locale, 'appPlugins.empty')}
           </div>
         </SettingsGroupCard>
+      ) : filteredPlugins.length === 0 ? (
+        <SettingsGroupCard>
+          <div className="p-5 text-center text-ui-xs text-foreground-subtlest">
+            {formatMsg(locale, 'appPlugins.filterEmpty')}
+          </div>
+        </SettingsGroupCard>
       ) : (
-        appPlugins.map((p) => {
+        filteredPlugins.map((p) => {
           const schema = p.manifest?.settings_schema || [];
           const actions = p.manifest?.actions || [];
           const cfg = draftConfig[p.id] || p.config || {};
           const secs = draftSecrets[p.id] || {};
+          const scopeVal = draftScope[p.id] ?? (p.scope === 'runners' ? 'runners' : 'global');
+          const allowedRunnerIds = draftAllowedRunners[p.id] ?? p.allowed_runner_ids ?? [];
           const fb = feedbackById[p.id];
           const hasUi = Boolean(p.manifest?.ui?.entry);
           const hasRail = Boolean(p.manifest?.ui?.slots?.includes('rail'));
+          const provides = getPluginProvides(p);
+          const targets = getPluginTargets(p);
+          const hasRunnerTarget = targets.includes('runner') || p.scope === 'runners' || runners.length > 0;
+          const isBuiltin = Boolean(p.builtin || p.runtime === 'builtin');
 
           return (
             <SettingsGroupCard key={p.id}>
@@ -261,13 +363,29 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                       <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtle">
                         v{p.version}
                       </span>
+                      {isBuiltin && (
+                        <span
+                          data-testid={`app-plugin-builtin-badge-${p.id}`}
+                          className="rounded bg-brand-blue/15 px-1.5 py-0.5 text-[10px] font-medium text-brand-blue"
+                        >
+                          {formatMsg(locale, 'appPlugins.badgeBuiltin')}
+                        </span>
+                      )}
+                      <span
+                        data-testid={`app-plugin-runtime-badge-${p.id}`}
+                        className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtle"
+                      >
+                        {formatMsg(locale, 'appPlugins.badgeRuntime', { runtime: p.runtime || 'js' })}
+                      </span>
                       <span className="rounded bg-surface px-1.5 py-0.5 text-[10px] text-foreground-subtle">
                         {formatMsg(locale, hasUi ? 'appPlugins.badgeUi' : 'appPlugins.badgeHeadless')}
                       </span>
-                      <span className="rounded bg-surface px-1.5 py-0.5 text-[10px] text-foreground-subtlest">
-                        {formatMsg(locale, p.source_kind === 'archive' ? 'appPlugins.badgeArchive' : 'appPlugins.badgeDevDir')}
-                      </span>
-                      {(p.manifest?.provides || []).map((cap) => (
+                      {!isBuiltin && (
+                        <span className="rounded bg-surface px-1.5 py-0.5 text-[10px] text-foreground-subtlest">
+                          {formatMsg(locale, p.source_kind === 'archive' ? 'appPlugins.badgeArchive' : 'appPlugins.badgeDevDir')}
+                        </span>
+                      )}
+                      {provides.map((cap) => (
                         <span
                           key={cap}
                           className="rounded border border-border/70 px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtle"
@@ -278,10 +396,17 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                     </div>
                     {p.description && <p className="text-ui-xs text-foreground-subtle">{p.description}</p>}
                     {(p.manifest?.permissions || []).length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-foreground-subtlest">
+                        <span>
+                          {formatMsg(locale, 'appPlugins.permissionsLabel', {
+                            perms: (p.manifest?.permissions || []).join(', '),
+                          })}
+                        </span>
+                      </div>
+                    )}
+                    {isBuiltin && (
                       <div className="text-[11px] text-foreground-subtlest">
-                        {formatMsg(locale, 'appPlugins.permissionsLabel', {
-                          perms: (p.manifest?.permissions || []).join(', '),
-                        })}
+                        {formatMsg(locale, 'appPlugins.builtinProtected')}
                       </div>
                     )}
                   </div>
@@ -303,19 +428,21 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                       onChange={(checked) => void handleSavePlugin(p, checked)}
                       label={formatMsg(locale, 'appPlugins.enabled')}
                     />
-                    <button
-                      type="button"
-                      data-testid={`app-plugin-uninstall-${p.id}`}
-                      title={formatMsg(locale, 'appPlugins.uninstall')}
-                      onClick={() => void handleUninstall(p.id)}
-                      className="flex size-7 items-center justify-center rounded-lg text-foreground-subtlest hover:bg-destructive/10 hover:text-destructive"
-                    >
-                      <Trash2 className="size-3.5" />
-                    </button>
+                    {!isBuiltin && (
+                      <button
+                        type="button"
+                        data-testid={`app-plugin-uninstall-${p.id}`}
+                        title={formatMsg(locale, 'appPlugins.uninstall')}
+                        onClick={() => void handleUninstall(p.id)}
+                        className="flex size-7 items-center justify-center rounded-lg text-foreground-subtlest hover:bg-destructive/10 hover:text-destructive"
+                      >
+                        <Trash2 className="size-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                {(schema.length > 0 || actions.length > 0) && (
+                {(schema.length > 0 || actions.length > 0 || hasRunnerTarget) && (
                   <div className="space-y-3 p-4 text-ui-xs">
                     {schema.length > 0 && (
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -433,6 +560,59 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                       </div>
                     )}
 
+                    {hasRunnerTarget && (
+                      <div className="space-y-2 rounded-lg border border-border/70 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-medium text-foreground-subtle">
+                            {formatMsg(locale, 'appPlugins.scopeLabel')}
+                          </span>
+                          <select
+                            data-testid={`app-plugin-scope-select-${p.id}`}
+                            value={scopeVal}
+                            onChange={(e) =>
+                              setDraftScope((prev) => ({
+                                ...prev,
+                                [p.id]: e.target.value === 'runners' ? 'runners' : 'global',
+                              }))
+                            }
+                            className="h-7 rounded-lg border border-border bg-background px-2 text-ui-xs text-foreground focus:outline-none"
+                          >
+                            <option value="global">{formatMsg(locale, 'appPlugins.scopeGlobal')}</option>
+                            <option value="runners">{formatMsg(locale, 'appPlugins.scopeRunners')}</option>
+                          </select>
+                        </div>
+                        {scopeVal === 'runners' && (
+                          runners.length === 0 ? (
+                            <div className="text-[11px] text-foreground-subtlest">
+                              {formatMsg(locale, 'appPlugins.scopeNoRunners')}
+                            </div>
+                          ) : (
+                            <div className="flex flex-wrap gap-3 pt-1">
+                              {runners.map((r) => {
+                                const checked = allowedRunnerIds.includes(r.id);
+                                return (
+                                  <label key={r.id} className="inline-flex cursor-pointer items-center gap-1.5 text-ui-xs">
+                                    <input
+                                      type="checkbox"
+                                      data-testid={`app-plugin-runner-${p.id}-${r.id}`}
+                                      checked={checked}
+                                      onChange={() => {
+                                        const next = checked
+                                          ? allowedRunnerIds.filter((id) => id !== r.id)
+                                          : [...allowedRunnerIds, r.id];
+                                        setDraftAllowedRunners((prev) => ({ ...prev, [p.id]: next }));
+                                      }}
+                                    />
+                                    <span>{r.name || r.id}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          )
+                        )}
+                      </div>
+                    )}
+
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <div className="space-y-0.5 text-[11px]">
                         {fb && (
@@ -477,7 +657,7 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                           );
                         })}
 
-                        {schema.length > 0 && (
+                        {(schema.length > 0 || hasRunnerTarget) && (
                           <button
                             type="button"
                             data-testid={`app-plugin-save-${p.id}`}

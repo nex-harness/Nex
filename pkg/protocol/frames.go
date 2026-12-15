@@ -560,6 +560,41 @@ type TurnLimitsConfigSync struct {
 	CronMaxTurns     int `json:"cron_max_turns"`
 }
 
+// PluginWorkflowSync describes a workflow definition delivered from a unified plugin bundle.
+type PluginWorkflowSync struct {
+	Name           string `json:"name"`
+	Title          string `json:"title,omitempty"`
+	Description    string `json:"description,omitempty"`
+	Kind           string `json:"kind"` // "prompt" | "code"
+	Body           string `json:"body"`
+	ThinkingEffort string `json:"thinking_effort,omitempty"`
+	PermissionMode string `json:"permission_mode,omitempty"`
+}
+
+// PluginSkillSync describes a skill definition delivered from a unified plugin bundle.
+type PluginSkillSync struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	ContentMD   string `json:"content_md"`
+}
+
+// PluginBundleSync carries unified plugin state, compiled runner scripts, and assets to a Runner.
+type PluginBundleSync struct {
+	ID           string               `json:"id"`
+	Name         string               `json:"name"`
+	Version      string               `json:"version"`
+	Runtime      string               `json:"runtime"`
+	Builtin      bool                 `json:"builtin,omitempty"`
+	Provides     []string             `json:"provides,omitempty"`
+	Permissions  []string             `json:"permissions,omitempty"`
+	Enabled      bool                 `json:"enabled"`
+	Config       map[string]any       `json:"config,omitempty"`
+	RunnerJS     string               `json:"runner_js,omitempty"`
+	RunnerJSHash string               `json:"runner_js_hash,omitempty"`
+	Workflows    []PluginWorkflowSync `json:"workflows,omitempty"`
+	Skills       []PluginSkillSync    `json:"skills,omitempty"`
+}
+
 // ConfigSnapshot carries centralized configuration down to an autonomous Runner.
 type ConfigSnapshot struct {
 	ConfigRev            int64                                `json:"config_rev"`
@@ -573,6 +608,8 @@ type ConfigSnapshot struct {
 	SkillVisibilityRules map[string]store.SkillVisibilityRule `json:"skill_visibility_rules"`
 	Plugins              []store.PluginRecord                 `json:"plugins,omitempty"`
 	PluginsSynced        bool                                 `json:"plugins_synced,omitempty"`
+	PluginBundles        []PluginBundleSync                   `json:"plugin_bundles,omitempty"`
+	PluginBundlesSynced  bool                                 `json:"plugin_bundles_synced,omitempty"`
 	Workflows            []store.WorkflowRecord               `json:"workflows,omitempty"`
 	MCPServers           []store.MCPServerRecord              `json:"mcp_servers,omitempty"`
 	CronJobs             []store.CronJobRecord                `json:"cron_jobs,omitempty"`
