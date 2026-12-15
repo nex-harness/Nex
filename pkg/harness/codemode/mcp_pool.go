@@ -572,12 +572,13 @@ func (p *Pool) NamespaceSummaryPromptForWorkspace(workspacePath string) string {
 	sb.WriteString("Enabled MCP Namespaces (accessible lazily via `codemode` tool -> searchTools / describeTool / tools.<ns>.<tool>):\n")
 	for _, row := range rows {
 		if row.direct {
-			// Direct-exposure namespaces are ALSO mounted as native top-level tools
-			// ("<namespace>__<tool>") — no codemode JavaScript required.
+			// Direct-exposure namespaces follow the Anthropic Tool Search pattern:
+			// nothing is mounted upfront; discover tools via the `tool_search` tool
+			// and matched tools become first-class (mcp__<ns>__<tool>) for the session.
 			if row.desc != "" {
-				fmt.Fprintf(&sb, "- %s (%s, %s, %d tools, ALSO mounted as top-level tools <ns>__<tool>): %s\n", row.name, row.mode, row.exposure, row.count, row.desc)
+				fmt.Fprintf(&sb, "- %s (%s, %s, %d tools, discover via `tool_search`; matched tools become first-class mcp__%s__<tool>): %s\n", row.name, row.mode, row.exposure, row.count, row.name, row.desc)
 			} else {
-				fmt.Fprintf(&sb, "- %s (%s, %s, %d tools, ALSO mounted as top-level tools <ns>__<tool>)\n", row.name, row.mode, row.exposure, row.count)
+				fmt.Fprintf(&sb, "- %s (%s, %s, %d tools, discover via `tool_search`; matched tools become first-class mcp__%s__<tool>)\n", row.name, row.mode, row.exposure, row.count, row.name)
 			}
 			continue
 		}

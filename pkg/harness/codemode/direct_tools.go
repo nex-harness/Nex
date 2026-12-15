@@ -7,14 +7,18 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/harness/tools"
 	"github.com/nex-harness/nex/pkg/store"
 )
 
-// Direct exposure mounts every catalog tool of an MCP server as a native top-level
-// tool, so small models can use them without writing codemode JavaScript.
+// Direct exposure follows the Anthropic Tool Search pattern: no MCP tool
+// schemas are mounted upfront. The model sees a single `tool_search` tool,
+// searches on demand, and matched tools are dynamically exposed as first-class
+// tools for the rest of the session (named mcp__<namespace>__<tool>, matching
+// the Claude Code / Codex / DSH convention).
 
 // directToolNameMaxLen matches the strictest provider tool-name limit (OpenAI: ^[a-zA-Z0-9_-]{1,64}).
 const directToolNameMaxLen = 64
@@ -22,7 +26,7 @@ const directToolNameMaxLen = 64
 var directNameSanitizer = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
 
 // SanitizeDirectToolName maps "<namespace>.<tool>" to a provider-safe top-level
-// tool name: "vision.analyze_image" -> "vision__analyze_image".
+// tool name: "vision.analyze_image" -> "mcp__vision__analyze_image".
 func SanitizeDirectToolName(namespace, toolName string) string {
 	sanitize := func(s string) string {
 		s = directNameSanitizer.ReplaceAllString(strings.TrimSpace(s), "_")
@@ -35,7 +39,7 @@ func SanitizeDirectToolName(namespace, toolName string) string {
 	if name == "" {
 		name = "tool"
 	}
-	full := ns + "__" + name
+	full := "mcp__" + ns + "__" + name
 	if len(full) > directToolNameMaxLen {
 		full = full[:directToolNameMaxLen]
 	}
@@ -68,7 +72,7 @@ func (p *Pool) DirectToolEntries(workspacePath string) []ToolEntry {
 
 // DirectToolGuard runs before every direct tool invocation: workspace visibility
 // and plugin hooks. Interactive approval is NOT handled here — the agent loop
-// already prompts for non-read-only top-level tools.
+// already prompts for non-read-only tools.
 type DirectToolGuard func(ctx context.Context, fullName string, args json.RawMessage) error
 
 // DirectMCPTool adapts one MCP catalog ToolEntry into a native top-level tools.Tool.
@@ -80,27 +84,15 @@ type DirectMCPTool struct {
 	guard     DirectToolGuard
 }
 
-// NewDirectTools builds the top-level tool adapters for all direct-exposure MCP
-// tools visible in workspacePath. Duplicated sanitized names are skipped.
-func NewDirectTools(pool *Pool, workspacePath string, guard DirectToolGuard) []tools.Tool {
-	entries := pool.DirectToolEntries(workspacePath)
-	seen := make(map[string]bool, len(entries))
-	var out []tools.Tool
-	for _, e := range entries {
-		name := SanitizeDirectToolName(e.Namespace, e.Name)
-		if seen[name] {
-			continue
-		}
-		seen[name] = true
-		out = append(out, &DirectMCPTool{
-			pool:      pool,
-			entry:     e,
-			toolName:  name,
-			workspace: workspacePath,
-			guard:     guard,
-		})
+// NewDirectMCPTool builds the top-level adapter for one direct-exposure catalog entry.
+func NewDirectMCPTool(pool *Pool, entry ToolEntry, workspacePath string, guard DirectToolGuard) *DirectMCPTool {
+	return &DirectMCPTool{
+		pool:      pool,
+		entry:     entry,
+		toolName:  SanitizeDirectToolName(entry.Namespace, entry.Name),
+		workspace: workspacePath,
+		guard:     guard,
 	}
-	return out
 }
 
 func (t *DirectMCPTool) Name() string     { return t.toolName }
@@ -144,4 +136,194 @@ func (t *DirectMCPTool) Execute(ctx context.Context, _ string, rawArgs json.RawM
 		output = string(b)
 	}
 	return tools.Result{Output: output}, nil
+}
+
+// RetrievedTools tracks MCP tools retrieved via tool_search, keyed by session.
+// It outlives a single prompt run, so retrieved tools stay available for the
+// rest of the conversation (Anthropic Tool Search semantics).
+type RetrievedTools struct {
+	mu        sync.Mutex
+	bySession map[string]map[string]bool
+}
+
+// NewRetrievedTools builds the shared, runner-lifetime retrieval store.
+func NewRetrievedTools() *RetrievedTools {
+	return &RetrievedTools{bySession: make(map[string]map[string]bool)}
+}
+
+// Add records a retrieved catalog tool (full name "<namespace>.<tool>"). It
+// reports whether the entry is new.
+func (r *RetrievedTools) Add(sessionID, fullName string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	set := r.bySession[sessionID]
+	if set == nil {
+		set = make(map[string]bool)
+		r.bySession[sessionID] = set
+	}
+	if set[fullName] {
+		return false
+	}
+	set[fullName] = true
+	return true
+}
+
+// Has reports whether a catalog tool was already retrieved for the session.
+func (r *RetrievedTools) Has(sessionID, fullName string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.bySession[sessionID][fullName]
+}
+
+// ToolSearchTool implements the Anthropic-style Tool Search tool for
+// direct-exposure MCP servers. It is itself a tools.Tool and an agent.ToolProvider:
+// retrieved tools are exposed to the loop dynamically, as first-class tools.
+type ToolSearchTool struct {
+	pool      *Pool
+	workspace string
+	sessionID string
+	guard     DirectToolGuard
+	retrieved *RetrievedTools
+
+	mu    sync.Mutex
+	cache map[string]tools.Tool // sanitized name -> adapter, rebuilt per pool binding
+}
+
+// NewToolSearchTool builds the tool_search tool for one session prompt run.
+// retrieved must be shared across the session's runs for cross-prompt persistence.
+func NewToolSearchTool(pool *Pool, workspacePath, sessionID string, guard DirectToolGuard, retrieved *RetrievedTools) *ToolSearchTool {
+	return &ToolSearchTool{
+		pool:      pool,
+		workspace: workspacePath,
+		sessionID: sessionID,
+		guard:     guard,
+		retrieved: retrieved,
+		cache:     make(map[string]tools.Tool),
+	}
+}
+
+func (t *ToolSearchTool) Name() string     { return "tool_search" }
+func (t *ToolSearchTool) Category() string { return "mcp" }
+
+func (t *ToolSearchTool) IsReadOnly(_ json.RawMessage) bool { return true }
+
+func (t *ToolSearchTool) Definition() ai.ToolDefinition {
+	return ai.ToolDefinition{
+		Name:     "tool_search",
+		Category: "mcp",
+		Description: "Search the MCP tool catalog and make matched tools available as first-class tools for the rest of this session.\n\n" +
+			"- Pass one or more short queries (tool names, capabilities, keywords).\n" +
+			"- Matched tools are returned with their full definitions and become directly callable (named mcp__<server>__<tool>).\n" +
+			"- Already-retrieved tools stay available; no need to search for them again.",
+		InputSchema: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"queries": {"type": "array", "items": {"type": "string"}, "minItems": 1, "description": "One or more search queries"},
+				"limit": {"type": "integer", "minimum": 1, "maximum": 32, "default": 8, "description": "Maximum number of tools to return"}
+			},
+			"required": ["queries"]
+		}`),
+	}
+}
+
+// DynamicTools exposes previously retrieved tools to the agent loop. It
+// implements agent.ToolProvider; the loop merges these into every request.
+func (t *ToolSearchTool) DynamicTools() []tools.Tool {
+	entries := t.pool.DirectToolEntries(t.workspace)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var out []tools.Tool
+	for _, e := range entries {
+		if !t.retrieved.Has(t.sessionID, e.FullName) {
+			continue
+		}
+		adapter := NewDirectMCPTool(t.pool, e, t.workspace, t.guard)
+		if _, clash := t.cache[adapter.Name()]; !clash {
+			t.cache[adapter.Name()] = adapter
+		}
+		out = append(out, t.cache[adapter.Name()])
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name() < out[j].Name() })
+	return out
+}
+
+type toolSearchArgs struct {
+	Queries []string `json:"queries"`
+	Limit   int      `json:"limit"`
+}
+
+func (t *ToolSearchTool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, _ tools.UpdateFunc) (tools.Result, error) {
+	var args toolSearchArgs
+	if err := json.Unmarshal(rawArgs, &args); err != nil || len(args.Queries) == 0 {
+		return tools.Result{Output: "tool_search requires a non-empty \"queries\" array", IsError: true}, nil
+	}
+	limit := args.Limit
+	if limit <= 0 {
+		limit = 8
+	}
+	if limit > 32 {
+		limit = 32
+	}
+
+	entries := t.pool.DirectToolEntries(t.workspace)
+	matched := searchDirectEntries(entries, args.Queries, limit)
+
+	var sb strings.Builder
+	if len(matched) == 0 {
+		sb.WriteString("No MCP tools matched. Try different or broader queries.")
+		return tools.Result{Output: sb.String()}, nil
+	}
+
+	fmt.Fprintf(&sb, "Found %d tool(s). They are now available as first-class tools for the rest of this session — call them directly by name:\n\n", len(matched))
+	for _, e := range matched {
+		t.retrieved.Add(t.sessionID, e.FullName)
+		adapter := NewDirectMCPTool(t.pool, e, t.workspace, t.guard)
+		t.mu.Lock()
+		t.cache[adapter.Name()] = adapter
+		t.mu.Unlock()
+		def := adapter.Definition()
+		schema := strings.TrimSpace(string(def.InputSchema))
+		fmt.Fprintf(&sb, "## %s\n%s\n\nInput schema: %s\n\n", def.Name, strings.TrimSpace(def.Description), schema)
+	}
+	return tools.Result{Output: strings.TrimRight(sb.String(), "\n")}, nil
+}
+
+// searchDirectEntries returns catalog entries whose full name or description
+// contains all terms of at least one query (substring match, case-insensitive),
+// capped at limit.
+func searchDirectEntries(entries []ToolEntry, queries []string, limit int) []ToolEntry {
+	type scored struct {
+		entry ToolEntry
+		order int
+	}
+	seen := make(map[string]bool)
+	var out []ToolEntry
+	for _, q := range queries {
+		terms := strings.Fields(strings.ToLower(strings.TrimSpace(q)))
+		if len(terms) == 0 {
+			continue
+		}
+		for _, e := range entries {
+			if seen[e.FullName] {
+				continue
+			}
+			hay := strings.ToLower(e.FullName + " " + e.Description)
+			matched := true
+			for _, term := range terms {
+				if !strings.Contains(hay, term) {
+					matched = false
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+			seen[e.FullName] = true
+			out = append(out, e)
+			if len(out) >= limit {
+				return out
+			}
+		}
+	}
+	return out
 }

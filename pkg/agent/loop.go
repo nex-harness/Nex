@@ -50,11 +50,21 @@ type LoopConfig struct {
 	OnEvent                    EventSink
 }
 
+// ToolProvider is implemented by tools (e.g. an MCP tool_search tool) that expose
+// additional tools dynamically mid-run. Discovered from LoopConfig.Tools at
+// construction; DynamicTools is consulted when building each request and when
+// resolving tool calls, so dynamically provided tools behave as first-class tools.
+// Implementations must be safe for concurrent use.
+type ToolProvider interface {
+	DynamicTools() []tools.Tool
+}
+
 // Loop implements the pi-agent-style stateful Agent Loop with Steer and FollowUp control queues.
 type Loop struct {
-	cfg      LoopConfig
-	toolMap  map[string]tools.Tool
-	toolDefs []ai.ToolDefinition
+	cfg           LoopConfig
+	toolMap       map[string]tools.Tool
+	toolDefs      []ai.ToolDefinition
+	toolProviders []ToolProvider
 
 	mu                      sync.Mutex
 	emitMu                  sync.Mutex
@@ -67,8 +77,8 @@ type Loop struct {
 	turnIdx                 int
 	running                 bool
 	cancelActiveTurn        context.CancelFunc
-	lastObservedInputTokens int // authoritative prompt token count reported by provider on latest turn
-	lastObservedMsgCount    int // len(l.messages) when lastObservedInputTokens was recorded
+	lastObservedInputTokens int    // authoritative prompt token count reported by provider on latest turn
+	lastObservedMsgCount    int    // len(l.messages) when lastObservedInputTokens was recorded
 	repeatFailKey           string // loop breaker: key of the most recent identical failing tool call
 	repeatFailCount         int    // loop breaker: consecutive failures with that key
 }
@@ -110,11 +120,65 @@ func NewLoop(cfg LoopConfig, history []ai.Message) *Loop {
 		toolDefs: defs,
 		messages: msgs,
 	}
+	for _, t := range cfg.Tools {
+		if p, ok := t.(ToolProvider); ok {
+			l.toolProviders = append(l.toolProviders, p)
+		}
+	}
 	if cfg.InitialObservedInputTokens > 0 && len(msgs) > 0 {
 		l.lastObservedInputTokens = cfg.InitialObservedInputTokens
 		l.lastObservedMsgCount = len(msgs)
 	}
 	return l
+}
+
+// currentToolDefs merges the static tool definitions with every ToolProvider's
+// current dynamic tools (deduplicated by name). Called when building requests
+// and estimating context usage.
+func (l *Loop) currentToolDefs() []ai.ToolDefinition {
+	if len(l.toolProviders) == 0 {
+		return l.toolDefs
+	}
+	seen := make(map[string]bool, len(l.toolDefs)+8)
+	out := make([]ai.ToolDefinition, 0, len(l.toolDefs)+8)
+	for _, td := range l.toolDefs {
+		seen[td.Name] = true
+		out = append(out, td)
+	}
+	for _, p := range l.toolProviders {
+		for _, t := range p.DynamicTools() {
+			if t == nil {
+				continue
+			}
+			name := t.Name()
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			td := t.Definition()
+			if td.Category == "" {
+				td.Category = t.Category()
+			}
+			out = append(out, td)
+		}
+	}
+	return out
+}
+
+// findTool resolves a tool by name from the static set first, then from every
+// ToolProvider's dynamic tools.
+func (l *Loop) findTool(name string) (tools.Tool, bool) {
+	if t, ok := l.toolMap[name]; ok {
+		return t, true
+	}
+	for _, p := range l.toolProviders {
+		for _, t := range p.DynamicTools() {
+			if t != nil && t.Name() == name {
+				return t, true
+			}
+		}
+	}
+	return nil, false
 }
 
 // PermissionMode returns the permission mode applied to tool calls that have not
@@ -480,7 +544,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 			}
 
 			// Inject final wrap-up notice if hitting MaxTurns ceiling (0 = unlimited)
-			activeTools := l.toolDefs
+			activeTools := l.currentToolDefs()
 			if l.cfg.MaxTurns > 0 && turnsThisRun >= l.cfg.MaxTurns {
 				activeTools = nil
 				reqMsgs = append(reqMsgs, ai.NewUserTextMessage("[System notice: maximum turn budget reached; summarize findings now without further tool calls.]"))
@@ -937,7 +1001,7 @@ func (l *Loop) waitForReports(ctx context.Context, done <-chan struct{}) {
 }
 
 func (l *Loop) effectiveContextTokens(activeSections []ai.SystemSection, snapshot []ai.Message) int {
-	estTokens := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.toolDefs, snapshot)
+	estTokens := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.currentToolDefs(), snapshot)
 
 	l.mu.Lock()
 	observed := l.lastObservedInputTokens
@@ -981,8 +1045,8 @@ func (l *Loop) maybePreFlightCompact(ctx context.Context, turnNo int, activeSect
 	// prompt caching without duplicating the entire message history into session_events.
 	pruned, prunedMap := MicrocompactMessagesDetailed(snapshot, microcompactKeepRecent)
 	if len(prunedMap) > 0 {
-		beforeHeuristic := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.toolDefs, snapshot)
-		afterHeuristic := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.toolDefs, pruned)
+		beforeHeuristic := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.currentToolDefs(), snapshot)
+		afterHeuristic := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.currentToolDefs(), pruned)
 		savedTokens := max(0, beforeHeuristic-afterHeuristic)
 		adjustedAfter := max(afterHeuristic, estTokens-savedTokens)
 
@@ -1073,7 +1137,7 @@ func (l *Loop) forceCompact(ctx context.Context, turnNo int, reason string, acti
 		return false
 	}
 	// Check whether anything actually shrank (either message count or estimated token size)
-	afterTokens := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.toolDefs, compacted)
+	afterTokens := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.currentToolDefs(), compacted)
 	if len(compacted) >= len(snapshot) && afterTokens >= beforeTokens {
 		l.emit(Event{
 			Type:    EventCompaction,
@@ -1125,7 +1189,7 @@ func (l *Loop) forceCompact(ctx context.Context, turnNo int, reason string, acti
 }
 
 func (l *Loop) isCallReadOnly(call ai.ContentBlock) bool {
-	toolImpl, exists := l.toolMap[call.ToolName]
+	toolImpl, exists := l.findTool(call.ToolName)
 	if !exists {
 		return false
 	}
@@ -1219,7 +1283,8 @@ func (l *Loop) executeToolBatch(ctx context.Context, turnNo int, calls []ai.Cont
 }
 
 func (l *Loop) parallelSafe(call ai.ContentBlock) bool {
-	if policy, ok := l.toolMap[call.ToolName].(interface{ ParallelSafe() bool }); ok && !policy.ParallelSafe() {
+	impl, _ := l.findTool(call.ToolName)
+	if policy, ok := impl.(interface{ ParallelSafe() bool }); ok && !policy.ParallelSafe() {
 		return false
 	}
 	return l.isCallReadOnly(call)
@@ -1277,7 +1342,7 @@ func (l *Loop) skipTools(turnNo int, calls []ai.ContentBlock, reason string) {
 // ExecuteTool runs a tool through the same checks and hooks used for model
 // calls. The caller owns the outer event lifecycle for non-chat invocations.
 func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock) (tools.Result, error) {
-	toolImpl, exists := l.toolMap[call.ToolName]
+	toolImpl, exists := l.findTool(call.ToolName)
 	if err := ctx.Err(); err != nil {
 		res := tools.Result{Output: "[Skipped: interrupted before tool execution]", IsError: true}
 		l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})

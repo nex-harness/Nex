@@ -23,31 +23,21 @@ func directTestCatalog(t *testing.T) json.RawMessage {
 	return b
 }
 
-type directStubCaller struct{ online bool }
-
-func (s *directStubCaller) IsOnline() bool { return s.online }
-
-func (s *directStubCaller) CallRemoteMCP(_ context.Context, ns, tool string, args json.RawMessage) (json.RawMessage, error) {
-	if ns == "vision" && tool == "analyze_image" {
-		return json.RawMessage(`"image analyzed: ` + strings.Trim(string(args), "\n") + `"`), nil
-	}
-	if ns == "vision" && tool == "vision_status" {
-		return json.RawMessage(`{"ok":true}`), nil
-	}
-	return nil, errors.New("unknown remote tool")
-}
-
-func TestDirectToolEntriesFiltering(t *testing.T) {
+func directPool(t *testing.T) *Pool {
+	t.Helper()
 	pool := NewPool(&stubRemoteCaller{})
-	defer pool.Close()
+	t.Cleanup(func() { pool.Close() })
 	pool.SyncServers([]store.MCPServerRecord{
 		{Name: "vision", Enabled: true, Exposure: "direct", CatalogCache: directTestCatalog(t)},
 		{Name: "other", Enabled: true, Exposure: "codemode", CatalogCache: directTestCatalog(t)},
 		{Name: "secret", Enabled: true, Exposure: "hidden", CatalogCache: directTestCatalog(t)},
 		{Name: "off", Enabled: false, Exposure: "direct", CatalogCache: directTestCatalog(t)},
 	})
+	return pool
+}
 
-	entries := pool.DirectToolEntries("")
+func TestDirectToolEntriesFiltering(t *testing.T) {
+	entries := directPool(t).DirectToolEntries("")
 	if len(entries) != 3 {
 		t.Fatalf("want 3 direct entries (vision.*), got %d: %+v", len(entries), entries)
 	}
@@ -56,105 +46,127 @@ func TestDirectToolEntriesFiltering(t *testing.T) {
 	}
 }
 
-func TestDirectToolsMountedAndExecuted(t *testing.T) {
-	pool := NewPool(&directStubCaller{online: true})
-	defer pool.Close()
-	pool.SyncServers([]store.MCPServerRecord{
-		{Name: "vision", Enabled: true, Exposure: "direct", HostMode: "server_hosted", CatalogCache: directTestCatalog(t)},
-		{Name: "other", Enabled: true, Exposure: "codemode", HostMode: "server_hosted", CatalogCache: directTestCatalog(t)},
-	})
-
-	var guardSeen []string
-	mounted := NewDirectTools(pool, "", func(_ context.Context, fullName string, _ json.RawMessage) error {
-		guardSeen = append(guardSeen, fullName)
-		return nil
-	})
-	if len(mounted) != 3 {
-		t.Fatalf("want 3 mounted direct tools, got %d", len(mounted))
+func TestSanitizeDirectToolName(t *testing.T) {
+	if got := SanitizeDirectToolName("vision", "analyze_image"); got != "mcp__vision__analyze_image" {
+		t.Fatalf("got %q", got)
 	}
-	if mounted[0].Name() != "vision__analyze_image" {
-		t.Fatalf("sanitized name = %q", mounted[0].Name())
+	if got := SanitizeDirectToolName("my.mcp server", "weird tool.name!"); got != "mcp__my_mcp_server__weird_tool_name" {
+		t.Fatalf("got %q", got)
 	}
-	if mounted[0].Category() != "mcp" {
-		t.Fatalf("category = %q", mounted[0].Category())
+	for _, ch := range SanitizeDirectToolName("my.mcp server", "weird tool.name!") {
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+			t.Fatalf("illegal char %q", ch)
+		}
 	}
-
-	def := mounted[0].Definition()
-	if def.Name != "vision__analyze_image" || !strings.Contains(def.Description, "[MCP vision]") {
-		t.Fatalf("definition = %+v", def)
-	}
-	var schema map[string]any
-	if err := json.Unmarshal(def.InputSchema, &schema); err != nil {
-		t.Fatalf("input schema invalid: %v", err)
-	}
-
-	if !mounted[0].IsReadOnly(json.RawMessage(`{}`)) {
-		t.Fatal("analyze_image should be read-only")
-	}
-	if mounted[1].Name() != "vision__tag_image" || mounted[1].IsReadOnly(nil) {
-		t.Fatalf("unexpected second tool: %s", mounted[1].Name())
-	}
-	if mounted[2].Name() != "vision__vision_status" {
-		t.Fatalf("unexpected third tool: %s", mounted[2].Name())
-	}
-
-	// Execute routes through Pool.Call (server_hosted -> stub caller) for both
-	// string results and structured JSON results.
-	res, err := mounted[0].Execute(context.Background(), "", json.RawMessage(`{"path":"/tmp/a.png"}`), nil)
-	if err != nil {
-		t.Fatalf("execute error: %v", err)
-	}
-	if res.IsError || !strings.Contains(res.Output, "image analyzed") {
-		t.Fatalf("execute result = %+v", res)
-	}
-	res2, err := mounted[2].Execute(context.Background(), "", json.RawMessage(`{}`), nil)
-	if err != nil {
-		t.Fatalf("execute error: %v", err)
-	}
-	if res2.IsError || !strings.Contains(res2.Output, `"ok": true`) {
-		t.Fatalf("structured result = %+v", res2)
-	}
-	if len(guardSeen) != 2 || guardSeen[0] != "vision.analyze_image" || guardSeen[1] != "vision.vision_status" {
-		t.Fatalf("guard calls = %v", guardSeen)
+	if got := SanitizeDirectToolName("a", strings.Repeat("x", 100)); len(got) > 64 {
+		t.Fatalf("too long: %q", got)
 	}
 }
 
-func TestDirectToolGuardBlocksAndNameSanitization(t *testing.T) {
-	pool := NewPool(&stubRemoteCaller{})
-	defer pool.Close()
-	// Weird namespace/tool names must sanitize to provider-safe identifiers.
-	cat, _ := json.Marshal([]ToolEntry{
-		{Name: "weird tool.name!", Description: "x", ReadOnly: true},
-	})
-	pool.SyncServers([]store.MCPServerRecord{
-		{Name: "my.mcp server", Enabled: true, Exposure: "direct", CatalogCache: cat},
-	})
-	ts := NewDirectTools(pool, "", func(_ context.Context, fullName string, _ json.RawMessage) error {
-		if fullName == "my.mcp server.weird tool.name!" {
-			return errors.New("blocked by test guard")
-		}
-		return nil
-	})
-	if len(ts) != 1 {
-		t.Fatalf("want 1 tool, got %d", len(ts))
-	}
-	if ts[0].Name() != "my_mcp_server__weird_tool_name" {
-		t.Fatalf("sanitized = %q", ts[0].Name())
-	}
-	for _, ch := range ts[0].Name() {
-		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
-			t.Fatalf("illegal char %q in %q", ch, ts[0].Name())
-		}
-	}
-	if len(ts[0].Name()) > 64 {
-		t.Fatalf("name too long: %q", ts[0].Name())
+func newTestSearchTool(t *testing.T, guard DirectToolGuard) (*ToolSearchTool, *RetrievedTools) {
+	t.Helper()
+	pool := directPool(t)
+	retrieved := NewRetrievedTools()
+	return NewToolSearchTool(pool, "", "sess_test", guard, retrieved), retrieved
+}
+
+func TestToolSearchDiscoversAndRegisters(t *testing.T) {
+	st, retrieved := newTestSearchTool(t, nil)
+
+	// Before search: no dynamic tools.
+	if dyn := st.DynamicTools(); len(dyn) != 0 {
+		t.Fatalf("pre-search dynamic tools = %d", len(dyn))
 	}
 
-	res, err := ts[0].Execute(context.Background(), "", json.RawMessage(`{}`), nil)
+	res, err := st.Execute(context.Background(), "", json.RawMessage(`{"queries":["image"]}`), nil)
 	if err != nil {
-		t.Fatalf("execute error: %v", err)
+		t.Fatal(err)
 	}
-	if !res.IsError || !strings.Contains(res.Output, "blocked by test guard") {
-		t.Fatalf("guard did not block: %+v", res)
+	if res.IsError {
+		t.Fatalf("search failed: %s", res.Output)
+	}
+	// "image" matches analyze_image + tag_image (descriptions contain "image"),
+	// NOT vision_status.
+	if !strings.Contains(res.Output, "mcp__vision__analyze_image") || !strings.Contains(res.Output, "mcp__vision__tag_image") {
+		t.Fatalf("output missing tools: %s", res.Output)
+	}
+	if strings.Contains(res.Output, "mcp__vision__vision_status") {
+		t.Fatalf("vision_status should not match 'image': %s", res.Output)
+	}
+	if !strings.Contains(res.Output, "They are now available as first-class tools") {
+		t.Fatalf("missing availability note: %s", res.Output)
+	}
+
+	// Retrieved set + DynamicTools now expose both tools as first-class adapters.
+	if !retrieved.Has("sess_test", "vision.analyze_image") {
+		t.Fatal("retrieved set missing vision.analyze_image")
+	}
+	dyn := st.DynamicTools()
+	if len(dyn) != 2 {
+		t.Fatalf("dynamic tools = %d, want 2", len(dyn))
+	}
+	if dyn[0].Name() != "mcp__vision__analyze_image" || dyn[0].Category() != "mcp" {
+		t.Fatalf("unexpected tool: %+v", dyn[0].Definition())
+	}
+	if !dyn[0].IsReadOnly(nil) || dyn[1].IsReadOnly(nil) {
+		t.Fatalf("read-only flags wrong: analyze_image=%v tag_image=%v", dyn[0].IsReadOnly(nil), dyn[1].IsReadOnly(nil))
+	}
+	def := dyn[0].Definition()
+	if !strings.Contains(def.Description, "[MCP vision]") {
+		t.Fatalf("description: %q", def.Description)
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(def.InputSchema, &schema); err != nil {
+		t.Fatalf("schema invalid: %v", err)
+	}
+}
+
+func TestToolSearchNoMatchAndValidation(t *testing.T) {
+	st, _ := newTestSearchTool(t, nil)
+
+	res, _ := st.Execute(context.Background(), "", json.RawMessage(`{"queries":["kubernetes"]}`), nil)
+	if res.IsError || !strings.Contains(res.Output, "No MCP tools matched") {
+		t.Fatalf("no-match result: %+v", res)
+	}
+
+	res, _ = st.Execute(context.Background(), "", json.RawMessage(`{}`), nil)
+	if !res.IsError || !strings.Contains(res.Output, "queries") {
+		t.Fatalf("validation result: %+v", res)
+	}
+}
+
+func TestRetrievedToolsCrossRunPersistence(t *testing.T) {
+	// Simulate two prompt runs sharing one RetrievedTools store: run 1 searches,
+	// run 2's fresh ToolSearchTool must expose the tool without a new search.
+	st1, retrieved := newTestSearchTool(t, nil)
+	if _, err := st1.Execute(context.Background(), "", json.RawMessage(`{"queries":["analyze"]}`), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	pool := directPool(t)
+	st2 := NewToolSearchTool(pool, "", "sess_test", nil, retrieved)
+	dyn := st2.DynamicTools()
+	if len(dyn) != 1 || dyn[0].Name() != "mcp__vision__analyze_image" {
+		t.Fatalf("cross-run dynamic tools: %+v", dyn)
+	}
+}
+
+func TestDynamicToolGuardBlocks(t *testing.T) {
+	st, _ := newTestSearchTool(t, func(_ context.Context, fullName string, _ json.RawMessage) error {
+		return errors.New("blocked by test guard: " + fullName)
+	})
+	if _, err := st.Execute(context.Background(), "", json.RawMessage(`{"queries":["analyze"]}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	dyn := st.DynamicTools()
+	if len(dyn) != 1 {
+		t.Fatalf("dynamic tools: %d", len(dyn))
+	}
+	res, err := dyn[0].Execute(context.Background(), "", json.RawMessage(`{}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || !strings.Contains(res.Output, "blocked by test guard: vision.analyze_image") {
+		t.Fatalf("guard result: %+v", res)
 	}
 }

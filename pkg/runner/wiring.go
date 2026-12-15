@@ -27,14 +27,15 @@ import (
 
 // DefaultRuntimeWiring connects WorkspaceRPC, PTY, Browser, CodeMode MCP, TS/Go Extensions, Subagents, and Autonomous Cron onto a Node.
 type DefaultRuntimeWiring struct {
-	node        *Node
-	mcpPool     *codemode.Pool
-	subMgr      *subagent.Manager
-	team        *teamCoordinator
-	cronEng     *scheduler.Engine
-	browserMgr  *browser.Manager
-	computerMgr *computer.Manager
-	displayMgr  *display.Manager
+	node         *Node
+	mcpPool      *codemode.Pool
+	mcpRetrieved *codemode.RetrievedTools
+	subMgr       *subagent.Manager
+	team         *teamCoordinator
+	cronEng      *scheduler.Engine
+	browserMgr   *browser.Manager
+	computerMgr  *computer.Manager
+	displayMgr   *display.Manager
 }
 
 // AttachDefaultSubsystems wires all M3, M4, M5, and Browser Use subsystems onto n.
@@ -132,11 +133,12 @@ func AttachDefaultSubsystems(n *Node) *DefaultRuntimeWiring {
 	}
 
 	w := &DefaultRuntimeWiring{
-		node:        n,
-		team:        newTeamCoordinator(n.cfg.DataDir),
-		browserMgr:  browserMgr,
-		computerMgr: computerMgr,
-		displayMgr:  displayMgr,
+		node:         n,
+		mcpRetrieved: codemode.NewRetrievedTools(),
+		team:         newTeamCoordinator(n.cfg.DataDir),
+		browserMgr:   browserMgr,
+		computerMgr:  computerMgr,
+		displayMgr:   displayMgr,
 	}
 	w.mcpPool = codemode.NewPool(w)
 	w.subMgr = subagent.NewManager(w, subagent.DefaultMaxDepth, subagent.DefaultMaxConcurrent)
@@ -753,9 +755,11 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 	}
 	extraTools = append(extraTools, cmTool)
 
-	// 1b. Mount direct-exposure MCP tools as native top-level tools (no codemode JS needed).
-	//     Visibility + plugin hooks are enforced here; interactive approval for write tools
-	//     is handled by the agent loop like any other top-level tool.
+	// 1b. Anthropic-style Tool Search for direct-exposure MCP servers: no
+	//     upfront schemas — a single `tool_search` tool discovers tools on demand,
+	//     and matched tools become first-class (mcp__<ns>__<tool>) for the rest of
+	//     the session. Visibility + plugin hooks are enforced per call; interactive
+	//     approval for write tools is handled by the agent loop.
 	directGuard := func(callCtx context.Context, fullName string, args json.RawMessage) error {
 		if ns, _, ok := strings.Cut(fullName, "."); ok && ns != "" {
 			if !pool.IsNamespaceVisibleInWorkspace(ns, sess.WorkspacePath) {
@@ -771,7 +775,9 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 		}
 		return nil
 	}
-	extraTools = append(extraTools, codemode.NewDirectTools(pool, sess.WorkspacePath, directGuard)...)
+	if len(pool.DirectToolEntries(sess.WorkspacePath)) > 0 {
+		extraTools = append(extraTools, codemode.NewToolSearchTool(pool, sess.WorkspacePath, sess.ID, directGuard, w.mcpRetrieved))
+	}
 
 	if mcpSummary := pool.NamespaceSummaryPromptForWorkspace(sess.WorkspacePath); mcpSummary != "" {
 		extraSections = append(extraSections, ai.SystemSection{
