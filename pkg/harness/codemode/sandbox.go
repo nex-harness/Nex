@@ -219,6 +219,32 @@ func (t *Tool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, o
 		}
 	})
 
+	// console shim: models habitually reach for console.log; without it a ReferenceError
+	// inside a try/catch whose handler also logs turns into an opaque rejection.
+	consoleObj := vm.NewObject()
+	for _, level := range []string{"log", "info", "debug", "warn", "error"} {
+		level := level
+		_ = consoleObj.Set(level, func(call goja.FunctionCall) goja.Value {
+			parts := make([]string, 0, len(call.Arguments))
+			for _, a := range call.Arguments {
+				switch v := a.Export().(type) {
+				case string:
+					parts = append(parts, v)
+				default:
+					b, _ := json.Marshal(v)
+					parts = append(parts, string(b))
+				}
+			}
+			line := strings.Join(parts, " ")
+			if level != "log" && level != "info" && level != "debug" {
+				line = "[console." + level + "] " + line
+			}
+			textOutputs = append(textOutputs, line)
+			return goja.Undefined()
+		})
+	}
+	_ = vm.Set("console", consoleObj)
+
 	_ = vm.Set("image", func(call goja.FunctionCall) goja.Value {
 		if len(call.Arguments) == 0 {
 			return goja.Undefined()
@@ -623,8 +649,8 @@ func (t *Tool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, o
 	if rootPromise.State() == goja.PromiseStateRejected {
 		rej := rootPromise.Result()
 		msg := "codemode promise rejected"
-		if rej != nil {
-			msg = fmt.Sprintf("codemode error: %v", rej.Export())
+		if rej != nil && !goja.IsUndefined(rej) && !goja.IsNull(rej) {
+			msg = "codemode error: " + describeRejection(rej)
 		}
 		return tools.Result{Output: msg, IsError: true}, nil
 	}
@@ -675,6 +701,57 @@ func (n *nsToolsProxy) Set(string, goja.Value) bool { return false }
 func (n *nsToolsProxy) Has(string) bool             { return true }
 func (n *nsToolsProxy) Delete(string) bool          { return false }
 func (n *nsToolsProxy) Keys() []string              { return nil }
+
+// describeRejection renders a rejected promise value for the model. A JS Error object
+// exports to Go as an empty map (name/message/stack are non-enumerable), which used to
+// surface as the useless "codemode error: map[]"; read those fields explicitly instead.
+func describeRejection(rej goja.Value) string {
+	if goja.IsUndefined(rej) || goja.IsNull(rej) {
+		return "undefined"
+	}
+	if obj, ok := rej.(*goja.Object); ok {
+		get := func(name string) string {
+			v := obj.Get(name)
+			if v == nil || goja.IsUndefined(v) || goja.IsNull(v) {
+				return ""
+			}
+			s := v.String()
+			if s == "undefined" || s == "null" {
+				return ""
+			}
+			return s
+		}
+		name, message, stack := get("name"), get("message"), get("stack")
+		if message != "" || name != "" {
+			if name == "" || name == "Error" {
+				name = "Error"
+			}
+			out := name + ": " + message
+			if stack != "" && stack != message {
+				if i := strings.Index(stack, "\n"); i >= 0 {
+					// keep only the first stack frame line: enough to locate, small enough for context
+					frames := strings.Split(stack[i+1:], "\n")
+					for _, f := range frames {
+						f = strings.TrimSpace(f)
+						if f != "" {
+							out += "\n" + f
+							break
+						}
+					}
+				}
+			}
+			return out
+		}
+		if s := obj.String(); s != "[object Object]" {
+			return s
+		}
+	}
+	b, err := json.Marshal(rej.Export())
+	if err != nil {
+		return fmt.Sprintf("%v", rej.Export())
+	}
+	return string(b)
+}
 
 func formatSandboxError(err error, execCtx context.Context) tools.Result {
 	var intr *goja.InterruptedError
