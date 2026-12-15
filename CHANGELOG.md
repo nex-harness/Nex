@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-15
+
+### Added
+- **Unified Plugin Architecture (`docs/24-unified-plugin-architecture-spec.md`)**: unified `.nexapp` manifests across `declarative`, `js`, `builtin`, and `sidecar` runtimes with inferred `targets` (`server`, `runner`, `ui`), `provides` capabilities, Runner scope filtering (`global` / `runners`), and `ConfigSnapshot.PluginBundles` sync with offline persistence (`$DATA_DIR/plugin_bundles.json`).
+- **Builtin Native Plugins (`browser-use` & `computer-use`)**: seeded official `builtin` plugins with uninstall protection (`ErrBuiltinUninstall`), bidirectional `UserPreferences` sync, and on-demand Runner tool and system guidance gating (zero context injection when disabled or out of scope).
+- **Model Provider Plugins (`ai.provider`)**: added declarative presets and dynamic Goja JS hooks (`resolveRequest`, `listModels`, `oauthStart`, `oauthCallback`, `nex.secrets.set`), `ExtraHeaders` and `HTTP/HTTPS/SOCKS5` `ProxyURL` support in `pkg/ai` (`NewProviderWithOptions`, `HTTPClientWithProxy`), Server provider materialization (`plugin:<id>`), `/sync-models` and `/oauth/*` endpoints, and dynamic header/proxy forwarding in `handleLLMProxy`.
+- **Workflow Bundle Plugins (`workflow`)**: added `SourcePlugin` workflow discovery with precedence (`builtin < plugin < global < workspace < server`), conflict aliases (`/<plugin_id>:<name>`), bundled `skills` and compiled `runner_entry` JS tools/hooks/commands, and Chat `/` completion badges.
+- **Plugin Marketplace & Magpie-style UI**: added `GET /api/v1/app-plugins/catalog` (fetching `https://api.nex.tylinux.cn/v1/plugins` or `NEX_PLUGIN_CATALOG_URL` with local install/update status annotation) and `POST /api/v1/app-plugins/install-url` (with SHA-256 verification), plus Official vs Community tabs, category/search filtering, card grid, detail modal, and unified quick-install bar.
+
 ## [0.11.0] - 2026-12-15
 
 ### Added
