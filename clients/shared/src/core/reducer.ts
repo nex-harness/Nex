@@ -796,7 +796,9 @@ export function applySessionEvent(
     }
 
     case 'message_end': {
-      const msg = p.message as { role?: string; content?: Array<Record<string, unknown>> } | undefined;
+      const msg = p.message as
+        | { role?: string; content?: Array<Record<string, unknown>>; display_text?: string }
+        | undefined;
       if (!msg) break;
       if (msg.role === 'user') {
         // Seal previous assistant turn if still marked streaming (including one right before an optimistic steer bubble)
@@ -814,14 +816,18 @@ export function applySessionEvent(
             break;
           }
         }
-        const text = (msg.content || [])
+        const rawText = (msg.content || [])
           .filter((b) => b.type === 'text')
           .map((b) => String(b.text || ''))
           .join('');
-        if (/^<goal-verification-feedback\b/i.test(text.trim())) {
+        // Workflow-expanded prompts carry a compact UI label (e.g. `/release`) while
+        // Content keeps the full template for the model and history restore.
+        const displayText = typeof msg.display_text === 'string' ? msg.display_text.trim() : '';
+        const text = displayText || rawText;
+        if (/^<goal-verification-feedback\b/i.test(rawText.trim())) {
           break;
         }
-        const bgNotice = parseBackgroundNotice(text);
+        const bgNotice = parseBackgroundNotice(rawText);
         if (bgNotice) {
           items = [
             ...items,
@@ -829,7 +835,7 @@ export function applySessionEvent(
               id: `bg_${ev.seq || items.length}`,
               seq: ev.seq || undefined,
               role: 'background',
-              text,
+              text: rawText,
               thinking: '',
               toolCalls: [],
               backgroundNotice: bgNotice,
@@ -880,7 +886,7 @@ export function applySessionEvent(
           } else {
             items = [...items, authUserItem];
           }
-          const goalTitle = parseGoalTitle(text);
+          const goalTitle = parseGoalTitle(rawText);
           if (goalTitle) {
             const lastGoal = goals[goals.length - 1];
             const alreadyActive =
@@ -1920,7 +1926,9 @@ export function applySessionEvents(
       }
 
       case 'message_end': {
-        const msg = p.message as { role?: string; content?: Array<Record<string, unknown>> } | undefined;
+        const msg = p.message as
+          | { role?: string; content?: Array<Record<string, unknown>>; display_text?: string }
+          | undefined;
         if (!msg) break;
         if (msg.role === 'user') {
           for (let i = items.length - 1; i >= 0; i--) {
@@ -1930,18 +1938,22 @@ export function applySessionEvents(
             }
             if (items[i].role === 'user' && !items[i].optimistic) break;
           }
-          const text = (msg.content || [])
+          const rawText = (msg.content || [])
             .filter((b) => b.type === 'text')
             .map((b) => String(b.text || ''))
             .join('');
-          if (/^<goal-verification-feedback\b/i.test(text.trim())) break;
-          const bgNotice = parseBackgroundNotice(text);
+          // Workflow-expanded prompts carry a compact UI label (e.g. `/release`) while
+          // Content keeps the full template for the model and history restore.
+          const displayText = typeof msg.display_text === 'string' ? msg.display_text.trim() : '';
+          const text = displayText || rawText;
+          if (/^<goal-verification-feedback\b/i.test(rawText.trim())) break;
+          const bgNotice = parseBackgroundNotice(rawText);
           if (bgNotice) {
             items.push({
               id: `bg_${ev.seq || items.length}`,
               seq: ev.seq || undefined,
               role: 'background',
-              text,
+              text: rawText,
               thinking: '',
               toolCalls: [],
               backgroundNotice: bgNotice,
@@ -1993,7 +2005,7 @@ export function applySessionEvents(
             } else {
               items.push(authUserItem);
             }
-            const goalTitle = parseGoalTitle(text);
+            const goalTitle = parseGoalTitle(rawText);
             if (goalTitle) {
               const lastGoal = goals[goals.length - 1];
               const alreadyActive =
