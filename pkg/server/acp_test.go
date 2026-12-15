@@ -282,6 +282,19 @@ func TestACPProbeUsesRunnerRPCAndPersists(t *testing.T) {
 	if !stored[0].Enabled || len(stored[0].Tools) != 1 {
 		t.Fatalf("probe must not alter authorization: %+v", stored[0])
 	}
+
+	// Probing an agent that is not configured for this Runner must not implicitly add it.
+	respUnconf, err := http.Post(ts.URL+"/api/v1/acp/probe", "application/json", strings.NewReader(`{"runner_id":"run_acp_probe","agent_id":"agy"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respUnconf.Body.Close()
+	if respUnconf.StatusCode != http.StatusOK {
+		t.Fatalf("probe unconfigured status %d", respUnconf.StatusCode)
+	}
+	if after := srv.acpConfigs(ctx, "run_acp_probe"); len(after) != 1 || after[0].AgentID != "grok" {
+		t.Fatalf("probe must not implicitly add an unconfigured agent, got %+v", after)
+	}
 }
 
 func TestACPProbeRejectsBadRequests(t *testing.T) {
@@ -417,15 +430,18 @@ func TestACPGlobalToolsAndCustomAgentCRUD(t *testing.T) {
 		t.Fatalf("unexpected agents after global tools update: %+v", agents)
 	}
 
-	// Deleting built-in agent is rejected; deleting custom agent succeeds.
-	reqBad, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/acp/agents?runner_id=run_x&agent_id=claude", nil)
-	resBad, err := http.DefaultClient.Do(reqBad)
+	// Configured built-in agents can also be removed from a Runner's list.
+	if code, body := putACPStatus(t, ts.URL+"/api/v1/acp/agents", `{"runner_id":"run_x","agent_id":"claude","enabled":true}`); code != http.StatusOK {
+		t.Fatalf("expected 200 adding built-in claude, got %d: %s", code, body)
+	}
+	reqBuiltin, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/acp/agents?runner_id=run_x&agent_id=claude", nil)
+	resBuiltin, err := http.DefaultClient.Do(reqBuiltin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resBad.Body.Close()
-	if resBad.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400 deleting built-in agent, got %d", resBad.StatusCode)
+	resBuiltin.Body.Close()
+	if resBuiltin.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 deleting configured built-in agent, got %d", resBuiltin.StatusCode)
 	}
 
 	reqDel, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/acp/agents?runner_id=run_x&agent_id=my-agent", nil)

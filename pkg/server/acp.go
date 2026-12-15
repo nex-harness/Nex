@@ -343,8 +343,8 @@ func (s *Server) handleACPAgents(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("runner_id and agent_id are required"))
 			return
 		}
-		if acp.IsBuiltinAgent(agentID) {
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("built-in ACP agent %q cannot be deleted", agentID))
+		if !acp.ValidAgent(agentID) {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid ACP agent id %q", agentID))
 			return
 		}
 		if err := s.mutateACPConfigs(r.Context(), func(all []acp.Config) ([]acp.Config, error) {
@@ -448,27 +448,13 @@ func (s *Server) handleACPProbe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	globalTools, hasGlobal := s.loadGlobalACPTools(r.Context())
+	// Persist the probe result onto the configured entry only; probing must never
+	// implicitly add an agent to a Runner's configured list.
 	if err := s.mutateACPConfigs(r.Context(), func(all []acp.Config) ([]acp.Config, error) {
 		next := append([]acp.Config(nil), all...)
-		i := acpConfigPos(next, runnerID, agentID)
-		if i < 0 {
-			tools := []string{}
-			if hasGlobal {
-				tools = append([]string(nil), globalTools...)
-			}
-			// Persist non-sensitive probe results without implicitly enabling the Agent.
-			next = append(next, acp.Config{
-				RunnerID: runnerID,
-				AgentID:  agentID,
-				Command:  customCmd,
-				Enabled:  false,
-				Tools:    tools,
-				Probe:    &result,
-			})
-			return next, nil
+		if i := acpConfigPos(next, runnerID, agentID); i >= 0 {
+			next[i].Probe = &result
 		}
-		next[i].Probe = &result
 		return next, nil
 	}); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
