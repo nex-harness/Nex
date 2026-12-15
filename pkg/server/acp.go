@@ -637,21 +637,27 @@ func (s *Server) handleACPUsage(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-	} else if all, err := s.loadACPConfigs(r.Context()); err == nil {
+	}
+	agentCommand := ""
+	if all, err := s.loadACPConfigs(r.Context()); err == nil {
 		if i := acpConfigPos(all, runnerID, agentID); i >= 0 {
-			command = strings.TrimSpace(all[i].UsageCommand)
+			if command == "" {
+				command = strings.TrimSpace(all[i].UsageCommand)
+			}
+			agentCommand = strings.TrimSpace(all[i].Command)
 		}
 	}
 
 	env, err := protocol.NewEnvelope(protocol.TypeACPUsage, map[string]string{
-		"agent_id": agentID,
-		"command":  command,
+		"agent_id":      agentID,
+		"command":       command,
+		"agent_command": agentCommand,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	resp, err := s.callRunnerRPC(r.Context(), runnerID, env, 35*time.Second)
+	resp, err := s.callRunnerRPC(r.Context(), runnerID, env, 65*time.Second)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return

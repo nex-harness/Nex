@@ -406,7 +406,7 @@ func TestACPUsageRPCAndPersist(t *testing.T) {
 	}
 	srv := newACPTestServer(t, st)
 	if err := srv.saveACPConfigs(ctx, []acp.Config{
-		{RunnerID: "run_acp_usage", AgentID: "agy", UsageCommand: "agy usage --json", Enabled: true, Tools: []string{"sessions"}},
+		{RunnerID: "run_acp_usage", AgentID: "agy", Command: "agy acp --process-per-session", UsageCommand: "agy usage --json", Enabled: true, Tools: []string{"sessions"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -435,8 +435,9 @@ func TestACPUsageRPCAndPersist(t *testing.T) {
 	}
 
 	gotReq := make(chan struct {
-		AgentID string `json:"agent_id"`
-		Command string `json:"command"`
+		AgentID      string `json:"agent_id"`
+		Command      string `json:"command"`
+		AgentCommand string `json:"agent_command"`
 	}, 1)
 	go func() {
 		for {
@@ -449,15 +450,17 @@ func TestACPUsageRPCAndPersist(t *testing.T) {
 				continue
 			}
 			var p struct {
-				AgentID string `json:"agent_id"`
-				Command string `json:"command"`
+				AgentID      string `json:"agent_id"`
+				Command      string `json:"command"`
+				AgentCommand string `json:"agent_command"`
 			}
 			_ = json.Unmarshal(req.Payload, &p)
 			select {
 			case gotReq <- struct {
-				AgentID string `json:"agent_id"`
-				Command string `json:"command"`
-			}{AgentID: p.AgentID, Command: p.Command}:
+				AgentID      string `json:"agent_id"`
+				Command      string `json:"command"`
+				AgentCommand string `json:"agent_command"`
+			}{AgentID: p.AgentID, Command: p.Command, AgentCommand: p.AgentCommand}:
 			default:
 			}
 			frac := 0.75
@@ -502,7 +505,7 @@ func TestACPUsageRPCAndPersist(t *testing.T) {
 	}
 	select {
 	case got := <-gotReq:
-		if got.AgentID != "agy" || got.Command != "agy usage --json" {
+		if got.AgentID != "agy" || got.Command != "agy usage --json" || got.AgentCommand != "agy acp --process-per-session" {
 			t.Fatalf("runner received unexpected usage payload: %+v", got)
 		}
 	case <-time.After(3 * time.Second):

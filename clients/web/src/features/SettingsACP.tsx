@@ -1626,6 +1626,11 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
                                   <div className="text-ui-xs font-medium text-foreground">
                                     {group.name}
                                   </div>
+                                  {group.description && (
+                                    <div className="mt-0.5 text-ui-xs text-foreground-subtlest">
+                                      {group.description}
+                                    </div>
+                                  )}
                                   <div className="mt-1 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                                     {group.buckets.map((bucket) => {
                                       const pct = Math.max(

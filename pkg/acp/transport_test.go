@@ -119,6 +119,21 @@ func TestHelperProcess(t *testing.T) {
 				emit(rpcFrame{ID: req.ID, Error: &rpcError{Code: -32601, Message: "method not found"}})
 			}
 		}
+	case "billing":
+		for {
+			req, ok := next()
+			if !ok {
+				return
+			}
+			switch req.Method {
+			case "initialize":
+				emit(rpcFrame{ID: req.ID, Result: json.RawMessage(`{"protocolVersion":1,"agentInfo":{"name":"Grok Build","version":"1.0.112"},"agentCapabilities":{}}`)})
+			case "_x.ai/billing":
+				emit(rpcFrame{ID: req.ID, Result: json.RawMessage(`{"config":{"creditUsagePercent":3.0,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-12-11T14:19:07.122521+00:00","end":"2099-12-18T14:19:07.122521+00:00"},"onDemandCap":{"val":0},"onDemandUsed":{"val":0},"prepaidBalance":{"val":0},"isUnifiedBillingUser":true},"subscription_tier":"SuperGrok"}`)})
+			default:
+				emit(rpcFrame{ID: req.ID, Error: &rpcError{Code: -32601, Message: "method not found"}})
+			}
+		}
 	case "garbage":
 		if _, ok := next(); !ok {
 			return

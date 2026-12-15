@@ -110,8 +110,9 @@ func (n *Node) handleACPInstall(ctx context.Context, env protocol.Envelope) {
 
 func (n *Node) handleACPUsage(ctx context.Context, env protocol.Envelope) {
 	var req struct {
-		AgentID string `json:"agent_id"`
-		Command string `json:"command,omitempty"`
+		AgentID      string `json:"agent_id"`
+		Command      string `json:"command,omitempty"`
+		AgentCommand string `json:"agent_command,omitempty"`
 	}
 	var res acp.UsageResult
 	if json.Unmarshal(env.Payload, &req) != nil || !acp.ValidAgent(req.AgentID) {
@@ -119,14 +120,20 @@ func (n *Node) handleACPUsage(ctx context.Context, env protocol.Envelope) {
 		res.FetchedAt = time.Now().UTC().Format(time.RFC3339)
 	} else {
 		customCmd := strings.TrimSpace(req.Command)
-		if customCmd == "" {
+		agentCmd := strings.TrimSpace(req.AgentCommand)
+		if customCmd == "" || agentCmd == "" {
 			if cfg, ok := n.acpAgentConfig(ctx, req.AgentID); ok {
-				customCmd = strings.TrimSpace(cfg.UsageCommand)
+				if customCmd == "" {
+					customCmd = strings.TrimSpace(cfg.UsageCommand)
+				}
+				if agentCmd == "" {
+					agentCmd = strings.TrimSpace(cfg.Command)
+				}
 			}
 		}
-		usageCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		usageCtx, cancel := context.WithTimeout(ctx, 55*time.Second)
 		defer cancel()
-		res = acp.ProbeUsage(usageCtx, req.AgentID, customCmd, n.cfg.WorkspaceDefault)
+		res = acp.ProbeUsage(usageCtx, req.AgentID, customCmd, agentCmd, n.cfg.WorkspaceDefault)
 	}
 	reply, _ := protocol.NewEnvelope(protocol.TypeACPUsage, res)
 	reply.ReplyTo = env.ID
