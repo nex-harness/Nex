@@ -469,9 +469,24 @@ func (n *Node) getOrCreateSessionFileState(sessionID string) *tools.FileStateTra
 	return tracker
 }
 
-// applySessionPermissionMode pushes a live permission-mode change to a running loop
-// and persists it on the runner's own session record, so the next tool call and any
-// runner-initiated follow-up turn observe the new mode.
+// setStoredSessionPermissionMode persists a permission-mode change for the NEXT turn.
+// This is what a composer dropdown switch does: the in-flight run keeps the mode it
+// started with (same as switching model or thinking effort mid-run), and the new mode
+// only takes effect on the next session.prompt or session.steer.
+func (n *Node) setStoredSessionPermissionMode(sessionID, mode string) {
+	mode = strings.TrimSpace(mode)
+	if sessionID == "" || mode == "" {
+		return
+	}
+	if sess, err := n.store.GetSession(context.Background(), sessionID); err == nil && sess != nil && sess.PermissionMode != mode {
+		sess.PermissionMode = mode
+		_, _ = n.store.CreateOrUpdateSession(context.Background(), *sess)
+	}
+}
+
+// applySessionPermissionMode pushes a permission-mode change into a running loop and
+// persists it. Only explicit in-band decisions use it: a steer message carrying a mode,
+// or the approval dialog's "allow and switch to full access" button.
 func (n *Node) applySessionPermissionMode(sessionID, mode string) {
 	mode = strings.TrimSpace(mode)
 	if sessionID == "" || mode == "" {
@@ -483,10 +498,7 @@ func (n *Node) applySessionPermissionMode(sessionID, mode string) {
 	if as != nil && as.loop != nil {
 		as.loop.SetPermissionMode(agent.PermissionMode(mode))
 	}
-	if sess, err := n.store.GetSession(context.Background(), sessionID); err == nil && sess != nil && sess.PermissionMode != mode {
-		sess.PermissionMode = mode
-		_, _ = n.store.CreateOrUpdateSession(context.Background(), *sess)
-	}
+	n.setStoredSessionPermissionMode(sessionID, mode)
 }
 
 // getOrCreateApprovalGrants returns the per-session directory approval grant set.
@@ -1477,7 +1489,9 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 			if sid == "" {
 				sid = env.SessionID
 			}
-			n.applySessionPermissionMode(sid, cfg.PermissionMode)
+			// Composer switches apply to the next turn only; the in-flight run keeps the
+			// mode it started with.
+			n.setStoredSessionPermissionMode(sid, cfg.PermissionMode)
 		}
 
 	case protocol.TypeSessionSteer:
@@ -1631,6 +1645,12 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 	case protocol.TypeApprovalResolve:
 		var ar protocol.ApprovalResolvePayload
 		if json.Unmarshal(env.Payload, &ar) == nil && ar.ApprovalID != "" {
+			// "Allow and switch to full access" is an in-band decision attached to a
+			// concrete, reviewed call, so it takes effect immediately for the rest of
+			// the run — unlike a composer switch, which waits for the next turn.
+			if ar.Approved && ar.SwitchToFullAccess {
+				n.applySessionPermissionMode(env.SessionID, string(agent.PermissionFullAccess))
+			}
 			n.mu.Lock()
 			ch := n.pendingApproval[ar.ApprovalID]
 			n.mu.Unlock()

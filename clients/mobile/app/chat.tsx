@@ -600,7 +600,7 @@ export default function ChatScreen() {
                   })()}
                   onApprove={() => resolveApproval(stream.pendingApproval!.approvalId, true)}
                   onApproveFullAccess={() => {
-                    resolveApproval(stream.pendingApproval!.approvalId, true);
+                    resolveApproval(stream.pendingApproval!.approvalId, true, { switchToFullAccess: true });
                     setPermissionMode('full_access');
                   }}
                   onDeny={() => resolveApproval(stream.pendingApproval!.approvalId, false)}

@@ -139,7 +139,11 @@ export interface MobileState {
   setPermissionMode: (mode: MobilePermissionMode) => void;
   sendMessage: (text: string, attachments?: MobileComposerAttachment[]) => Promise<void>;
   abortActiveSession: () => void;
-  resolveApproval: (approvalId: string, approved: boolean) => void;
+  resolveApproval: (
+    approvalId: string,
+    approved: boolean,
+    opts?: { switchToFullAccess?: boolean },
+  ) => void;
   resolveUIPrompt: (requestId: string, confirmed: boolean, value: string, canceled?: boolean) => void;
   onAppForeground: () => Promise<void>;
   clearErrorBanner: () => void;
@@ -1253,12 +1257,16 @@ export const useMobileStore = create<MobileState>((set, get) => ({
     void apiFetch(`/api/v1/sessions/${encodeURIComponent(activeSessionId)}/abort`, { method: 'POST' }).catch(() => {});
   },
 
-  resolveApproval: (approvalId, approved) => {
+  resolveApproval: (approvalId, approved, opts) => {
     const { activeSessionId, selectedRunnerId, sessions } = get();
     const sess = sessions.find((s) => s.id === activeSessionId);
     wsClient.sendEnvelope(
       'approval.resolve',
-      { approval_id: approvalId, approved },
+      {
+        approval_id: approvalId,
+        approved,
+        ...(approved && opts?.switchToFullAccess ? { switch_to_full_access: true } : {}),
+      },
       { session_id: activeSessionId, runner_id: sess?.runner_id || selectedRunnerId },
     );
   },

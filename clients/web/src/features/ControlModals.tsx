@@ -77,7 +77,7 @@ export function ApprovalModal({ approval }: { approval: PendingApproval }) {
             <button
               type="button"
               onClick={() => {
-                resolveApproval(approval.approvalId, true);
+                resolveApproval(approval.approvalId, true, { switchToFullAccess: true });
                 setPermissionMode('full_access');
               }}
               className="flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-surface-hover"

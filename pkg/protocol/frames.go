@@ -695,6 +695,10 @@ type ApprovalResolvePayload struct {
 	Reason         string `json:"reason,omitempty"`
 	ChildSessionID string `json:"child_session_id,omitempty"`
 	TargetRunnerID string `json:"target_runner_id,omitempty"`
+	// SwitchToFullAccess is set by the approval dialog's "allow and switch to full access"
+	// button: approve this call and let the in-flight run continue without further prompts.
+	// A composer switch never sets it — that one only applies to the next prompt or steer.
+	SwitchToFullAccess bool `json:"switch_to_full_access,omitempty"`
 }
 
 // UIPromptOption represents a structured selectable option with bold label and muted description.

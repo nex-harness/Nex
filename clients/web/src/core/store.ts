@@ -873,7 +873,11 @@ export interface AppState {
   promoteFollowUpToSteer: (sessionId: string, id: string) => void;
   abortActiveSession: () => void;
   stopBackgroundTask: (taskId: string, sessionId?: string) => void;
-  resolveApproval: (approvalId: string, approved: boolean) => void;
+  resolveApproval: (
+    approvalId: string,
+    approved: boolean,
+    opts?: { switchToFullAccess?: boolean },
+  ) => void;
   resolveUIPrompt: (requestId: string, confirmed: boolean, value: string, canceled?: boolean) => void;
 
   archiveSession: (sessionId: string) => Promise<void>;
@@ -3631,7 +3635,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     );
   },
 
-  resolveApproval: (approvalId, approved) => {
+  resolveApproval: (approvalId, approved, opts) => {
     const { activeSessionId, selectedRunnerId, streams } = get();
     const pendingApproval = activeSessionId ? streams[activeSessionId]?.pendingApproval || null : null;
     const targetApproval =
@@ -3642,6 +3646,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       {
         approval_id: approvalId,
         approved,
+        ...(approved && opts?.switchToFullAccess ? { switch_to_full_access: true } : {}),
         ...(targetApproval?.childSessionId ? { child_session_id: targetApproval.childSessionId } : {}),
         ...(targetApproval?.targetRunnerId ? { target_runner_id: targetApproval.targetRunnerId } : {}),
       },
