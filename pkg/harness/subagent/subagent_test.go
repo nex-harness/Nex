@@ -246,6 +246,42 @@ func (c *captureSubExecutor) RunChildSession(_ context.Context, _ string, req Sp
 
 func (c *captureSubExecutor) NotifyParentBackgroundDone(_, _, _ string) {}
 
+type queuedExecutor struct {
+	stubSubExecutor
+	mode    string
+	started chan string
+}
+
+func (e *queuedExecutor) ParentPermissionMode(context.Context, string) string { return e.mode }
+
+func (e *queuedExecutor) RunChildSession(_ context.Context, _ string, req SpawnRequest, _ bool, _ string) (string, func(string), error) {
+	e.started <- req.PermissionMode
+	return "done", nil, nil
+}
+
+func TestQueuedWorkerInheritsModeAtSpawn(t *testing.T) {
+	exec := &queuedExecutor{mode: "plan", started: make(chan string, 1)}
+	mgr := NewManager(exec, 1, 1)
+	mgr.sem <- struct{}{}
+	var req SpawnRequest
+	if err := json.Unmarshal([]byte(`{"permission_mode":"full_access","prompt":"work","run_in_background":true}`), &req); err != nil || req.PermissionMode != "" {
+		t.Fatalf("model must not set internal permission mode: %+v, %v", req, err)
+	}
+	if _, err := mgr.Spawn(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	exec.mode = "full_access"
+	<-mgr.sem
+	select {
+	case mode := <-exec.started:
+		if mode != "plan" {
+			t.Fatalf("worker started with %q", mode)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("worker did not start")
+	}
+}
+
 func TestSubagentToolPropagatesParentToolCallIDFromContext(t *testing.T) {
 	exec := &captureSubExecutor{}
 	mgr := NewManager(exec, 1, 2)

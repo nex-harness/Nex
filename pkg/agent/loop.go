@@ -1273,24 +1273,25 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 
 	// 2. Permission Guard Check (Online Interactive vs Headless Autonomous)
 	if !toolImpl.IsReadOnly(args) {
-		switch mode := l.PermissionMode(); mode {
-		case PermissionReadOnly:
+		mode := l.PermissionMode()
+		switch {
+		case mode == PermissionReadOnly:
 			res := tools.Result{Output: "permission denied: session is in read-only mode", IsError: true}
 			l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
 			return res, nil
 
-		case PermissionPlan:
+		case mode == PermissionPlan:
 			res := tools.Result{Output: "permission denied: session is in plan mode — explore with read-only tools, clarify ambiguous requirements with ask_user_question, then call exit_plan_mode with a structured plan (exact file_path:line_number references, trade-offs, verification steps) and wait for user approval before modifying files", IsError: true}
 			l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
 			return res, nil
 
-		case PermissionFullAccess, PermissionAutonomous:
+		case mode.AllowsUnattendedWrites():
 			// Full access and autonomous scheduled / background tasks are explicitly authorized
 			// by the user to run without interactive approval prompts (still subject to
 			// tool-level safety guards).
 			break
 
-		case PermissionInteractive:
+		case mode == PermissionInteractive:
 			if l.cfg.Approver == nil {
 				res := tools.Result{Output: "permission denied: interactive approval required but no UI client connected", IsError: true}
 				l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
@@ -1305,16 +1306,20 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 			}
 			// Directory-scoped inheritance: once the user allowed a folder, new files and
 			// subdirectories inside it must not re-prompt on every single call.
-			if l.cfg.ApprovalGrants != nil && l.cfg.ApprovalGrants.AutoApproved(req) {
-				break
+			if grants := l.cfg.ApprovalGrants; grants != nil {
+				if grants.AutoApproved(req) {
+					break
+				}
+				req.ApprovalDirectory = grants.ApprovalDirectory(req)
 			}
-			approved, reason, err := RequestToolApproval(ctx, l.cfg.Approver, req, turnNo, l.emit)
+			decision, err := requestToolApproval(ctx, l.cfg.Approver, req, turnNo, l.emit)
 			if err != nil {
 				res := tools.Result{Output: "approval failed: " + err.Error(), IsError: true}
 				l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
 				return res, err
 			}
-			if !approved {
+			if !decision.Approved {
+				reason := decision.Reason
 				if reason == "" {
 					reason = "user rejected tool execution"
 				}
@@ -1322,7 +1327,7 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 				l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
 				return res, nil
 			}
-			if l.cfg.ApprovalGrants != nil {
+			if decision.ApproveDirectory && req.ApprovalDirectory != "" {
 				l.cfg.ApprovalGrants.RecordApproval(req)
 			}
 

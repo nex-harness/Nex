@@ -276,11 +276,9 @@ func (w *DefaultRuntimeWiring) SpawnRemote(
 	}
 
 	taskID := "task_" + uuid.NewString()[:12]
-	permMode := strings.TrimSpace(req.PermissionMode)
+	permMode := req.PermissionMode
 	if permMode == "" {
-		if sess, err := w.node.store.GetSession(ctx, req.ParentSessionID); err == nil && sess != nil {
-			permMode = sess.PermissionMode
-		}
+		permMode = w.ParentPermissionMode(ctx, req.ParentSessionID)
 	}
 	repoURL := ""
 	if strings.TrimSpace(req.WorkDir) != "" && isGitDir(req.WorkDir) {

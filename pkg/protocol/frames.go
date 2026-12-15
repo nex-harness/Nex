@@ -617,8 +617,7 @@ type ClientUnsubscribePayload struct {
 	SessionID string `json:"session_id"`
 }
 
-// SessionConfigPayload pushes live session settings to a Runner so an already-running
-// turn reacts immediately instead of waiting for the next session.prompt.
+// SessionConfigPayload updates the next turn without changing the active loop.
 type SessionConfigPayload struct {
 	SessionID      string `json:"session_id,omitempty"`
 	PermissionMode string `json:"permission_mode,omitempty"`
@@ -705,6 +704,7 @@ type ApprovalResolvePayload struct {
 	// button: approve this call and let the in-flight run continue without further prompts.
 	// A composer switch never sets it — that one only applies to the next prompt or steer.
 	SwitchToFullAccess bool `json:"switch_to_full_access,omitempty"`
+	ApproveDirectory bool `json:"approve_directory,omitempty"`
 }
 
 // UIPromptOption represents a structured selectable option with bold label and muted description.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
@@ -83,63 +84,91 @@ func TestSessionConfigFrameUpdatesStoredModeOnly(t *testing.T) {
 	}
 }
 
-// "Allow and switch to full access" from the approval dialog is an in-band decision and
-// takes effect immediately for the rest of the run.
-func TestApprovalResolveSwitchToFullAccessUpdatesLiveLoop(t *testing.T) {
-	node, loop := newPermTestNode(t, "sess_perm_apr", agent.PermissionInteractive)
-
-	ch := make(chan protocol.ApprovalResolvePayload, 1)
-	node.mu.Lock()
-	node.pendingApproval["apr_1"] = ch
-	node.mu.Unlock()
-
-	env, err := protocol.NewEnvelope(protocol.TypeApprovalResolve, protocol.ApprovalResolvePayload{
-		ApprovalID:         "apr_1",
-		Approved:           true,
-		SwitchToFullAccess: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	env.SessionID = "sess_perm_apr"
-	node.handleServerFrame(context.Background(), env)
-
-	select {
-	case res := <-ch:
-		if !res.Approved || !res.SwitchToFullAccess {
-			t.Fatalf("unexpected resolve payload: %+v", res)
-		}
-	default:
-		t.Fatal("approval.resolve was not delivered to the pending channel")
-	}
-	if got := loop.PermissionMode(); got != agent.PermissionFullAccess {
-		t.Fatalf("live loop mode = %q, want full_access", got)
-	}
-	if got := storedMode(t, node, "sess_perm_apr"); got != string(agent.PermissionFullAccess) {
-		t.Fatalf("stored session mode = %q, want full_access", got)
+func TestApprovalSwitchRequiresMatchingLiveRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name                                     string
+		approved, full, directory, canceled, acp bool
+	}{
+		{name: "switch", approved: true, full: true},
+		{name: "once", approved: true},
+		{name: "directory", approved: true, directory: true},
+		{name: "denied", full: true},
+		{name: "canceled", approved: true, full: true, canceled: true},
+		{name: "acp", approved: true, full: true, acp: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const sid = "approval_session"
+			n, _ := newPermTestNode(t, sid, agent.PermissionInteractive)
+			attachLocalSessionSocket(t, n)
+			if tc.acp {
+				n.activeSessions[sid].loop = &acpRun{}
+			}
+			loop := n.activeSessions[sid].loop
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			resolve := func(session, id string, approved, full bool) {
+				env, _ := protocol.NewEnvelope(protocol.TypeApprovalResolve, protocol.ApprovalResolvePayload{ApprovalID: id, Approved: approved, SwitchToFullAccess: full, ApproveDirectory: tc.directory})
+				env.SessionID = session
+				n.handleServerFrame(ctx, env)
+			}
+			resolve(sid, "expired", true, true)
+			ra := runnerApprover{node: n, sessionID: sid, hasUI: true}
+			decision, err := ra.RequestApprovalWhenReady(ctx, agent.ApprovalRequest{SessionID: sid, ApprovalID: "req"}, func(canSwitch bool) {
+				if canSwitch == tc.acp {
+					t.Fatalf("canSwitch=%v", canSwitch)
+				}
+				resolve("wrong", "req", false, false)
+				if tc.canceled {
+					cancel()
+				}
+				resolve(sid, "req", tc.approved, tc.full)
+				resolve(sid, "req", true, true)
+			})
+			if (err != nil) != tc.canceled || decision.Approved != (tc.approved && !tc.canceled) || decision.ApproveDirectory != tc.directory {
+				t.Fatalf("decision=%+v err=%v", decision, err)
+			}
+			want := agent.PermissionInteractive
+			if tc.name == "switch" {
+				want = agent.PermissionFullAccess
+			}
+			if loop.PermissionMode() != want || storedMode(t, n, sid) != string(want) {
+				t.Fatalf("live=%q stored=%q want=%q", loop.PermissionMode(), storedMode(t, n, sid), want)
+			}
+			evs, err := n.store.ListSessionEventsAfter(context.Background(), sid, 0)
+			if err != nil || (want == agent.PermissionFullAccess && (len(evs) != 1 || evs[0].EventType != "permission_mode_changed")) || (want != agent.PermissionFullAccess && len(evs) != 0) {
+				t.Fatalf("unexpected change events: %+v err=%v", evs, err)
+			}
+		})
 	}
 }
 
-// Plain "approve" (without the switch flag) must leave the mode untouched.
-func TestApprovalResolveWithoutSwitchKeepsMode(t *testing.T) {
-	node, loop := newPermTestNode(t, "sess_perm_apr2", agent.PermissionInteractive)
-	ch := make(chan protocol.ApprovalResolvePayload, 1)
-	node.mu.Lock()
-	node.pendingApproval["apr_2"] = ch
-	node.mu.Unlock()
-
-	env, err := protocol.NewEnvelope(protocol.TypeApprovalResolve, protocol.ApprovalResolvePayload{
-		ApprovalID: "apr_2",
-		Approved:   true,
-	})
-	if err != nil {
-		t.Fatal(err)
+func TestChildPermissionModeUsesCurrentTurn(t *testing.T) {
+	n, loop := newPermTestNode(t, "parent", agent.PermissionPlan)
+	w := &DefaultRuntimeWiring{node: n}
+	n.setStoredSessionPermissionMode("parent", "full_access")
+	if mode := w.ParentPermissionMode(context.Background(), "parent"); mode != "plan" {
+		t.Fatalf("child inherited next-turn mode %q", mode)
 	}
-	env.SessionID = "sess_perm_apr2"
-	node.handleServerFrame(context.Background(), env)
+	loop.SetPermissionMode(agent.PermissionReadOnly)
+	if mode := w.ParentPermissionMode(context.Background(), "parent"); mode != "read_only" {
+		t.Fatalf("live mode ignored: %q", mode)
+	}
+	if mode := w.ParentPermissionMode(context.Background(), "missing"); mode != "interactive" {
+		t.Fatalf("unknown parent mode = %q", mode)
+	}
+}
 
-	if got := loop.PermissionMode(); got != agent.PermissionInteractive {
-		t.Fatalf("plain approve must not change the mode, got %q", got)
+func TestSessionPermissionFramesRejectUnsupportedModes(t *testing.T) {
+	n, loop := newPermTestNode(t, "s", agent.PermissionPlan)
+	for _, kind := range []string{protocol.TypeSessionSteer, protocol.TypeSessionConfig} {
+		for _, mode := range []string{"autonomous", "invalid"} {
+			env, _ := protocol.NewEnvelope(kind, map[string]string{"text": "test", "permission_mode": mode})
+			env.SessionID = "s"
+			n.handleServerFrame(context.Background(), env)
+			if loop.PermissionMode() != agent.PermissionPlan || storedMode(t, n, "s") != "plan" {
+				t.Fatalf("%s accepted %q", kind, mode)
+			}
+		}
 	}
 }
 

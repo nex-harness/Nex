@@ -5,6 +5,8 @@ import { MarkdownRenderer } from '../features/MarkdownRenderer';
 import { BROWSER_BINARY_SCREENCAST, decodePTYBinaryFrame, encodePTYBinaryFrame, PTY_BINARY_STDOUT } from '../core/protocol';
 import { applySessionEvent, emptyStreamState } from '../core/reducer';
 import {
+  sessionSubscriptionIds,
+  pruneSessionStreams,
   persistActiveSessionId,
   persistComposerDraft,
   persistViewState,
@@ -812,6 +814,41 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     expect(screen.getByTestId('subagent-process').textContent).toContain('main.go');
     // Placeholder running text must not be surfaced as final output.
     expect(screen.queryByText('[subagent explore running...]')).toBeNull();
+
+    act(() => {
+      useNexStore.setState((s) => {
+        const parent = s.streams.sess_parent_sub;
+        const item = parent.items[0];
+        return { streams: {
+          sess_parent_sub: { ...parent, items: [{ ...item, toolCalls: [{ ...item.toolCalls[0], status: 'completed' }] }] },
+          sess_sub_child_1: { ...s.streams.sess_sub_child_1, running: false, lastError: 'Worker failed to finish' },
+        } };
+      });
+    });
+    expect(screen.getByTestId('subagent-panel-status').textContent).toContain('失败');
+    expect(screen.getByText('Worker failed to finish')).toBeTruthy();
+  });
+
+  it('only restores subscriptions with active work or open views after history eviction', () => {
+    const history = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`old_${i}`, emptyStreamState()]));
+    const streams = pruneSessionStreams({
+      ...history,
+      active: emptyStreamState(),
+      running: { ...emptyStreamState(), running: true, lastSeq: 50 },
+      queued: emptyStreamState(),
+      background: { ...emptyStreamState(), backgroundTasks: [
+        { task_id: 'task', status: 'running', title: 'Task', kind: 'local_agent', started_at: 1 },
+      ] },
+      child: emptyStreamState(),
+    }, 'active');
+    const ids = sessionSubscriptionIds({
+      streams, activeSessionId: 'active', childSessionsByParent: {},
+      followUpQueues: { queued: [{ id: 'q', text: 'next', createdAt: 1 }] },
+      rightTabs: [{ id: 'subagent:tc', kind: 'subagent', title: 'Child', closable: true,
+        subagent: { toolCallId: 'tc', title: 'Child', prompt: '', resultText: '', status: 'done', childSessionId: 'child' },
+      }],
+    });
+    expect([...ids].sort()).toEqual(['active', 'background', 'child', 'queued', 'running']);
   });
 
   it('resolves subagent child sessions by tool_call_id and legacy fallback, and formats effort labels', () => {

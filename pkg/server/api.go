@@ -21,18 +21,14 @@ import (
 	"github.com/nex-harness/nex/pkg/store"
 )
 
-// validSessionPermissionModes are the permission modes a client may persist on a
-// session. Unknown values are rejected instead of silently falling through the
-// runner's permission guard.
-var validSessionPermissionModes = map[string]bool{
-	string(agent.PermissionFullAccess):  true,
-	string(agent.PermissionInteractive): true,
-	string(agent.PermissionReadOnly):    true,
-	string(agent.PermissionPlan):        true,
+func validSessionMode(providerID, mode string) bool {
+	if strings.HasPrefix(providerID, "acp:") {
+		return mode == string(agent.PermissionInteractive)
+	}
+	return agent.PermissionMode(mode).ClientSelectable()
 }
 
-// forwardSessionConfig pushes live session settings to the owning Runner so an
-// already-running turn reacts without waiting for the next session.prompt.
+// forwardSessionConfig synchronizes a composer setting for the next turn.
 func (s *Server) forwardSessionConfig(ctx context.Context, runnerID, sessionID, permissionMode string) {
 	if strings.TrimSpace(runnerID) == "" || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(permissionMode) == "" {
 		return
@@ -1036,7 +1032,7 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 			if patch.PermissionMode != nil {
 				mode := strings.TrimSpace(*patch.PermissionMode)
 				if mode != "" {
-					if !validSessionPermissionModes[mode] {
+					if !validSessionMode(sess.ProviderID, mode) {
 						writeErr(w, http.StatusBadRequest, fmt.Errorf("unsupported permission_mode %q", mode))
 						return
 					}
@@ -1057,9 +1053,7 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 				writeErr(w, http.StatusInternalServerError, err)
 				return
 			}
-			// Push the new mode to the Runner so an in-flight turn reacts immediately
-			// instead of keeping the mode captured when the run started.
-			if patch.PermissionMode != nil {
+			if patch.PermissionMode != nil && strings.TrimSpace(*patch.PermissionMode) != "" {
 				s.forwardSessionConfig(r.Context(), updated.RunnerID, updated.ID, updated.PermissionMode)
 			}
 			writeJSON(w, http.StatusOK, updated)
@@ -1200,6 +1194,10 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || (strings.TrimSpace(body.Text) == "" && len(body.Images) == 0) {
 			writeErr(w, http.StatusBadRequest, errors.New("text or images is required"))
+			return
+		}
+		if body.PermissionMode != "" && !validSessionMode(sess.ProviderID, body.PermissionMode) {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("unsupported permission_mode %q", body.PermissionMode))
 			return
 		}
 		runnerID := sess.RunnerID

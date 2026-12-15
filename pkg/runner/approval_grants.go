@@ -2,11 +2,13 @@ package runner
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
 	"github.com/nex-harness/nex/pkg/agent"
+	"github.com/nex-harness/nex/pkg/harness/tools"
 )
 
 // approvalGrantSet remembers directories the user already allowed in a session so
@@ -16,15 +18,16 @@ import (
 type approvalGrantSet struct {
 	mu      sync.Mutex
 	workDir string
+	root    string
 	dirs    []string
 }
 
 func newApprovalGrantSet(workDir string) *approvalGrantSet {
-	trimmed := strings.TrimSpace(workDir)
-	if trimmed == "" {
-		return &approvalGrantSet{}
+	g := &approvalGrantSet{workDir: workDir}
+	if workDir != "" {
+		g.root = canonicalApprovalPath(workDir)
 	}
-	return &approvalGrantSet{workDir: canonicalApprovalPath(trimmed)}
+	return g
 }
 
 // AutoApproved reports whether the tool call targets a path inside a directory the
@@ -48,17 +51,22 @@ func (g *approvalGrantSet) AutoApproved(req agent.ApprovalRequest) bool {
 	return false
 }
 
-// RecordApproval remembers the directory of an approved file call.
-func (g *approvalGrantSet) RecordApproval(req agent.ApprovalRequest) {
-	if g == nil {
-		return
-	}
+// ApprovalDirectory is computed on the Runner, never supplied by the client.
+func (g *approvalGrantSet) ApprovalDirectory(req agent.ApprovalRequest) string {
 	target := g.targetPath(req)
 	if target == "" {
-		return
+		return ""
 	}
-	dir := canonicalApprovalPath(filepath.Dir(target))
-	if g.workDir != "" && !isWithinApprovalDir(dir, g.workDir) {
+	dir := filepath.Dir(target)
+	if !isWithinApprovalDir(dir, g.root) {
+		return ""
+	}
+	return dir
+}
+
+func (g *approvalGrantSet) RecordApproval(req agent.ApprovalRequest) {
+	dir := g.ApprovalDirectory(req)
+	if dir == "" || dir != req.ApprovalDirectory {
 		return
 	}
 	g.mu.Lock()
@@ -85,42 +93,39 @@ func (g *approvalGrantSet) targetPath(req agent.ApprovalRequest) string {
 	if err := json.Unmarshal(req.Arguments, &payload); err != nil {
 		return ""
 	}
-	raw := strings.TrimSpace(payload.FilePath)
-	if raw == "" {
+	if g.root == "" || strings.TrimSpace(payload.FilePath) == "" {
 		return ""
 	}
-	if !filepath.IsAbs(raw) {
-		if g.workDir == "" {
-			return ""
-		}
-		raw = filepath.Join(g.workDir, raw)
-	}
-	return canonicalApprovalPath(raw)
+	return canonicalApprovalPath(tools.ResolvePath(g.workDir, payload.FilePath))
 }
 
 // canonicalApprovalPath resolves symlinks for the existing part of a path so
 // comparisons hold for files that do not exist yet (typical for new subdirectories)
 // and on macOS where /var, /tmp and friends are symlinks.
 func canonicalApprovalPath(p string) string {
-	clean := filepath.Clean(p)
-	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-		return resolved
+	cur, err := filepath.Abs(p)
+	if err != nil {
+		return ""
 	}
-	// The path does not exist yet: resolve the deepest existing ancestor and re-append
-	// the remaining segments, otherwise /var/folders/... would never match
-	// /private/var/folders/... on macOS.
-	var tail []string
-	cur := clean
+	// Only append missing components. An existing but unresolvable link or
+	// unreadable directory must never be treated as a new path inside a grant.
+	var tail string
 	for {
+		if _, err := os.Lstat(cur); err == nil {
+			resolved, err := filepath.EvalSymlinks(cur)
+			if err != nil {
+				return ""
+			}
+			return filepath.Join(resolved, tail)
+		} else if !os.IsNotExist(err) {
+			return ""
+		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
-			return clean
+			return ""
 		}
-		tail = append([]string{filepath.Base(cur)}, tail...)
+		tail = filepath.Join(filepath.Base(cur), tail)
 		cur = parent
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			return filepath.Join(append([]string{resolved}, tail...)...)
-		}
 	}
 }
 

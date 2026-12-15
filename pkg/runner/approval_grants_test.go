@@ -14,16 +14,21 @@ func approvalReq(tool string, args map[string]any) agent.ApprovalRequest {
 	return agent.ApprovalRequest{ToolName: tool, Arguments: raw}
 }
 
+func approveDirectory(g *approvalGrantSet, req agent.ApprovalRequest) {
+	req.ApprovalDirectory = g.ApprovalDirectory(req)
+	g.RecordApproval(req)
+}
+
 func TestApprovalGrantSetCoversSubdirectoriesAfterRootApproval(t *testing.T) {
 	workDir := t.TempDir()
 	grants := newApprovalGrantSet(workDir)
 
-	// Approving a file at the project root grants the project root itself.
+	// Explicitly grant the project root for a file in that directory.
 	rootWrite := approvalReq("write", map[string]any{"file_path": "README.md", "content": "hi"})
 	if grants.AutoApproved(rootWrite) {
 		t.Fatal("nothing is granted before the first approval")
 	}
-	grants.RecordApproval(rootWrite)
+	approveDirectory(grants, rootWrite)
 
 	// Any new file or freshly created subdirectory inside the project is now covered.
 	for _, rel := range []string{"src/a.ts", "src/new/dir/child.ts", "a/b/c/d/e.ts", "README.md"} {
@@ -49,7 +54,7 @@ func TestApprovalGrantSetIsScopedToApprovedDirectory(t *testing.T) {
 	grants := newApprovalGrantSet(workDir)
 
 	// Approving a file inside src/ grants only src/, not the whole workspace.
-	grants.RecordApproval(approvalReq("write", map[string]any{"file_path": "src/a.ts"}))
+	approveDirectory(grants, approvalReq("write", map[string]any{"file_path": "src/a.ts"}))
 	if !grants.AutoApproved(approvalReq("write", map[string]any{"file_path": "src/deep/b.ts"})) {
 		t.Fatal("expected nested file under the approved directory to be covered")
 	}
@@ -61,7 +66,7 @@ func TestApprovalGrantSetIsScopedToApprovedDirectory(t *testing.T) {
 func TestApprovalGrantSetNeverAutoApprovesShellOrOutsidePaths(t *testing.T) {
 	workDir := t.TempDir()
 	grants := newApprovalGrantSet(workDir)
-	grants.RecordApproval(approvalReq("write", map[string]any{"file_path": "README.md"}))
+	approveDirectory(grants, approvalReq("write", map[string]any{"file_path": "README.md"}))
 
 	if grants.AutoApproved(approvalReq("bash", map[string]any{"command": "rm -rf ."})) {
 		t.Fatal("shell commands must never be auto-approved by directory grants")
@@ -72,7 +77,7 @@ func TestApprovalGrantSetNeverAutoApprovesShellOrOutsidePaths(t *testing.T) {
 
 	// Approving something outside the workspace must not widen access at all.
 	outside := newApprovalGrantSet(workDir)
-	outside.RecordApproval(approvalReq("write", map[string]any{"file_path": filepath.Join(string(filepath.Separator), "tmp", "outside.txt")}))
+	approveDirectory(outside, approvalReq("write", map[string]any{"file_path": filepath.Join(string(filepath.Separator), "tmp", "outside.txt")}))
 	if outside.AutoApproved(approvalReq("write", map[string]any{"file_path": filepath.Join(string(filepath.Separator), "tmp", "outside2.txt")})) {
 		t.Fatal("out-of-workspace approvals must not create a grant")
 	}
@@ -83,7 +88,7 @@ func TestApprovalGrantSetHandlesSymlinkedTempDirs(t *testing.T) {
 	// canonical path of its own yet. The grant must still match it.
 	workDir := t.TempDir()
 	grants := newApprovalGrantSet(workDir)
-	grants.RecordApproval(approvalReq("write", map[string]any{"file_path": "README.md"}))
+	approveDirectory(grants, approvalReq("write", map[string]any{"file_path": "README.md"}))
 
 	nested := filepath.Join(workDir, "fresh", "brand", "new", "file.ts")
 	if _, err := os.Stat(filepath.Dir(nested)); !os.IsNotExist(err) {
@@ -91,5 +96,33 @@ func TestApprovalGrantSetHandlesSymlinkedTempDirs(t *testing.T) {
 	}
 	if !grants.AutoApproved(approvalReq("write", map[string]any{"file_path": nested})) {
 		t.Fatalf("expected non-existent nested path %q to be covered", nested)
+	}
+}
+
+func TestGrantsBoundToWorkspaceAndActualToolPath(t *testing.T) {
+	n := &Node{}
+	a, b := t.TempDir(), t.TempDir()
+	g := n.getOrCreateApprovalGrants("s", a)
+	file := func(name string) agent.ApprovalRequest {
+		return approvalReq("write", map[string]any{"file_path": name})
+	}
+	approveDirectory(g, file("src/a.txt"))
+	if !n.getOrCreateApprovalGrants("s", a).AutoApproved(file("src/b.txt")) || g.AutoApproved(file(" src/b.txt")) {
+		t.Fatal("approval path must match the exact relative path used by write")
+	}
+	if err := os.Symlink(b, filepath.Join(a, "outside")); err != nil {
+		t.Skip(err)
+	}
+	approveDirectory(g, file("README.md"))
+	if g.AutoApproved(file("outside/new.txt")) || g.ApprovalDirectory(file("outside/new.txt")) != "" {
+		t.Fatal("workspace symlinks must not grant access to outside directories")
+	}
+	other := n.getOrCreateApprovalGrants("s", b)
+	if other.AutoApproved(file("src/b.txt")) || other.AutoApproved(file(filepath.Join(a, "src/b.txt"))) {
+		t.Fatal("workspace switch retained access")
+	}
+	approveDirectory(other, file("src/c.txt"))
+	if !other.AutoApproved(file("src/d.txt")) {
+		t.Fatal("new workspace cannot inherit grants")
 	}
 }

@@ -160,3 +160,26 @@ func TestEnterPlanModeTightensAndGatesExit(t *testing.T) {
 		t.Fatalf("exit_plan_mode must not change the mode by itself, got %q", got)
 	}
 }
+
+func TestPlanModeToolsRunInBatchOrder(t *testing.T) {
+	var completed []string
+	loop := NewLoop(LoopConfig{
+		Tools: []tools.Tool{tools.NewEnterPlanModeTool(), tools.NewExitPlanModeTool()},
+		OnEvent: func(e Event) {
+			if e.Type == EventToolExecutionEnd && !e.ToolResult.IsError {
+				completed = append(completed, e.ToolName)
+			}
+		},
+	}, nil)
+	calls := []ai.ContentBlock{
+		ai.ToolCallBlock("enter", "enter_plan_mode", json.RawMessage(`{}`)),
+		ai.ToolCallBlock("exit", "exit_plan_mode", json.RawMessage(`{"plan_markdown":"# Plan"}`)),
+	}
+	if loop.parallelSafe(calls[0]) || loop.parallelSafe(calls[1]) {
+		t.Fatal("stateful plan mode tools must be serialized")
+	}
+	_, err := loop.executeToolBatch(context.Background(), 1, calls)
+	if err != nil || len(completed) != 2 || completed[0] != "enter_plan_mode" || completed[1] != "exit_plan_mode" {
+		t.Fatalf("completed=%v, err=%v", completed, err)
+	}
+}

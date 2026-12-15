@@ -15,8 +15,9 @@ type exitPlanModeTool struct{}
 // implementation plan for user review and approval before executing any workspace edits.
 func NewExitPlanModeTool() Tool { return &exitPlanModeTool{} }
 
-func (t *exitPlanModeTool) Name() string                  { return "exit_plan_mode" }
-func (t *exitPlanModeTool) Category() string              { return "system" }
+func (t *exitPlanModeTool) Name() string                    { return "exit_plan_mode" }
+func (t *exitPlanModeTool) Category() string                { return "system" }
+func (t *exitPlanModeTool) ParallelSafe() bool              { return false }
 func (t *exitPlanModeTool) IsReadOnly(json.RawMessage) bool { return true }
 
 func (t *exitPlanModeTool) Definition() ai.ToolDefinition {
@@ -82,6 +83,7 @@ func NewEnterPlanModeTool() Tool { return &enterPlanModeTool{} }
 
 func (t *enterPlanModeTool) Name() string                    { return "enter_plan_mode" }
 func (t *enterPlanModeTool) Category() string                { return "system" }
+func (t *enterPlanModeTool) ParallelSafe() bool              { return false }
 func (t *enterPlanModeTool) IsReadOnly(json.RawMessage) bool { return true }
 
 func (t *enterPlanModeTool) Definition() ai.ToolDefinition {

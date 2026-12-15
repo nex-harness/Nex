@@ -22,10 +22,20 @@ func (g *fakeGrants) AutoApproved(req ApprovalRequest) bool {
 	return g.allowedSnippet != "" && strings.Contains(string(req.Arguments), g.allowedSnippet)
 }
 
+func (*fakeGrants) ApprovalDirectory(ApprovalRequest) string { return "src" }
+
+type directoryApprover struct{ mockApprover }
+
+func (a *directoryApprover) RequestApprovalWhenReady(ctx context.Context, req ApprovalRequest, publish func(bool)) (ApprovalDecision, error) {
+	publish(true)
+	ok, reason, err := a.RequestApproval(ctx, req)
+	return ApprovalDecision{Approved: ok, Reason: reason, ApproveDirectory: true}, err
+}
+
 func (g *fakeGrants) RecordApproval(_ ApprovalRequest) { atomic.AddInt32(&g.recorded, 1) }
 
 func TestInteractiveApprovalGrantsSkipRepeatPrompts(t *testing.T) {
-	approver := &mockApprover{approve: true}
+	approver := &directoryApprover{mockApprover{approve: true}}
 	grants := &fakeGrants{allowedSnippet: `"file_path":"src/new/dir/child.ts"`}
 	tool := &funcTool{
 		name:     "write",
@@ -95,5 +105,15 @@ func TestInteractiveApprovalGrantsSkipRecordOnDeny(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&grants.recorded); got != 0 {
 		t.Fatalf("denied calls must not grant a directory, got %d", got)
+	}
+}
+
+func TestOneTimeApprovalDoesNotGrantDirectory(t *testing.T) {
+	grants := &fakeGrants{}
+	approver := &mockApprover{approve: true}
+	loop := NewLoop(LoopConfig{Tools: []tools.Tool{tools.NewWriteTool()}, WorkDir: t.TempDir(), Approver: approver, ApprovalGrants: grants}, nil)
+	res, err := loop.ExecuteTool(context.Background(), 1, ai.ToolCallBlock("tc", "write", json.RawMessage(`{"file_path":"src/a.txt","content":"a"}`)))
+	if err != nil || res.IsError || grants.recorded != 0 || approver.calls != 1 {
+		t.Fatalf("one-time approval: result=%+v error=%v grants=%d calls=%d", res, err, grants.recorded, approver.calls)
 	}
 }

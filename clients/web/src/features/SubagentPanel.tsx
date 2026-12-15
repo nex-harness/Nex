@@ -157,7 +157,6 @@ export function SubagentPanel({ data }: { data: SubagentInspectorData }) {
   const sessions = useNexStore((s) => s.sessions);
   const models = useNexStore((s) => s.models);
   const runners = useNexStore((s) => s.runners);
-  const wsConnected = useNexStore((s) => s.wsConnected);
   const ensureSessionStream = useNexStore((s) => s.ensureSessionStream);
   const refreshSessions = useNexStore((s) => s.refreshSessions);
 
@@ -195,7 +194,7 @@ export function SubagentPanel({ data }: { data: SubagentInspectorData }) {
 
   const childRunning = child?.status === 'running' || Boolean(childStream?.running);
   const status: SubagentStatus =
-    toolCall?.status === 'error'
+    childStream?.lastError || child?.status === 'error' || toolCall?.status === 'error'
       ? 'error'
       : childRunning || toolCall?.status === 'running'
         ? 'running'
@@ -229,8 +228,16 @@ export function SubagentPanel({ data }: { data: SubagentInspectorData }) {
   // Hydrate + live-subscribe the child session stream whenever the panel resolves a child session.
   useEffect(() => {
     if (!childId) return;
+    // A background spawn can return an id before its session metadata arrives.
+    if (childId !== data.childSessionId) {
+      useNexStore.setState((s) => ({
+        rightTabs: s.rightTabs.map((tab) => tab.subagent === data
+          ? { ...tab, subagent: { ...data, childSessionId: childId } }
+          : tab),
+      }));
+    }
     void ensureSessionStream(childId);
-  }, [childId, wsConnected, ensureSessionStream]);
+  }, [childId, data, ensureSessionStream]);
 
   // Fallback: if the child session meta was missed (e.g. started before connect), refresh the
   // lightweight session list until the bubbled/loaded record appears.
@@ -382,7 +389,7 @@ export function SubagentPanel({ data }: { data: SubagentInspectorData }) {
           ) : (
             <SubagentProcessEmpty status={status} locale={locale} />
           )}
-          {childStream?.lastError && status === 'error' && (
+          {childStream?.lastError && (
             <div className="mt-2 flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive-surface/40 px-3 py-2 text-ui-sm text-destructive">
               <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
               <span className="min-w-0 whitespace-pre-wrap break-words">{childStream.lastError}</span>

@@ -148,6 +148,45 @@ func TestRunnerSessionMCPApprovalEvent(t *testing.T) {
 	t.Fatalf("pendingApproval=1, approval_requested=0, total recorded events=%d", len(events))
 }
 
+func TestCodemodeRejectsUnknownLivePermissionMode(t *testing.T) {
+	n, loop := newPermTestNode(t, "s", agent.PermissionFullAccess)
+	w := AttachDefaultSubsystems(n)
+	defer w.Close()
+	ctx := context.Background()
+	s, err := n.store.GetSession(ctx, "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	w.mcpPool.RegisterInProcessNamespace("fixture", []codemode.ToolEntry{{Name: "example"}}, func(context.Context, string, json.RawMessage) (any, error) {
+		calls++
+		return "ok", nil
+	})
+	extra, _, _, cleanup, err := w.PrepareSession(ctx, *s, n, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	for _, tool := range extra {
+		if tool.Name() != "codemode" {
+			continue
+		}
+		for _, mode := range []agent.PermissionMode{"invalid", agent.PermissionPlan, agent.PermissionReadOnly, agent.PermissionFullAccess} {
+			loop.SetPermissionMode(mode)
+			res, err := tool.Execute(ctx, s.WorkspacePath, json.RawMessage(`{"code":"return await tools.fixture.example({})"}`), nil)
+			if mode == agent.PermissionFullAccess {
+				if err != nil || res.IsError || calls != 1 {
+					t.Fatalf("full access: %+v, %v, calls=%d", res, err, calls)
+				}
+			} else if calls != 0 || (!res.IsError && err == nil) {
+				t.Fatalf("mode %q: %+v, %v, calls=%d", mode, res, err, calls)
+			}
+		}
+		return
+	}
+	t.Fatal("missing codemode tool")
+}
+
 func TestRunnerSessionPromptWorkflow(t *testing.T) {
 	var got string
 	p := &parityScriptProvider{handler: func(_ int, r *ai.StreamRequest) *ai.Message {

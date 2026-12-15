@@ -10,6 +10,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
+	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/appplugin"
 	"github.com/nex-harness/nex/pkg/protocol"
@@ -489,6 +490,20 @@ func (s *Server) ingestRunnerSessionEvent(ctx context.Context, rc *runnerConn, e
 		})
 		_ = rc.sendJSON(ctx, ack)
 	}
+	// Only the owning Runner may announce a plan entry or a confirmed approval.
+	// Ignore invalid changes before both persistence and client replay.
+	var changedMode string
+	if ev.EventType == string(agent.EventPermissionModeChanged) {
+		var pm agent.Event
+		sess, err := s.store.GetSession(ctx, ev.SessionID)
+		if err != nil || sess == nil || sess.RunnerID != rc.id || strings.HasPrefix(sess.ProviderID, "acp:") ||
+			json.Unmarshal(ev.Payload, &pm) != nil || (pm.PermissionMode != string(agent.PermissionPlan) &&
+			(pm.PermissionMode != string(agent.PermissionFullAccess) || pm.ApprovalID == "")) {
+			acknowledge()
+			return
+		}
+		changedMode = pm.PermissionMode
+	}
 	// Insert the receipt with the event before applying side effects. A lost
 	// ACK must not trigger a second broadcast, metadata update or cron count.
 	savedEv, err := s.store.AppendRunnerEvent(ctx, ev, rc.id, env.OutboxID)
@@ -537,20 +552,9 @@ func (s *Server) ingestRunnerSessionEvent(ctx context.Context, rc *runnerConn, e
 		})
 	}
 
-	// A model-initiated mode switch (enter_plan_mode) is a tightening the Server accepts
-	// as the new authoritative mode, so the next prompt from any client keeps it.
-	if savedEv.EventType == "permission_mode_changed" {
-		var pm struct {
-			PermissionMode string `json:"permission_mode"`
-		}
-		if json.Unmarshal(savedEv.Payload, &pm) == nil {
-			if mode := strings.TrimSpace(pm.PermissionMode); mode != "" {
-				if sess, gErr := s.store.GetSession(ctx, savedEv.SessionID); gErr == nil && sess != nil && sess.PermissionMode != mode {
-					sess.PermissionMode = mode
-					_, _ = s.store.CreateOrUpdateSession(ctx, *sess)
-				}
-			}
-		}
+	if changedMode != "" && existingSess != nil && existingSess.PermissionMode != changedMode {
+		existingSess.PermissionMode = changedMode
+		_, _ = s.store.CreateOrUpdateSession(ctx, *existingSess)
 	}
 
 	if isNewCronSession {
@@ -961,6 +965,26 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
+		if env.Type == protocol.TypeSessionPrompt || env.Type == protocol.TypeSessionSteer {
+			var cfg struct {
+				protocol.SessionConfigPayload
+				ProviderID string `json:"provider_id"`
+			}
+			err := json.Unmarshal(env.Payload, &cfg)
+			if env.Type == protocol.TypeSessionSteer && cfg.PermissionMode != "" {
+				if sess, err := s.store.GetSession(ctx, env.SessionID); err == nil && sess != nil {
+					cfg.ProviderID = sess.ProviderID
+				}
+			}
+			if err != nil || (cfg.PermissionMode != "" && !validSessionMode(cfg.ProviderID, cfg.PermissionMode)) ||
+				(cfg.SessionID != "" && env.SessionID != "" && cfg.SessionID != env.SessionID) {
+				reply, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "invalid session or permission_mode"})
+				reply.ReplyTo, reply.SessionID = env.ID, env.SessionID
+				_ = cc.sendJSON(ctx, reply)
+				continue
+			}
+		}
+
 		switch env.Type {
 		case protocol.TypeClientSubscribe:
 			var sub protocol.ClientSubscribePayload
@@ -994,8 +1018,13 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 		case protocol.TypeSessionAbort:
 			s.handleClientAbort(ctx, cc, env)
 
+		case protocol.TypeSessionConfig:
+			// Session configuration is pushed by the Server after a validated PATCH.
+			reply, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "use PATCH to update session settings"})
+			reply.ReplyTo, reply.SessionID = env.ID, env.SessionID
+			_ = cc.sendJSON(ctx, reply)
+
 		case protocol.TypeSessionSteer, protocol.TypeSessionFollowUp, protocol.TypeSessionBgTaskStop,
-			protocol.TypeSessionConfig,
 			protocol.TypeApprovalResolve, protocol.TypeUIResolve, protocol.TypeBrowserInput, protocol.TypeBrowserHandoff,
 			protocol.TypeComputerInput, protocol.TypeComputerHandoff,
 			protocol.TypeDisplayInput, protocol.TypeDisplayHandoff, protocol.TypeDisplayWebRTCICE:

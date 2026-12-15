@@ -599,10 +599,14 @@ export default function ChatScreen() {
                     }
                   })()}
                   onApprove={() => resolveApproval(stream.pendingApproval!.approvalId, true)}
-                  onApproveFullAccess={() => {
-                    resolveApproval(stream.pendingApproval!.approvalId, true, { switchToFullAccess: true });
-                    setPermissionMode('full_access');
-                  }}
+                  approvalDirectory={stream.pendingApproval.approvalDirectory}
+                  canSwitchToFullAccess={stream.pendingApproval.canSwitchToFullAccess}
+                  onApproveDirectory={() =>
+                    resolveApproval(stream.pendingApproval!.approvalId, true, { approveDirectory: true })
+                  }
+                  onApproveFullAccess={() =>
+                    resolveApproval(stream.pendingApproval!.approvalId, true, { switchToFullAccess: true })
+                  }
                   onDeny={() => resolveApproval(stream.pendingApproval!.approvalId, false)}
                 />
               )}

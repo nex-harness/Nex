@@ -29,33 +29,63 @@ type runnerApprover struct {
 	hasUI     bool
 }
 
-func (ra *runnerApprover) RequestApproval(ctx context.Context, req agent.ApprovalRequest) (bool, string, error) {
-	return agent.RequestToolApproval(ctx, ra, req, 0, func(ev agent.Event) {
-		payload, _ := json.Marshal(ev)
-		ra.node.recordAndEmitSessionEvent(context.Background(), ra.sessionID, ev.TurnIdx, string(ev.Type), payload, nil)
-	})
+type pendingToolApproval struct {
+	sessionID string
+	reply     chan protocol.ApprovalResolvePayload
 }
 
-func (ra *runnerApprover) RequestApprovalWhenReady(ctx context.Context, req agent.ApprovalRequest, publish func()) (bool, string, error) {
+func (ra *runnerApprover) emit(ev agent.Event) {
+	payload, _ := json.Marshal(ev)
+	ra.node.recordAndEmitSessionEvent(context.Background(), ra.sessionID, ev.TurnIdx, string(ev.Type), payload, nil)
+}
+
+func (ra *runnerApprover) RequestApproval(ctx context.Context, req agent.ApprovalRequest) (bool, string, error) {
+	return agent.RequestToolApproval(ctx, ra, req, 0, ra.emit)
+}
+
+func (ra *runnerApprover) RequestApprovalWhenReady(ctx context.Context, req agent.ApprovalRequest, publish func(bool)) (agent.ApprovalDecision, error) {
 	if !ra.hasUI || !ra.node.IsOnline() {
-		return false, "permission denied: runner is in headless/offline mode", nil
+		return agent.ApprovalDecision{Reason: "permission denied: runner is in headless/offline mode"}, nil
 	}
 	ch := make(chan protocol.ApprovalResolvePayload, 1)
-	ra.node.mu.Lock()
-	ra.node.pendingApproval[req.ApprovalID] = ch
-	ra.node.mu.Unlock()
+	n := ra.node
+	n.mu.Lock()
+	run := n.activeSessions[ra.sessionID]
+	n.pendingApproval[req.ApprovalID] = pendingToolApproval{sessionID: ra.sessionID, reply: ch}
+	n.mu.Unlock()
 	defer func() {
-		ra.node.mu.Lock()
-		delete(ra.node.pendingApproval, req.ApprovalID)
-		ra.node.mu.Unlock()
+		n.mu.Lock()
+		delete(n.pendingApproval, req.ApprovalID)
+		n.mu.Unlock()
 	}()
 
-	publish()
+	canSwitch := run != nil && run.loop != nil && run.loop.PermissionMode() == agent.PermissionInteractive
+	if canSwitch {
+		_, acp := run.loop.(*acpRun)
+		canSwitch = !acp
+	}
+	publish(canSwitch)
 	select {
 	case res := <-ch:
-		return res.Approved, res.Reason, nil
+		if err := ctx.Err(); err != nil {
+			return agent.ApprovalDecision{Reason: "approval canceled"}, err
+		}
+		// Only the run consuming the matching reply may change its permissions.
+		if res.Approved && res.SwitchToFullAccess && canSwitch {
+			n.mu.Lock()
+			active := n.activeSessions[ra.sessionID] == run && run.loop.PermissionMode() == agent.PermissionInteractive
+			if active {
+				run.loop.SetPermissionMode(agent.PermissionFullAccess)
+			}
+			n.mu.Unlock()
+			if active {
+				n.setStoredSessionPermissionMode(ra.sessionID, string(agent.PermissionFullAccess))
+				ra.emit(agent.Event{Type: agent.EventPermissionModeChanged, ApprovalID: req.ApprovalID, PermissionMode: string(agent.PermissionFullAccess)})
+			}
+		}
+		return agent.ApprovalDecision{Approved: res.Approved, Reason: res.Reason, ApproveDirectory: res.ApproveDirectory && !res.SwitchToFullAccess}, nil
 	case <-ctx.Done():
-		return false, "approval canceled", ctx.Err()
+		return agent.ApprovalDecision{Reason: "approval canceled"}, ctx.Err()
 	}
 }
 

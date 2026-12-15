@@ -93,7 +93,7 @@ export function pruneSessionStreams(
     if (key === activeSessionId) continue;
     if (protectedIds?.has(key)) continue;
     const st = next[key];
-    if (st && st.running) continue;
+    if (st?.running || st?.backgroundTasks?.some((task) => task.status === 'running')) continue;
     delete next[key];
     excess--;
   }
@@ -154,8 +154,20 @@ function findSessionRecordById(
   return undefined;
 }
 
-/** Session ids this client is currently subscribed to (kept for reconnect replay). */
-const subscribedSessionIds = new Set<string>();
+/** Rebuild subscriptions from live UI state. Evicted history has no replay cursor. */
+export function sessionSubscriptionIds(state: Pick<AppState,
+  'activeSessionId' | 'streams' | 'rightTabs' | 'childSessionsByParent' | 'followUpQueues'
+>): Set<string> {
+  const ids = openSubagentChildSessionIds(state);
+  if (state.activeSessionId) ids.add(state.activeSessionId);
+  for (const [sid, stream] of Object.entries(state.streams)) {
+    if (stream.running || stream.backgroundTasks?.some((task) => task.status === 'running') || state.followUpQueues[sid]?.length) {
+      ids.add(sid);
+    }
+  }
+  return ids;
+}
+
 const sessionStreamLoads = new Map<string, Promise<void>>();
 
 export function pruneSidePaneCache<T>(
@@ -945,7 +957,7 @@ export interface AppState {
   resolveApproval: (
     approvalId: string,
     approved: boolean,
-    opts?: { switchToFullAccess?: boolean },
+    opts?: { switchToFullAccess?: boolean; approveDirectory?: boolean },
   ) => void;
   resolveUIPrompt: (requestId: string, confirmed: boolean, value: string, canceled?: boolean) => void;
 
@@ -2295,15 +2307,24 @@ export const useNexStore = create<AppState>((set, get) => ({
 
     if (!wsHandlersWired) {
       wsHandlersWired = true;
+      // Drop inactive subscriptions on the current socket as well as on reconnect.
+      useNexStore.subscribe((state, prev) => {
+        if (!state.wsConnected || (state.streams === prev.streams && state.activeSessionId === prev.activeSessionId &&
+          state.rightTabs === prev.rightTabs && state.childSessionsByParent === prev.childSessionsByParent &&
+          state.followUpQueues === prev.followUpQueues)) return;
+        const next = sessionSubscriptionIds(state);
+        for (const sid of sessionSubscriptionIds(prev)) {
+          if (!next.has(sid)) wsClient.sendEnvelope('client.unsubscribe', { session_id: sid });
+        }
+      });
       wsClient.onStatus((connected) => {
         set({ wsConnected: connected });
         if (connected) {
-          const activeId = get().activeSessionId;
-          const ids = new Set<string>(subscribedSessionIds);
-          if (activeId) ids.add(activeId);
-          for (const sid of ids) {
-            const lastSeq = get().streams[sid]?.lastSeq || 0;
-            wsClient.sendEnvelope('client.subscribe', { session_id: sid, last_seen_seq: lastSeq });
+          const state = get();
+          for (const sid of sessionSubscriptionIds(state)) {
+            const stream = state.streams[sid];
+            if (!stream || sessionStreamLoads.has(sid)) continue; // REST hydration subscribes after loading.
+            wsClient.sendEnvelope('client.subscribe', { session_id: sid, last_seen_seq: stream.lastSeq });
           }
           void get().refreshGitSummary(false);
         }
@@ -2386,8 +2407,9 @@ export const useNexStore = create<AppState>((set, get) => ({
                 continue;
               }
               if (raw.event_type === 'permission_mode_changed') {
-                // Model-initiated tightening (enter_plan_mode): reflect it in the UI so the
-                // next prompt from this client does not send the stale mode back.
+                // Only apply fresh Runner confirmations (plan entry or a consumed approval).
+                if (raw.seq > 0 && raw.seq <= cur.lastSeq) continue;
+                reducerRows.push(raw);
                 const mode = normalizePermissionMode(
                   (raw.payload as { permission_mode?: string } | undefined)?.permission_mode,
                 );
@@ -2501,7 +2523,7 @@ export const useNexStore = create<AppState>((set, get) => ({
                 provider_id: targetProviderId,
                 model_id: targetModelId,
                 thinking_effort: effectiveThinkingEffort,
-                permission_mode: isACP(targetProviderId) ? 'interactive' : stNow.permissionMode,
+                permission_mode: isACP(targetProviderId) ? 'interactive' : resolveSessionPermissionMode(sessMeta, sid === stNow.activeSessionId ? stNow.permissionMode : 'interactive'),
                 text: nextItem.text,
                 images: nextImages,
               },
@@ -2952,10 +2974,9 @@ export const useNexStore = create<AppState>((set, get) => ({
 
   ensureSessionStream: async (sessionId) => {
     if (!sessionId) return;
-    subscribedSessionIds.add(sessionId);
     const existing = get().streams[sessionId];
     if (existing && (existing.lastSeq > 0 || existing.items.length > 0 || existing.running)) {
-      wsClient.sendEnvelope('client.subscribe', { session_id: sessionId, last_seen_seq: existing.lastSeq });
+      if (get().wsConnected) wsClient.sendEnvelope('client.subscribe', { session_id: sessionId, last_seen_seq: existing.lastSeq });
       return;
     }
     const inflight = sessionStreamLoads.get(sessionId);
@@ -2966,6 +2987,8 @@ export const useNexStore = create<AppState>((set, get) => ({
       const evs = await apiFetch<RawSessionEventRow[]>(
         `/api/v1/sessions/${encodeURIComponent(sessionId)}/events?limit=${INITIAL_SESSION_EVENTS_LIMIT}`,
       ).catch(() => []);
+      // The inspector may have closed while the history request was in flight.
+      if (!sessionSubscriptionIds(get()).has(sessionId)) return;
       let st = applySessionEvents(emptyStreamState(), runnerId, evs || []);
       const firstSeq = (evs || []).length > 0 ? evs[0].seq : 0;
       st = {
@@ -2994,7 +3017,7 @@ export const useNexStore = create<AppState>((set, get) => ({
           ),
         };
       });
-      wsClient.sendEnvelope('client.subscribe', {
+      if (get().wsConnected) wsClient.sendEnvelope('client.subscribe', {
         session_id: sessionId,
         last_seen_seq: Math.max(st.lastSeq, get().streams[sessionId]?.lastSeq || 0),
       });
@@ -3238,8 +3261,9 @@ export const useNexStore = create<AppState>((set, get) => ({
         ),
       };
     });
-    subscribedSessionIds.add(sessionId);
-    wsClient.sendEnvelope('client.subscribe', { session_id: sessionId, last_seen_seq: st.lastSeq });
+    if (get().wsConnected && sessionSubscriptionIds(get()).has(sessionId)) {
+      wsClient.sendEnvelope('client.subscribe', { session_id: sessionId, last_seen_seq: st.lastSeq });
+    }
     void get().refreshGitSummary(false);
   },
 
@@ -3865,6 +3889,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         approval_id: approvalId,
         approved,
         ...(approved && opts?.switchToFullAccess ? { switch_to_full_access: true } : {}),
+        ...(approved && opts?.approveDirectory ? { approve_directory: true } : {}),
         ...(targetApproval?.childSessionId ? { child_session_id: targetApproval.childSessionId } : {}),
         ...(targetApproval?.targetRunnerId ? { target_runner_id: targetApproval.targetRunnerId } : {}),
       },
@@ -4069,7 +4094,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     if (tab?.kind === 'terminal' && tab.ptyId) {
       wsClient.sendEnvelope('pty.close', { pty_id: tab.ptyId }, { runner_id: get().selectedRunnerId });
     }
-    const childSessionId = tab?.kind === 'subagent' ? tab.subagent?.childSessionId : undefined;
+    const childIds = tab?.kind === 'subagent' ? openSubagentChildSessionIds(get()) : undefined;
     set((s) => {
       const filtered = s.rightTabs.filter((t) => t.id !== tabId);
       if (filtered.length === 0) {
@@ -4078,22 +4103,15 @@ export const useNexStore = create<AppState>((set, get) => ({
       const nextActive = s.activeRightTabId === tabId ? filtered[filtered.length - 1]?.id || '' : s.activeRightTabId;
       return { rightTabs: filtered, activeRightTabId: nextActive };
     });
-    if (childSessionId) {
-      const stillOpen = get().rightTabs.some(
-        (t) => t.kind === 'subagent' && t.subagent?.childSessionId === childSessionId,
-      );
-      if (!stillOpen) {
-        subscribedSessionIds.delete(childSessionId);
-        wsClient.sendEnvelope('client.unsubscribe', { session_id: childSessionId });
-        if (get().activeSessionId !== childSessionId) {
-          set((s) => {
-            if (!s.streams[childSessionId]) return {};
-            const nextStreams = { ...s.streams };
-            delete nextStreams[childSessionId];
-            return { streams: nextStreams };
-          });
+    if (childIds?.size) {
+      const open = openSubagentChildSessionIds(get());
+      set((s) => {
+        const streams = { ...s.streams };
+        for (const sid of childIds) {
+          if (!open.has(sid) && sid !== s.activeSessionId && !s.followUpQueues[sid]?.length) delete streams[sid];
         }
-      }
+        return { streams };
+      });
     }
   },
 
