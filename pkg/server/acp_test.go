@@ -396,6 +396,179 @@ func TestACPOldRunnerReturnsUpgradeError(t *testing.T) {
 	}
 }
 
+func TestACPUsageRPCAndPersist(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	_, ts, st := newTestServer(t, http.DefaultClient)
+	if err := st.UpsertRunner(ctx, store.RunnerRecord{ID: "run_acp_usage", Name: "node", Status: "offline"}); err != nil {
+		t.Fatal(err)
+	}
+	srv := newACPTestServer(t, st)
+	if err := srv.saveACPConfigs(ctx, []acp.Config{
+		{RunnerID: "run_acp_usage", AgentID: "agy", UsageCommand: "agy usage --json", Enabled: true, Tools: []string{"sessions"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http")
+	rws, _, err := websocket.Dial(ctx, wsBase+"/ws/runner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rws.Close(websocket.StatusNormalClosure, "")
+
+	hello, _ := protocol.NewEnvelope(protocol.TypeRunnerHello, protocol.RunnerHelloPayload{
+		RunnerID:     "run_acp_usage",
+		Name:         "node",
+		OS:           "darwin",
+		Arch:         "arm64",
+		Version:      "0.11.0",
+		Capabilities: append([]string(nil), protocol.DefaultRunnerCapabilities...),
+	})
+	hb, _ := json.Marshal(hello)
+	if err := rws.Write(ctx, websocket.MessageText, hb); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := rws.Read(ctx); err != nil { // runner.welcome
+		t.Fatal(err)
+	}
+
+	gotReq := make(chan struct {
+		AgentID string `json:"agent_id"`
+		Command string `json:"command"`
+	}, 1)
+	go func() {
+		for {
+			_, data, err := rws.Read(ctx)
+			if err != nil {
+				return
+			}
+			var req protocol.Envelope
+			if json.Unmarshal(data, &req) != nil || req.Type != protocol.TypeACPUsage {
+				continue
+			}
+			var p struct {
+				AgentID string `json:"agent_id"`
+				Command string `json:"command"`
+			}
+			_ = json.Unmarshal(req.Payload, &p)
+			select {
+			case gotReq <- struct {
+				AgentID string `json:"agent_id"`
+				Command string `json:"command"`
+			}{AgentID: p.AgentID, Command: p.Command}:
+			default:
+			}
+			frac := 0.75
+			minFrac := 0.4
+			resp, _ := protocol.NewEnvelope(protocol.TypeACPUsage, acp.UsageResult{
+				AgentID:   p.AgentID,
+				Supported: true,
+				OK:        true,
+				Command:   p.Command,
+				FetchedAt: time.Now().UTC().Format(time.RFC3339),
+				Groups: []acp.UsageGroup{{
+					Name: "Gemini Models",
+					Buckets: []acp.UsageBucket{
+						{ID: "weekly", Name: "Weekly Limit Remaining", Window: "weekly", RemainingFraction: frac, RemainingPercent: 75, ResetAt: "2026-12-22T03:04:12Z"},
+						{ID: "5h", Name: "Five Hour Limit Remaining", Window: "5h", RemainingFraction: 0.4, RemainingPercent: 40, ResetAt: "2026-12-15T16:14:13Z"},
+					},
+				}},
+				MinRemainingFraction: &minFrac,
+				NextResetAt:          "2026-12-15T16:14:13Z",
+			})
+			resp.ReplyTo = req.ID
+			rb, _ := json.Marshal(resp)
+			_ = rws.Write(ctx, websocket.MessageText, rb)
+		}
+	}()
+
+	resp, err := http.Post(ts.URL+"/api/v1/acp/usage", "application/json", strings.NewReader(`{"runner_id":"run_acp_usage","agent_id":"agy"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("usage status %d: %s", resp.StatusCode, raw)
+	}
+	var usage acp.UsageResult
+	if err := json.NewDecoder(resp.Body).Decode(&usage); err != nil {
+		t.Fatal(err)
+	}
+	if !usage.OK || !usage.Supported || len(usage.Groups) != 1 || len(usage.Groups[0].Buckets) != 2 {
+		t.Fatalf("unexpected usage result: %+v", usage)
+	}
+	select {
+	case got := <-gotReq:
+		if got.AgentID != "agy" || got.Command != "agy usage --json" {
+			t.Fatalf("runner received unexpected usage payload: %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("runner never received acp.usage")
+	}
+
+	// Usage is cached on the matching config entry and exposed in GET /api/v1/acp/agents.
+	stored := srv.acpConfigs(ctx, "run_acp_usage")
+	if len(stored) != 1 || stored[0].Usage == nil || !stored[0].Usage.OK {
+		t.Fatalf("usage not persisted on config: %+v", stored)
+	}
+	agentsResp, err := http.Get(ts.URL + "/api/v1/acp/agents")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var agents []acp.Config
+	if err := json.NewDecoder(agentsResp.Body).Decode(&agents); err != nil {
+		t.Fatal(err)
+	}
+	_ = agentsResp.Body.Close()
+	if len(agents) != 1 || agents[0].Usage == nil || len(agents[0].Usage.Groups) != 1 {
+		t.Fatalf("expected GET /api/v1/acp/agents to include cached usage, got %+v", agents)
+	}
+
+	// GET /api/v1/acp/usage also triggers a fresh fetch and returns normalized buckets.
+	getResp, err := http.Get(ts.URL + "/api/v1/acp/usage?runner_id=run_acp_usage&agent_id=agy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = getResp.Body.Close()
+	if getResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET usage status %d", getResp.StatusCode)
+	}
+
+	// Updating usage_command clears the cached usage result.
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/acp/agents", strings.NewReader(`{"runner_id":"run_acp_usage","agent_id":"agy","enabled":true,"usage_command":"agy usage --text"}`))
+	req.Header.Set("Content-Type", "application/json")
+	putResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved acp.Config
+	_ = json.NewDecoder(putResp.Body).Decode(&saved)
+	_ = putResp.Body.Close()
+	if putResp.StatusCode != http.StatusOK || saved.UsageCommand != "agy usage --text" || saved.Usage != nil {
+		t.Fatalf("expected usage_command update and cleared cache, got status=%d saved=%+v", putResp.StatusCode, saved)
+	}
+
+	// Bad requests.
+	if code, _ := postACPStatus(t, ts.URL+"/api/v1/acp/usage", `{"runner_id":"run_acp_usage","agent_id":"BAD:ID"}`); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid agent id, got %d", code)
+	}
+	if code, _ := postACPStatus(t, ts.URL+"/api/v1/acp/usage", `{"runner_id":"missing","agent_id":"agy"}`); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown runner, got %d", code)
+	}
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/acp/usage", nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = delResp.Body.Close()
+	if delResp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for DELETE on usage, got %d", delResp.StatusCode)
+	}
+}
+
 func TestACPGlobalToolsAndCustomAgentCRUD(t *testing.T) {
 	ctx := context.Background()
 	_, ts, st := newTestServer(t, http.DefaultClient)

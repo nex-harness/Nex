@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  Gauge,
   LogIn,
   Plus,
   RefreshCw,
@@ -21,6 +22,7 @@ import {
   acpDefaultCommands,
   acpDefaultInstallCommands,
   acpDefaultLoginCommands,
+  acpDefaultUsageCommands,
   acpDisplayName,
   isBuiltinACP,
   runnerSupportsACP,
@@ -30,6 +32,9 @@ import {
   type ACPLoginResult,
   type ACPOption,
   type ACPProbeResult,
+  type ACPUsageBucket,
+  type ACPUsageGroup,
+  type ACPUsageResult,
   type BuiltinACPAgentId,
 } from '../core/acp';
 import { formatMsg, type LocaleCode, type MessageKey } from '../i18n/messages';
@@ -65,9 +70,11 @@ export interface ACPAgentConfig {
   agent_id: ACPAgentId;
   name?: string;
   command?: string;
+  usage_command?: string;
   enabled: boolean;
   tools: string[];
   probe?: ACPProbeResult | null;
+  usage?: ACPUsageResult | null;
 }
 
 const BUILTIN_META: Record<BuiltinACPAgentId, { nameKey: MessageKey }> = {
@@ -159,6 +166,68 @@ export function normalizeACPProbeResult(raw: unknown): ACPProbeResult {
   };
 }
 
+export function normalizeACPUsageResult(raw: unknown): ACPUsageResult {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const rawGroups = Array.isArray(obj.groups) ? obj.groups : [];
+  const groups: ACPUsageGroup[] = [];
+  for (const g of rawGroups) {
+    if (!g || typeof g !== 'object') continue;
+    const gobj = g as Record<string, unknown>;
+    const name = typeof gobj.name === 'string' && gobj.name.trim() ? gobj.name.trim() : 'Usage';
+    const description = typeof gobj.description === 'string' ? gobj.description : '';
+    const rawBuckets = Array.isArray(gobj.buckets) ? gobj.buckets : [];
+    const buckets: ACPUsageBucket[] = [];
+    for (const b of rawBuckets) {
+      if (!b || typeof b !== 'object') continue;
+      const bobj = b as Record<string, unknown>;
+      const fracRaw = typeof bobj.remaining_fraction === 'number' ? bobj.remaining_fraction : null;
+      const pctRaw = typeof bobj.remaining_percent === 'number' ? bobj.remaining_percent : null;
+      let fraction = fracRaw ?? (pctRaw !== null ? pctRaw / 100 : 0);
+      if (!Number.isFinite(fraction)) fraction = 0;
+      fraction = Math.max(0, Math.min(1, fraction));
+      buckets.push({
+        id: typeof bobj.id === 'string' ? bobj.id : undefined,
+        name:
+          (typeof bobj.name === 'string' && bobj.name.trim()) ||
+          (typeof bobj.window === 'string' && bobj.window.trim()) ||
+          (typeof bobj.id === 'string' && bobj.id.trim()) ||
+          'Quota',
+        window: typeof bobj.window === 'string' ? bobj.window : undefined,
+        remaining_fraction: fraction,
+        remaining_percent:
+          typeof bobj.remaining_percent === 'number' ? bobj.remaining_percent : Math.round(fraction * 10000) / 100,
+        reset_at:
+          typeof bobj.reset_at === 'string'
+            ? bobj.reset_at
+            : typeof bobj.reset_time === 'string'
+              ? bobj.reset_time
+              : undefined,
+        reset_after_seconds:
+          typeof bobj.reset_after_seconds === 'number' ? bobj.reset_after_seconds : undefined,
+      });
+    }
+    if (buckets.length > 0) groups.push({ name, description, buckets });
+  }
+  const errorStr = typeof obj.error === 'string' ? obj.error : '';
+  const supported =
+    typeof obj.supported === 'boolean'
+      ? obj.supported
+      : !errorStr.toLowerCase().includes('no usage command');
+  return {
+    agent_id: typeof obj.agent_id === 'string' ? obj.agent_id : undefined,
+    supported,
+    ok: Boolean(obj.ok),
+    command: typeof obj.command === 'string' ? obj.command : undefined,
+    fetched_at: typeof obj.fetched_at === 'string' ? obj.fetched_at : undefined,
+    raw_text: typeof obj.raw_text === 'string' ? obj.raw_text : undefined,
+    groups,
+    min_remaining_fraction:
+      typeof obj.min_remaining_fraction === 'number' ? obj.min_remaining_fraction : undefined,
+    next_reset_at: typeof obj.next_reset_at === 'string' ? obj.next_reset_at : undefined,
+    error: errorStr,
+  };
+}
+
 export function normalizeACPAgentConfig(raw: unknown): ACPAgentConfig | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -167,18 +236,22 @@ export function normalizeACPAgentConfig(raw: unknown): ACPAgentConfig | null {
   const runnerId = typeof obj.runner_id === 'string' ? obj.runner_id.trim() : '';
   const name = typeof obj.name === 'string' ? obj.name.trim() : '';
   const command = typeof obj.command === 'string' ? obj.command.trim() : '';
+  const usageCommand = typeof obj.usage_command === 'string' ? obj.usage_command.trim() : '';
   const tools = Array.isArray(obj.tools)
     ? obj.tools.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
     : [];
   const probe = obj.probe && typeof obj.probe === 'object' ? normalizeACPProbeResult(obj.probe) : null;
+  const usage = obj.usage && typeof obj.usage === 'object' ? normalizeACPUsageResult(obj.usage) : null;
   return {
     runner_id: runnerId,
     agent_id: agentId,
     name: name || undefined,
     command: command || undefined,
+    usage_command: usageCommand || undefined,
     enabled: Boolean(obj.enabled),
     tools,
     probe,
+    usage,
   };
 }
 
@@ -228,6 +301,22 @@ function formatRunnerVersion(version?: string): string {
   if (!v) return '';
   if (v === 'dev' || v.startsWith('v')) return v;
   return `v${v}`;
+}
+
+function formatUsageTime(raw: string | undefined, locale: LocaleCode): string {
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  try {
+    return d.toLocaleString(locale, {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return d.toLocaleString();
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -309,6 +398,8 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
   const [loginResults, setLoginResults] = useState<Record<string, ACPLoginResult>>({});
   const [installOutputs, setInstallOutputs] = useState<Record<string, ACPInstallResult>>({});
   const [commandDrafts, setCommandDrafts] = useState<Record<string, string>>({});
+  const [usageCommandDrafts, setUsageCommandDrafts] = useState<Record<string, string>>({});
+  const [refreshingUsage, setRefreshingUsage] = useState<Record<string, boolean>>({});
   const [upgradingRunner, setUpgradingRunner] = useState(false);
 
   // Add-agent dialog state
@@ -435,6 +526,17 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
     });
   }, []);
 
+  const patchLocalConfig = useCallback(
+    (runnerId: string, agentId: string, patch: Partial<ACPAgentConfig>) => {
+      setConfigs((prev) =>
+        prev.map((c) =>
+          c.runner_id === runnerId && c.agent_id === agentId ? { ...c, ...patch } : c,
+        ),
+      );
+    },
+    [],
+  );
+
   const agentLabel = useCallback(
     (cfg: Pick<ACPAgentConfig, 'agent_id' | 'name' | 'probe'>) => {
       if (isBuiltinACP(cfg.agent_id)) {
@@ -489,6 +591,63 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
     void saveGlobalTools([]);
   };
 
+  const refreshUsage = useCallback(
+    async (
+      runnerId: string,
+      cfg: ACPAgentConfig,
+      opts?: { silent?: boolean },
+    ) => {
+      if (!runnerId) return;
+      const key = `${runnerId}::${cfg.agent_id}`;
+      setRefreshingUsage((prev) => ({ ...prev, [key]: true }));
+      try {
+        const raw = await apiFetch<unknown>('/api/v1/acp/usage', {
+          method: 'POST',
+          body: JSON.stringify({
+            runner_id: runnerId,
+            agent_id: cfg.agent_id,
+            command: cfg.usage_command || '',
+          }),
+        });
+        const usage = normalizeACPUsageResult(raw);
+        if (!mountedRef.current) return;
+        patchLocalConfig(runnerId, cfg.agent_id, { usage });
+        if (usage.supported && usage.error && !opts?.silent) {
+          flash(formatMsg(locale, 'settings.acp.usageFailed', { error: usage.error }), true);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (mountedRef.current) {
+          // Keep the last good cached usage on transient failures; only surface the
+          // error if there is nothing cached to display.
+          setConfigs((prev) =>
+            prev.map((c) =>
+              c.runner_id === runnerId && c.agent_id === cfg.agent_id && !c.usage
+                ? {
+                    ...c,
+                    usage: normalizeACPUsageResult({
+                      supported: true,
+                      ok: false,
+                      error: msg,
+                      fetched_at: new Date().toISOString(),
+                    }),
+                  }
+                : c,
+            ),
+          );
+        }
+        if (!opts?.silent) {
+          flash(formatMsg(locale, 'settings.acp.usageFailed', { error: msg }), true);
+        }
+      } finally {
+        if (mountedRef.current) {
+          setRefreshingUsage((prev) => ({ ...prev, [key]: false }));
+        }
+      }
+    },
+    [flash, locale, patchLocalConfig],
+  );
+
   const runProbe = useCallback(
     async (runnerId: string, cfg: ACPAgentConfig, opts?: { silentSuccess?: boolean }) => {
       if (!runnerId) return;
@@ -517,16 +676,22 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
         });
         const probe = normalizeACPProbeResult(raw);
         if (!mountedRef.current) return;
-        upsertLocalConfig({ ...cfg, probe });
+        const mergedCfg: ACPAgentConfig = { ...cfg, probe };
+        upsertLocalConfig(mergedCfg);
         if (probe.error) {
           flash(formatMsg(locale, 'settings.acp.probeFailed', { error: probe.error }), true);
-        } else if (!opts?.silentSuccess) {
-          flash(
-            formatMsg(locale, 'settings.acp.probeDone', {
-              agent: agentLabel(cfg),
-              version: probe.version || '—',
-            }),
-          );
+        } else {
+          if (!opts?.silentSuccess) {
+            flash(
+              formatMsg(locale, 'settings.acp.probeDone', {
+                agent: agentLabel(cfg),
+                version: probe.version || '—',
+              }),
+            );
+          }
+          if (isRunnerOnline && runnerHasACP) {
+            void refreshUsage(runnerId, mergedCfg, { silent: true });
+          }
         }
         void refreshInitialData();
       } catch (err) {
@@ -541,7 +706,7 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
         }
       }
     },
-    [agentLabel, flash, locale, refreshInitialData, runners, upsertLocalConfig],
+    [agentLabel, flash, isRunnerOnline, locale, refreshInitialData, refreshUsage, runnerHasACP, runners, upsertLocalConfig],
   );
 
   const persistAgentConfig = useCallback(
@@ -559,6 +724,7 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
             agent_id: nextCfg.agent_id,
             name: nextCfg.name || '',
             command: nextCfg.command || '',
+            usage_command: nextCfg.usage_command || '',
             enabled: nextCfg.enabled,
             tools: globalTools,
           }),
@@ -570,6 +736,7 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
         const merged: ACPAgentConfig = {
           ...normalized,
           probe: normalized.probe ?? nextCfg.probe ?? null,
+          usage: normalized.usage ?? null,
         };
         if (mountedRef.current) {
           upsertLocalConfig(merged);
@@ -617,6 +784,21 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
       { ...cfg, command: nextCmd || undefined, probe: null },
       { autoProbe: cfg.enabled && isRunnerOnline && runnerHasACP },
     );
+  };
+
+  const handleSaveUsageCommand = async (cfg: ACPAgentConfig) => {
+    const key = `${cfg.runner_id}::${cfg.agent_id}`;
+    const nextCmd = (usageCommandDrafts[key] ?? cfg.usage_command ?? '').trim();
+    const saved = await persistAgentConfig(
+      { ...cfg, usage_command: nextCmd || undefined, usage: null },
+      { silentToast: true },
+    );
+    if (saved) {
+      flash(formatMsg(locale, 'settings.acp.usageCommandSaved', { agent: agentLabel(saved) }));
+      if (isRunnerOnline && runnerHasACP) {
+        void refreshUsage(saved.runner_id, saved);
+      }
+    }
   };
 
   const handleInstallAgent = async (cfg: ACPAgentConfig) => {
@@ -794,75 +976,6 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
 
   return (
     <div className="mt-4 space-y-4" data-testid="settings-acp-panel">
-      {/* Global Nex Tool Authorization (shared across all Runners & ACP agents) */}
-      <div
-        data-testid="acp-global-tools-card"
-        className="rounded-2xl border border-border bg-card p-5"
-      >
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 text-ui-base font-medium text-foreground">
-              <Wrench className="size-4 shrink-0 text-foreground-subtle" />
-              <span>{formatMsg(locale, 'settings.acp.toolsTitle')}</span>
-            </div>
-            <p className="mt-1 text-ui-sm leading-relaxed text-foreground-subtle">
-              {formatMsg(locale, 'settings.acp.toolsDesc')}
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              data-testid="acp-tools-allow-all-btn"
-              disabled={savingTools || allToolsEnabled}
-              onClick={handleAllowAllTools}
-              className="inline-flex h-8 items-center rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {formatMsg(locale, 'settings.acp.toolsAllowAll')}
-            </button>
-            <button
-              type="button"
-              data-testid="acp-tools-revoke-all-btn"
-              disabled={savingTools || globalTools.length === 0}
-              onClick={handleRevokeAllTools}
-              className="inline-flex h-8 items-center rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {formatMsg(locale, 'settings.acp.toolsRevokeAll')}
-            </button>
-          </div>
-        </div>
-
-        <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
-          {ACP_TOOL_GROUPS.map((group) => {
-            const on = globalTools.includes(group);
-            const keys = TOOL_GROUP_KEYS[group];
-            return (
-              <div
-                key={group}
-                className={`flex items-start justify-between gap-3 rounded-xl border px-3 py-2.5 transition-colors ${
-                  on ? 'border-border bg-surface' : 'border-border/70 bg-surface/40'
-                }`}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="text-ui-sm font-medium text-foreground">
-                    {formatMsg(locale, keys.title)}
-                  </div>
-                  <div className="mt-0.5 text-ui-xs leading-relaxed text-foreground-subtle">
-                    {formatMsg(locale, keys.desc)}
-                  </div>
-                </div>
-                <SwitchControl
-                  checked={on}
-                  disabled={savingTools}
-                  onToggle={() => handleToggleGlobalTool(group)}
-                  ariaLabel={formatMsg(locale, keys.title)}
-                  testId={`acp-global-tool-${group}`}
-                />
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
       {/* Master-detail split layout matching the Providers & Chat Models tab */}
       <div className="grid grid-cols-1 overflow-hidden rounded-2xl border border-border bg-card md:grid-cols-[220px_minmax(0,1fr)]">
         {/* Left: Runner sidebar */}
@@ -1083,6 +1196,14 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
                       ? CAPABILITY_KEYS.filter((c) => Boolean(probe[c.field]))
                       : [];
                     const sortedEfforts = sortACPEffortOptions(probe?.efforts);
+                    const usage = cfg.usage ?? null;
+                    const isRefreshingUsage = Boolean(refreshingUsage[key]);
+                    const defaultUsageCmd = acpDefaultUsageCommands[agentId] || '';
+                    const usageCmdDraft = usageCommandDrafts[key] ?? cfg.usage_command ?? '';
+                    const usageCmdDirty = usageCmdDraft.trim() !== (cfg.usage_command || '').trim();
+                    const usageUnsupported = usage
+                      ? !usage.supported
+                      : !defaultUsageCmd && !cfg.usage_command;
 
                     return (
                       <div
@@ -1422,6 +1543,177 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
                             )}
                           </div>
                         )}
+
+                        {/* Usage / account quota */}
+                        <div
+                          data-testid={`acp-usage-section-${agentId}`}
+                          className="mt-3 space-y-2.5 rounded-xl border border-border bg-card p-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5 text-ui-xs font-medium text-foreground-subtle">
+                              <Gauge className="size-3.5 shrink-0" />
+                              <span>{formatMsg(locale, 'settings.acp.usageTitle')}</span>
+                              {usage?.fetched_at && (
+                                <span className="font-normal text-foreground-subtlest">
+                                  ·{' '}
+                                  {formatMsg(locale, 'settings.acp.usageUpdatedAt', {
+                                    time: formatUsageTime(usage.fetched_at, locale),
+                                  })}
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              data-testid={`acp-usage-refresh-${agentId}`}
+                              disabled={!isRunnerOnline || !runnerHasACP || isRefreshingUsage}
+                              onClick={() => void refreshUsage(selectedRunnerId, cfg)}
+                              className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-card px-2 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <RefreshCw
+                                className={`size-3 ${isRefreshingUsage ? 'animate-spin' : ''}`}
+                              />
+                              {formatMsg(
+                                locale,
+                                isRefreshingUsage
+                                  ? 'settings.acp.usageRefreshing'
+                                  : 'settings.acp.usageRefresh',
+                              )}
+                            </button>
+                          </div>
+
+                          {usage && usage.supported && usage.groups.length > 0 && (
+                            <div className="space-y-2">
+                              {usage.groups.map((group) => (
+                                <div key={group.name}>
+                                  <div className="text-ui-xs font-medium text-foreground">
+                                    {group.name}
+                                  </div>
+                                  <div className="mt-1 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                                    {group.buckets.map((bucket) => {
+                                      const pct = Math.max(
+                                        0,
+                                        Math.min(100, Math.round(bucket.remaining_fraction * 100)),
+                                      );
+                                      const low = pct <= 15;
+                                      const bucketKey = bucket.id || bucket.name;
+                                      return (
+                                        <div
+                                          key={bucketKey}
+                                          data-testid={`acp-usage-bucket-${agentId}-${bucketKey}`}
+                                          className="rounded-lg border border-border/70 bg-surface/40 px-2.5 py-2"
+                                        >
+                                          <div className="flex items-center justify-between gap-2 text-ui-xs">
+                                            <span className="truncate text-foreground-subtle">
+                                              {bucket.name}
+                                            </span>
+                                            <span
+                                              className={`shrink-0 font-mono font-medium ${
+                                                low ? 'text-warning-surface-fg' : 'text-foreground'
+                                              }`}
+                                            >
+                                              {formatMsg(locale, 'settings.acp.usageRemaining', {
+                                                percent: pct,
+                                              })}
+                                            </span>
+                                          </div>
+                                          <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-tag">
+                                            <div
+                                              className={`h-full rounded-full ${
+                                                low ? 'bg-warning' : 'bg-success'
+                                              }`}
+                                              style={{ width: `${pct}%` }}
+                                            />
+                                          </div>
+                                          {bucket.reset_at && (
+                                            <div className="mt-1 text-ui-xs text-foreground-subtlest">
+                                              {formatMsg(locale, 'settings.acp.usageResetAt', {
+                                                time: formatUsageTime(bucket.reset_at, locale),
+                                              })}
+                                            </div>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {usage && usage.supported && usage.groups.length === 0 && usage.raw_text && (
+                            <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded-lg bg-surface/50 px-2.5 py-2 font-mono text-ui-xs text-foreground-subtle">
+                              {usage.raw_text}
+                            </pre>
+                          )}
+
+                          {usageUnsupported && (
+                            <div
+                              data-testid={`acp-usage-unsupported-${agentId}`}
+                              className="text-ui-xs leading-relaxed text-foreground-subtle"
+                            >
+                              {formatMsg(locale, 'settings.acp.usageUnsupported')}
+                            </div>
+                          )}
+
+                          {!usage && !usageUnsupported && (
+                            <div
+                              data-testid={`acp-usage-empty-${agentId}`}
+                              className="text-ui-xs leading-relaxed text-foreground-subtle"
+                            >
+                              {formatMsg(locale, 'settings.acp.usageEmpty')}
+                            </div>
+                          )}
+
+                          {usage && usage.supported && usage.error && (
+                            <div
+                              data-testid={`acp-usage-error-${agentId}`}
+                              className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-surface px-2.5 py-2 text-ui-xs text-warning-surface-fg"
+                            >
+                              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                              <span className="break-all">
+                                {formatMsg(locale, 'settings.acp.usageFailed', {
+                                  error: usage.error,
+                                })}
+                              </span>
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="shrink-0 text-ui-xs text-foreground-subtlest">
+                              {formatMsg(locale, 'settings.acp.usageCommandLabel')}
+                            </label>
+                            <input
+                              type="text"
+                              data-testid={`acp-usage-cmd-input-${agentId}`}
+                              value={usageCmdDraft}
+                              onChange={(e) =>
+                                setUsageCommandDrafts((prev) => ({
+                                  ...prev,
+                                  [key]: e.target.value,
+                                }))
+                              }
+                              placeholder={
+                                defaultUsageCmd
+                                  ? formatMsg(locale, 'settings.acp.usageCommandPlaceholder', {
+                                      defaultCmd: defaultUsageCmd,
+                                    })
+                                  : formatMsg(locale, 'settings.acp.usageCommandPlaceholderCustom')
+                              }
+                              className="h-7 min-w-[180px] flex-1 rounded-lg border border-border bg-input px-2 font-mono text-ui-xs text-foreground placeholder-foreground-subtlest focus:border-primary focus:outline-none"
+                            />
+                            {usageCmdDirty && (
+                              <button
+                                type="button"
+                                data-testid={`acp-usage-cmd-save-${agentId}`}
+                                disabled={isSaving}
+                                onClick={() => void handleSaveUsageCommand(cfg)}
+                                className="h-7 rounded-lg bg-primary px-2.5 text-ui-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+                              >
+                                {formatMsg(locale, 'settings.acp.usageCommandSaveBtn')}
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       </div>
                     );
                   })}
@@ -1429,6 +1721,75 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
               )}
             </>
           )}
+        </div>
+      </div>
+
+      {/* Global Nex Tool Authorization (shared across all Runners & ACP agents) */}
+      <div
+        data-testid="acp-global-tools-card"
+        className="rounded-2xl border border-border bg-card p-5"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 text-ui-base font-medium text-foreground">
+              <Wrench className="size-4 shrink-0 text-foreground-subtle" />
+              <span>{formatMsg(locale, 'settings.acp.toolsTitle')}</span>
+            </div>
+            <p className="mt-1 text-ui-sm leading-relaxed text-foreground-subtle">
+              {formatMsg(locale, 'settings.acp.toolsDesc')}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              data-testid="acp-tools-allow-all-btn"
+              disabled={savingTools || allToolsEnabled}
+              onClick={handleAllowAllTools}
+              className="inline-flex h-8 items-center rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {formatMsg(locale, 'settings.acp.toolsAllowAll')}
+            </button>
+            <button
+              type="button"
+              data-testid="acp-tools-revoke-all-btn"
+              disabled={savingTools || globalTools.length === 0}
+              onClick={handleRevokeAllTools}
+              className="inline-flex h-8 items-center rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {formatMsg(locale, 'settings.acp.toolsRevokeAll')}
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
+          {ACP_TOOL_GROUPS.map((group) => {
+            const on = globalTools.includes(group);
+            const keys = TOOL_GROUP_KEYS[group];
+            return (
+              <div
+                key={group}
+                className={`flex items-start justify-between gap-3 rounded-xl border px-3 py-2.5 transition-colors ${
+                  on ? 'border-border bg-surface' : 'border-border/70 bg-surface/40'
+                }`}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="text-ui-sm font-medium text-foreground">
+                    {formatMsg(locale, keys.title)}
+                  </div>
+                  <div className="mt-0.5 text-ui-xs leading-relaxed text-foreground-subtle">
+                    {formatMsg(locale, keys.desc)}
+                  </div>
+                </div>
+                <SwitchControl
+                  checked={on}
+                  disabled={savingTools}
+                  onToggle={() => handleToggleGlobalTool(group)}
+                  ariaLabel={formatMsg(locale, keys.title)}
+                  testId={`acp-global-tool-${group}`}
+                />
+              </div>
+            );
+          })}
         </div>
       </div>
 

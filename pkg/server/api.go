@@ -139,6 +139,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/acp/probe", s.handleACPProbe)
 	s.mux.HandleFunc("/api/v1/acp/login", s.handleACPLogin)
 	s.mux.HandleFunc("/api/v1/acp/install", s.handleACPInstall)
+	s.mux.HandleFunc("/api/v1/acp/usage", s.handleACPUsage)
 	s.mux.HandleFunc("/api/v1/mcp", s.handleMCPServers)
 	s.mux.HandleFunc("/api/v1/mcp/discover", s.handleMCPDiscover)
 	s.mux.HandleFunc("/api/v1/mcp/import", s.handleMCPImport)

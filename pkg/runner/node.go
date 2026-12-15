@@ -1804,6 +1804,9 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 	case protocol.TypeACPInstall:
 		go n.handleACPInstall(ctx, env)
 
+	case protocol.TypeACPUsage:
+		go n.handleACPUsage(ctx, env)
+
 	case protocol.TypeMCPProbe:
 		go func() {
 			var req protocol.MCPProbePayload
