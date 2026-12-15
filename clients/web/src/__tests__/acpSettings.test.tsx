@@ -238,23 +238,23 @@ afterAll(() => {
 });
 
 describe('SettingsACP agents card', () => {
-  it('renders all 4 built-in agents (grok, agy, claude, codex) and global tool controls with Allow All', async () => {
+  it('starts with an empty agent list and adds agents via the + picker (4 built-ins + custom)', async () => {
     const { requests } = installFetch({
       agents: () => ({ data: [] }),
       toolsGet: () => ({ data: { tools: [] } }),
       toolsPut: (body) => ({ data: { tools: body.tools } }),
+      put: (body) => ({ data: body }),
+      probe: () => ({ data: OK_PROBE }),
     });
     const container = renderCard(vi.fn());
     await flush();
 
+    // Default is empty: no built-in agents are listed before the user adds one.
     expect(ACP_AGENT_IDS).toEqual(['grok', 'agy', 'claude', 'codex']);
     for (const id of ACP_AGENT_IDS) {
-      const card = testId(container, `acp-agent-card-${id}`);
-      expect(card).toBeTruthy();
-      // Exactly one enable switch per agent card.
-      expect(card.querySelectorAll('[role="switch"]')).toHaveLength(1);
-      expect(testId(container, `acp-enable-toggle-${id}`).getAttribute('aria-checked')).toBe('false');
+      expect(queryTestId(container, `acp-agent-card-${id}`)).toBeNull();
     }
+    expect(testId(container, 'acp-empty-agents')).toBeTruthy();
 
     // Tool switches are global (not per-agent) and default off.
     for (const group of ACP_TOOL_GROUPS) {
@@ -271,13 +271,40 @@ describe('SettingsACP agents card', () => {
     for (const group of ACP_TOOL_GROUPS) {
       expect(testId(container, `acp-global-tool-${group}`).getAttribute('aria-checked')).toBe('true');
     }
+
+    // Add dialog lists the 4 built-in agents plus the custom option.
+    click(testId(container, 'acp-add-agent-btn'));
+    await flush();
+    expect(testId(container, 'acp-add-agent-dialog')).toBeTruthy();
+    for (const id of ACP_AGENT_IDS) {
+      expect(testId(container, `acp-add-option-${id}`)).toBeTruthy();
+    }
+    expect(testId(container, 'acp-add-option-custom')).toBeTruthy();
+
+    // Add Grok Build -> PUT config, auto-probe, card appears with exactly one enable switch.
+    click(testId(container, 'acp-add-option-grok'));
+    await flush();
+    const puts = findRequests(requests, '/api/v1/acp/agents', 'PUT');
+    expect(puts).toHaveLength(1);
+    expect(puts[0].body).toMatchObject({ runner_id: 'run_a', agent_id: 'grok', enabled: false });
+    expect(findRequests(requests, '/api/v1/acp/probe', 'POST')).toHaveLength(1);
+    expect(queryTestId(container, 'acp-add-agent-dialog')).toBeNull();
+    const card = testId(container, 'acp-agent-card-grok');
+    expect(card.querySelectorAll('[role="switch"]')).toHaveLength(1);
+    expect(testId(container, 'acp-enable-toggle-grok').getAttribute('aria-checked')).toBe('false');
+
+    // Re-opening the picker no longer offers already-added Grok Build.
+    click(testId(container, 'acp-add-agent-btn'));
+    await flush();
+    expect(queryTestId(container, 'acp-add-option-grok')).toBeNull();
+    expect(testId(container, 'acp-add-option-agy')).toBeTruthy();
   });
 
-  it('auto-probes on enable, shows Signed in badge when authenticated, and triggers login when unauthenticated', async () => {
+  it('auto-probes after adding, shows Signed in badge when authenticated, and triggers login when unauthenticated', async () => {
     const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
     const { requests } = installFetch({
       agents: () => ({ data: [] }),
-      put: (body) => ({ data: { ...body } }),
+      put: (body) => ({ data: body }),
       probe: (body) =>
         body.agent_id === 'grok'
           ? { data: OK_PROBE }
@@ -295,18 +322,21 @@ describe('SettingsACP agents card', () => {
     const container = renderCard(vi.fn());
     await flush();
 
-    // Before probing, grok shows clickable Sign in button.
-    expect(testId(container, 'acp-login-btn-grok')).toBeTruthy();
-
-    // Enable grok -> auto-probes -> transitions to Signed in badge.
-    click(testId(container, 'acp-enable-toggle-grok'));
+    // Add Grok -> auto-probe -> Signed in badge.
+    click(testId(container, 'acp-add-agent-btn'));
     await flush();
-
-    expect(findRequests(requests, '/api/v1/acp/probe', 'POST')).toHaveLength(1);
+    click(testId(container, 'acp-add-option-grok'));
+    await flush();
     expect(testId(container, 'acp-login-status-grok').textContent).toContain('Signed in');
     expect(queryTestId(container, 'acp-login-btn-grok')).toBeNull();
 
-    // Unauthenticated claude -> clicking Sign in calls /api/v1/acp/login and opens URL.
+    // Add Claude -> unauthenticated probe -> clickable Sign in button -> login flow.
+    click(testId(container, 'acp-add-agent-btn'));
+    await flush();
+    click(testId(container, 'acp-add-option-claude'));
+    await flush();
+    expect(testId(container, 'acp-login-btn-claude')).toBeTruthy();
+
     click(testId(container, 'acp-login-btn-claude'));
     await flush();
 
@@ -324,7 +354,11 @@ describe('SettingsACP agents card', () => {
       ],
       selectedRunnerId: 'run_old',
     });
-    const { requests } = installFetch({ agents: () => ({ data: [] }) });
+    const { requests } = installFetch({
+      agents: () => ({
+        data: [{ runner_id: 'run_old', agent_id: 'grok', enabled: false, tools: [], probe: null }],
+      }),
+    });
     const container = renderCard(vi.fn());
     await flush();
 
@@ -335,7 +369,7 @@ describe('SettingsACP agents card', () => {
     expect(findRequests(requests, '/api/v1/acp/probe', 'POST')).toHaveLength(0);
   });
 
-  it('allows adding and deleting a custom ACP agent with a custom startup command', async () => {
+  it('allows adding a custom ACP agent with a custom startup command and removing configured agents', async () => {
     const { requests } = installFetch({
       agents: () => ({ data: [] }),
       put: (body) => ({ data: body }),
@@ -344,7 +378,9 @@ describe('SettingsACP agents card', () => {
     const container = renderCard(vi.fn());
     await flush();
 
-    click(testId(container, 'acp-add-custom-toggle'));
+    click(testId(container, 'acp-add-agent-btn'));
+    await flush();
+    click(testId(container, 'acp-add-option-custom'));
     await flush();
 
     setInputValue(testId(container, 'acp-custom-id-input') as HTMLInputElement, 'my-agent');
@@ -365,11 +401,11 @@ describe('SettingsACP agents card', () => {
       agent_id: 'my-agent',
       name: 'My Custom CLI',
       command: 'my-agent acp --stdio',
-      enabled: true,
+      enabled: false,
     });
     expect(testId(container, 'acp-agent-card-my-agent')).toBeTruthy();
 
-    // Delete custom agent.
+    // Remove the added agent.
     click(testId(container, 'acp-delete-btn-my-agent'));
     await flush();
 
@@ -466,11 +502,21 @@ describe('SettingsACP agents card', () => {
     const container = renderCard(vi.fn());
     await flush();
 
-    expect(testId(container, 'acp-runner-sidebar')).toBeTruthy();
+    // Sidebar marks the active runner with the standard selected style.
+    const sidebar = testId(container, 'acp-runner-sidebar');
+    expect(sidebar).toBeTruthy();
+    expect(testId(container, 'acp-runner-item-run_a').getAttribute('aria-pressed')).toBe('true');
+    expect(testId(container, 'acp-runner-item-run_a').className).toContain('bg-selected');
+    expect(testId(container, 'acp-runner-item-run_b').getAttribute('aria-pressed')).toBe('false');
     expect(testId(container, 'acp-enable-toggle-grok').getAttribute('aria-checked')).toBe('true');
+
+    // Switching runners shows only that runner's configured agents (no implicit defaults).
     click(testId(container, 'acp-runner-item-run_b'));
     await flush();
-    expect(testId(container, 'acp-enable-toggle-grok').getAttribute('aria-checked')).toBe('false');
+    expect(testId(container, 'acp-runner-item-run_b').getAttribute('aria-pressed')).toBe('true');
+    expect(testId(container, 'acp-runner-item-run_b').className).toContain('bg-selected');
+    expect(queryTestId(container, 'acp-agent-card-grok')).toBeNull();
+    expect(testId(container, 'acp-enable-toggle-claude').getAttribute('aria-checked')).toBe('false');
     expect((testId(container, 'acp-probe-btn-claude') as HTMLButtonElement).disabled).toBe(true);
 
     expect(normalizeACPAgentConfig({ agent_id: '' })).toBeNull();
