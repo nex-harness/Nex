@@ -34,6 +34,8 @@ import {
   Info,
   ListTodo,
   LoaderCircle,
+  Maximize2,
+  Minimize2,
   MessageSquare,
   PanelLeft,
   PanelRight,
@@ -55,7 +57,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { type CSSProperties, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clampEffortIndex, formatEffortLabel, resolveEffortLevels } from '../core/effort';
 import { acpCatalog, changesRuntime, isACP, resolveACPMode } from '../core/acp';
 import { emptyStreamState } from '../core/reducer';
@@ -1805,6 +1807,38 @@ function readImageFileAsAttachment(file: File): Promise<import('../core/types').
   });
 }
 
+const COMPOSER_HEIGHT_STORAGE_KEY = 'nex.composer.height.v1';
+const COMPOSER_MANUAL_MIN_HEIGHT = 64;
+const COMPOSER_MANUAL_MAX_HEIGHT = 560;
+
+function readPersistedComposerHeight(): number | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = Number(window.localStorage.getItem(COMPOSER_HEIGHT_STORAGE_KEY));
+      if (Number.isFinite(raw) && raw >= COMPOSER_MANUAL_MIN_HEIGHT && raw <= COMPOSER_MANUAL_MAX_HEIGHT) {
+        return Math.round(raw);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function persistComposerHeight(height: number | null) {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (height == null) {
+        window.localStorage.removeItem(COMPOSER_HEIGHT_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(COMPOSER_HEIGHT_STORAGE_KEY, String(Math.round(height)));
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function Composer({
   isDraft,
   locale,
@@ -1868,11 +1902,29 @@ function Composer({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [manualHeight, setManualHeight] = useState<number | null>(() => readPersistedComposerHeight());
+  const [expanded, setExpanded] = useState(false);
+  const manualHeightRef = useRef(manualHeight);
+  manualHeightRef.current = manualHeight;
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
 
   const MAX_COMPOSER_HEIGHT = 200;
   const syncTextareaHeight = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
+    if (expandedRef.current) {
+      // Expanded half-screen mode lets flexbox own the height.
+      el.style.height = '';
+      el.style.overflowY = 'auto';
+      return;
+    }
+    const manual = manualHeightRef.current;
+    if (manual != null) {
+      el.style.height = `${manual}px`;
+      el.style.overflowY = 'auto';
+      return;
+    }
     el.style.height = 'auto';
     const scrollH = el.scrollHeight;
     if (scrollH > 0) {
@@ -1884,7 +1936,7 @@ function Composer({
 
   useLayoutEffect(() => {
     syncTextareaHeight();
-  }, [composerText, isDraft, syncTextareaHeight]);
+  }, [composerText, isDraft, manualHeight, expanded, syncTextareaHeight]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -1895,6 +1947,42 @@ function Composer({
     ro.observe(el);
     return () => ro.disconnect();
   }, [syncTextareaHeight]);
+
+  const startComposerResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const el = textareaRef.current;
+    const startHeight = manualHeightRef.current ?? (el ? Math.round(el.getBoundingClientRect().height) : 96);
+    const startY = e.clientY;
+    const maxHeight = Math.min(
+      COMPOSER_MANUAL_MAX_HEIGHT,
+      Math.max(COMPOSER_MANUAL_MIN_HEIGHT + 80, Math.round(window.innerHeight * 0.55)),
+    );
+    let latest = Math.max(COMPOSER_MANUAL_MIN_HEIGHT, Math.min(maxHeight, startHeight));
+    const onMove = (ev: PointerEvent) => {
+      const delta = startY - ev.clientY;
+      latest = Math.max(COMPOSER_MANUAL_MIN_HEIGHT, Math.min(maxHeight, Math.round(startHeight + delta)));
+      manualHeightRef.current = latest;
+      setManualHeight(latest);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      persistComposerHeight(latest);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const toggleExpanded = () => {
+    setExpanded(!expandedRef.current);
+    window.requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  const sendFromComposer = (mode: 'follow_up' | 'steer' = 'follow_up') => {
+    sendPromptOrSteer(undefined, mode);
+    if (expandedRef.current) setExpanded(false);
+  };
 
   const nativeProviders = useNexStore((s) => s.providers);
   const agents = useNexStore((s) => s.acpAgents);
@@ -2483,6 +2571,20 @@ function Composer({
     (acItemCount > 0 ||
       (acTrigger?.kind === 'mention' && mentionLoading) ||
       acTrigger?.kind === 'session');
+  const acPopoverOpenRef = useRef(false);
+  acPopoverOpenRef.current = showAcPopover && Boolean(acTrigger);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (acPopoverOpenRef.current) return;
+      if (openMenu || providerMenuOpen || dirBrowserOpen) return;
+      setExpanded(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [expanded, openMenu, providerMenuOpen, dirBrowserOpen]);
 
   const selectEffortByIndex = (idx: number) => {
     const opt = effortLevels[idx];
@@ -2795,12 +2897,14 @@ function Composer({
         </div>
       )}
       {attachmentStrip}
-      <div className="relative w-full">
+      <div className={`relative w-full ${expanded ? 'min-h-0 flex-1' : ''}`}>
         {hasSpecialTokens && (
           <div
             ref={backdropRef}
             aria-hidden="true"
-            className={`${isDraft ? 'min-h-[52px]' : 'min-h-[24px]'} pointer-events-none absolute inset-0 max-h-[200px] overflow-hidden whitespace-pre-wrap break-words text-ui-base leading-relaxed text-foreground`}
+            className={`${isDraft ? 'min-h-[52px]' : 'min-h-[24px]'} pointer-events-none absolute inset-0 ${
+              expanded || manualHeight != null ? 'max-h-none' : 'max-h-[200px]'
+            } overflow-hidden whitespace-pre-wrap break-words text-ui-base leading-relaxed text-foreground`}
           >
             {renderHighlightedSpecialTokens(composerText, {
               forBackdrop: true,
@@ -2915,9 +3019,22 @@ function Composer({
             }
           }
           if (e.key === 'Enter' && !e.shiftKey && !isIMEEvent) {
+            if (e.altKey) {
+              e.preventDefault();
+              if (canSend) sendFromComposer('steer');
+              return;
+            }
+            if (expanded) {
+              // Half-screen compose mode: plain Enter inserts a newline; ⌘/Ctrl+Enter sends.
+              if (e.metaKey || e.ctrlKey) {
+                e.preventDefault();
+                if (canSend) sendFromComposer('follow_up');
+              }
+              return;
+            }
             e.preventDefault();
             if (canSend) {
-              sendPromptOrSteer(undefined, e.altKey ? 'steer' : 'follow_up');
+              sendFromComposer('follow_up');
             }
           }
         }}
@@ -2926,7 +3043,13 @@ function Composer({
             ? formatMsg(locale, 'chat.askNexAnythingFileSession')
             : formatMsg(locale, 'chat.askForFollowUpFile')
         }
-        className={`${isDraft ? 'min-h-[52px]' : 'min-h-[24px]'} relative block max-h-[200px] w-full resize-none overflow-y-hidden bg-transparent text-ui-base leading-relaxed placeholder-foreground-subtlest ${hasSpecialTokens ? 'text-transparent caret-foreground' : 'text-foreground'}`}
+        className={`${isDraft ? 'min-h-[52px]' : 'min-h-[24px]'} relative block w-full resize-none bg-transparent pr-7 text-ui-base leading-relaxed placeholder-foreground-subtlest ${
+          expanded
+            ? 'h-full overflow-y-auto'
+            : manualHeight != null
+              ? 'overflow-y-auto'
+              : 'max-h-[200px] overflow-y-hidden'
+        } ${hasSpecialTokens ? 'text-transparent caret-foreground' : 'text-foreground'}`}
       />
       </div>
     </>
@@ -3437,6 +3560,14 @@ function Composer({
         </select>
 
         <div className="ml-0.5 flex items-center gap-1">
+          {expanded && (
+            <span
+              data-testid="composer-expanded-hint"
+              className="mr-1 hidden shrink-0 whitespace-nowrap text-ui-xs text-foreground-subtlest sm:inline"
+            >
+              {formatMsg(locale, 'chat.expandedComposerHint')}
+            </span>
+          )}
           <VoiceInputButton
             onTranscript={(text, autoSend) => {
               const trimmed = text.trim();
@@ -3448,6 +3579,7 @@ function Composer({
                 setComposerText(next);
                 window.setTimeout(() => {
                   sendPromptOrSteer(next, 'follow_up');
+                  if (expandedRef.current) setExpanded(false);
                 }, 0);
               } else {
                 setComposerText(next);
@@ -3473,7 +3605,7 @@ function Composer({
                 <button
                   type="button"
                   data-testid="steer-now-btn"
-                  onClick={() => sendPromptOrSteer(undefined, 'steer')}
+                  onClick={() => sendFromComposer('steer')}
                   title={formatMsg(locale, 'chat.steerImmediatelyAltEnter')}
                   className="flex h-7 shrink-0 items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 text-ui-xs font-medium text-amber-600 transition-colors hover:bg-amber-500/20 dark:text-amber-400"
                 >
@@ -3485,7 +3617,7 @@ function Composer({
                 type="button"
                 data-testid="send-btn"
                 disabled={!canSend}
-                onClick={() => sendPromptOrSteer(undefined, 'follow_up')}
+                onClick={() => sendFromComposer('follow_up')}
                 title={
                   isRunnerOffline
                     ? formatMsg(locale, 'chat.runnerOfflineDesc')
@@ -3605,26 +3737,89 @@ function Composer({
     </div>
   ) : null;
 
-  const card = (
+  const cardClass = `group/composer relative rounded-2xl border bg-input px-4 transition-colors focus-within:border-border-hover composer-shadow ${
+    isDraggingImage ? 'border-brand-blue ring-2 ring-brand-blue/25' : 'border-border'
+  } ${
+    expanded
+      ? 'flex h-[50dvh] max-h-[680px] min-h-[240px] flex-col pb-2.5 pt-3 shadow-2xl'
+      : isDraft
+        ? 'py-3'
+        : 'pb-2.5 pt-3'
+  }`;
+
+  const cardChrome = (
+    <>
+      {!expanded && (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label={formatMsg(locale, 'chat.dragToResizeComposer')}
+          title={formatMsg(locale, 'chat.dragToResizeComposer')}
+          data-testid="composer-resize-handle"
+          onPointerDown={startComposerResize}
+          onDoubleClick={() => {
+            manualHeightRef.current = null;
+            setManualHeight(null);
+            persistComposerHeight(null);
+          }}
+          className="group/handle absolute -top-2 left-0 right-0 z-20 flex h-3 cursor-row-resize touch-none items-center justify-center"
+        >
+          <span className="h-1 w-10 rounded-full bg-border opacity-0 transition-opacity group-hover/composer:opacity-100 group-hover/handle:opacity-100" />
+        </div>
+      )}
+      <button
+        type="button"
+        data-testid="composer-expand-btn"
+        aria-label={formatMsg(locale, expanded ? 'chat.collapseComposer' : 'chat.expandComposer')}
+        aria-expanded={expanded}
+        title={formatMsg(locale, expanded ? 'chat.collapseComposer' : 'chat.expandComposer')}
+        onClick={toggleExpanded}
+        className="absolute right-2 top-2 z-20 flex size-6 items-center justify-center rounded-md text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+      >
+        {expanded ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+      </button>
+    </>
+  );
+
+  const expandBackdrop = expanded ? (
     <div
-      {...dropProps}
-      className={`relative rounded-2xl border bg-input px-4 pb-2.5 pt-3 transition-colors focus-within:border-border-hover composer-shadow ${
-        isDraggingImage ? 'border-brand-blue ring-2 ring-brand-blue/25' : 'border-border'
-      }`}
-    >
+      data-testid="composer-expand-backdrop"
+      onClick={() => setExpanded(false)}
+      className="fixed inset-0 z-40 bg-black/35"
+    />
+  ) : null;
+
+  const card = (
+    <div {...dropProps} className={cardClass}>
       {autocompletePopover}
       {followUpQueueStrip}
       {textarea}
       {toolbar}
+      {cardChrome}
     </div>
   );
 
   if (isDraft) {
     return (
-      <div ref={rootRef} className="nex-bottom-dock relative z-30 mx-auto w-full max-w-4xl">
+      <>
+        {expandBackdrop}
+        <div
+          ref={rootRef}
+          className={
+            expanded
+              ? 'fixed inset-x-0 bottom-0 z-50 mx-auto w-full max-w-4xl px-4 pb-4'
+              : 'nex-bottom-dock relative z-30 mx-auto w-full max-w-4xl'
+          }
+        >
         {offlineRunnerBanner}
         {incompatibleRunnerBanner}
-        <div className="w-full rounded-2xl bg-black/[0.035] p-1.5 dark:bg-white/[0.04]">
+        <div
+          className={
+            expanded
+              ? 'w-full rounded-2xl border border-border bg-card p-1.5 shadow-2xl'
+              : 'w-full rounded-2xl bg-black/[0.035] p-1.5 dark:bg-white/[0.04]'
+          }
+        >
           <div className="relative flex items-center px-2.5 py-1.5">
             <button
               type="button"
@@ -3749,15 +3944,11 @@ function Composer({
           </div>
 
           <div className="px-1">
-            <div
-              {...dropProps}
-              className={`relative rounded-2xl border bg-input px-4 py-3 transition-colors focus-within:border-border-hover composer-shadow ${
-                isDraggingImage ? 'border-brand-blue ring-2 ring-brand-blue/25' : 'border-border'
-              }`}
-            >
+            <div {...dropProps} className={cardClass}>
               {autocompletePopover}
               {textarea}
               {toolbar}
+              {cardChrome}
             </div>
           </div>
         </div>
@@ -3772,16 +3963,27 @@ function Composer({
           }}
           onClose={() => setDirBrowserOpen(false)}
         />
-      </div>
+        </div>
+      </>
     );
   }
 
   return (
-    <div ref={rootRef} className="nex-bottom-dock mx-auto w-full max-w-4xl">
-      {offlineRunnerBanner}
-      {incompatibleRunnerBanner}
-      {card}
-    </div>
+    <>
+      {expandBackdrop}
+      <div
+        ref={rootRef}
+        className={
+          expanded
+            ? 'fixed inset-x-0 bottom-0 z-50 mx-auto w-full max-w-4xl px-4 pb-4'
+            : 'nex-bottom-dock mx-auto w-full max-w-4xl'
+        }
+      >
+        {offlineRunnerBanner}
+        {incompatibleRunnerBanner}
+        {card}
+      </div>
+    </>
   );
 }
 
