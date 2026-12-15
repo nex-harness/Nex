@@ -1180,4 +1180,254 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
       fetchMock.mockRestore();
     }
   });
+
+  it('supports category filtering, builtin badge protection, and runner scope saving in SettingsAppPlugins', async () => {
+    const putBodies: string[] = [];
+    const builtinPlugin: AppPluginRecord = {
+      id: 'browser-use',
+      name: 'Browser Use',
+      version: '1.0.0',
+      description: 'Builtin Chromium control',
+      runtime: 'builtin',
+      builtin: true,
+      targets: ['server', 'runner', 'ui'],
+      provides: ['agent.tool', 'ui.stream'],
+      scope: 'global',
+      allowed_runner_ids: [],
+      source_kind: 'builtin',
+      install_dir: '',
+      enabled: true,
+      config: {},
+      has_secrets: {},
+      last_run_at: 0,
+      created_at: 1,
+      updated_at: 1,
+      manifest: {
+        id: 'browser-use',
+        name: 'Browser Use',
+        version: '1.0.0',
+        runtime: 'builtin',
+        targets: ['server', 'runner', 'ui'],
+        provides: ['agent.tool', 'ui.stream'],
+        permissions: ['os:browser'],
+      },
+    };
+    const providerPlugin: AppPluginRecord = {
+      id: 'openrouter-preset',
+      name: 'OpenRouter',
+      version: '1.0.0',
+      description: 'OpenRouter models',
+      runtime: 'declarative',
+      builtin: false,
+      targets: ['server', 'ui'],
+      provides: ['ai.provider'],
+      scope: 'global',
+      allowed_runner_ids: [],
+      source_kind: 'dir',
+      install_dir: '/tmp/openrouter',
+      enabled: true,
+      config: {},
+      has_secrets: {},
+      last_run_at: 0,
+      created_at: 2,
+      updated_at: 2,
+      manifest: {
+        id: 'openrouter-preset',
+        name: 'OpenRouter',
+        version: '1.0.0',
+        runtime: 'declarative',
+        provides: ['ai.provider'],
+        permissions: ['ai:provider'],
+      },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+      const okJson = (d: unknown) =>
+        new Response(JSON.stringify(d), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (url.endsWith('/api/v1/app-plugins') && method === 'GET') {
+        return okJson([builtinPlugin, providerPlugin]);
+      }
+      if (url.includes('/api/v1/app-plugins/browser-use') && method === 'PUT') {
+        const body = String(init?.body || '');
+        putBodies.push(body);
+        return okJson({ ...builtinPlugin, scope: 'runners', allowed_runner_ids: ['r1'] });
+      }
+      return okJson([]);
+    });
+
+    useNexStore.setState({
+      mainView: 'settings',
+      settingsSection: 'plugins',
+      runners: [makeRunner('r1', 'M4 Studio'), makeRunner('r2', 'Linux Box')],
+      appPlugins: [builtinPlugin, providerPlugin],
+    });
+    render(<SettingsPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('app-plugin-card-browser-use')).toBeTruthy();
+      expect(screen.getByTestId('app-plugin-card-openrouter-preset')).toBeTruthy();
+    });
+
+    // Builtin plugin shows builtin badge and hides uninstall button.
+    expect(screen.getByTestId('app-plugin-builtin-badge-browser-use')).toBeTruthy();
+    expect(screen.queryByTestId('app-plugin-uninstall-browser-use')).toBeNull();
+    expect(screen.getByTestId('app-plugin-uninstall-openrouter-preset')).toBeTruthy();
+
+    // Category filter: providers shows only openrouter-preset.
+    fireEvent.click(screen.getByTestId('app-plugins-filter-providers'));
+    expect(screen.queryByTestId('app-plugin-card-browser-use')).toBeNull();
+    expect(screen.getByTestId('app-plugin-card-openrouter-preset')).toBeTruthy();
+
+    // Switch to builtin filter and update runner scope.
+    fireEvent.click(screen.getByTestId('app-plugins-filter-builtin'));
+    expect(screen.getByTestId('app-plugin-card-browser-use')).toBeTruthy();
+    expect(screen.queryByTestId('app-plugin-card-openrouter-preset')).toBeNull();
+
+    fireEvent.change(screen.getByTestId('app-plugin-scope-select-browser-use'), { target: { value: 'runners' } });
+    fireEvent.click(screen.getByTestId('app-plugin-runner-browser-use-r1'));
+    fireEvent.click(screen.getByTestId('app-plugin-save-browser-use'));
+
+    await waitFor(() => {
+      expect(putBodies.some((b) => b.includes('"scope":"runners"') && b.includes('"r1"'))).toBe(true);
+    });
+  });
+
+  it('renders Sync Models and Connect OAuth actions for ai.provider plugins', async () => {
+    const syncCalls: string[] = [];
+    const oauthCalls: string[] = [];
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+
+    const providerPlugin: AppPluginRecord = {
+      id: 'oauth-gw',
+      name: 'OAuth GW',
+      version: '1.0.0',
+      description: 'OAuth AI provider',
+      runtime: 'js',
+      builtin: false,
+      targets: ['server', 'ui'],
+      provides: ['ai.provider'],
+      scope: 'global',
+      allowed_runner_ids: [],
+      source_kind: 'dir',
+      install_dir: '/tmp/oauth-gw',
+      enabled: true,
+      config: {},
+      has_secrets: {},
+      last_run_at: 0,
+      created_at: 1,
+      updated_at: 1,
+      manifest: {
+        id: 'oauth-gw',
+        name: 'OAuth GW',
+        version: '1.0.0',
+        runtime: 'js',
+        provides: ['ai.provider'],
+        permissions: ['ai:provider', 'secrets'],
+        provider: {
+          driver: 'anthropic',
+          auth_mode: 'oauth',
+        },
+      },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+      const okJson = (d: unknown) =>
+        new Response(JSON.stringify(d), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (url.endsWith('/api/v1/app-plugins') && method === 'GET') {
+        return okJson([providerPlugin]);
+      }
+      if (url.endsWith('/api/v1/app-plugins/oauth-gw/sync-models') && method === 'POST') {
+        syncCalls.push(url);
+        return okJson({ ok: true, models: [{ id: 'm1' }, { id: 'm2' }] });
+      }
+      if (url.endsWith('/api/v1/app-plugins/oauth-gw/oauth/start') && method === 'POST') {
+        oauthCalls.push(url);
+        return okJson({ ok: true, data: { auth_url: 'https://auth.example.local/login', user_code: 'ABCD-1234' } });
+      }
+      return okJson([]);
+    });
+
+    useNexStore.setState({
+      mainView: 'settings',
+      settingsSection: 'plugins',
+      appPlugins: [providerPlugin],
+    });
+    render(<SettingsPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('app-plugin-provider-driver-oauth-gw')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId('app-plugin-sync-models-oauth-gw'));
+    await waitFor(() => {
+      expect(syncCalls.length).toBe(1);
+      expect(screen.getByTestId('app-plugin-feedback-oauth-gw').textContent).toContain('2');
+    });
+
+    fireEvent.click(screen.getByTestId('app-plugin-oauth-start-oauth-gw'));
+    await waitFor(() => {
+      expect(oauthCalls.length).toBe(1);
+      expect(openSpy).toHaveBeenCalledWith('https://auth.example.local/login', '_blank', 'noopener,noreferrer');
+      expect(screen.getByTestId('app-plugin-feedback-oauth-gw').textContent).toContain('ABCD-1234');
+    });
+  });
+
+  it('displays bundled workflows and skills metadata on workflow bundle plugin cards', async () => {
+    const wfBundlePlugin: AppPluginRecord = {
+      id: 'pr-bundle',
+      name: 'PR Bundle',
+      version: '1.0.0',
+      description: 'PR review workflows and skills',
+      runtime: 'js',
+      builtin: false,
+      targets: ['runner', 'ui'],
+      provides: ['workflow', 'agent.skill'],
+      scope: 'global',
+      allowed_runner_ids: [],
+      source_kind: 'dir',
+      install_dir: '/tmp/pr-bundle',
+      enabled: true,
+      config: {},
+      has_secrets: {},
+      last_run_at: 0,
+      created_at: 1,
+      updated_at: 1,
+      manifest: {
+        id: 'pr-bundle',
+        name: 'PR Bundle',
+        version: '1.0.0',
+        runtime: 'js',
+        provides: ['workflow', 'agent.skill'],
+        workflows: [{ name: 'pr-review', kind: 'prompt' }],
+        skills: [{ name: 'review-checklist', entry: 'skills/checklist.md' }],
+      },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/v1/app-plugins')) {
+        return new Response(JSON.stringify([wfBundlePlugin]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    useNexStore.setState({
+      mainView: 'settings',
+      settingsSection: 'plugins',
+      appPlugins: [wfBundlePlugin],
+    });
+    render(<SettingsPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('app-plugin-workflows-pr-bundle').textContent).toContain('/pr-review');
+      expect(screen.getByTestId('app-plugin-skills-pr-bundle').textContent).toContain('1');
+    });
+  });
 });

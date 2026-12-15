@@ -278,6 +278,8 @@ func New(cfg Config) (*Server, error) {
 	ctx := context.Background()
 	// Reset any stale 'online' runners persisted before a previous server restart/crash.
 	_ = s.store.MarkAllRunnersOffline(ctx)
+	prefs, _ := s.store.GetUserPreferences(ctx)
+	_ = s.appPluginHost.SeedBuiltins(ctx, appplugin.DefaultBuiltins(prefs))
 
 	s.registerRoutes()
 
@@ -405,6 +407,8 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		cp := p
 		if cp.ProxyMode == "server_proxy" {
 			cp.APIKey = "runner-proxy-token"
+			cp.ExtraHeaders = nil
+			cp.ProxyURL = ""
 			if s.cfg.PublicBaseURL != "" {
 				cp.BaseURL = strings.TrimRight(s.cfg.PublicBaseURL, "/") + "/llm-proxy/" + cp.ID
 			}
@@ -516,6 +520,55 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		}
 	}
 
+	allAppPlugins, appPluginsErr := s.store.ListAppPlugins(ctx)
+	pluginBundles := make([]protocol.PluginBundleSync, 0)
+	appPluginAllowed := func(rec store.AppPluginRecord) bool {
+		if rec.Scope == "" || rec.Scope == "global" || runnerID == "" {
+			return true
+		}
+		for _, rid := range rec.AllowedRunnerIDs {
+			if rid == runnerID {
+				return true
+			}
+		}
+		return false
+	}
+	for _, ap := range allAppPlugins {
+		man, pErr := appplugin.ParseManifest(ap.ManifestJSON)
+		hasRunnerTarget := sliceContainsFold(ap.Targets, appplugin.TargetRunner)
+		if !hasRunnerTarget && pErr == nil {
+			hasRunnerTarget = man.HasTarget(appplugin.TargetRunner)
+		}
+		if !hasRunnerTarget || !appPluginAllowed(ap) {
+			continue
+		}
+		if s.appPluginHost != nil {
+			if built, bErr := s.appPluginHost.BuildRunnerBundle(ctx, ap.ID); bErr == nil && built != nil {
+				pluginBundles = append(pluginBundles, *built)
+				continue
+			}
+		}
+		var perms []string
+		provides := ap.Provides
+		if pErr == nil {
+			perms = man.Permissions
+			if len(provides) == 0 {
+				provides = man.Provides
+			}
+		}
+		pluginBundles = append(pluginBundles, protocol.PluginBundleSync{
+			ID:          ap.ID,
+			Name:        ap.Name,
+			Version:     ap.Version,
+			Runtime:     ap.Runtime,
+			Builtin:     ap.Builtin,
+			Provides:    provides,
+			Permissions: perms,
+			Enabled:     ap.Enabled,
+			Config:      ap.Config,
+		})
+	}
+
 	return &protocol.ConfigSnapshot{
 		ConfigRev:            rev,
 		ServerBaseURL:        s.cfg.PublicBaseURL,
@@ -528,6 +581,8 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		SkillVisibilityRules: skillVisRules,
 		Plugins:              plugins,
 		PluginsSynced:        true,
+		PluginBundles:        pluginBundles,
+		PluginBundlesSynced:  appPluginsErr == nil,
 		Workflows:            allWorkflows,
 		MCPServers:           mcps,
 		CronJobs:             crons,
@@ -706,7 +761,33 @@ func (s *Server) handleLLMProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	targetURL := strings.TrimRight(prov.BaseURL, "/") + "/" + strings.TrimLeft(restPath, "/")
+	targetBaseURL := prov.BaseURL
+	apiKey := prov.APIKey
+	proxyURL := prov.ProxyURL
+	extraHeaders := make(map[string]string, len(prov.ExtraHeaders))
+	for k, v := range prov.ExtraHeaders {
+		extraHeaders[k] = v
+	}
+	if prov.PluginID != "" && s.appPluginHost != nil {
+		if resolved, rErr := s.appPluginHost.ResolveProviderRequest(r.Context(), prov.PluginID, ""); rErr == nil && resolved != nil {
+			if strings.TrimSpace(resolved.BaseURL) != "" {
+				targetBaseURL = strings.TrimSpace(resolved.BaseURL)
+			}
+			if strings.TrimSpace(resolved.APIKey) != "" {
+				apiKey = strings.TrimSpace(resolved.APIKey)
+			}
+			if strings.TrimSpace(resolved.ProxyURL) != "" {
+				proxyURL = strings.TrimSpace(resolved.ProxyURL)
+			}
+			for k, v := range resolved.Headers {
+				if strings.TrimSpace(k) != "" {
+					extraHeaders[k] = v
+				}
+			}
+		}
+	}
+
+	targetURL := strings.TrimRight(targetBaseURL, "/") + "/" + strings.TrimLeft(restPath, "/")
 	if r.URL.RawQuery != "" {
 		targetURL += "?" + r.URL.RawQuery
 	}
@@ -725,18 +806,30 @@ func (s *Server) handleLLMProxy(w http.ResponseWriter, r *http.Request) {
 		if b := r.Header.Get("anthropic-beta"); b != "" {
 			upReq.Header.Set("anthropic-beta", b)
 		}
-		if prov.APIKey != "" {
-			upReq.Header.Set("x-api-key", prov.APIKey)
+		if apiKey != "" {
+			upReq.Header.Set("x-api-key", apiKey)
 		}
 	} else {
-		if prov.APIKey != "" {
-			upReq.Header.Set("Authorization", "Bearer "+prov.APIKey)
+		if apiKey != "" {
+			upReq.Header.Set("Authorization", "Bearer "+apiKey)
 		}
+	}
+	for k, v := range extraHeaders {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "" || lk == "host" || lk == "content-length" {
+			continue
+		}
+		upReq.Header.Set(k, v)
 	}
 
 	hc := s.streamClient
 	if hc == nil {
 		hc = s.client
+	}
+	if strings.TrimSpace(proxyURL) != "" {
+		if proxiedHC, pErr := ai.HTTPClientWithProxy(hc, proxyURL); pErr == nil {
+			hc = proxiedHC
+		}
 	}
 	resp, err := hc.Do(upReq)
 	if err != nil {

@@ -67,19 +67,46 @@ func expandUserHome(p string) string {
 	return trimmed
 }
 
+// ErrBuiltinUninstall is returned when attempting to uninstall a compiled-in builtin plugin.
+var ErrBuiltinUninstall = errors.New("appplugin: builtin plugins cannot be uninstalled")
+
+func validateRegularFile(dir, rel string) error {
+	p := filepath.Join(dir, filepath.FromSlash(rel))
+	info, err := os.Stat(p)
+	if err != nil || info.IsDir() {
+		return fmt.Errorf("file %q not found", rel)
+	}
+	return nil
+}
+
 func validateInstalledFiles(dir string, m *Manifest) error {
 	if m.Backend != "" {
-		p := filepath.Join(dir, filepath.FromSlash(m.Backend))
-		info, err := os.Stat(p)
-		if err != nil || info.IsDir() {
-			return fmt.Errorf("appplugin: declared backend file %q not found", m.Backend)
+		if err := validateRegularFile(dir, m.Backend); err != nil {
+			return fmt.Errorf("appplugin: declared backend %w", err)
+		}
+	}
+	if m.RunnerEntry != "" {
+		if err := validateRegularFile(dir, m.RunnerEntry); err != nil {
+			return fmt.Errorf("appplugin: declared runner_entry %w", err)
 		}
 	}
 	if m.UI != nil && m.UI.Entry != "" {
-		p := filepath.Join(dir, filepath.FromSlash(m.UI.Entry))
-		info, err := os.Stat(p)
-		if err != nil || info.IsDir() {
-			return fmt.Errorf("appplugin: declared ui entry %q not found", m.UI.Entry)
+		if err := validateRegularFile(dir, m.UI.Entry); err != nil {
+			return fmt.Errorf("appplugin: declared ui.entry %w", err)
+		}
+	}
+	for i, wf := range m.Workflows {
+		if wf.Entry != "" {
+			if err := validateRegularFile(dir, wf.Entry); err != nil {
+				return fmt.Errorf("appplugin: declared workflows[%d].entry %w", i, err)
+			}
+		}
+	}
+	for i, sk := range m.Skills {
+		if sk.Entry != "" {
+			if err := validateRegularFile(dir, sk.Entry); err != nil {
+				return fmt.Errorf("appplugin: declared skills[%d].entry %w", i, err)
+			}
 		}
 	}
 	return nil
@@ -219,9 +246,15 @@ func (h *Host) saveInstalledPlugin(
 	}
 	enabled := true
 	cfg := map[string]any{}
+	scope := "global"
+	var allowedRunners []string
 	if existing != nil {
 		enabled = existing.Enabled
 		cfg = existing.Config
+		if existing.Scope != "" {
+			scope = existing.Scope
+		}
+		allowedRunners = existing.AllowedRunnerIDs
 	}
 	cfg = ApplyConfigDefaults(m, cfg)
 
@@ -231,18 +264,23 @@ func (h *Host) saveInstalledPlugin(
 	}
 
 	rec := store.AppPluginRecord{
-		ID:           m.ID,
-		Name:         m.Name,
-		Version:      m.Version,
-		Description:  m.Description,
-		Icon:         m.Icon,
-		Runtime:      m.Runtime,
-		SourceKind:   sourceKind,
-		SourcePath:   sourcePath,
-		InstallDir:   installDir,
-		ManifestJSON: normalizedManifest,
-		Enabled:      enabled,
-		Config:       cfg,
+		ID:               m.ID,
+		Name:             m.Name,
+		Version:          m.Version,
+		Description:      m.Description,
+		Icon:             m.Icon,
+		Runtime:          m.Runtime,
+		Builtin:          false,
+		Targets:          m.Targets,
+		Provides:         m.Provides,
+		Scope:            scope,
+		AllowedRunnerIDs: allowedRunners,
+		SourceKind:       sourceKind,
+		SourcePath:       sourcePath,
+		InstallDir:       installDir,
+		ManifestJSON:     normalizedManifest,
+		Enabled:          enabled,
+		Config:           cfg,
 	}
 	if err := h.store.UpsertAppPlugin(ctx, rec, nil); err != nil {
 		return nil, err
@@ -285,6 +323,9 @@ func (h *Host) Uninstall(ctx context.Context, pluginID string) error {
 	}
 	if rec == nil {
 		return nil
+	}
+	if rec.Builtin {
+		return ErrBuiltinUninstall
 	}
 	if err := h.store.DeleteAppPlugin(ctx, pluginID); err != nil {
 		return err

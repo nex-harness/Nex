@@ -620,12 +620,57 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 			}
 		}
 	}
+	if node != nil {
+		for _, b := range node.ListPluginBundles() {
+			if !b.Enabled || b.RunnerJS == "" {
+				continue
+			}
+			key := "bundle:" + b.ID
+			if seenPlugins[key] {
+				continue
+			}
+			seenPlugins[key] = true
+			if err := reg.LoadTSPlugin(key, "", b.RunnerJS); err != nil {
+				log.Printf("[runner] failed to load plugin bundle %s: %v", b.ID, err)
+				failedPluginNames = append(failedPluginNames, key)
+			} else {
+				loadedPluginNames = append(loadedPluginNames, key)
+			}
+		}
+	}
 	for _, failName := range failedPluginNames {
 		uiBridge.SetStatus(ctx, "plugin:"+failName, "load error", nil)
 	}
 
 	var extraTools []tools.Tool
 	var extraSections []ai.SystemSection
+
+	if node != nil {
+		for _, b := range node.ListPluginBundles() {
+			if !b.Enabled || len(b.Skills) == 0 {
+				continue
+			}
+			var sb strings.Builder
+			for _, sk := range b.Skills {
+				if sb.Len() > 0 {
+					sb.WriteString("\n\n---\n\n")
+				}
+				sb.WriteString("### Skill: ")
+				sb.WriteString(sk.Name)
+				if sk.Description != "" {
+					sb.WriteString(" — ")
+					sb.WriteString(sk.Description)
+				}
+				sb.WriteString("\n\n")
+				sb.WriteString(strings.TrimSpace(sk.ContentMD))
+			}
+			extraSections = append(extraSections, ai.SystemSection{
+				Category: agent.CatSkills,
+				Name:     "plugin_skills:" + b.ID,
+				Content:  sb.String(),
+			})
+		}
+	}
 
 	// 0. Hot-discover workspace/user .mcp.json servers & inject effective Vault credentials into MCP processes
 	credEnv, ok := ctx.Value(sessionEnvKey{}).(map[string]string)

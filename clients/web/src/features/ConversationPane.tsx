@@ -1926,6 +1926,7 @@ function Composer({
   const runnerBadgeStyle = useNexStore((s) => s.preferences.runner_badge_style);
   const skills = useNexStore((s) => s.skills);
   const plugins = useNexStore((s) => s.plugins);
+  const appPlugins = useNexStore((s) => s.appPlugins);
   const workflows = useNexStore((s) => s.workflows);
   const recentWorkspaces = useNexStore((s) => s.recentWorkspaces);
   const hiddenModelKeys = useNexStore((s) => s.hiddenModelKeys);
@@ -2298,6 +2299,24 @@ function Composer({
       });
     }
 
+    for (const p of appPlugins) {
+      if (!p.enabled) continue;
+      for (const wf of p.manifest?.workflows || []) {
+        if (!wf.name) continue;
+        const baseCmd = `/${wf.name}`;
+        const cmd = seen.has(baseCmd) ? `/${p.id}:${wf.name}` : baseCmd;
+        if (seen.has(cmd)) continue;
+        seen.add(cmd);
+        list.push({
+          command: cmd,
+          insertText: `${cmd} `,
+          badge: p.name || p.id,
+          group: 'workflow',
+          description: wf.description || wf.title || wf.name,
+        });
+      }
+    }
+
     for (const sk of skills) {
       if (!sk.enabled || !sk.name) continue;
       const cmd = `/${sk.name}`;
@@ -2312,7 +2331,7 @@ function Composer({
       });
     }
     return list;
-  }, [plugins, workflows, workspaceWorkflows, skills, locale]);
+  }, [plugins, appPlugins, workflows, workspaceWorkflows, skills, locale]);
 
   // Discover workspace-local .nex/workflows/* from the Runner whenever the `/` menu opens.
   const slashMenuOpen = acTrigger?.kind === 'slash';

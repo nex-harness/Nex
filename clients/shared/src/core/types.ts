@@ -1243,19 +1243,57 @@ export interface AppPluginAction {
   description?: string;
 }
 
+export interface AppPluginWorkflowManifest {
+  name: string;
+  title?: string;
+  description?: string;
+  kind?: 'prompt' | 'code' | string;
+  entry?: string;
+  body?: string;
+  thinking_effort?: string;
+  permission_mode?: string;
+}
+
+export interface AppPluginSkillManifest {
+  name: string;
+  description?: string;
+  entry: string;
+}
+
+export interface AppPluginProviderManifest {
+  driver?: string;
+  base_url?: string;
+  default_headers?: Record<string, string>;
+  proxy_url?: string;
+  proxy_mode?: 'direct' | 'server_proxy' | string;
+  auth_mode?: 'api_key' | 'oauth' | 'custom' | 'none' | string;
+}
+
+export interface AppPluginStreamManifest {
+  kind?: 'screencast' | 'webrtc' | 'iframe' | string;
+  supports_handoff?: boolean;
+  tool_prefix?: string;
+}
+
 export interface AppPluginManifest {
   id: string;
   name: string;
   version: string;
   description?: string;
   icon?: string;
-  runtime?: 'js' | 'wasm' | string;
+  runtime?: 'declarative' | 'js' | 'builtin' | 'sidecar' | 'wasm' | string;
+  targets?: string[];
   backend?: string;
+  runner_entry?: string;
   ui?: AppPluginUIManifest;
   provides?: string[];
   permissions?: string[];
   settings_schema?: AppPluginSettingField[];
   actions?: AppPluginAction[];
+  provider?: AppPluginProviderManifest;
+  workflows?: AppPluginWorkflowManifest[];
+  skills?: AppPluginSkillManifest[];
+  stream?: AppPluginStreamManifest;
 }
 
 export interface AppPluginRecord {
@@ -1265,7 +1303,12 @@ export interface AppPluginRecord {
   description: string;
   icon?: string;
   runtime: string;
-  source_kind: 'dir' | 'archive' | string;
+  builtin?: boolean;
+  targets?: string[];
+  provides?: string[];
+  scope?: 'global' | 'runners' | string;
+  allowed_runner_ids?: string[];
+  source_kind: 'dir' | 'archive' | 'builtin' | string;
   source_path?: string;
   install_dir: string;
   manifest: AppPluginManifest;

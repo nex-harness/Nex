@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nex-harness/nex/pkg/appplugin"
 	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/store"
 )
@@ -415,4 +416,410 @@ func TestAppPluginAssetAuthBoundary(t *testing.T) {
 		t.Fatalf("expected 401 for unauthenticated RPC, got resp=%v err=%v", rpcResp, err)
 	}
 	rpcResp.Body.Close()
+}
+
+func TestAppPluginFilteringScopeSnapshotAndBuiltinProtection(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer srv.Close()
+
+	ctx := context.Background()
+	// New(...) auto-seeds browser-use and computer-use builtin plugins.
+	if bRec, err := st.GetAppPlugin(ctx, appplugin.BuiltinBrowserUseID); err != nil || bRec == nil || !bRec.Builtin {
+		t.Fatalf("expected auto-seeded browser-use builtin, got rec=%+v err=%v", bRec, err)
+	}
+	if cRec, err := st.GetAppPlugin(ctx, appplugin.BuiltinComputerUseID); err != nil || cRec == nil || !cRec.Builtin {
+		t.Fatalf("expected auto-seeded computer-use builtin, got rec=%+v err=%v", cRec, err)
+	}
+
+	provDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(provDir, "manifest.json"), []byte(`{
+		"id": "deepseek-preset",
+		"name": "DeepSeek",
+		"version": "1.0.0",
+		"runtime": "declarative",
+		"provides": ["ai.provider"],
+		"provider": {"driver": "openai_chat", "base_url": "https://api.deepseek.com/v1"}
+	}`), 0o600)
+	if _, err := srv.appPluginHost.InstallFromDir(ctx, provDir); err != nil {
+		t.Fatalf("install provider plugin: %v", err)
+	}
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Filter by provide=ai.provider
+	resp, err := http.Get(ts.URL + "/api/v1/app-plugins?provide=ai.provider")
+	if err != nil {
+		t.Fatalf("list filtered by provide: %v", err)
+	}
+	var filtered []store.AppPluginRecord
+	_ = json.NewDecoder(resp.Body).Decode(&filtered)
+	resp.Body.Close()
+	if len(filtered) != 1 || filtered[0].ID != "deepseek-preset" {
+		t.Fatalf("expected only deepseek-preset for provide=ai.provider, got %+v", filtered)
+	}
+
+	// Filter by target=runner returns both seeded builtins
+	resp2, err := http.Get(ts.URL + "/api/v1/app-plugins?target=runner")
+	if err != nil {
+		t.Fatalf("list filtered by target: %v", err)
+	}
+	var runnerList []store.AppPluginRecord
+	_ = json.NewDecoder(resp2.Body).Decode(&runnerList)
+	resp2.Body.Close()
+	if len(runnerList) != 2 {
+		t.Fatalf("expected 2 builtin runner plugins, got %+v", runnerList)
+	}
+
+	// Update scope & allowed_runner_ids on browser-use
+	putBody := []byte(`{"enabled":false,"scope":"runners","allowed_runner_ids":["run_a"]}`)
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/app-plugins/browser-use", bytes.NewReader(putBody))
+	putResp, err := http.DefaultClient.Do(req)
+	if err != nil || putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT browser-use failed: resp=%v err=%v", putResp, err)
+	}
+	putResp.Body.Close()
+
+	snapA, err := srv.buildConfigSnapshot(ctx, "run_a")
+	if err != nil {
+		t.Fatalf("snapshot run_a: %v", err)
+	}
+	if !snapA.PluginBundlesSynced || len(snapA.PluginBundles) != 2 {
+		t.Fatalf("unexpected snapshot PluginBundles for run_a: synced=%v bundles=%+v", snapA.PluginBundlesSynced, snapA.PluginBundles)
+	}
+	var foundBrowserA bool
+	for _, b := range snapA.PluginBundles {
+		if b.ID == appplugin.BuiltinBrowserUseID {
+			foundBrowserA = true
+			if b.Enabled {
+				t.Fatalf("expected browser-use disabled in run_a snapshot, got %+v", b)
+			}
+		}
+	}
+	if !foundBrowserA {
+		t.Fatalf("expected browser-use bundle in run_a snapshot, got %+v", snapA.PluginBundles)
+	}
+
+	snapB, err := srv.buildConfigSnapshot(ctx, "run_b")
+	if err != nil {
+		t.Fatalf("snapshot run_b: %v", err)
+	}
+	for _, b := range snapB.PluginBundles {
+		if b.ID == appplugin.BuiltinBrowserUseID {
+			t.Fatalf("expected browser-use excluded from run_b by scope=runners, got %+v", snapB.PluginBundles)
+		}
+	}
+
+	// Builtin uninstall returns 400 Bad Request
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/app-plugins/browser-use", nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil || delResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 deleting builtin plugin, got resp=%v err=%v", delResp, err)
+	}
+	delResp.Body.Close()
+}
+
+func TestBuiltinPluginsBidirectionalPrefsSync(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer srv.Close()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Plugin PUT -> Preferences
+	putBody := []byte(`{"enabled":false,"config":{"mode":"attach_cdp","headless":false,"profile_mode":"ephemeral"}}`)
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/app-plugins/browser-use", bytes.NewReader(putBody))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT browser-use: resp=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	prefResp, err := http.Get(ts.URL + "/api/v1/preferences")
+	if err != nil {
+		t.Fatalf("GET preferences: %v", err)
+	}
+	var prefs store.UserPreferences
+	_ = json.NewDecoder(prefResp.Body).Decode(&prefs)
+	prefResp.Body.Close()
+	if prefs.BrowserEnabled || prefs.BrowserHeadless || prefs.BrowserMode != "attach_cdp" || prefs.BrowserProfileMode != "ephemeral" {
+		t.Fatalf("expected browser prefs synced from plugin PUT, got %+v", prefs)
+	}
+
+	// 2. Preferences PUT -> Plugin
+	prefs.ComputerEnabled = false
+	prefs.ComputerMaxLongEdge = 1600
+	prefs.DisplayCodec = "av1"
+	prefBytes, _ := json.Marshal(prefs)
+	prefReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/preferences", bytes.NewReader(prefBytes))
+	prefPutResp, err := http.DefaultClient.Do(prefReq)
+	if err != nil || prefPutResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT preferences: resp=%v err=%v", prefPutResp, err)
+	}
+	prefPutResp.Body.Close()
+
+	plugResp, err := http.Get(ts.URL + "/api/v1/app-plugins/computer-use")
+	if err != nil {
+		t.Fatalf("GET computer-use: %v", err)
+	}
+	var compRec store.AppPluginRecord
+	_ = json.NewDecoder(plugResp.Body).Decode(&compRec)
+	plugResp.Body.Close()
+	if compRec.Enabled || compRec.Config["max_long_edge"] != float64(1600) || compRec.Config["display_codec"] != "av1" {
+		t.Fatalf("expected computer-use plugin synced from preferences PUT, got %+v", compRec)
+	}
+}
+
+func TestAIProviderPluginMaterializationOAuthSyncAndProxy(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var gotAuth, gotCustomHeader string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotAuth = r.Header.Get("Authorization")
+		gotCustomHeader = r.Header.Get("X-Provider-Tag")
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer srv.Close()
+
+	pluginDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(pluginDir, "manifest.json"), []byte(fmt.Sprintf(`{
+		"id": "custom-gw",
+		"name": "Custom GW",
+		"version": "1.0.0",
+		"runtime": "js",
+		"backend": "backend.js",
+		"provides": ["ai.provider"],
+		"permissions": ["ai:provider", "secrets", "kv"],
+		"provider": {
+			"driver": "openai_chat",
+			"base_url": %q,
+			"proxy_mode": "server_proxy",
+			"auth_mode": "oauth",
+			"models": [{"id": "gw-seed", "display_name": "GW Seed", "context_window": 128000}]
+		}
+	}`, upstream.URL)), 0o600)
+	_ = os.WriteFile(filepath.Join(pluginDir, "backend.js"), []byte(`
+		exports.oauthStart = function() {
+			return { auth_url: "https://oauth.example.local/auth?state=s1", state: "s1" };
+		};
+		exports.oauthCallback = function(params) {
+			nex.secrets.set("access_token", "oauth-tok-" + params.code);
+			return { ok: true };
+		};
+		exports.resolveRequest = function() {
+			var tok = nex.secrets.get("access_token") || "seed-tok";
+			return { api_key: tok, headers: { "X-Provider-Tag": "from-js-" + tok } };
+		};
+		exports.listModels = function() {
+			return [{ id: "gw-live-1", display_name: "GW Live 1", context_window: 200000, supports_tools: true }];
+		};
+	`), 0o600)
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Install via API
+	bodyBytes, _ := json.Marshal(map[string]string{"path": pluginDir})
+	instResp, err := http.Post(ts.URL+"/api/v1/app-plugins/install-dir", "application/json", bytes.NewReader(bodyBytes))
+	if err != nil || instResp.StatusCode != http.StatusCreated {
+		t.Fatalf("install provider plugin: resp=%v err=%v", instResp, err)
+	}
+	instResp.Body.Close()
+
+	// Verify materialized provider exists in /api/v1/providers
+	provResp, err := http.Get(ts.URL + "/api/v1/providers")
+	if err != nil {
+		t.Fatalf("list providers: %v", err)
+	}
+	var providers []store.ProviderRecord
+	_ = json.NewDecoder(provResp.Body).Decode(&providers)
+	provResp.Body.Close()
+	var found bool
+	for _, p := range providers {
+		if p.ID == "plugin:custom-gw" && p.PluginID == "custom-gw" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected materialized provider plugin:custom-gw in %+v", providers)
+	}
+
+	// OAuth start + callback updates token used by llm-proxy
+	startResp, err := http.Post(ts.URL+"/api/v1/app-plugins/custom-gw/oauth/start", "application/json", strings.NewReader(`{}`))
+	if err != nil || startResp.StatusCode != http.StatusOK {
+		t.Fatalf("oauth/start: resp=%v err=%v", startResp, err)
+	}
+	startResp.Body.Close()
+
+	cbResp, err := http.Get(ts.URL + "/api/v1/app-plugins/custom-gw/oauth/callback?code=xyz")
+	if err != nil || cbResp.StatusCode != http.StatusOK {
+		t.Fatalf("oauth/callback: resp=%v err=%v", cbResp, err)
+	}
+	cbResp.Body.Close()
+
+	// Sync models dynamically
+	syncResp, err := http.Post(ts.URL+"/api/v1/app-plugins/custom-gw/sync-models", "application/json", strings.NewReader(`{}`))
+	if err != nil || syncResp.StatusCode != http.StatusOK {
+		t.Fatalf("sync-models: resp=%v err=%v", syncResp, err)
+	}
+	var syncOut struct {
+		OK     bool `json:"ok"`
+		Models []struct {
+			ID string `json:"id"`
+		} `json:"models"`
+	}
+	_ = json.NewDecoder(syncResp.Body).Decode(&syncOut)
+	syncResp.Body.Close()
+	if !syncOut.OK || len(syncOut.Models) != 1 || syncOut.Models[0].ID != "gw-live-1" {
+		t.Fatalf("unexpected sync-models response: %+v", syncOut)
+	}
+
+	// Proxy forwards dynamic OAuth token & custom header
+	proxyResp, err := http.Post(ts.URL+"/llm-proxy/plugin:custom-gw/chat/completions", "application/json", strings.NewReader(`{}`))
+	if err != nil || proxyResp.StatusCode != http.StatusOK {
+		t.Fatalf("llm-proxy failed: resp=%v err=%v", proxyResp, err)
+	}
+	proxyResp.Body.Close()
+
+	mu.Lock()
+	if gotAuth != "Bearer oauth-tok-xyz" || gotCustomHeader != "from-js-oauth-tok-xyz" {
+		mu.Unlock()
+		t.Fatalf("unexpected upstream headers: auth=%q tag=%q", gotAuth, gotCustomHeader)
+	}
+	mu.Unlock()
+
+	// Uninstall removes materialized provider
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/app-plugins/custom-gw", nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil || delResp.StatusCode != http.StatusOK {
+		t.Fatalf("delete provider plugin: resp=%v err=%v", delResp, err)
+	}
+	delResp.Body.Close()
+	if _, err := st.GetProvider(context.Background(), "plugin:custom-gw"); err == nil {
+		t.Fatalf("expected plugin:custom-gw provider deleted after uninstall")
+	}
+}
+
+func TestWorkflowBundlePluginSnapshotSync(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer srv.Close()
+
+	pluginDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(pluginDir, "workflows"), 0o700)
+	_ = os.MkdirAll(filepath.Join(pluginDir, "skills"), 0o700)
+	_ = os.WriteFile(filepath.Join(pluginDir, "workflows", "pr-review.md"), []byte("Review PR carefully: {{args}}"), 0o600)
+	_ = os.WriteFile(filepath.Join(pluginDir, "skills", "review-checklist.md"), []byte("# Checklist\n- Check error handling"), 0o600)
+	_ = os.WriteFile(filepath.Join(pluginDir, "runner.ts"), []byte(`
+export default function(nex: any) {
+  nex.registerTool("pr_lint_hint", {
+    description: "Return lint hint",
+    inputSchema: { type: "object", properties: {} },
+    execute() { return "no lint issues"; }
+  });
+}
+`), 0o600)
+	_ = os.WriteFile(filepath.Join(pluginDir, "manifest.json"), []byte(`{
+		"id": "pr-bundle",
+		"name": "PR Review Bundle",
+		"version": "1.0.0",
+		"runtime": "js",
+		"runner_entry": "runner.ts",
+		"provides": ["workflow", "agent.skill", "agent.tool"],
+		"permissions": ["workflow:run", "tool:register"],
+		"workflows": [
+			{
+				"name": "pr-review",
+				"title": "PR Review",
+				"description": "Structured PR review",
+				"kind": "prompt",
+				"entry": "workflows/pr-review.md"
+			}
+		],
+		"skills": [
+			{
+				"name": "review-checklist",
+				"description": "PR checklist",
+				"entry": "skills/review-checklist.md"
+			}
+		]
+	}`), 0o600)
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	bodyBytes, _ := json.Marshal(map[string]string{"path": pluginDir})
+	instResp, err := http.Post(ts.URL+"/api/v1/app-plugins/install-dir", "application/json", bytes.NewReader(bodyBytes))
+	if err != nil || instResp.StatusCode != http.StatusCreated {
+		t.Fatalf("install workflow bundle: resp=%v err=%v", instResp, err)
+	}
+	instResp.Body.Close()
+
+	snap, err := srv.buildConfigSnapshot(context.Background(), "run_1")
+	if err != nil {
+		t.Fatalf("buildConfigSnapshot: %v", err)
+	}
+	var found *protocol.PluginBundleSync
+	for i := range snap.PluginBundles {
+		if snap.PluginBundles[i].ID == "pr-bundle" {
+			found = &snap.PluginBundles[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("expected pr-bundle in PluginBundles, got %+v", snap.PluginBundles)
+	}
+	if found.RunnerJS == "" || found.RunnerJSHash == "" {
+		t.Fatalf("expected compiled RunnerJS and hash in bundle, got %+v", found)
+	}
+	if len(found.Workflows) != 1 || found.Workflows[0].Name != "pr-review" || !strings.Contains(found.Workflows[0].Body, "Review PR carefully") {
+		t.Fatalf("unexpected bundled workflows: %+v", found.Workflows)
+	}
+	if len(found.Skills) != 1 || found.Skills[0].Name != "review-checklist" || !strings.Contains(found.Skills[0].ContentMD, "Check error handling") {
+		t.Fatalf("unexpected bundled skills: %+v", found.Skills)
+	}
 }

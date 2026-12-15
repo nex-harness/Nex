@@ -204,6 +204,10 @@ type Node struct {
 
 	envMu      sync.RWMutex
 	envProfile *protocol.RunnerEnvironmentProfile
+
+	pluginBundlesMu     sync.RWMutex
+	pluginBundles       map[string]protocol.PluginBundleSync
+	pluginBundlesSynced bool
 }
 
 // DefaultWorkspaceDirName is the default workspace folder name created under the user's home directory.
@@ -305,7 +309,9 @@ func NewNode(cfg Config) (*Node, error) {
 		pendingApproval: make(map[string]pendingToolApproval),
 		pendingUI:       make(map[string]chan protocol.UIResolvePayload),
 		pendingRPC:      make(map[string]chan protocol.Envelope),
+		pluginBundles:   make(map[string]protocol.PluginBundleSync),
 	}
+	n.loadPluginBundlesFromDisk()
 	n.updater = newUpdater(n)
 	n.reconcileOrphanedLocalSessions(context.Background())
 	return n, nil
@@ -1161,6 +1167,9 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 			_ = os.MkdirAll(dir, 0o700)
 			_ = os.WriteFile(filepath.Join(dir, "bundle.js"), []byte(pl.CompiledJS), 0o600)
 		}
+	}
+	if snap.PluginBundlesSynced || snap.PluginBundles != nil {
+		n.syncPluginBundles(snap.PluginBundles)
 	}
 	if snap.Workflows != nil {
 		if existingWfs, err := n.store.ListWorkflows(ctx); err == nil {
@@ -2297,6 +2306,97 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 			_ = n.sendEnvelope(ctx, reply)
 		}()
 	}
+}
+
+func (n *Node) pluginBundlesPath() string {
+	return filepath.Join(n.cfg.DataDir, "plugin_bundles.json")
+}
+
+func (n *Node) loadPluginBundlesFromDisk() {
+	raw, err := os.ReadFile(n.pluginBundlesPath())
+	if err != nil {
+		return
+	}
+	var list []protocol.PluginBundleSync
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return
+	}
+	next := make(map[string]protocol.PluginBundleSync, len(list))
+	for _, b := range list {
+		if b.ID == "" {
+			continue
+		}
+		next[b.ID] = b
+	}
+	n.pluginBundlesMu.Lock()
+	n.pluginBundles = next
+	n.pluginBundlesSynced = true
+	n.pluginBundlesMu.Unlock()
+}
+
+func (n *Node) syncPluginBundles(bundles []protocol.PluginBundleSync) {
+	next := make(map[string]protocol.PluginBundleSync, len(bundles))
+	ordered := make([]protocol.PluginBundleSync, 0, len(bundles))
+	for _, b := range bundles {
+		if b.ID == "" {
+			continue
+		}
+		next[b.ID] = b
+	}
+	for _, b := range next {
+		ordered = append(ordered, b)
+	}
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].ID < ordered[j].ID })
+
+	n.pluginBundlesMu.Lock()
+	n.pluginBundles = next
+	n.pluginBundlesSynced = true
+	n.pluginBundlesMu.Unlock()
+
+	if data, err := json.MarshalIndent(ordered, "", "  "); err == nil {
+		dest := n.pluginBundlesPath()
+		_ = os.MkdirAll(filepath.Dir(dest), 0o700)
+		tmp := dest + ".tmp"
+		if wErr := os.WriteFile(tmp, data, 0o600); wErr == nil {
+			_ = os.Rename(tmp, dest)
+		}
+	}
+}
+
+// PluginBundle returns the cached unified plugin bundle for id if present.
+func (n *Node) PluginBundle(id string) (protocol.PluginBundleSync, bool) {
+	n.pluginBundlesMu.RLock()
+	defer n.pluginBundlesMu.RUnlock()
+	b, ok := n.pluginBundles[id]
+	return b, ok
+}
+
+// ListPluginBundles returns all synced plugin bundles sorted by ID.
+func (n *Node) ListPluginBundles() []protocol.PluginBundleSync {
+	n.pluginBundlesMu.RLock()
+	defer n.pluginBundlesMu.RUnlock()
+	out := make([]protocol.PluginBundleSync, 0, len(n.pluginBundles))
+	for _, b := range n.pluginBundles {
+		out = append(out, b)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// IsBuiltinPluginEnabled reports the effective enabled state of a builtin plugin.
+// When plugin bundles have been synced from Server, missing entries mean the plugin was
+// excluded by runner scope and therefore disabled; before any sync occurs, it falls back
+// to fallback.
+func (n *Node) IsBuiltinPluginEnabled(id string, fallback bool) bool {
+	n.pluginBundlesMu.RLock()
+	defer n.pluginBundlesMu.RUnlock()
+	if b, ok := n.pluginBundles[id]; ok {
+		return b.Enabled
+	}
+	if n.pluginBundlesSynced {
+		return false
+	}
+	return fallback
 }
 
 func computeExecutableSHA256() string {
