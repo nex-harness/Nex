@@ -58,6 +58,7 @@ type Loop struct {
 
 	mu                      sync.Mutex
 	emitMu                  sync.Mutex
+	permMu                  sync.RWMutex // guards cfg.PermissionMode, which may change mid-run
 	messages                []ai.Message
 	roundEvidence           []ai.Message // active only during a goal round, independent of compaction
 	steerQ                  []ai.Message
@@ -81,7 +82,7 @@ func NewLoop(cfg LoopConfig, history []ai.Message) *Loop {
 		cfg.MaxTurns = 0
 	}
 	if cfg.PermissionMode == "" {
-		cfg.PermissionMode = PermissionFullAccess
+		cfg.PermissionMode = PermissionInteractive
 	}
 	if cfg.TriggerSource == "" {
 		cfg.TriggerSource = "chat"
@@ -112,6 +113,26 @@ func NewLoop(cfg LoopConfig, history []ai.Message) *Loop {
 		l.lastObservedMsgCount = len(msgs)
 	}
 	return l
+}
+
+// PermissionMode returns the permission mode applied to tool calls that have not
+// started yet.
+func (l *Loop) PermissionMode() PermissionMode {
+	l.permMu.RLock()
+	defer l.permMu.RUnlock()
+	return l.cfg.PermissionMode
+}
+
+// SetPermissionMode changes the permission mode of an in-flight run. It is safe to
+// call from another goroutine: the next tool call observes the new mode, so a user
+// switching to full access mid-turn stops seeing approval prompts immediately.
+func (l *Loop) SetPermissionMode(mode PermissionMode) {
+	if strings.TrimSpace(string(mode)) == "" {
+		return
+	}
+	l.permMu.Lock()
+	l.cfg.PermissionMode = mode
+	l.permMu.Unlock()
 }
 
 // Steer enqueues an immediate steering message, interrupting any active LLM stream
@@ -1252,7 +1273,7 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 
 	// 2. Permission Guard Check (Online Interactive vs Headless Autonomous)
 	if !toolImpl.IsReadOnly(args) {
-		switch l.cfg.PermissionMode {
+		switch mode := l.PermissionMode(); mode {
 		case PermissionReadOnly:
 			res := tools.Result{Output: "permission denied: session is in read-only mode", IsError: true}
 			l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
@@ -1263,9 +1284,10 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 			l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
 			return res, nil
 
-		case PermissionAutonomous:
-			// Autonomous scheduled / background tasks are explicitly authorized by the user to run
-			// without interactive approval prompts (still subject to tool-level safety guards).
+		case PermissionFullAccess, PermissionAutonomous:
+			// Full access and autonomous scheduled / background tasks are explicitly authorized
+			// by the user to run without interactive approval prompts (still subject to
+			// tool-level safety guards).
 			break
 
 		case PermissionInteractive:
@@ -1303,6 +1325,12 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 			if l.cfg.ApprovalGrants != nil {
 				l.cfg.ApprovalGrants.RecordApproval(req)
 			}
+
+		default:
+			// Fail closed: an unknown mode must never bypass the permission guard.
+			res := tools.Result{Output: fmt.Sprintf("permission denied: unsupported permission mode %q", mode), IsError: true}
+			l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
+			return res, nil
 		}
 	}
 

@@ -614,6 +614,7 @@ export function ApprovalBanner({
   reason,
   command,
   onApprove,
+  onApproveFullAccess,
   onDeny,
 }: {
   locale: LocaleCode;
@@ -621,6 +622,8 @@ export function ApprovalBanner({
   reason?: string;
   command?: string;
   onApprove: () => void;
+  /** Optional: approve this call and switch the session to full access (web parity). */
+  onApproveFullAccess?: () => void;
   onDeny: () => void;
 }) {
   const colors = useTheme();
@@ -669,6 +672,19 @@ export function ApprovalBanner({
           </Text>
         </Pressable>
       </View>
+      {onApproveFullAccess && (
+        <Pressable
+          onPress={() => {
+            void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+            onApproveFullAccess();
+          }}
+          style={[styles.approvalBtn, { marginTop: 8, borderColor: colors.borderStrong, backgroundColor: colors.surface }]}
+        >
+          <Text style={[styles.approvalBtnText, { color: colors.foreground }]}>
+            {formatMsg(locale, 'modal.allowAndSwitchToFull')}
+          </Text>
+        </Pressable>
+      )}
     </View>
   );
 }

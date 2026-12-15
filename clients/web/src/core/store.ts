@@ -736,6 +736,8 @@ export interface AppState {
   modelOrder: Record<string, string[]>;
   thinkingEffort: ThinkingEffort;
   permissionMode: 'full_access' | 'interactive' | 'read_only' | 'plan';
+  /** Default mode applied to brand-new sessions (persisted in localStorage). */
+  defaultPermissionMode: 'full_access' | 'interactive' | 'read_only' | 'plan';
   activeSessionId: string;
   composerText: string;
   composerSessionRefs: Record<string, string>;
@@ -806,6 +808,7 @@ export interface AppState {
   reorderProviderModels: (providerId: string, orderedIds: string[]) => void;
   setThinkingEffort: (effort: ThinkingEffort) => void;
   setPermissionMode: (mode: 'full_access' | 'interactive' | 'read_only' | 'plan') => void;
+  setDefaultPermissionMode: (mode: 'full_access' | 'interactive' | 'read_only' | 'plan') => void;
   updateThemeQuick: (theme: UserPreferences['theme']) => Promise<void>;
   pushNotificationToast: (toast: Omit<InAppNotificationToast, 'id' | 'createdAt'>) => void;
   dismissNotificationToast: (id: string) => void;
@@ -1198,6 +1201,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     }
     return 'interactive';
   })(),
+  defaultPermissionMode: readDraftPermissionMode(),
   activeSessionId: '',
   composerText: readPersistedComposerDraft(''),
   composerSessionRefs: {},
@@ -1596,7 +1600,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     const cur = get();
     if (!cur.activeSessionId) {
       safeStorageSet('nex.permissionMode', mode);
-      set({ permissionMode: mode });
+      set({ permissionMode: mode, defaultPermissionMode: mode });
       return;
     }
     const sid = cur.activeSessionId;
@@ -1613,6 +1617,16 @@ export const useNexStore = create<AppState>((set, get) => ({
         body: JSON.stringify({ permission_mode: mode }),
       }).catch(() => {});
     }
+  },
+  setDefaultPermissionMode: (mode) => {
+    // The default for new sessions is a client-side preference and must persist even
+    // while a conversation is open (Settings used to silently patch the active session
+    // instead, so the chosen default never survived "New task").
+    safeStorageSet('nex.permissionMode', mode);
+    set((s) => ({
+      defaultPermissionMode: mode,
+      ...(s.activeSessionId ? {} : { permissionMode: mode }),
+    }));
   },
 
   updateThemeQuick: async (theme) => {
@@ -3110,7 +3124,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         selectedProviderId: resolvedDraft.providerId,
         selectedModelId: resolvedDraft.modelId,
         thinkingEffort: s.draftThinkingEffort,
-        permissionMode: readDraftPermissionMode(),
+        permissionMode: s.defaultPermissionMode,
         sidePaneBySession: pruneSidePaneCache(savedSidePaneBySession, nextKey),
         sidePaneVisible: finalSidePane.sidePaneVisible,
         rightTabs: finalSidePane.rightTabs,

@@ -522,6 +522,11 @@ func (s *Server) ingestRunnerSessionEvent(ctx context.Context, rc *runnerConn, e
 			if existingTitle != "" && existingTitle != "Runner Session" && existingTitle != "New Conversation" {
 				meta.Title = existingSess.Title
 			}
+			// Same for the permission mode: the Server owns it (PATCH /api/v1/sessions/{id}
+			// and pushes it down), so a replayed or stale runner SessionMeta must not revert it.
+			if existingMode := strings.TrimSpace(existingSess.PermissionMode); existingMode != "" {
+				meta.PermissionMode = existingMode
+			}
 		}
 		_, _ = s.store.CreateOrUpdateSession(ctx, meta)
 	} else if existingSess == nil {
@@ -929,6 +934,7 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 			s.handleClientAbort(ctx, cc, env)
 
 		case protocol.TypeSessionSteer, protocol.TypeSessionFollowUp, protocol.TypeSessionBgTaskStop,
+			protocol.TypeSessionConfig,
 			protocol.TypeApprovalResolve, protocol.TypeUIResolve, protocol.TypeBrowserInput, protocol.TypeBrowserHandoff,
 			protocol.TypeComputerInput, protocol.TypeComputerHandoff,
 			protocol.TypeDisplayInput, protocol.TypeDisplayHandoff, protocol.TypeDisplayWebRTCICE:

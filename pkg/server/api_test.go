@@ -369,6 +369,13 @@ func TestRunnerBrowseDirsEndpointAndCRUDRoutes(t *testing.T) {
 	}
 	_ = patchResp.Body.Close()
 
+	badPermReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/sessions/s_crud", bytes.NewReader([]byte(`{"permission_mode":"root_override"}`)))
+	badPermResp, err := http.DefaultClient.Do(badPermReq)
+	if err != nil || badPermResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unsupported permission_mode, got %v %v", badPermResp, err)
+	}
+	_ = badPermResp.Body.Close()
+
 	for _, ep := range []string{
 		"/api/v1/sessions/s_crud",
 		"/api/v1/sessions/s_crud/events",

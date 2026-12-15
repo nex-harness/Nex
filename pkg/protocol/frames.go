@@ -59,6 +59,7 @@ const (
 	TypeSessionSteer      = "session.steer"
 	TypeSessionFollowUp   = "session.follow_up"
 	TypeSessionAbort      = "session.abort"
+	TypeSessionConfig     = "session.config"
 	TypeSessionBgTaskStop = "session.bg_task_stop"
 	TypeSessionEvent      = "session.event"
 	TypeSessionForkSync   = "session.fork_sync"
@@ -608,6 +609,13 @@ type RunnerWelcomePayload struct {
 type ClientSubscribePayload struct {
 	SessionID   string `json:"session_id"`
 	LastSeenSeq uint64 `json:"last_seen_seq"`
+}
+
+// SessionConfigPayload pushes live session settings to a Runner so an already-running
+// turn reacts immediately instead of waiting for the next session.prompt.
+type SessionConfigPayload struct {
+	SessionID      string `json:"session_id,omitempty"`
+	PermissionMode string `json:"permission_mode,omitempty"`
 }
 
 // BackgroundTaskInfo describes an active or terminal detached background command or subagent.

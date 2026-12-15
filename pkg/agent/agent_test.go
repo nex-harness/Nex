@@ -377,9 +377,10 @@ func TestLoopSteerInterruptsRunningToolAndSilentCanceledStream(t *testing.T) {
 	}
 
 	loopRef = NewLoop(LoopConfig{
-		Provider: prov,
-		Model:    "test-model",
-		Tools:    []tools.Tool{slowTool},
+		Provider:       prov,
+		Model:          "test-model",
+		PermissionMode: PermissionFullAccess,
+		Tools:          []tools.Tool{slowTool},
 	}, nil)
 
 	go func() {

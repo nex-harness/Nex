@@ -604,6 +604,19 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 
 	// 1. Mount MCP `codemode` sandbox tool (enforcing plugin hooks + interactive approvals on every inner call!)
 	approver := &runnerApprover{node: node, sessionID: sess.ID, hasUI: hasUI}
+	// The mode can change mid-turn (the approval dialog offers "allow and switch to full
+	// access"), so read it live instead of trusting the PrepareSession snapshot.
+	livePermMode := func() agent.PermissionMode {
+		if node != nil {
+			node.mu.Lock()
+			as := node.activeSessions[sess.ID]
+			node.mu.Unlock()
+			if as != nil && as.loop != nil {
+				return as.loop.PermissionMode()
+			}
+		}
+		return agent.PermissionMode(sess.PermissionMode)
+	}
 	cmTool := codemode.NewTool(pool, codemode.NewSessionKV(), func(callCtx context.Context, fullName string, readOnly bool, args json.RawMessage) error {
 		if ns, _, ok := strings.Cut(fullName, "."); ok && ns != "" {
 			if !pool.IsNamespaceVisibleInWorkspace(ns, sess.WorkspacePath) {
@@ -617,7 +630,8 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 		if dec.Block {
 			return fmt.Errorf("blocked by plugin: %s", dec.Reason)
 		}
-		if !readOnly && sess.PermissionMode == string(agent.PermissionInteractive) {
+		permMode := livePermMode()
+		if !readOnly && permMode == agent.PermissionInteractive {
 			aprID := "apr_" + uuid.NewString()
 			approved, reason, err := approver.RequestApproval(callCtx, agent.ApprovalRequest{
 				ApprovalID: aprID,
@@ -633,7 +647,7 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 				return fmt.Errorf("permission denied for %s: %s", fullName, reason)
 			}
 		}
-		if !readOnly && (sess.PermissionMode == string(agent.PermissionReadOnly) || sess.PermissionMode == string(agent.PermissionPlan)) {
+		if !readOnly && (permMode == agent.PermissionReadOnly || permMode == agent.PermissionPlan) {
 			return fmt.Errorf("session is read-only; cannot call write MCP tool %s", fullName)
 		}
 		return nil

@@ -41,9 +41,28 @@ type acpRun struct {
 	events   *acpEvents
 	id       string
 	approver runnerApprover
+	permMode agent.PermissionMode
 	reports  interface {
 		TakeReports() ([]ai.Message, <-chan struct{})
 	}
+}
+
+func (r *acpRun) PermissionMode() agent.PermissionMode {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.permMode == "" {
+		return agent.PermissionInteractive
+	}
+	return r.permMode
+}
+
+func (r *acpRun) SetPermissionMode(mode agent.PermissionMode) {
+	if mode == "" {
+		return
+	}
+	r.mu.Lock()
+	r.permMode = mode
+	r.mu.Unlock()
 }
 
 func (r *acpRun) Steer(msg ai.Message)    { r.FollowUp(msg) }

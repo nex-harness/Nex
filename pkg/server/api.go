@@ -21,6 +21,40 @@ import (
 	"github.com/nex-harness/nex/pkg/store"
 )
 
+// validSessionPermissionModes are the permission modes a client may persist on a
+// session. Unknown values are rejected instead of silently falling through the
+// runner's permission guard.
+var validSessionPermissionModes = map[string]bool{
+	string(agent.PermissionFullAccess):  true,
+	string(agent.PermissionInteractive): true,
+	string(agent.PermissionReadOnly):    true,
+	string(agent.PermissionPlan):        true,
+}
+
+// forwardSessionConfig pushes live session settings to the owning Runner so an
+// already-running turn reacts without waiting for the next session.prompt.
+func (s *Server) forwardSessionConfig(ctx context.Context, runnerID, sessionID, permissionMode string) {
+	if strings.TrimSpace(runnerID) == "" || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(permissionMode) == "" {
+		return
+	}
+	s.mu.RLock()
+	rc := s.runners[runnerID]
+	s.mu.RUnlock()
+	if rc == nil {
+		return
+	}
+	env, err := protocol.NewEnvelope(protocol.TypeSessionConfig, protocol.SessionConfigPayload{
+		SessionID:      sessionID,
+		PermissionMode: permissionMode,
+	})
+	if err != nil {
+		return
+	}
+	env.SessionID = sessionID
+	env.RunnerID = runnerID
+	_ = rc.sendJSON(ctx, env)
+}
+
 func (s *Server) registerRoutes() {
 	// WebSocket endpoints
 	s.mux.HandleFunc("/ws/runner", s.handleRunnerWS)
@@ -999,8 +1033,15 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 			if patch.Title != nil && strings.TrimSpace(*patch.Title) != "" {
 				sess.Title = strings.TrimSpace(*patch.Title)
 			}
-			if patch.PermissionMode != nil && *patch.PermissionMode != "" {
-				sess.PermissionMode = *patch.PermissionMode
+			if patch.PermissionMode != nil {
+				mode := strings.TrimSpace(*patch.PermissionMode)
+				if mode != "" {
+					if !validSessionPermissionModes[mode] {
+						writeErr(w, http.StatusBadRequest, fmt.Errorf("unsupported permission_mode %q", mode))
+						return
+					}
+					sess.PermissionMode = mode
+				}
 			}
 			if patch.ProviderID != nil && *patch.ProviderID != "" {
 				sess.ProviderID = *patch.ProviderID
@@ -1015,6 +1056,11 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 			if err != nil {
 				writeErr(w, http.StatusInternalServerError, err)
 				return
+			}
+			// Push the new mode to the Runner so an in-flight turn reacts immediately
+			// instead of keeping the mode captured when the run started.
+			if patch.PermissionMode != nil {
+				s.forwardSessionConfig(r.Context(), updated.RunnerID, updated.ID, updated.PermissionMode)
 			}
 			writeJSON(w, http.StatusOK, updated)
 		case http.MethodDelete:

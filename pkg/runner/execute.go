@@ -334,7 +334,15 @@ func (n *Node) ExecutePrompt(
 	if workDir == "" {
 		workDir = n.cfg.WorkspaceDefault
 	}
-	permMode := agent.PermissionMode(p.PermissionMode)
+	sessRec, lookupErr := n.store.GetSession(parentCtx, p.SessionID)
+
+	// An explicit mode on the prompt always wins. When the prompt carries none (cron,
+	// background wake-ups, legacy clients) keep the mode already stored on the session
+	// instead of silently downgrading it to the interactive default.
+	permMode := agent.PermissionMode(strings.TrimSpace(p.PermissionMode))
+	if permMode == "" && sessRec != nil {
+		permMode = agent.PermissionMode(strings.TrimSpace(sessRec.PermissionMode))
+	}
 	if permMode == "" {
 		if hasUI {
 			permMode = agent.PermissionInteractive
@@ -343,7 +351,6 @@ func (n *Node) ExecutePrompt(
 		}
 	}
 
-	sessRec, lookupErr := n.store.GetSession(parentCtx, p.SessionID)
 	if strings.HasPrefix(p.ProviderID, "acp:") || (sessRec != nil && strings.HasPrefix(sessRec.ProviderID, "acp:")) {
 		return n.executeACPPrompt(parentCtx, p, workDir, hasUI, sessRec, lookupErr)
 	}
@@ -417,7 +424,9 @@ func (n *Node) ExecutePrompt(
 		if p.ThinkingEffort != "" {
 			sessRec.ThinkingEffort = string(p.ThinkingEffort)
 		}
-		sessRec.PermissionMode = string(permMode)
+		if strings.TrimSpace(p.PermissionMode) != "" || strings.TrimSpace(sessRec.PermissionMode) == "" {
+			sessRec.PermissionMode = string(permMode)
+		}
 		updated, updateErr := n.store.CreateOrUpdateSession(parentCtx, *sessRec)
 		if updateErr != nil {
 			return nil, updateErr

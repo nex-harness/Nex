@@ -160,6 +160,9 @@ type sessionControl interface {
 	FollowUp(ai.Message)
 	EnqueueBackgroundNotification(string, ai.Message)
 	CancelBackgroundNotification(string) bool
+	// PermissionMode/SetPermissionMode let a live mode switch reach an in-flight run.
+	PermissionMode() agent.PermissionMode
+	SetPermissionMode(agent.PermissionMode)
 }
 
 type activeSession struct {
@@ -464,6 +467,26 @@ func (n *Node) getOrCreateSessionFileState(sessionID string) *tools.FileStateTra
 	tracker := tools.NewFileStateTracker()
 	n.sessionFileStates[sessionID] = tracker
 	return tracker
+}
+
+// applySessionPermissionMode pushes a live permission-mode change to a running loop
+// and persists it on the runner's own session record, so the next tool call and any
+// runner-initiated follow-up turn observe the new mode.
+func (n *Node) applySessionPermissionMode(sessionID, mode string) {
+	mode = strings.TrimSpace(mode)
+	if sessionID == "" || mode == "" {
+		return
+	}
+	n.mu.Lock()
+	as := n.activeSessions[sessionID]
+	n.mu.Unlock()
+	if as != nil && as.loop != nil {
+		as.loop.SetPermissionMode(agent.PermissionMode(mode))
+	}
+	if sess, err := n.store.GetSession(context.Background(), sessionID); err == nil && sess != nil && sess.PermissionMode != mode {
+		sess.PermissionMode = mode
+		_, _ = n.store.CreateOrUpdateSession(context.Background(), *sess)
+	}
 }
 
 // getOrCreateApprovalGrants returns the per-session directory approval grant set.
@@ -1447,6 +1470,16 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 			}()
 		}
 
+	case protocol.TypeSessionConfig:
+		var cfg protocol.SessionConfigPayload
+		if json.Unmarshal(env.Payload, &cfg) == nil {
+			sid := cfg.SessionID
+			if sid == "" {
+				sid = env.SessionID
+			}
+			n.applySessionPermissionMode(sid, cfg.PermissionMode)
+		}
+
 	case protocol.TypeSessionSteer:
 		var body struct {
 			Text           string            `json:"text"`
@@ -1462,6 +1495,9 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 			as := n.activeSessions[env.SessionID]
 			n.mu.Unlock()
 			if as != nil && as.loop != nil {
+				// A live permission-mode change must reach the running loop, otherwise
+				// steering would silently keep the mode captured when the run started.
+				n.applySessionPermissionMode(env.SessionID, body.PermissionMode)
 				var blocks []ai.ContentBlock
 				if strings.TrimSpace(body.Text) != "" {
 					blocks = append(blocks, ai.TextBlock(body.Text))
