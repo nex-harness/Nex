@@ -1,6 +1,7 @@
 package server
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -821,5 +822,127 @@ export default function(nex: any) {
 	}
 	if len(found.Skills) != 1 || found.Skills[0].Name != "review-checklist" || !strings.Contains(found.Skills[0].ContentMD, "Check error handling") {
 		t.Fatalf("unexpected bundled skills: %+v", found.Skills)
+	}
+}
+
+func TestAppPluginMarketplaceCatalogAndInstallURL(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	fw, _ := zw.Create("manifest.json")
+	_, _ = fw.Write([]byte(`{
+		"id": "nex-plugin-deepseek",
+		"name": "DeepSeek",
+		"version": "0.2.0",
+		"description": "DeepSeek provider preset",
+		"runtime": "declarative",
+		"provides": ["ai.provider"],
+		"permissions": ["ai:provider", "secrets"],
+		"provider": {"driver": "openai_chat", "base_url": "https://api.deepseek.com/v1"}
+	}`))
+	_ = zw.Close()
+	archiveBytes := buf.Bytes()
+	sum := sha256.Sum256(archiveBytes)
+	archiveSHA := hex.EncodeToString(sum[:])
+
+	var mockCloudURL string
+	mockCloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/plugins":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"official": []map[string]any{
+					{
+						"id":           "nex-plugin-deepseek",
+						"name":         "DeepSeek",
+						"version":      "0.2.0",
+						"description":  "DeepSeek provider preset",
+						"runtime":      "declarative",
+						"provides":     []string{"ai.provider"},
+						"permissions":  []string{"ai:provider", "secrets"},
+						"download_url": mockCloudURL + "/files/nex-plugin-deepseek.nexapp",
+						"sha256":       archiveSHA,
+						"official":     true,
+						"author":       "Nex Official",
+					},
+				},
+				"community":  []any{},
+				"updated_at": 1797340000,
+			})
+		case "/files/nex-plugin-deepseek.nexapp":
+			_, _ = w.Write(archiveBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockCloud.Close()
+	mockCloudURL = mockCloud.URL
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	srv, err := New(Config{
+		Store:            st,
+		PluginCatalogURL: mockCloud.URL + "/v1/plugins",
+		HTTPClient:       mockCloud.Client(),
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer srv.Close()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Before install: catalog reports installed=false, community=[]
+	catResp1, err := http.Get(ts.URL + "/api/v1/app-plugins/catalog")
+	if err != nil || catResp1.StatusCode != http.StatusOK {
+		t.Fatalf("GET catalog: resp=%v err=%v", catResp1, err)
+	}
+	var cat1 pluginCatalogResponse
+	_ = json.NewDecoder(catResp1.Body).Decode(&cat1)
+	catResp1.Body.Close()
+	if len(cat1.Official) != 1 || cat1.Official[0].ID != "nex-plugin-deepseek" || cat1.Official[0].Installed || len(cat1.Community) != 0 {
+		t.Fatalf("unexpected catalog before install: %+v", cat1)
+	}
+
+	// 2. Mismatched SHA256 is rejected with 400
+	badReq, _ := json.Marshal(map[string]string{
+		"url":    mockCloud.URL + "/files/nex-plugin-deepseek.nexapp",
+		"sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+	})
+	badResp, err := http.Post(ts.URL+"/api/v1/app-plugins/install-url", "application/json", bytes.NewReader(badReq))
+	if err != nil || badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on sha256 mismatch, got resp=%v err=%v", badResp, err)
+	}
+	badResp.Body.Close()
+
+	// 3. Valid install-url installs archive and reconciles provider plugin
+	okReq, _ := json.Marshal(map[string]string{
+		"url":    mockCloud.URL + "/files/nex-plugin-deepseek.nexapp",
+		"sha256": archiveSHA,
+	})
+	okResp, err := http.Post(ts.URL+"/api/v1/app-plugins/install-url", "application/json", bytes.NewReader(okReq))
+	if err != nil || okResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 from install-url, got resp=%v err=%v", okResp, err)
+	}
+	okResp.Body.Close()
+
+	if prov, pErr := st.GetProvider(context.Background(), "plugin:nex-plugin-deepseek"); pErr != nil || prov == nil {
+		t.Fatalf("expected materialized provider plugin:nex-plugin-deepseek, got prov=%+v err=%v", prov, pErr)
+	}
+
+	// 4. Catalog now annotates installed=true
+	catResp2, err := http.Get(ts.URL + "/api/v1/app-plugins/catalog")
+	if err != nil {
+		t.Fatalf("GET catalog 2: %v", err)
+	}
+	var cat2 pluginCatalogResponse
+	_ = json.NewDecoder(catResp2.Body).Decode(&cat2)
+	catResp2.Body.Close()
+	if len(cat2.Official) != 1 || !cat2.Official[0].Installed || cat2.Official[0].InstalledVersion != "0.2.0" {
+		t.Fatalf("expected installed=true in catalog after install-url, got %+v", cat2)
 	}
 }

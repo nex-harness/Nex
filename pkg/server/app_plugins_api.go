@@ -2,11 +2,16 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -14,6 +19,218 @@ import (
 	"github.com/nex-harness/nex/pkg/appplugin"
 	"github.com/nex-harness/nex/pkg/store"
 )
+
+const defaultPluginCatalogURL = "https://api.nex.tylinux.cn/v1/plugins"
+
+type pluginCatalogItem struct {
+	ID               string           `json:"id"`
+	Name             string           `json:"name"`
+	Version          string           `json:"version"`
+	Description      string           `json:"description"`
+	Icon             string           `json:"icon,omitempty"`
+	Runtime          string           `json:"runtime"`
+	Targets          []string         `json:"targets,omitempty"`
+	Provides         []string         `json:"provides,omitempty"`
+	Permissions      []string         `json:"permissions,omitempty"`
+	Provider         any              `json:"provider,omitempty"`
+	Workflows        []any            `json:"workflows,omitempty"`
+	Skills           []any            `json:"skills,omitempty"`
+	UI               any              `json:"ui,omitempty"`
+	Filename         string           `json:"filename,omitempty"`
+	DownloadURL      string           `json:"download_url"`
+	SHA256           string           `json:"sha256,omitempty"`
+	Official         bool             `json:"official"`
+	Author           string           `json:"author,omitempty"`
+	Installed        bool             `json:"installed"`
+	InstalledVersion string           `json:"installed_version,omitempty"`
+	UpdateAvailable  bool             `json:"update_available"`
+}
+
+type pluginCatalogResponse struct {
+	Official  []pluginCatalogItem `json:"official"`
+	Community []pluginCatalogItem `json:"community"`
+	UpdatedAt int64               `json:"updated_at"`
+	SourceURL string              `json:"source_url"`
+	Error     string              `json:"error,omitempty"`
+}
+
+func annotateCatalogItems(items []pluginCatalogItem, installedByID map[string]store.AppPluginRecord, officialDefault bool) []pluginCatalogItem {
+	out := make([]pluginCatalogItem, 0, len(items))
+	for _, it := range items {
+		if strings.TrimSpace(it.ID) == "" {
+			continue
+		}
+		if it.Name == "" {
+			it.Name = it.ID
+		}
+		if it.Runtime == "" {
+			it.Runtime = "js"
+		}
+		if !it.Official && officialDefault {
+			it.Official = true
+		}
+		if rec, ok := installedByID[it.ID]; ok {
+			it.Installed = true
+			it.InstalledVersion = rec.Version
+			if it.Version != "" && rec.Version != "" && it.Version != rec.Version {
+				it.UpdateAvailable = true
+			}
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+func (s *Server) handleAppPluginCatalog(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	installedList, _ := s.store.ListAppPlugins(ctx)
+	installedByID := make(map[string]store.AppPluginRecord, len(installedList))
+	for _, rec := range installedList {
+		installedByID[rec.ID] = rec
+	}
+
+	catalogURL := strings.TrimSpace(s.cfg.PluginCatalogURL)
+	if catalogURL == "" {
+		catalogURL = defaultPluginCatalogURL
+	}
+	respPayload := pluginCatalogResponse{
+		Official:  []pluginCatalogItem{},
+		Community: []pluginCatalogItem{},
+		SourceURL: catalogURL,
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, catalogURL, nil)
+	if err != nil {
+		respPayload.Error = err.Error()
+		writeJSON(w, http.StatusOK, respPayload)
+		return
+	}
+	req.Header.Set("Accept", "application/json")
+	hc := s.client
+	if hc == nil {
+		hc = &http.Client{Timeout: 10 * time.Second}
+	}
+	upResp, err := hc.Do(req)
+	if err != nil {
+		respPayload.Error = err.Error()
+		writeJSON(w, http.StatusOK, respPayload)
+		return
+	}
+	defer upResp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(upResp.Body, 4<<20))
+	if err != nil {
+		respPayload.Error = err.Error()
+		writeJSON(w, http.StatusOK, respPayload)
+		return
+	}
+	if upResp.StatusCode < 200 || upResp.StatusCode >= 300 {
+		respPayload.Error = fmt.Sprintf("catalog upstream returned HTTP %d", upResp.StatusCode)
+		writeJSON(w, http.StatusOK, respPayload)
+		return
+	}
+
+	var decoded struct {
+		Official  []pluginCatalogItem `json:"official"`
+		Community []pluginCatalogItem `json:"community"`
+		Plugins   []pluginCatalogItem `json:"plugins"`
+		UpdatedAt int64               `json:"updated_at"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		respPayload.Error = err.Error()
+		writeJSON(w, http.StatusOK, respPayload)
+		return
+	}
+	officialSrc := decoded.Official
+	if len(officialSrc) == 0 && len(decoded.Plugins) > 0 {
+		officialSrc = decoded.Plugins
+	}
+	respPayload.Official = annotateCatalogItems(officialSrc, installedByID, true)
+	respPayload.Community = annotateCatalogItems(decoded.Community, installedByID, false)
+	respPayload.UpdatedAt = decoded.UpdatedAt
+	writeJSON(w, http.StatusOK, respPayload)
+}
+
+func (s *Server) handleAppPluginInstallURL(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		URL    string `json:"url"`
+		SHA256 string `json:"sha256"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	rawURL := strings.TrimSpace(body.URL)
+	if rawURL == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("url is required"))
+		return
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid download url"))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	hc := s.client
+	if hc == nil {
+		hc = &http.Client{Timeout: 60 * time.Second}
+	}
+	dlResp, err := hc.Do(req)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	defer dlResp.Body.Close()
+
+	if dlResp.StatusCode < 200 || dlResp.StatusCode >= 300 {
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("download returned HTTP %d", dlResp.StatusCode))
+		return
+	}
+	archiveBytes, err := io.ReadAll(io.LimitReader(dlResp.Body, 64<<20))
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	if expected := strings.ToLower(strings.TrimSpace(body.SHA256)); expected != "" {
+		sum := sha256.Sum256(archiveBytes)
+		got := hex.EncodeToString(sum[:])
+		if got != expected {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("sha256 mismatch: got %s, want %s", got, expected))
+			return
+		}
+	}
+
+	label := path.Base(parsed.Path)
+	if label == "" || label == "/" || label == "." {
+		label = "plugin.nexapp"
+	}
+	rec, err := s.appPluginHost.InstallFromArchive(r.Context(), archiveBytes, label)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	s.reconcileProviderPlugin(r.Context(), rec.ID)
+	s.BroadcastConfigSync(r.Context())
+	writeJSON(w, http.StatusCreated, rec)
+}
 
 func (s *Server) runAppPluginSchedulerLoop() {
 	ticker := time.NewTicker(30 * time.Second)

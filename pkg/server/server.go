@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,7 @@ type Config struct {
 	BuildSHA                   string          // Server short commit hash (exposed for debug/about diagnostics)
 	ReleaseManifestURL         string          // Optional URL pointing to GitHub/Gitea Release manifest.json / version.json
 	AppReleaseAPIURL           string          // Optional URL overriding GitHub Releases latest API for server/desktop update checks
+	PluginCatalogURL           string          // Optional URL overriding https://api.nex.tylinux.cn/v1/plugins for marketplace catalog
 	MinRunnerProtocolVersion   int             // Minimum runner protocol_version required (defaults to protocol.MinRunnerProtocolVersion)
 	RequiredRunnerCapabilities []string        // Optional capabilities required for compatibility gating
 	StaticFS                   fs.FS           // Optional embedded clients/web/dist filesystem
@@ -215,6 +217,12 @@ func (s *Server) effectiveAbortFallbackTimeout() time.Duration {
 func New(cfg Config) (*Server, error) {
 	if cfg.Store == nil {
 		return nil, errors.New("server: Store is required")
+	}
+	if strings.TrimSpace(cfg.PluginCatalogURL) == "" {
+		cfg.PluginCatalogURL = strings.TrimSpace(os.Getenv("NEX_PLUGIN_CATALOG_URL"))
+	}
+	if cfg.PluginCatalogURL == "" {
+		cfg.PluginCatalogURL = defaultPluginCatalogURL
 	}
 	hc := cfg.HTTPClient
 	if hc == nil {

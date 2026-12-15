@@ -1321,3 +1321,37 @@ export interface AppPluginRecord {
   created_at: number;
   updated_at: number;
 }
+
+export interface PluginCatalogItem {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  icon?: string;
+  runtime: string;
+  targets?: string[];
+  provides?: string[];
+  permissions?: string[];
+  provider?: AppPluginProviderManifest & {
+    models?: Array<{ id: string; display_name?: string }>;
+  };
+  workflows?: AppPluginWorkflowManifest[];
+  skills?: AppPluginSkillManifest[];
+  ui?: AppPluginUIManifest | null;
+  filename?: string;
+  download_url: string;
+  sha256?: string;
+  official: boolean;
+  author?: string;
+  installed?: boolean;
+  installed_version?: string;
+  update_available?: boolean;
+}
+
+export interface PluginCatalogResponse {
+  official: PluginCatalogItem[];
+  community: PluginCatalogItem[];
+  updated_at: number;
+  source_url?: string;
+  error?: string;
+}

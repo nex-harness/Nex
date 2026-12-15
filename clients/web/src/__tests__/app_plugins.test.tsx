@@ -1430,4 +1430,105 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
       expect(screen.getByTestId('app-plugin-skills-pr-bundle').textContent).toContain('1');
     });
   });
+
+  it('renders Marketplace Official/Community tabs, opens detail modal, and installs from catalog', async () => {
+    const installUrlPayloads: string[] = [];
+    let installedPlugins: AppPluginRecord[] = [];
+    const catalogItem = {
+      id: 'nex-plugin-openrouter',
+      name: 'OpenRouter',
+      version: '0.1.0',
+      description: 'Preconfigured OpenRouter provider preset.',
+      runtime: 'declarative',
+      targets: ['server', 'ui'],
+      provides: ['ai.provider'],
+      permissions: ['ai:provider', 'secrets'],
+      provider: {
+        driver: 'openai_chat',
+        models: [{ id: 'anthropic/claude-sonnet-4', display_name: 'Claude Sonnet 4' }],
+      },
+      download_url: 'https://api.nex.tylinux.cn/downloads/nex-plugin-openrouter.nexapp',
+      sha256: 'deadbeef',
+      official: true,
+      author: 'Nex Official',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+      const okJson = (d: unknown, status = 200) =>
+        new Response(JSON.stringify(d), { status, headers: { 'Content-Type': 'application/json' } });
+
+      if (url.endsWith('/api/v1/app-plugins/catalog')) {
+        return okJson({
+          official: [catalogItem],
+          community: [],
+          updated_at: 1797340000,
+          source_url: 'https://api.nex.tylinux.cn/v1/plugins',
+        });
+      }
+      if (url.endsWith('/api/v1/app-plugins') && method === 'GET') {
+        return okJson(installedPlugins);
+      }
+      if (url.endsWith('/api/v1/app-plugins/install-url') && method === 'POST') {
+        installUrlPayloads.push(String(init?.body || ''));
+        const rec: AppPluginRecord = {
+          id: 'nex-plugin-openrouter',
+          name: 'OpenRouter',
+          version: '0.1.0',
+          description: catalogItem.description,
+          runtime: 'declarative',
+          builtin: false,
+          targets: ['server', 'ui'],
+          provides: ['ai.provider'],
+          scope: 'global',
+          allowed_runner_ids: [],
+          source_kind: 'archive',
+          install_dir: '/tmp/app_plugins/nex-plugin-openrouter',
+          enabled: true,
+          config: {},
+          has_secrets: {},
+          last_run_at: 0,
+          created_at: 1,
+          updated_at: 1,
+          manifest: {
+            id: 'nex-plugin-openrouter',
+            name: 'OpenRouter',
+            version: '0.1.0',
+            runtime: 'declarative',
+            provides: ['ai.provider'],
+          },
+        };
+        installedPlugins = [rec];
+        return okJson(rec, 201);
+      }
+      return okJson([]);
+    });
+
+    useNexStore.setState({
+      mainView: 'settings',
+      settingsSection: 'plugins',
+      appPlugins: [],
+    });
+    render(<SettingsPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('app-plugins-catalog-card-nex-plugin-openrouter')).toBeTruthy();
+    });
+
+    // Switch to Community tab -> shows empty community placeholder
+    fireEvent.click(screen.getByTestId('app-plugins-market-tab-community'));
+    expect(screen.getByTestId('app-plugins-community-empty')).toBeTruthy();
+
+    // Switch back to Official tab -> open detail modal -> click Install
+    fireEvent.click(screen.getByTestId('app-plugins-market-tab-official'));
+    fireEvent.click(screen.getByTestId('app-plugins-catalog-card-nex-plugin-openrouter'));
+    expect(screen.getByTestId('app-plugin-detail-modal')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('app-plugin-detail-install'));
+    await waitFor(() => {
+      expect(installUrlPayloads.some((b) => b.includes('nex-plugin-openrouter.nexapp') && b.includes('deadbeef'))).toBe(true);
+      expect(screen.getByTestId('app-plugin-card-nex-plugin-openrouter')).toBeTruthy();
+    });
+  });
 });
