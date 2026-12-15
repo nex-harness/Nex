@@ -18,35 +18,36 @@ import (
 
 // LoopConfig configures an Agent Loop instance for a session.
 type LoopConfig struct {
-	SessionID       string
-	RunnerID        string
-	ProviderID      string
-	Model           string
-	Provider        ai.Provider
-	WorkDir         string
-	SystemPrompt    string
-	SystemSections  []ai.SystemSection
-	ThinkingEffort  ai.ThinkingEffort
-	ReasoningLevels []string
-	ReasoningMap    map[string]string
-	MaxOutputTokens int
+	SessionID                  string
+	RunnerID                   string
+	ProviderID                 string
+	Model                      string
+	Provider                   ai.Provider
+	WorkDir                    string
+	SystemPrompt               string
+	SystemSections             []ai.SystemSection
+	ThinkingEffort             ai.ThinkingEffort
+	ReasoningLevels            []string
+	ReasoningMap               map[string]string
+	MaxOutputTokens            int
 	MaxTurns                   int
 	ContextWindow              int
 	AutoCompactThresholdPct    int // 0 => default (80%)
 	InitialObservedInputTokens int // optional seed from latest real provider telemetry
 	Pricing                    ai.ModelPricing
-	PermissionMode     PermissionMode
-	TriggerSource      string // "chat" | "subagent" | "cron"
-	MaxRetries         int           // 0 defaults to 3; <0 disables retries
-	RetryBaseDelay     time.Duration // backoff base duration
-	StreamIdleTimeout      time.Duration // 0 defaults to DefaultStreamIdleTimeout (90s); <0 disables idle watchdog
-	DisableAutoCompact     bool
-	SuppressAgentLifecycle bool // when true, outer orchestrator (e.g., RunGoal) emits EventAgentStart/EventAgentEnd
-	Tools                  []tools.Tool
-	Approver           Approver
-	Hooks              Hooks
-	Store              *store.Store
-	OnEvent            EventSink
+	PermissionMode             PermissionMode
+	TriggerSource              string        // "chat" | "subagent" | "cron"
+	MaxRetries                 int           // 0 defaults to 3; <0 disables retries
+	RetryBaseDelay             time.Duration // backoff base duration
+	StreamIdleTimeout          time.Duration // 0 defaults to DefaultStreamIdleTimeout (90s); <0 disables idle watchdog
+	DisableAutoCompact         bool
+	SuppressAgentLifecycle     bool // when true, outer orchestrator (e.g., RunGoal) emits EventAgentStart/EventAgentEnd
+	Tools                      []tools.Tool
+	Approver                   Approver
+	ApprovalGrants             ApprovalGrants // optional: skips repeat prompts for already-approved directories
+	Hooks                      Hooks
+	Store                      *store.Store
+	OnEvent                    EventSink
 }
 
 // Loop implements the pi-agent-style stateful Agent Loop with Steer and FollowUp control queues.
@@ -57,6 +58,7 @@ type Loop struct {
 
 	mu                      sync.Mutex
 	emitMu                  sync.Mutex
+	permMu                  sync.RWMutex // guards cfg.PermissionMode, which may change mid-run
 	messages                []ai.Message
 	roundEvidence           []ai.Message // active only during a goal round, independent of compaction
 	steerQ                  []ai.Message
@@ -80,7 +82,7 @@ func NewLoop(cfg LoopConfig, history []ai.Message) *Loop {
 		cfg.MaxTurns = 0
 	}
 	if cfg.PermissionMode == "" {
-		cfg.PermissionMode = PermissionFullAccess
+		cfg.PermissionMode = PermissionInteractive
 	}
 	if cfg.TriggerSource == "" {
 		cfg.TriggerSource = "chat"
@@ -111,6 +113,26 @@ func NewLoop(cfg LoopConfig, history []ai.Message) *Loop {
 		l.lastObservedMsgCount = len(msgs)
 	}
 	return l
+}
+
+// PermissionMode returns the permission mode applied to tool calls that have not
+// started yet.
+func (l *Loop) PermissionMode() PermissionMode {
+	l.permMu.RLock()
+	defer l.permMu.RUnlock()
+	return l.cfg.PermissionMode
+}
+
+// SetPermissionMode changes the permission mode of an in-flight run. It is safe to
+// call from another goroutine: the next tool call observes the new mode, so a user
+// switching to full access mid-turn stops seeing approval prompts immediately.
+func (l *Loop) SetPermissionMode(mode PermissionMode) {
+	if strings.TrimSpace(string(mode)) == "" {
+		return
+	}
+	l.permMu.Lock()
+	l.cfg.PermissionMode = mode
+	l.permMu.Unlock()
 }
 
 // Steer enqueues an immediate steering message, interrupting any active LLM stream
@@ -1251,41 +1273,53 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 
 	// 2. Permission Guard Check (Online Interactive vs Headless Autonomous)
 	if !toolImpl.IsReadOnly(args) {
-		switch l.cfg.PermissionMode {
-		case PermissionReadOnly:
+		mode := l.PermissionMode()
+		switch {
+		case mode == PermissionReadOnly:
 			res := tools.Result{Output: "permission denied: session is in read-only mode", IsError: true}
 			l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
 			return res, nil
 
-		case PermissionPlan:
-			res := tools.Result{Output: "permission denied: session is in plan mode — explore read-only and call exit_plan_mode to present your implementation plan for user approval before modifying files", IsError: true}
+		case mode == PermissionPlan:
+			res := tools.Result{Output: "permission denied: session is in plan mode — explore with read-only tools, clarify ambiguous requirements with ask_user_question, then call exit_plan_mode with a structured plan (exact file_path:line_number references, trade-offs, verification steps) and wait for user approval before modifying files", IsError: true}
 			l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
 			return res, nil
 
-		case PermissionAutonomous:
-			// Autonomous scheduled / background tasks are explicitly authorized by the user to run
-			// without interactive approval prompts (still subject to tool-level safety guards).
+		case mode.AllowsUnattendedWrites():
+			// Full access and autonomous scheduled / background tasks are explicitly authorized
+			// by the user to run without interactive approval prompts (still subject to
+			// tool-level safety guards).
 			break
 
-		case PermissionInteractive:
+		case mode == PermissionInteractive:
 			if l.cfg.Approver == nil {
 				res := tools.Result{Output: "permission denied: interactive approval required but no UI client connected", IsError: true}
 				l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
 				return res, nil
 			}
-			approved, reason, err := RequestToolApproval(ctx, l.cfg.Approver, ApprovalRequest{
+			req := ApprovalRequest{
 				ApprovalID: "apr_" + uuid.NewString(),
 				SessionID:  l.cfg.SessionID,
 				ToolCallID: call.ToolCallID,
 				ToolName:   call.ToolName,
 				Arguments:  args,
-			}, turnNo, l.emit)
+			}
+			// Directory-scoped inheritance: once the user allowed a folder, new files and
+			// subdirectories inside it must not re-prompt on every single call.
+			if grants := l.cfg.ApprovalGrants; grants != nil {
+				if grants.AutoApproved(req) {
+					break
+				}
+				req.ApprovalDirectory = grants.ApprovalDirectory(req)
+			}
+			decision, err := requestToolApproval(ctx, l.cfg.Approver, req, turnNo, l.emit)
 			if err != nil {
 				res := tools.Result{Output: "approval failed: " + err.Error(), IsError: true}
 				l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
 				return res, err
 			}
-			if !approved {
+			if !decision.Approved {
+				reason := decision.Reason
 				if reason == "" {
 					reason = "user rejected tool execution"
 				}
@@ -1293,7 +1327,24 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 				l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
 				return res, nil
 			}
+			if decision.ApproveDirectory && req.ApprovalDirectory != "" {
+				l.cfg.ApprovalGrants.RecordApproval(req)
+			}
+
+		default:
+			// Fail closed: an unknown mode must never bypass the permission guard.
+			res := tools.Result{Output: fmt.Sprintf("permission denied: unsupported permission mode %q", mode), IsError: true}
+			l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
+			return res, nil
 		}
+	}
+
+	// exit_plan_mode only makes sense while the session is in plan mode; in other modes it
+	// would pop a plan approval bar for a plan the user never asked for.
+	if call.ToolName == "exit_plan_mode" && l.PermissionMode() != PermissionPlan {
+		res := tools.Result{Output: "exit_plan_mode is only available in plan mode; call enter_plan_mode first if you need to present a plan for user approval.", IsError: true}
+		l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
+		return res, nil
 	}
 
 	l.emit(Event{
@@ -1307,7 +1358,7 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 	// Capture file-level checkpoint right BEFORE write/edit modifies disk so any turn can be rewound!
 	l.recordPreEditCheckpoint(ctx, turnNo, call.ToolName, call.ToolCallID, args)
 
-	res, err := toolImpl.Execute(ctx, l.cfg.WorkDir, args, func(delta string) {
+	res, err := toolImpl.Execute(tools.WithToolCallID(ctx, call.ToolCallID), l.cfg.WorkDir, args, func(delta string) {
 		l.emit(Event{
 			Type:       EventToolExecutionUpdate,
 			TurnIdx:    turnNo,
@@ -1354,7 +1405,29 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 		ToolName:   call.ToolName,
 		ToolResult: &resCopy,
 	})
+
+	// Model-initiated tightening: entering plan mode switches the loop to plan for the rest
+	// of the run, persists it, and notifies Server/UI. Loosening never happens here.
+	if call.ToolName == "enter_plan_mode" && err == nil && !res.IsError && l.PermissionMode() != PermissionPlan {
+		l.SetPermissionMode(PermissionPlan)
+		l.persistPermissionMode(PermissionPlan)
+		l.emit(Event{Type: EventPermissionModeChanged, TurnIdx: turnNo, PermissionMode: string(PermissionPlan)})
+	}
 	return res, err
+}
+
+// persistPermissionMode writes a model-initiated mode switch (enter_plan_mode) onto the
+// stored session record so the next turn and the end-of-run write-back keep it.
+func (l *Loop) persistPermissionMode(mode PermissionMode) {
+	if l.cfg.Store == nil || l.cfg.SessionID == "" {
+		return
+	}
+	sess, err := l.cfg.Store.GetSession(context.Background(), l.cfg.SessionID)
+	if err != nil || sess == nil || sess.PermissionMode == string(mode) {
+		return
+	}
+	sess.PermissionMode = string(mode)
+	_, _ = l.cfg.Store.CreateOrUpdateSession(context.Background(), *sess)
 }
 
 func (l *Loop) recordPreEditCheckpoint(ctx context.Context, turnNo int, toolName, toolCallID string, args json.RawMessage) {

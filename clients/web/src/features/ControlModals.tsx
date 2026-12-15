@@ -2,6 +2,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  FolderCheck,
   Info,
   ShieldAlert,
   ShieldCheck,
@@ -16,13 +17,16 @@ import { formatMsg, type LocaleCode } from '../i18n/messages';
 export function ApprovalModal({ approval }: { approval: PendingApproval }) {
   const locale = useNexStore((s) => s.locale);
   const resolveApproval = useNexStore((s) => s.resolveApproval);
-  const setPermissionMode = useNexStore((s) => s.setPermissionMode);
 
   const argsPreview = approval.argsJson || '{}';
+  const approvalDirectory = approval.approvalDirectory || '';
+  // The Runner only offers the in-flight full-access switch when it can honour it; ACP and
+  // legacy runners omit the flag entirely, so the button stays hidden by default.
+  const canSwitchToFullAccess = approval.canSwitchToFullAccess === true;
 
   return (
     <div className="nex-dialog-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[1px]">
-      <div className="nex-dialog-content w-full max-w-lg rounded-2xl border border-border bg-popover p-5 text-foreground shadow-lg">
+      <div className="nex-dialog-content max-h-full w-full max-w-lg overflow-y-auto rounded-2xl border border-border bg-popover p-5 text-foreground shadow-lg">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-warning-surface text-warning-surface-fg">
@@ -63,38 +67,55 @@ export function ApprovalModal({ approval }: { approval: PendingApproval }) {
           {argsPreview}
         </pre>
 
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+        {approvalDirectory && (
+          <div
+            data-testid="approval-directory-scope"
+            className="mt-3 break-words whitespace-pre-wrap rounded-xl border border-border bg-surface px-3 py-2.5 text-ui-sm text-foreground-subtle"
+          >
+            {formatMsg(locale, 'chat.permission.directoryScope', { dir: approvalDirectory })}
+          </div>
+        )}
+
+        <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
           <button
             type="button"
+            data-testid="approval-deny-btn"
             onClick={() => resolveApproval(approval.approvalId, false)}
-            className="flex h-8 items-center gap-1.5 rounded-lg border border-border px-3.5 text-ui-sm text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+            className="flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-border px-3.5 text-ui-sm text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
           >
             <X className="size-3.5" />
             <span>{formatMsg(locale, 'chat.permission.deny')}</span>
           </button>
-
-          <div className="flex items-center gap-2">
+          <button
+            type="button"
+            data-testid="approval-approve-once-btn"
+            onClick={() => resolveApproval(approval.approvalId, true)}
+            className="flex min-h-9 items-center justify-center gap-1.5 rounded-lg bg-primary px-4 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
+          >
+            <span>{formatMsg(locale, 'chat.permission.allowOnce')}</span>
+          </button>
+          {approvalDirectory && (
             <button
               type="button"
-              onClick={() => {
-                resolveApproval(approval.approvalId, true);
-                setPermissionMode('full_access');
-              }}
-              className="flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-surface-hover"
+              data-testid="approval-directory-btn"
+              onClick={() => resolveApproval(approval.approvalId, true, { approveDirectory: true })}
+              className="flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-surface-hover"
+            >
+              <FolderCheck className="size-3.5 text-success" />
+              <span>{formatMsg(locale, 'chat.permission.allowDirectory')}</span>
+            </button>
+          )}
+          {canSwitchToFullAccess && (
+            <button
+              type="button"
+              data-testid="approval-full-access-btn"
+              onClick={() => resolveApproval(approval.approvalId, true, { switchToFullAccess: true })}
+              className={`flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-surface-hover ${approvalDirectory ? '' : 'sm:col-span-2'}`}
             >
               <ShieldCheck className="size-3.5 text-success" />
-              <span>
-                {formatMsg(locale, 'modal.allowAndSwitchToFull')}
-              </span>
+              <span>{formatMsg(locale, 'modal.allowAndSwitchToFull')}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => resolveApproval(approval.approvalId, true)}
-              className="flex h-8 items-center gap-1.5 rounded-lg bg-primary px-4 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
-            >
-              <span>{formatMsg(locale, 'chat.permission.approve')}</span>
-            </button>
-          </div>
+          )}
         </div>
       </div>
     </div>

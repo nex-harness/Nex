@@ -183,10 +183,14 @@ func TestEndToEndOfflineOutboxOnlineApprovalAndBlobPull(t *testing.T) {
 		case string(agent.EventApprovalRequested):
 			var inner agent.Event
 			_ = json.Unmarshal(sev.Payload, &inner)
-			// Approve the write tool from the remote UI client!
+			if !inner.CanSwitchToFullAccess || inner.ApprovalDirectory != canonicalApprovalPath(workDir) {
+				t.Fatalf("missing native approval choices: %+v", inner)
+			}
+			// Resolve only via WS. No second PATCH should be needed.
 			resEnv, _ := protocol.NewEnvelope(protocol.TypeApprovalResolve, protocol.ApprovalResolvePayload{
-				ApprovalID: inner.ApprovalID,
-				Approved:   true,
+				ApprovalID:         inner.ApprovalID,
+				Approved:           true,
+				SwitchToFullAccess: true,
 			})
 			resEnv.SessionID = "sess_online_2"
 			resEnv.RunnerID = "run_e2e_1"
@@ -205,6 +209,11 @@ func TestEndToEndOfflineOutboxOnlineApprovalAndBlobPull(t *testing.T) {
 		}
 	}
 
+	for _, st := range []*store.Store{srvStore, node.Store()} {
+		if sess, err := st.GetSession(ctx, "sess_online_2"); err != nil || sess.PermissionMode != string(agent.PermissionFullAccess) {
+			t.Fatalf("confirmed mode not synchronized: %+v err=%v", sess, err)
+		}
+	}
 	// Verify file was actually written on Runner workspace after UI approval
 	written, err := os.ReadFile(filepath.Join(workDir, "approved.txt"))
 	if err != nil || string(written) != "hello from approved tool" {

@@ -31,7 +31,7 @@ type SpawnRequest struct {
 	SyncMode         string `json:"sync_mode,omitempty"`
 	PreserveCache    *bool  `json:"preserve_cache,omitempty"`
 	TargetWorkDir    string `json:"target_work_dir,omitempty"`
-	PermissionMode   string `json:"permission_mode,omitempty"`
+	PermissionMode   string `json:"-"` // Snapshot from the executor, never model arguments.
 	AgentType        string `json:"agent_type"`      // "explore" (read-only) | "worker" (read-write) | custom slug
 	Model            string `json:"model,omitempty"` // Optional model override ("provider::model" or model_id); empty inherits main session model
 	Prompt           string `json:"prompt"`
@@ -159,6 +159,12 @@ func (m *Manager) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 	}
 	if strings.TrimSpace(req.Prompt) == "" {
 		return "", errors.New("prompt is required")
+	}
+
+	// Capture before a detached worker can wait for a concurrency slot. The
+	// parent may already be on a different turn by the time the worker starts.
+	if source, ok := m.exec.(interface{ ParentPermissionMode(context.Context, string) string }); ok {
+		req.PermissionMode = source.ParentPermissionMode(ctx, req.ParentSessionID)
 	}
 
 	m.mu.Lock()
@@ -680,6 +686,9 @@ func (t *subagentTool) Execute(ctx context.Context, workDir string, rawArgs json
 	req.ParentSessionID = t.parentSessionID
 	req.ParentDepth = t.parentDepth
 	req.WorkDir = workDir
+	if toolCallID := tools.ToolCallIDFromContext(ctx); toolCallID != "" {
+		req.ParentToolCallID = toolCallID
+	}
 	if raw.RunInBackgroundPtr != nil {
 		req.RunInBackground = *raw.RunInBackgroundPtr
 	} else if strings.TrimSpace(req.TargetRunnerID) != "" {

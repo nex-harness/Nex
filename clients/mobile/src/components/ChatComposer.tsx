@@ -613,17 +613,30 @@ export function ApprovalBanner({
   toolName,
   reason,
   command,
+  approvalDirectory,
+  canSwitchToFullAccess,
   onApprove,
+  onApproveDirectory,
+  onApproveFullAccess,
   onDeny,
 }: {
   locale: LocaleCode;
   toolName: string;
   reason?: string;
   command?: string;
+  /** Real directory write/edit calls may inherit for this session; empty hides the directory grant. */
+  approvalDirectory?: string;
+  /** Only true when the Runner can honour an in-flight switch to full access. */
+  canSwitchToFullAccess?: boolean;
   onApprove: () => void;
+  /** Optional: approve this call and allow write/edit inside the directory for the session. */
+  onApproveDirectory?: () => void;
+  /** Optional: approve this call and switch the session to full access (web parity). */
+  onApproveFullAccess?: () => void;
   onDeny: () => void;
 }) {
   const colors = useTheme();
+  const directory = approvalDirectory || '';
   return (
     <View
       style={[
@@ -645,8 +658,14 @@ export function ApprovalBanner({
           {command}
         </Text>
       )}
+      {Boolean(directory) && (
+        <Text style={[styles.approvalReason, { color: colors.foregroundSubtle }]}>
+          {formatMsg(locale, 'chat.permission.directoryScope', { dir: directory })}
+        </Text>
+      )}
       <View style={styles.approvalBtns}>
         <Pressable
+          testID="approval-deny-btn"
           onPress={() => {
             void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
             onDeny();
@@ -658,6 +677,7 @@ export function ApprovalBanner({
           </Text>
         </Pressable>
         <Pressable
+          testID="approval-approve-once-btn"
           onPress={() => {
             void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
             onApprove();
@@ -665,10 +685,38 @@ export function ApprovalBanner({
           style={[styles.approvalBtn, { backgroundColor: colors.primary, borderColor: colors.primary }]}
         >
           <Text style={[styles.approvalBtnText, { color: colors.primaryForeground }]}>
-            {formatMsg(locale, 'mobile.chat.approve')}
+            {formatMsg(locale, 'chat.permission.allowOnce')}
           </Text>
         </Pressable>
       </View>
+      {Boolean(directory) && onApproveDirectory && (
+        <Pressable
+          testID="approval-directory-btn"
+          onPress={() => {
+            void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+            onApproveDirectory();
+          }}
+          style={[styles.approvalBtn, { flex: 0, marginTop: 8, borderColor: colors.borderStrong, backgroundColor: colors.surface }]}
+        >
+          <Text style={[styles.approvalBtnText, { color: colors.foreground }]}>
+            {formatMsg(locale, 'chat.permission.allowDirectory')}
+          </Text>
+        </Pressable>
+      )}
+      {canSwitchToFullAccess === true && onApproveFullAccess && (
+        <Pressable
+          testID="approval-full-access-btn"
+          onPress={() => {
+            void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+            onApproveFullAccess();
+          }}
+          style={[styles.approvalBtn, { flex: 0, marginTop: 8, borderColor: colors.borderStrong, backgroundColor: colors.surface }]}
+        >
+          <Text style={[styles.approvalBtnText, { color: colors.foreground }]}>
+            {formatMsg(locale, 'modal.allowAndSwitchToFull')}
+          </Text>
+        </Pressable>
+      )}
     </View>
   );
 }

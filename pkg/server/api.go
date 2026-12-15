@@ -21,6 +21,36 @@ import (
 	"github.com/nex-harness/nex/pkg/store"
 )
 
+func validSessionMode(providerID, mode string) bool {
+	if strings.HasPrefix(providerID, "acp:") {
+		return mode == string(agent.PermissionInteractive)
+	}
+	return agent.PermissionMode(mode).ClientSelectable()
+}
+
+// forwardSessionConfig synchronizes a composer setting for the next turn.
+func (s *Server) forwardSessionConfig(ctx context.Context, runnerID, sessionID, permissionMode string) {
+	if strings.TrimSpace(runnerID) == "" || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(permissionMode) == "" {
+		return
+	}
+	s.mu.RLock()
+	rc := s.runners[runnerID]
+	s.mu.RUnlock()
+	if rc == nil {
+		return
+	}
+	env, err := protocol.NewEnvelope(protocol.TypeSessionConfig, protocol.SessionConfigPayload{
+		SessionID:      sessionID,
+		PermissionMode: permissionMode,
+	})
+	if err != nil {
+		return
+	}
+	env.SessionID = sessionID
+	env.RunnerID = runnerID
+	_ = rc.sendJSON(ctx, env)
+}
+
 func (s *Server) registerRoutes() {
 	// WebSocket endpoints
 	s.mux.HandleFunc("/ws/runner", s.handleRunnerWS)
@@ -999,8 +1029,15 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 			if patch.Title != nil && strings.TrimSpace(*patch.Title) != "" {
 				sess.Title = strings.TrimSpace(*patch.Title)
 			}
-			if patch.PermissionMode != nil && *patch.PermissionMode != "" {
-				sess.PermissionMode = *patch.PermissionMode
+			if patch.PermissionMode != nil {
+				mode := strings.TrimSpace(*patch.PermissionMode)
+				if mode != "" {
+					if !validSessionMode(sess.ProviderID, mode) {
+						writeErr(w, http.StatusBadRequest, fmt.Errorf("unsupported permission_mode %q", mode))
+						return
+					}
+					sess.PermissionMode = mode
+				}
 			}
 			if patch.ProviderID != nil && *patch.ProviderID != "" {
 				sess.ProviderID = *patch.ProviderID
@@ -1015,6 +1052,9 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 			if err != nil {
 				writeErr(w, http.StatusInternalServerError, err)
 				return
+			}
+			if patch.PermissionMode != nil && strings.TrimSpace(*patch.PermissionMode) != "" {
+				s.forwardSessionConfig(r.Context(), updated.RunnerID, updated.ID, updated.PermissionMode)
 			}
 			writeJSON(w, http.StatusOK, updated)
 		case http.MethodDelete:
@@ -1154,6 +1194,10 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || (strings.TrimSpace(body.Text) == "" && len(body.Images) == 0) {
 			writeErr(w, http.StatusBadRequest, errors.New("text or images is required"))
+			return
+		}
+		if body.PermissionMode != "" && !validSessionMode(sess.ProviderID, body.PermissionMode) {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("unsupported permission_mode %q", body.PermissionMode))
 			return
 		}
 		runnerID := sess.RunnerID

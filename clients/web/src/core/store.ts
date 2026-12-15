@@ -13,7 +13,7 @@ import {
   setRuntimeServerUrl,
 } from './protocol';
 import { applySessionEvents, emptyStreamState, mergeCompactedTelemetry, RawSessionEventRow, sealRunningItems, SessionStreamState } from './reducer';
-import { composerDisplayToWireText, wireTextToComposerDisplay } from './sessionRefs';
+import { composerDisplayToWireText, formatModelDisplayName, resolveSubagentChildSession, wireTextToComposerDisplay } from './sessionRefs';
 import {
   AgentProfile,
   AppPluginRecord,
@@ -49,6 +49,7 @@ import {
   SettingsSectionId,
   SkillRecord,
   SSHTargetRecord,
+  SubagentInspectorData,
   ThinkingEffort,
   TurnTelemetry,
   UpdateDownloadProgress,
@@ -74,12 +75,14 @@ const OLDER_SESSION_EVENTS_LIMIT = 800;
 /**
  * Evict least-recently-touched inactive session streams so long desktop/web
  * sessions do not accumulate unbounded history/tool outputs in WKWebView RAM.
- * Running sessions and the currently active session are never evicted.
+ * Running sessions, the currently active session, and streams explicitly pinned
+ * by the caller (e.g. an open subagent inspector tab) are never evicted.
  */
 export function pruneSessionStreams(
   streams: Record<string, SessionStreamState>,
   activeSessionId: string,
   maxCached = MAX_CACHED_SESSION_STREAMS,
+  protectedIds?: ReadonlySet<string>,
 ): Record<string, SessionStreamState> {
   const keys = Object.keys(streams);
   if (keys.length <= maxCached) return streams;
@@ -88,13 +91,84 @@ export function pruneSessionStreams(
   for (const key of keys) {
     if (excess <= 0) break;
     if (key === activeSessionId) continue;
+    if (protectedIds?.has(key)) continue;
     const st = next[key];
-    if (st && st.running) continue;
+    if (st?.running || st?.backgroundTasks?.some((task) => task.status === 'running')) continue;
     delete next[key];
     excess--;
   }
   return next;
 }
+
+function openSubagentChildSessionIds(state: {
+  rightTabs: WorkbenchTab[];
+  childSessionsByParent: Record<string, SessionRecord[]>;
+}): Set<string> {
+  const ids = new Set<string>();
+  for (const tab of state.rightTabs) {
+    if (tab.kind !== 'subagent' || !tab.subagent) continue;
+    if (tab.subagent.childSessionId) ids.add(tab.subagent.childSessionId);
+    const parentId = tab.subagent.parentSessionId;
+    if (!parentId) continue;
+    const child = resolveSubagentChildSession({
+      childSessions: state.childSessionsByParent[parentId],
+      toolCallId: tab.subagent.toolCallId,
+      childSessionId: tab.subagent.childSessionId,
+      agentName: tab.subagent.agentName,
+      prompt: tab.subagent.prompt,
+    });
+    if (child?.id) ids.add(child.id);
+  }
+  return ids;
+}
+
+function splitSessionsAndChildren(allSessions: SessionRecord[]): {
+  sessions: SessionRecord[];
+  childSessionsByParent: Record<string, SessionRecord[]>;
+} {
+  const isSubagentSession = (s: SessionRecord) =>
+    Boolean(s.parent_session_id) || (s.depth ?? 0) > 0 || s.id.startsWith('sess_sub_');
+  const sessions = allSessions.filter((s) => !isSubagentSession(s));
+  const childSessionsByParent: Record<string, SessionRecord[]> = {};
+  for (const s of allSessions) {
+    if (s.parent_session_id) {
+      if (!childSessionsByParent[s.parent_session_id]) {
+        childSessionsByParent[s.parent_session_id] = [];
+      }
+      childSessionsByParent[s.parent_session_id].push(s);
+    }
+  }
+  return { sessions, childSessionsByParent };
+}
+
+function findSessionRecordById(
+  state: Pick<AppState, 'sessions' | 'childSessionsByParent'>,
+  sessionId: string,
+): SessionRecord | undefined {
+  const direct = state.sessions.find((s) => s.id === sessionId);
+  if (direct) return direct;
+  for (const children of Object.values(state.childSessionsByParent)) {
+    const hit = children.find((c) => c.id === sessionId);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+/** Rebuild subscriptions from live UI state. Evicted history has no replay cursor. */
+export function sessionSubscriptionIds(state: Pick<AppState,
+  'activeSessionId' | 'streams' | 'rightTabs' | 'childSessionsByParent' | 'followUpQueues'
+>): Set<string> {
+  const ids = openSubagentChildSessionIds(state);
+  if (state.activeSessionId) ids.add(state.activeSessionId);
+  for (const [sid, stream] of Object.entries(state.streams)) {
+    if (stream.running || stream.backgroundTasks?.some((task) => task.status === 'running') || state.followUpQueues[sid]?.length) {
+      ids.add(sid);
+    }
+  }
+  return ids;
+}
+
+const sessionStreamLoads = new Map<string, Promise<void>>();
 
 export function pruneSidePaneCache<T>(
   cache: Record<string, T>,
@@ -736,6 +810,8 @@ export interface AppState {
   modelOrder: Record<string, string[]>;
   thinkingEffort: ThinkingEffort;
   permissionMode: 'full_access' | 'interactive' | 'read_only' | 'plan';
+  /** Default mode applied to brand-new sessions (persisted in localStorage). */
+  defaultPermissionMode: 'full_access' | 'interactive' | 'read_only' | 'plan';
   activeSessionId: string;
   composerText: string;
   composerSessionRefs: Record<string, string>;
@@ -806,6 +882,7 @@ export interface AppState {
   reorderProviderModels: (providerId: string, orderedIds: string[]) => void;
   setThinkingEffort: (effort: ThinkingEffort) => void;
   setPermissionMode: (mode: 'full_access' | 'interactive' | 'read_only' | 'plan') => void;
+  setDefaultPermissionMode: (mode: 'full_access' | 'interactive' | 'read_only' | 'plan') => void;
   updateThemeQuick: (theme: UserPreferences['theme']) => Promise<void>;
   pushNotificationToast: (toast: Omit<InAppNotificationToast, 'id' | 'createdAt'>) => void;
   dismissNotificationToast: (id: string) => void;
@@ -835,6 +912,13 @@ export interface AppState {
   updateWebPassword: (currentPassword: string, newPassword: string) => Promise<{ ok: boolean; enabled?: boolean; error?: string }>;
   refreshInitialData: () => Promise<void>;
   refreshRegistries: () => Promise<void>;
+  /** Lightweight refresh of top-level sessions + child session metadata only. */
+  refreshSessions: () => Promise<void>;
+  /**
+   * Ensures a (child) session stream is hydrated from REST and live-subscribed via WS
+   * without changing the active conversation.
+   */
+  ensureSessionStream: (sessionId: string) => Promise<void>;
   selectSession: (
     sessionId: string,
     opts?: { preserveView?: boolean; preloaded?: [RawSessionEventRow[], TurnTelemetry[]] },
@@ -870,14 +954,18 @@ export interface AppState {
   promoteFollowUpToSteer: (sessionId: string, id: string) => void;
   abortActiveSession: () => void;
   stopBackgroundTask: (taskId: string, sessionId?: string) => void;
-  resolveApproval: (approvalId: string, approved: boolean) => void;
+  resolveApproval: (
+    approvalId: string,
+    approved: boolean,
+    opts?: { switchToFullAccess?: boolean; approveDirectory?: boolean },
+  ) => void;
   resolveUIPrompt: (requestId: string, confirmed: boolean, value: string, canceled?: boolean) => void;
 
   archiveSession: (sessionId: string) => Promise<void>;
   unarchiveSession: (sessionId: string) => Promise<void>;
   deleteArchivedPermanently: (sessionId: string) => Promise<void>;
 
-  openSubagentTab: (data: import('./types').SubagentInspectorData) => void;
+  openSubagentTab: (data: SubagentInspectorData) => void;
   openRightTab: (kind: WorkbenchTabKind, title?: string) => Promise<void>;
   closeRightTab: (tabId: string) => void;
   setActiveRightTab: (tabId: string) => void;
@@ -1198,6 +1286,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     }
     return 'interactive';
   })(),
+  defaultPermissionMode: readDraftPermissionMode(),
   activeSessionId: '',
   composerText: readPersistedComposerDraft(''),
   composerSessionRefs: {},
@@ -1596,7 +1685,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     const cur = get();
     if (!cur.activeSessionId) {
       safeStorageSet('nex.permissionMode', mode);
-      set({ permissionMode: mode });
+      set({ permissionMode: mode, defaultPermissionMode: mode });
       return;
     }
     const sid = cur.activeSessionId;
@@ -1613,6 +1702,16 @@ export const useNexStore = create<AppState>((set, get) => ({
         body: JSON.stringify({ permission_mode: mode }),
       }).catch(() => {});
     }
+  },
+  setDefaultPermissionMode: (mode) => {
+    // The default for new sessions is a client-side preference and must persist even
+    // while a conversation is open (Settings used to silently patch the active session
+    // instead, so the chosen default never survived "New task").
+    safeStorageSet('nex.permissionMode', mode);
+    set((s) => ({
+      defaultPermissionMode: mode,
+      ...(s.activeSessionId ? {} : { permissionMode: mode }),
+    }));
   },
 
   updateThemeQuick: async (theme) => {
@@ -2208,13 +2307,24 @@ export const useNexStore = create<AppState>((set, get) => ({
 
     if (!wsHandlersWired) {
       wsHandlersWired = true;
+      // Drop inactive subscriptions on the current socket as well as on reconnect.
+      useNexStore.subscribe((state, prev) => {
+        if (!state.wsConnected || (state.streams === prev.streams && state.activeSessionId === prev.activeSessionId &&
+          state.rightTabs === prev.rightTabs && state.childSessionsByParent === prev.childSessionsByParent &&
+          state.followUpQueues === prev.followUpQueues)) return;
+        const next = sessionSubscriptionIds(state);
+        for (const sid of sessionSubscriptionIds(prev)) {
+          if (!next.has(sid)) wsClient.sendEnvelope('client.unsubscribe', { session_id: sid });
+        }
+      });
       wsClient.onStatus((connected) => {
         set({ wsConnected: connected });
         if (connected) {
-          const activeId = get().activeSessionId;
-          if (activeId) {
-            const lastSeq = get().streams[activeId]?.lastSeq || 0;
-            wsClient.sendEnvelope('client.subscribe', { session_id: activeId, last_seen_seq: lastSeq });
+          const state = get();
+          for (const sid of sessionSubscriptionIds(state)) {
+            const stream = state.streams[sid];
+            if (!stream || sessionStreamLoads.has(sid)) continue; // REST hydration subscribes after loading.
+            wsClient.sendEnvelope('client.subscribe', { session_id: sid, last_seen_seq: stream.lastSeq });
           }
           void get().refreshGitSummary(false);
         }
@@ -2237,7 +2347,54 @@ export const useNexStore = create<AppState>((set, get) => ({
         set((state) => {
           const nextStreams = { ...state.streams };
           let nextSessions = state.sessions;
+          let nextChildSessions = state.childSessionsByParent;
           let nextUnread = state.unreadSessionIds;
+          let nextPermissionMode = state.permissionMode;
+
+          const ensureChildSessionMap = () => {
+            if (nextChildSessions === state.childSessionsByParent) {
+              nextChildSessions = { ...state.childSessionsByParent };
+            }
+            return nextChildSessions;
+          };
+          const upsertChildSession = (child: SessionRecord) => {
+            const parentId = child.parent_session_id;
+            if (!parentId || !child.id) return;
+            const list = nextChildSessions[parentId] || [];
+            const idx = list.findIndex((c) => c.id === child.id);
+            if (idx >= 0) {
+              const prev = list[idx];
+              const merged: SessionRecord = { ...prev, ...child };
+              if (
+                merged.status === prev.status &&
+                merged.model_id === prev.model_id &&
+                merged.provider_id === prev.provider_id &&
+                merged.thinking_effort === prev.thinking_effort &&
+                merged.runner_id === prev.runner_id &&
+                merged.parent_tool_call_id === prev.parent_tool_call_id &&
+                merged.title === prev.title &&
+                merged.agent_profile_slug === prev.agent_profile_slug
+              ) {
+                return;
+              }
+              const map = ensureChildSessionMap();
+              map[parentId] = list.map((c, i) => (i === idx ? merged : c));
+            } else {
+              const map = ensureChildSessionMap();
+              map[parentId] = [...list, child];
+            }
+          };
+          const updateChildSessionStatus = (sid: string, status: string) => {
+            for (const [parentId, list] of Object.entries(nextChildSessions)) {
+              const idx = list.findIndex((c) => c.id === sid);
+              if (idx < 0) continue;
+              if (list[idx].status === status) return;
+              const map = ensureChildSessionMap();
+              map[parentId] = list.map((c, i) => (i === idx ? { ...c, status } : c));
+              return;
+            }
+          };
+
           for (const [sid, group] of batch) {
             let cur = nextStreams[sid] || emptyStreamState();
             const reducerRows: RawSessionEventRow[] = [];
@@ -2249,6 +2406,30 @@ export const useNexStore = create<AppState>((set, get) => ({
                 }
                 continue;
               }
+              if (raw.event_type === 'permission_mode_changed') {
+                // Only apply fresh Runner confirmations (plan entry or a consumed approval).
+                if (raw.seq > 0 && raw.seq <= cur.lastSeq) continue;
+                reducerRows.push(raw);
+                const mode = normalizePermissionMode(
+                  (raw.payload as { permission_mode?: string } | undefined)?.permission_mode,
+                );
+                if (mode) {
+                  nextSessions = nextSessions.map((s) => (s.id === sid ? { ...s, permission_mode: mode } : s));
+                  if (sid === state.activeSessionId) nextPermissionMode = mode;
+                }
+                continue;
+              }
+              if (raw.event_type === 'subagent_session') {
+                const child = (raw.payload as { subagent_session?: SessionRecord } | undefined)?.subagent_session;
+                if (child?.id && child.parent_session_id) {
+                  upsertChildSession(child);
+                }
+                continue;
+              }
+              const payloadMeta = (raw.payload as { session_meta?: SessionRecord } | undefined)?.session_meta;
+              if (payloadMeta?.id && payloadMeta.parent_session_id) {
+                upsertChildSession(payloadMeta);
+              }
               reducerRows.push(raw);
               if (raw.event_type === 'message_end') {
                 const msgRole = (raw.payload as { message?: { role?: string } } | undefined)?.message?.role;
@@ -2259,6 +2440,7 @@ export const useNexStore = create<AppState>((set, get) => ({
               if (raw.event_type === 'agent_start' && nextSessions.some((s) => s.id === sid && s.status !== 'running')) {
                 nextSessions = nextSessions.map((s) => (s.id === sid ? { ...s, status: 'running' } : s));
               }
+              if (raw.event_type === 'agent_start') updateChildSessionStatus(sid, 'running');
               if (raw.event_type === 'tool_execution_end') shouldRefreshGit = true;
               if (raw.event_type === 'agent_end') {
                 shouldRefreshGit = true;
@@ -2271,6 +2453,7 @@ export const useNexStore = create<AppState>((set, get) => ({
                 if (nextSessions.some((s) => s.id === sid && s.status !== 'idle')) {
                   nextSessions = nextSessions.map((s) => (s.id === sid ? { ...s, status: 'idle' } : s));
                 }
+                updateChildSessionStatus(sid, 'idle');
                 if (!isViewingSession(state, sid) && isTrackableUnreadSession(state, sid) && !nextUnread[sid]) {
                   if (nextUnread === state.unreadSessionIds) nextUnread = { ...state.unreadSessionIds };
                   nextUnread[sid] = true;
@@ -2283,9 +2466,18 @@ export const useNexStore = create<AppState>((set, get) => ({
             persistUnreadSessions(nextUnread);
           }
           return {
-            streams: pruneSessionStreams(nextStreams, state.activeSessionId),
+            streams: pruneSessionStreams(
+              nextStreams,
+              state.activeSessionId,
+              MAX_CACHED_SESSION_STREAMS,
+              openSubagentChildSessionIds(state),
+            ),
             ...(nextSessions !== state.sessions ? { sessions: nextSessions } : {}),
+            ...(nextChildSessions !== state.childSessionsByParent
+              ? { childSessionsByParent: nextChildSessions }
+              : {}),
             ...(nextUnread !== state.unreadSessionIds ? { unreadSessionIds: nextUnread } : {}),
+            ...(nextPermissionMode !== state.permissionMode ? { permissionMode: nextPermissionMode } : {}),
           };
         });
 
@@ -2331,7 +2523,7 @@ export const useNexStore = create<AppState>((set, get) => ({
                 provider_id: targetProviderId,
                 model_id: targetModelId,
                 thinking_effort: effectiveThinkingEffort,
-                permission_mode: isACP(targetProviderId) ? 'interactive' : stNow.permissionMode,
+                permission_mode: isACP(targetProviderId) ? 'interactive' : resolveSessionPermissionMode(sessMeta, sid === stNow.activeSessionId ? stNow.permissionMode : 'interactive'),
                 text: nextItem.text,
                 images: nextImages,
               },
@@ -2646,18 +2838,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       apiFetch<ACPConfig[] | { agents?: ACPConfig[] }>('/api/v1/acp/agents').catch(() => []),
     ]);
 
-    const isSubagentSession = (s: SessionRecord) =>
-      Boolean(s.parent_session_id) || (s.depth ?? 0) > 0 || s.id.startsWith('sess_sub_');
-    const sessions = (allSessions || []).filter((s) => !isSubagentSession(s));
-    const childSessionsByParent: Record<string, SessionRecord[]> = {};
-    for (const s of allSessions || []) {
-      if (s.parent_session_id) {
-        if (!childSessionsByParent[s.parent_session_id]) {
-          childSessionsByParent[s.parent_session_id] = [];
-        }
-        childSessionsByParent[s.parent_session_id].push(s);
-      }
-    }
+    const { sessions, childSessionsByParent } = splitSessionsAndChildren(allSessions || []);
 
     applyDocumentTheme(prefs.theme);
     if (typeof document !== 'undefined') {
@@ -2773,6 +2954,78 @@ export const useNexStore = create<AppState>((set, get) => ({
           : {}),
       };
     });
+  },
+
+  refreshSessions: async () => {
+    const allSessions = await apiFetch<SessionRecord[]>('/api/v1/sessions?include_children=1').catch(() => null);
+    if (!allSessions) return;
+    const { sessions, childSessionsByParent } = splitSessionsAndChildren(allSessions);
+    set((state) => {
+      const fetchedIds = new Set(sessions.map((it) => it.id));
+      const preservedOptimistic = state.sessions.filter(
+        (it) => !fetchedIds.has(it.id) && Boolean(state.streams[it.id]?.running),
+      );
+      return {
+        sessions: preservedOptimistic.length > 0 ? [...preservedOptimistic, ...sessions] : sessions,
+        childSessionsByParent,
+      };
+    });
+  },
+
+  ensureSessionStream: async (sessionId) => {
+    if (!sessionId) return;
+    const existing = get().streams[sessionId];
+    if (existing && (existing.lastSeq > 0 || existing.items.length > 0 || existing.running)) {
+      if (get().wsConnected) wsClient.sendEnvelope('client.subscribe', { session_id: sessionId, last_seen_seq: existing.lastSeq });
+      return;
+    }
+    const inflight = sessionStreamLoads.get(sessionId);
+    if (inflight) return inflight;
+    const load = (async () => {
+      const meta = findSessionRecordById(get(), sessionId);
+      const runnerId = meta?.runner_id || get().selectedRunnerId;
+      const evs = await apiFetch<RawSessionEventRow[]>(
+        `/api/v1/sessions/${encodeURIComponent(sessionId)}/events?limit=${INITIAL_SESSION_EVENTS_LIMIT}`,
+      ).catch(() => []);
+      // The inspector may have closed while the history request was in flight.
+      if (!sessionSubscriptionIds(get()).has(sessionId)) return;
+      let st = applySessionEvents(emptyStreamState(), runnerId, evs || []);
+      const firstSeq = (evs || []).length > 0 ? evs[0].seq : 0;
+      st = {
+        ...st,
+        firstSeq,
+        hasMoreHistory: firstSeq > 1 && (evs || []).length >= INITIAL_SESSION_EVENTS_LIMIT,
+        loadingOlderHistory: false,
+      };
+      if (
+        meta &&
+        meta.status !== 'running' &&
+        (st.running || st.items.some((it) => it.streaming || it.toolCalls.some((tc) => tc.status === 'running')))
+      ) {
+        st = { ...st, running: false, runStartedAt: undefined, items: sealRunningItems(st.items) };
+      }
+      set((state) => {
+        const live = state.streams[sessionId];
+        // Live WS events may have already advanced past the REST snapshot; never rewind.
+        if (live && live.lastSeq > st.lastSeq) return {};
+        return {
+          streams: pruneSessionStreams(
+            { ...state.streams, [sessionId]: st },
+            state.activeSessionId,
+            MAX_CACHED_SESSION_STREAMS,
+            openSubagentChildSessionIds(state),
+          ),
+        };
+      });
+      if (get().wsConnected) wsClient.sendEnvelope('client.subscribe', {
+        session_id: sessionId,
+        last_seen_seq: Math.max(st.lastSeq, get().streams[sessionId]?.lastSeq || 0),
+      });
+    })().finally(() => {
+      sessionStreamLoads.delete(sessionId);
+    });
+    sessionStreamLoads.set(sessionId, load);
+    return load;
   },
 
   refreshRegistries: async () => {
@@ -3000,10 +3253,17 @@ export const useNexStore = create<AppState>((set, get) => ({
               sessions: s.sessions.map((it) => (it.id === sessionId ? { ...it, status: 'idle' } : it)),
             }
           : {}),
-        streams: pruneSessionStreams({ ...s.streams, [sessionId]: st }, s.activeSessionId || sessionId),
+        streams: pruneSessionStreams(
+          { ...s.streams, [sessionId]: st },
+          s.activeSessionId || sessionId,
+          MAX_CACHED_SESSION_STREAMS,
+          openSubagentChildSessionIds(s),
+        ),
       };
     });
-    wsClient.sendEnvelope('client.subscribe', { session_id: sessionId, last_seen_seq: st.lastSeq });
+    if (get().wsConnected && sessionSubscriptionIds(get()).has(sessionId)) {
+      wsClient.sendEnvelope('client.subscribe', { session_id: sessionId, last_seen_seq: st.lastSeq });
+    }
     void get().refreshGitSummary(false);
   },
 
@@ -3110,7 +3370,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         selectedProviderId: resolvedDraft.providerId,
         selectedModelId: resolvedDraft.modelId,
         thinkingEffort: s.draftThinkingEffort,
-        permissionMode: readDraftPermissionMode(),
+        permissionMode: s.defaultPermissionMode,
         sidePaneBySession: pruneSidePaneCache(savedSidePaneBySession, nextKey),
         sidePaneVisible: finalSidePane.sidePaneVisible,
         rightTabs: finalSidePane.rightTabs,
@@ -3617,7 +3877,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     );
   },
 
-  resolveApproval: (approvalId, approved) => {
+  resolveApproval: (approvalId, approved, opts) => {
     const { activeSessionId, selectedRunnerId, streams } = get();
     const pendingApproval = activeSessionId ? streams[activeSessionId]?.pendingApproval || null : null;
     const targetApproval =
@@ -3628,6 +3888,8 @@ export const useNexStore = create<AppState>((set, get) => ({
       {
         approval_id: approvalId,
         approved,
+        ...(approved && opts?.switchToFullAccess ? { switch_to_full_access: true } : {}),
+        ...(approved && opts?.approveDirectory ? { approve_directory: true } : {}),
         ...(targetApproval?.childSessionId ? { child_session_id: targetApproval.childSessionId } : {}),
         ...(targetApproval?.targetRunnerId ? { target_runner_id: targetApproval.targetRunnerId } : {}),
       },
@@ -3700,14 +3962,44 @@ export const useNexStore = create<AppState>((set, get) => ({
 
   openSubagentTab: (data) => {
     const id = `subagent:${data.toolCallId}`;
+    const state = get();
+    const parentSessionId = data.parentSessionId || state.activeSessionId || undefined;
+    const child = resolveSubagentChildSession({
+      childSessions: parentSessionId ? state.childSessionsByParent[parentSessionId] : undefined,
+      toolCallId: data.toolCallId,
+      childSessionId: data.childSessionId,
+      agentName: data.agentName,
+      prompt: data.prompt,
+    });
+    const enriched: SubagentInspectorData = {
+      ...data,
+      parentSessionId,
+      childSessionId: data.childSessionId || child?.id,
+      runnerId: data.runnerId || child?.runner_id,
+      thinkingEffort: data.thinkingEffort || child?.thinking_effort,
+      model:
+        data.model ||
+        (child?.model_id ? formatModelDisplayName(state.models, child.model_id, child.provider_id) : undefined),
+    };
+    let merged: SubagentInspectorData = enriched;
     set((s) => {
       const wasOpen = s.sidePaneVisible;
       const existing = s.rightTabs.find((t) => t.id === id);
       if (existing) {
+        const prev = existing.subagent;
+        merged = {
+          ...prev,
+          ...enriched,
+          parentSessionId: enriched.parentSessionId || prev?.parentSessionId,
+          childSessionId: enriched.childSessionId || prev?.childSessionId,
+          runnerId: enriched.runnerId || prev?.runnerId,
+          thinkingEffort: enriched.thinkingEffort || prev?.thinkingEffort,
+          model: enriched.model || prev?.model,
+        };
         return {
           rightTabs: s.rightTabs
             .filter((t) => wasOpen || t.kind !== 'new_tab')
-            .map((t) => (t.id === id ? { ...t, title: data.title, subagent: data } : t)),
+            .map((t) => (t.id === id ? { ...t, title: merged.title, subagent: merged } : t)),
           activeRightTabId: id,
           sidePaneVisible: true,
         };
@@ -3715,12 +4007,15 @@ export const useNexStore = create<AppState>((set, get) => ({
       const next = insertConcreteRightTab(s.rightTabs, s.activeRightTabId, wasOpen, {
         id,
         kind: 'subagent',
-        title: data.title,
-        subagent: data,
+        title: enriched.title,
+        subagent: enriched,
         closable: true,
       });
       return { ...next, sidePaneVisible: true };
     });
+    if (merged.childSessionId) {
+      void get().ensureSessionStream(merged.childSessionId);
+    }
   },
 
   openRightTab: async (kind, title) => {
@@ -3799,6 +4094,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     if (tab?.kind === 'terminal' && tab.ptyId) {
       wsClient.sendEnvelope('pty.close', { pty_id: tab.ptyId }, { runner_id: get().selectedRunnerId });
     }
+    const childIds = tab?.kind === 'subagent' ? openSubagentChildSessionIds(get()) : undefined;
     set((s) => {
       const filtered = s.rightTabs.filter((t) => t.id !== tabId);
       if (filtered.length === 0) {
@@ -3807,6 +4103,16 @@ export const useNexStore = create<AppState>((set, get) => ({
       const nextActive = s.activeRightTabId === tabId ? filtered[filtered.length - 1]?.id || '' : s.activeRightTabId;
       return { rightTabs: filtered, activeRightTabId: nextActive };
     });
+    if (childIds?.size) {
+      const open = openSubagentChildSessionIds(get());
+      set((s) => {
+        const streams = { ...s.streams };
+        for (const sid of childIds) {
+          if (!open.has(sid) && sid !== s.activeSessionId && !s.followUpQueues[sid]?.length) delete streams[sid];
+        }
+        return { streams };
+      });
+    }
   },
 
   setActiveRightTab: (tabId) => set({ activeRightTabId: tabId }),

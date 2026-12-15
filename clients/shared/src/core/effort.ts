@@ -35,6 +35,18 @@ export function formatEffortLabel(opt: EffortLevelOption | undefined, locale: Lo
   return opt.customLabel || String(opt.value || '');
 }
 
+/**
+ * Formats a raw wire effort value (e.g. "high", "off", or a custom gateway word)
+ * into a localized label. Returns "" for empty input so callers can show their own default.
+ */
+export function formatEffortValue(value: string | undefined | null, locale: LocaleCode): string {
+  const raw = (value || '').trim();
+  if (!raw) return '';
+  const known = EFFORT_CATALOG[raw.toLowerCase()];
+  if (known?.labelKey) return formatMsg(locale, known.labelKey);
+  return raw;
+}
+
 function canonicalEffortRank(val: string): number {
   const lower = (val || '').trim().toLowerCase();
   const known = EFFORT_CATALOG[lower];

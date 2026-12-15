@@ -5,6 +5,8 @@ import { MarkdownRenderer } from '../features/MarkdownRenderer';
 import { BROWSER_BINARY_SCREENCAST, decodePTYBinaryFrame, encodePTYBinaryFrame, PTY_BINARY_STDOUT } from '../core/protocol';
 import { applySessionEvent, emptyStreamState } from '../core/reducer';
 import {
+  sessionSubscriptionIds,
+  pruneSessionStreams,
   persistActiveSessionId,
   persistComposerDraft,
   persistViewState,
@@ -14,6 +16,8 @@ import {
   useNexStore,
 } from '../core/store';
 import { wsClient } from '../core/wsClient';
+import { formatEffortValue } from '../core/effort';
+import { resolveSubagentChildSession } from '../core/sessionRefs';
 import { createHostBridge, hostBridge } from '../host/bridge';
 import { formatRunnerVersion, parsePastedSSHTarget } from '../features/SettingsRunners';
 import { computeTurnTickLayout } from '../features/ConversationPane';
@@ -565,12 +569,29 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
   });
 
   it('opens Side Pane when inspecting a Subagent via openSubagentTab', () => {
+    const now = Date.now();
     useNexStore.setState({
       mainView: 'workspace',
       sidePaneVisible: false,
       rightTabs: [],
       activeRightTabId: '',
       locale: 'zh-CN',
+      runners: [
+        {
+          id: 'run_local',
+          name: 'Mac M4',
+          hostname: 'm4',
+          os: 'darwin',
+          arch: 'arm64',
+          shell: '/bin/zsh',
+          version: '0.10.0',
+          tags: [],
+          status: 'online',
+          last_seen_at: now,
+          synced_config_rev: 1,
+          workspace_default: '/repo',
+        },
+      ],
     });
 
     render(<App />);
@@ -579,6 +600,9 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
         toolCallId: 'call_sub_1',
         title: 'Explore codebase',
         agentName: 'explore',
+        model: 'Claude 4.5 Haiku',
+        thinkingEffort: 'high',
+        runnerId: 'run_local',
         status: 'done',
         prompt: 'Inspect architecture',
         resultText: 'Found 3 layers.',
@@ -589,6 +613,275 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     expect(screen.getByTestId('side-pane-container').getAttribute('data-state')).toBe('open');
     expect(screen.getByText('任务提示词')).toBeTruthy();
     expect(screen.getByText('Inspect architecture')).toBeTruthy();
+    expect(screen.getByTestId('subagent-panel-model').textContent).toContain('Claude 4.5 Haiku');
+    expect(screen.getByTestId('subagent-panel-effort').textContent).toContain('高');
+    expect(screen.getByTestId('subagent-panel-runner').textContent).toContain('Mac M4');
+    expect(screen.getByTestId('subagent-panel-status').textContent).toContain('已完成');
+    expect(screen.getByText('Found 3 layers.')).toBeTruthy();
+  });
+
+  it('renders live subagent process timeline with model, reasoning effort, runner, and agent_type', () => {
+    const now = Date.now();
+    const ensureSessionStreamSpy = vi.fn(async () => {});
+    useNexStore.setState({
+      mainView: 'workspace',
+      sidebarVisible: true,
+      sidePaneVisible: false,
+      rightTabs: [],
+      activeRightTabId: '',
+      activeSessionId: 'sess_parent_sub',
+      selectedRunnerId: 'run_local',
+      locale: 'zh-CN',
+      ensureSessionStream: ensureSessionStreamSpy,
+      refreshSessions: vi.fn(async () => {}),
+      runners: [
+        {
+          id: 'run_local',
+          name: 'Mac M4',
+          hostname: 'm4',
+          os: 'darwin',
+          arch: 'arm64',
+          shell: '/bin/zsh',
+          version: '0.10.0',
+          tags: [],
+          status: 'online',
+          last_seen_at: now,
+          synced_config_rev: 1,
+          workspace_default: '/repo',
+        },
+        {
+          id: 'run_remote',
+          name: 'Linux Build',
+          hostname: 'linux',
+          os: 'linux',
+          arch: 'amd64',
+          shell: '/bin/bash',
+          version: '0.10.0',
+          tags: [],
+          status: 'online',
+          last_seen_at: now,
+          synced_config_rev: 1,
+          workspace_default: '/repo',
+        },
+      ],
+      models: [
+        {
+          id: 'claude-sonnet-4-5',
+          provider_id: 'p1',
+          display_name: 'Claude 4.5 Sonnet',
+          source: 'models.dev',
+          context_window: 200000,
+          max_output_tokens: 8192,
+          supports_vision: false,
+          supports_pdf: false,
+          supports_tools: true,
+          supports_reasoning: true,
+          supports_caching: true,
+          pricing: { input_per_1m: 3, output_per_1m: 15, cache_read_per_1m: 0.3, cache_write_per_1m: 3.75 },
+        },
+        {
+          id: 'claude-haiku-4-5',
+          provider_id: 'p1',
+          display_name: 'Claude 4.5 Haiku',
+          source: 'models.dev',
+          context_window: 200000,
+          max_output_tokens: 8192,
+          supports_vision: false,
+          supports_pdf: false,
+          supports_tools: true,
+          supports_reasoning: true,
+          supports_caching: true,
+          pricing: { input_per_1m: 1, output_per_1m: 5, cache_read_per_1m: 0.1, cache_write_per_1m: 1.25 },
+        },
+      ],
+      sessions: [
+        {
+          id: 'sess_parent_sub',
+          runner_id: 'run_local',
+          depth: 0,
+          title: 'Parent Conversation',
+          workspace_path: '/repo',
+          agent_profile_slug: 'main',
+          model_id: 'claude-sonnet-4-5',
+          provider_id: 'p1',
+          thinking_effort: 'high',
+          permission_mode: 'interactive',
+          status: 'running',
+          latest_context_tokens: 0,
+          context_window_limit: 200000,
+          created_at: now,
+          updated_at: now,
+          last_active_at: now,
+        },
+      ],
+      childSessionsByParent: {
+        sess_parent_sub: [
+          {
+            id: 'sess_sub_child_1',
+            runner_id: 'run_remote',
+            parent_session_id: 'sess_parent_sub',
+            parent_tool_call_id: 'tc_sub_live',
+            depth: 1,
+            title: '[explore] Inspect repo',
+            workspace_path: '/repo',
+            agent_profile_slug: 'explore',
+            model_id: 'claude-haiku-4-5',
+            provider_id: 'p1',
+            thinking_effort: 'high',
+            permission_mode: 'read_only',
+            status: 'running',
+            latest_context_tokens: 0,
+            context_window_limit: 200000,
+            created_at: now,
+            updated_at: now,
+            last_active_at: now,
+          },
+        ],
+      },
+      streams: {
+        sess_parent_sub: {
+          ...emptyStreamState(),
+          running: true,
+          items: [
+            {
+              id: 'parent_turn_1',
+              seq: 1,
+              role: 'assistant',
+              text: '',
+              thinking: '',
+              toolCalls: [
+                {
+                  id: 'tc_sub_live',
+                  name: 'subagent',
+                  argsText: JSON.stringify({ agent_type: 'explore', prompt: 'Inspect repo' }),
+                  status: 'running',
+                  streamOutput: '[subagent explore running...]\n',
+                },
+              ],
+            },
+          ],
+        },
+        sess_sub_child_1: {
+          ...emptyStreamState(),
+          running: true,
+          lastSeq: 3,
+          items: [
+            {
+              id: 'child_turn_1',
+              seq: 3,
+              role: 'assistant',
+              text: 'Found 3 layers.',
+              thinking: 'checking files',
+              toolCalls: [
+                {
+                  id: 'tc_child_read_1',
+                  name: 'read',
+                  argsText: JSON.stringify({ file_path: '/repo/main.go' }),
+                  status: 'completed',
+                  streamOutput: '',
+                  finalOutput: 'package main',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+
+    render(<App />);
+    act(() => {
+      useNexStore.getState().openSubagentTab({
+        toolCallId: 'tc_sub_live',
+        title: 'Inspect repo',
+        agentName: 'explore',
+        status: 'running',
+        prompt: 'Inspect repo',
+        resultText: '',
+        parentSessionId: 'sess_parent_sub',
+        childSessionId: 'sess_sub_child_1',
+      });
+    });
+
+    expect(ensureSessionStreamSpy).toHaveBeenCalledWith('sess_sub_child_1');
+    expect(screen.getByTestId('subagent-panel-agent').textContent).toBe('explore');
+    expect(screen.getByTestId('subagent-panel-model').textContent).toContain('Claude 4.5 Haiku');
+    expect(screen.getByTestId('subagent-panel-effort').textContent).toContain('推理强度');
+    expect(screen.getByTestId('subagent-panel-effort').textContent).toContain('高');
+    expect(screen.getByTestId('subagent-panel-runner').textContent).toContain('Linux Build');
+    expect(screen.getByTestId('subagent-panel-status').textContent).toContain('执行中');
+    // Live child process timeline renders the child's thinking/tool/final text.
+    expect(screen.getByTestId('subagent-process').textContent).toContain('Found 3 layers.');
+    expect(screen.getByTestId('subagent-process').textContent).toContain('main.go');
+    // Placeholder running text must not be surfaced as final output.
+    expect(screen.queryByText('[subagent explore running...]')).toBeNull();
+
+    act(() => {
+      useNexStore.setState((s) => {
+        const parent = s.streams.sess_parent_sub;
+        const item = parent.items[0];
+        return { streams: {
+          sess_parent_sub: { ...parent, items: [{ ...item, toolCalls: [{ ...item.toolCalls[0], status: 'completed' }] }] },
+          sess_sub_child_1: { ...s.streams.sess_sub_child_1, running: false, lastError: 'Worker failed to finish' },
+        } };
+      });
+    });
+    expect(screen.getByTestId('subagent-panel-status').textContent).toContain('失败');
+    expect(screen.getByText('Worker failed to finish')).toBeTruthy();
+  });
+
+  it('only restores subscriptions with active work or open views after history eviction', () => {
+    const history = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`old_${i}`, emptyStreamState()]));
+    const streams = pruneSessionStreams({
+      ...history,
+      active: emptyStreamState(),
+      running: { ...emptyStreamState(), running: true, lastSeq: 50 },
+      queued: emptyStreamState(),
+      background: { ...emptyStreamState(), backgroundTasks: [
+        { task_id: 'task', status: 'running', title: 'Task', kind: 'local_agent', started_at: 1 },
+      ] },
+      child: emptyStreamState(),
+    }, 'active');
+    const ids = sessionSubscriptionIds({
+      streams, activeSessionId: 'active', childSessionsByParent: {},
+      followUpQueues: { queued: [{ id: 'q', text: 'next', createdAt: 1 }] },
+      rightTabs: [{ id: 'subagent:tc', kind: 'subagent', title: 'Child', closable: true,
+        subagent: { toolCallId: 'tc', title: 'Child', prompt: '', resultText: '', status: 'done', childSessionId: 'child' },
+      }],
+    });
+    expect([...ids].sort()).toEqual(['active', 'background', 'child', 'queued', 'running']);
+  });
+
+  it('resolves subagent child sessions by tool_call_id and legacy fallback, and formats effort labels', () => {
+    const sessions = [
+      {
+        id: 'c_exact',
+        parent_tool_call_id: 'tc_exact',
+        agent_profile_slug: 'explore',
+        model_id: 'm1',
+        provider_id: 'p1',
+        title: '[explore] first',
+      },
+      {
+        id: 'c_legacy',
+        parent_tool_call_id: '',
+        agent_profile_slug: 'worker',
+        model_id: 'm2',
+        provider_id: 'p1',
+        title: '[worker] implement feature',
+      },
+    ];
+    expect(resolveSubagentChildSession({ childSessions: sessions, toolCallId: 'tc_exact' })?.id).toBe('c_exact');
+    expect(
+      resolveSubagentChildSession({
+        childSessions: sessions,
+        toolCallId: 'tc_missing',
+        agentName: 'worker',
+        prompt: 'implement feature now',
+      })?.id,
+    ).toBe('c_legacy');
+    expect(formatEffortValue('high', 'zh-CN')).toBe('高');
+    expect(formatEffortValue('low', 'en-US')).toBe('Low');
+    expect(formatEffortValue('', 'zh-CN')).toBe('');
   });
 
   it('supports / slash command autocomplete, @ file mention autocomplete, and image attachment strip', async () => {

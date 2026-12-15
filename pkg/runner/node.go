@@ -160,6 +160,9 @@ type sessionControl interface {
 	FollowUp(ai.Message)
 	EnqueueBackgroundNotification(string, ai.Message)
 	CancelBackgroundNotification(string) bool
+	// PermissionMode/SetPermissionMode let a live mode switch reach an in-flight run.
+	PermissionMode() agent.PermissionMode
+	SetPermissionMode(agent.PermissionMode)
 }
 
 type activeSession struct {
@@ -187,11 +190,12 @@ type Node struct {
 	promptQueues       map[string][]*promptSlot
 	bgWakeSuppressed   map[string]bool
 	sessionBgTasks     map[string]*tools.BackgroundTaskManager
-	sessionFileStates  map[string]*tools.FileStateTracker
+	sessionFileStates     map[string]*tools.FileStateTracker
+	sessionApprovalGrants map[string]*approvalGrantSet
 	activeTurns     int
 	activePTYs      map[string]bool
 	draining        bool
-	pendingApproval map[string]chan protocol.ApprovalResolvePayload
+	pendingApproval map[string]pendingToolApproval
 	pendingUI       map[string]chan protocol.UIResolvePayload
 	pendingRPC      map[string]chan protocol.Envelope
 	memoryCfg       protocol.MemoryConfigSync
@@ -296,8 +300,9 @@ func NewNode(cfg Config) (*Node, error) {
 		activeSessions:    make(map[string]*activeSession),
 		sessionBgTasks:    make(map[string]*tools.BackgroundTaskManager),
 		sessionFileStates: make(map[string]*tools.FileStateTracker),
+		sessionApprovalGrants: make(map[string]*approvalGrantSet),
 		activePTYs:      make(map[string]bool),
-		pendingApproval: make(map[string]chan protocol.ApprovalResolvePayload),
+		pendingApproval: make(map[string]pendingToolApproval),
 		pendingUI:       make(map[string]chan protocol.UIResolvePayload),
 		pendingRPC:      make(map[string]chan protocol.Envelope),
 	}
@@ -462,6 +467,55 @@ func (n *Node) getOrCreateSessionFileState(sessionID string) *tools.FileStateTra
 	tracker := tools.NewFileStateTracker()
 	n.sessionFileStates[sessionID] = tracker
 	return tracker
+}
+
+// setStoredSessionPermissionMode persists a permission-mode change for the NEXT turn.
+// This is what a composer dropdown switch does: the in-flight run keeps the mode it
+// started with (same as switching model or thinking effort mid-run), and the new mode
+// only takes effect on the next session.prompt or session.steer.
+func (n *Node) setStoredSessionPermissionMode(sessionID, mode string) {
+	mode = strings.TrimSpace(mode)
+	if sessionID == "" || !agent.PermissionMode(mode).ClientSelectable() {
+		return
+	}
+	if sess, err := n.store.GetSession(context.Background(), sessionID); err == nil && sess != nil && sess.PermissionMode != mode && !strings.HasPrefix(sess.ProviderID, "acp:") {
+		sess.PermissionMode = mode
+		_, _ = n.store.CreateOrUpdateSession(context.Background(), *sess)
+	}
+}
+
+// A steer carries an explicit mode for the current turn. Approval switches
+// are handled separately by the run that consumes the matching reply.
+func (n *Node) applySessionPermissionMode(sessionID, mode string) {
+	mode = strings.TrimSpace(mode)
+	if sessionID == "" || !agent.PermissionMode(mode).ClientSelectable() {
+		return
+	}
+	n.mu.Lock()
+	as := n.activeSessions[sessionID]
+	n.mu.Unlock()
+	if as != nil && as.loop != nil {
+		if _, acp := as.loop.(*acpRun); acp {
+			return
+		}
+		as.loop.SetPermissionMode(agent.PermissionMode(mode))
+	}
+	n.setStoredSessionPermissionMode(sessionID, mode)
+}
+
+// getOrCreateApprovalGrants returns the per-session directory approval grant set.
+func (n *Node) getOrCreateApprovalGrants(sessionID, workDir string) *approvalGrantSet {
+	grants := newApprovalGrantSet(workDir)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.sessionApprovalGrants == nil {
+		n.sessionApprovalGrants = make(map[string]*approvalGrantSet)
+	}
+	if existing := n.sessionApprovalGrants[sessionID]; existing != nil && existing.root == grants.root && existing.workDir == workDir {
+		return existing
+	}
+	n.sessionApprovalGrants[sessionID] = grants
+	return grants
 }
 
 func (n *Node) getOrCreateSessionBgTasks(sessionID string) *tools.BackgroundTaskManager {
@@ -1418,6 +1472,9 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 	case protocol.TypeSessionPrompt:
 		var p protocol.PromptPayload
 		if json.Unmarshal(env.Payload, &p) == nil {
+			if p.PermissionMode != "" && !agent.PermissionMode(p.PermissionMode).ClientSelectable() {
+				return
+			}
 			if n.IsDraining() {
 				errEnv, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "runner is draining for update"})
 				errEnv.SessionID = p.SessionID
@@ -1428,6 +1485,20 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 			go func() {
 				_, _ = n.ExecutePrompt(context.Background(), p, "chat", true)
 			}()
+		}
+
+	case protocol.TypeSessionConfig:
+		var cfg protocol.SessionConfigPayload
+		if json.Unmarshal(env.Payload, &cfg) == nil {
+			sid := cfg.SessionID
+			if sid == "" {
+				sid = env.SessionID
+			} else if env.SessionID != "" && sid != env.SessionID {
+				return
+			}
+			// Composer switches apply to the next turn only; the in-flight run keeps the
+			// mode it started with.
+			n.setStoredSessionPermissionMode(sid, cfg.PermissionMode)
 		}
 
 	case protocol.TypeSessionSteer:
@@ -1441,10 +1512,16 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 			WorkspacePath  string            `json:"workspace_path,omitempty"`
 		}
 		if json.Unmarshal(env.Payload, &body) == nil && (strings.TrimSpace(body.Text) != "" || len(body.Images) > 0) {
+			if body.PermissionMode != "" && !agent.PermissionMode(body.PermissionMode).ClientSelectable() {
+				return
+			}
 			n.mu.Lock()
 			as := n.activeSessions[env.SessionID]
 			n.mu.Unlock()
 			if as != nil && as.loop != nil {
+				// A live permission-mode change must reach the running loop, otherwise
+				// steering would silently keep the mode captured when the run started.
+				n.applySessionPermissionMode(env.SessionID, body.PermissionMode)
 				var blocks []ai.ContentBlock
 				if strings.TrimSpace(body.Text) != "" {
 					blocks = append(blocks, ai.TextBlock(body.Text))
@@ -1579,14 +1656,12 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 		var ar protocol.ApprovalResolvePayload
 		if json.Unmarshal(env.Payload, &ar) == nil && ar.ApprovalID != "" {
 			n.mu.Lock()
-			ch := n.pendingApproval[ar.ApprovalID]
-			n.mu.Unlock()
-			if ch != nil {
-				select {
-				case ch <- ar:
-				default:
-				}
+			pending, ok := n.pendingApproval[ar.ApprovalID]
+			if ok && pending.sessionID == env.SessionID {
+				delete(n.pendingApproval, ar.ApprovalID)
+				pending.reply <- ar // buffered, consumed exactly once by the requesting run
 			}
+			n.mu.Unlock()
 		}
 
 	case protocol.TypeUIResolve:

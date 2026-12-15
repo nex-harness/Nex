@@ -443,7 +443,6 @@ func TestBuildSystemSectionsPlanModeAndMultiLevelAgentsCLAUDE(t *testing.T) {
 
 	sections := BuildSystemSections(SessionOptions{
 		WorkDir:            subDir,
-		PermissionMode:     "read_only",
 		AgentsMDGlobalPath: filepath.Join(t.TempDir(), "nonexistent.md"),
 		Git:                &GitInfo{IsRepo: true, Branch: "main"},
 		Now:                time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC),
@@ -451,19 +450,22 @@ func TestBuildSystemSectionsPlanModeAndMultiLevelAgentsCLAUDE(t *testing.T) {
 
 	core, ok := findSection(sections, CategorySystemPrompt)
 	if !ok || core.Content != StableCorePrompt() {
-		t.Fatalf("core system_prompt must remain byte-identical even in read_only Plan Mode")
+		t.Fatalf("core system_prompt must remain byte-identical across permission modes")
 	}
 
 	envSec, ok := findSectionByName(sections, "environment")
 	if !ok {
 		t.Fatal("missing environment section")
 	}
-	for _, want := range []string{
+	// Permission mode is enforced by the harness (and explained by the enter_plan_mode /
+	// exit_plan_mode tool descriptions), never as volatile prompt text: it would go stale
+	// on a mid-run switch and bust the cached prefix on every toggle.
+	for _, unwanted := range []string{
 		"# Plan Mode (Read-Only)",
-		"Permission mode: read_only",
+		"Permission mode:",
 	} {
-		if !strings.Contains(envSec.Content, want) {
-			t.Fatalf("environment section missing %q:\n%s", want, envSec.Content)
+		if strings.Contains(envSec.Content, unwanted) {
+			t.Fatalf("environment section must not contain %q:\n%s", unwanted, envSec.Content)
 		}
 	}
 

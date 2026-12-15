@@ -46,6 +46,10 @@ type acpRun struct {
 	}
 }
 
+// ACP owns its permission prompts. All Nex tools exposed to it remain interactive.
+func (*acpRun) PermissionMode() agent.PermissionMode   { return agent.PermissionInteractive }
+func (*acpRun) SetPermissionMode(agent.PermissionMode) {}
+
 func (r *acpRun) Steer(msg ai.Message)    { r.FollowUp(msg) }
 func (r *acpRun) FollowUp(msg ai.Message) { r.EnqueueBackgroundNotification("", msg) }
 func (r *acpRun) EnqueueBackgroundNotification(taskID string, msg ai.Message) {

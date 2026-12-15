@@ -1131,6 +1131,8 @@ export function applySessionEvent(
         childSessionId: p.child_session_id ? String(p.child_session_id) : undefined,
         targetRunnerId: p.target_runner_id ? String(p.target_runner_id) : undefined,
         targetRunnerName: p.target_runner_name ? String(p.target_runner_name) : undefined,
+        approvalDirectory: typeof p.approval_directory === 'string' && p.approval_directory.trim() ? p.approval_directory : undefined,
+        canSwitchToFullAccess: p.can_switch_to_full_access === true ? true : undefined,
       };
       break;
 
@@ -2241,6 +2243,8 @@ export function applySessionEvents(
           childSessionId: p.child_session_id ? String(p.child_session_id) : undefined,
           targetRunnerId: p.target_runner_id ? String(p.target_runner_id) : undefined,
           targetRunnerName: p.target_runner_name ? String(p.target_runner_name) : undefined,
+          approvalDirectory: typeof p.approval_directory === 'string' && p.approval_directory.trim() ? p.approval_directory : undefined,
+          canSwitchToFullAccess: p.can_switch_to_full_access === true ? true : undefined,
         };
         break;
 

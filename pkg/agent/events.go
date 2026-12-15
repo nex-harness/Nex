@@ -25,6 +25,7 @@ const (
 	EventToolExecutionEnd    EventType = "tool_execution_end"
 	EventApprovalRequested   EventType = "approval_requested"
 	EventApprovalResolved    EventType = "approval_resolved"
+	EventPermissionModeChanged EventType = "permission_mode_changed"
 	EventUIPromptRequested   EventType = "ui_prompt_requested"
 	EventUIPromptResolved    EventType = "ui_prompt_resolved"
 	EventUIStatusUpdated        EventType = "ui_status_updated"
@@ -86,6 +87,10 @@ type Event struct {
 	ApprovalID        string               `json:"approval_id,omitempty"`
 	Approved          *bool                `json:"approved,omitempty"`
 	Reason            string               `json:"reason,omitempty"`
+	ApprovalDirectory     string `json:"approval_directory,omitempty"`
+	CanSwitchToFullAccess bool `json:"can_switch_to_full_access,omitempty"`
+	// PermissionMode reflects a confirmed change in the running session.
+	PermissionMode string `json:"permission_mode,omitempty"`
 	Compaction            *CompactionInfo      `json:"compaction,omitempty"`
 	CompactedMessages     []ai.Message         `json:"compacted_messages,omitempty"`
 	PrunedToolResults     map[string]string    `json:"pruned_tool_results,omitempty"` // tool_call_id -> compact placeholder (for lightweight microcompact persistence)
@@ -111,18 +116,54 @@ const (
 	PermissionPlan        PermissionMode = "plan"
 )
 
+// ClientSelectable excludes autonomous mode, reserved for scheduled jobs.
+func (m PermissionMode) ClientSelectable() bool {
+	switch m {
+	case PermissionInteractive, PermissionFullAccess, PermissionReadOnly, PermissionPlan:
+		return true
+	}
+	return false
+}
+
+// AllowsUnattendedWrites is shared by native tools and nested MCP calls.
+func (m PermissionMode) AllowsUnattendedWrites() bool {
+	return m == PermissionFullAccess || m == PermissionAutonomous
+}
+
 // ApprovalRequest describes a sensitive tool execution awaiting authorization.
 type ApprovalRequest struct {
-	ApprovalID string          `json:"approval_id"`
-	SessionID  string          `json:"session_id"`
-	ToolCallID string          `json:"tool_call_id"`
-	ToolName   string          `json:"tool_name"`
-	Arguments  json.RawMessage `json:"arguments"`
+	ApprovalID        string          `json:"approval_id"`
+	SessionID         string          `json:"session_id"`
+	ToolCallID        string          `json:"tool_call_id"`
+	ToolName          string          `json:"tool_name"`
+	Arguments         json.RawMessage `json:"arguments"`
+	ApprovalDirectory string          `json:"approval_directory,omitempty"`
+}
+
+// ApprovalDecision keeps a one-time approval distinct from a directory grant.
+type ApprovalDecision struct {
+	Approved         bool
+	Reason           string
+	ApproveDirectory bool
 }
 
 // Approver resolves interactive tool approval prompts (e.g., via Server -> Web/Mobile UI).
 type Approver interface {
 	RequestApproval(ctx context.Context, req ApprovalRequest) (approved bool, reason string, err error)
+}
+
+// ApprovalGrants remembers directory-level approvals so interactive mode stops
+// re-prompting for every new file or subdirectory inside a folder the user already
+// allowed. Implementations must be safe for concurrent use; a nil value disables
+// the behaviour entirely.
+type ApprovalGrants interface {
+	// AutoApproved reports whether req is covered by a directory the user already
+	// approved earlier in the same session, in which case no prompt is shown.
+	AutoApproved(req ApprovalRequest) bool
+	// ApprovalDirectory returns the eligible directory to show before approval.
+	ApprovalDirectory(req ApprovalRequest) string
+	// RecordApproval remembers an explicitly approved directory.
+	RecordApproval(req ApprovalRequest)
 }
 
 // ToolCallDecision allows plugins/hooks to mutate arguments or block a tool invocation before execution.

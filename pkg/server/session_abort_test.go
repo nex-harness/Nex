@@ -296,6 +296,54 @@ func TestServerAbortRESTEndpoint(t *testing.T) {
 	}
 }
 
+func TestClientPermissionValidation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	if _, err := st.CreateOrUpdateSession(ctx, store.SessionRecord{ID: "s", RunnerID: "r", PermissionMode: "plan"}); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Post(ts.URL+"/api/v1/sessions/s/steer", "application/json", strings.NewReader(`{"text":"test","permission_mode":"autonomous"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("steer status = %d", resp.StatusCode)
+	}
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+"/ws/client", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	for _, kind := range []string{protocol.TypeSessionPrompt, protocol.TypeSessionSteer, protocol.TypeSessionConfig} {
+		env, _ := protocol.NewEnvelope(kind, map[string]string{"session_id": "s", "permission_mode": "invalid", "text": "test"})
+		env.SessionID = "s"
+		raw, _ := json.Marshal(env)
+		if err := ws.Write(ctx, websocket.MessageText, raw); err != nil {
+			t.Fatal(err)
+		}
+		_, data, err := ws.Read(ctx)
+		var reply protocol.Envelope
+		if err != nil || json.Unmarshal(data, &reply) != nil || reply.Type != protocol.TypeError || reply.ReplyTo != env.ID {
+			t.Fatalf("%s: reply=%s err=%v", kind, data, err)
+		}
+	}
+	if sess, err := st.GetSession(ctx, "s"); err != nil || sess.PermissionMode != "plan" {
+		t.Fatalf("session=%v err=%v", sess, err)
+	}
+}
+
 func TestServerSteerRESTEndpointForwardsToRunner(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

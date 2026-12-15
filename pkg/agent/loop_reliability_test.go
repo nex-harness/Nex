@@ -77,7 +77,7 @@ func TestLoopReliabilityAbortLeavesPairedResults(t *testing.T) {
 		return tools.Result{}, c.Err()
 	}}
 	results := map[string]int{}
-	l := NewLoop(LoopConfig{Provider: p, Tools: []tools.Tool{tool}, OnEvent: func(ev Event) {
+	l := NewLoop(LoopConfig{Provider: p, PermissionMode: PermissionFullAccess, Tools: []tools.Tool{tool}, OnEvent: func(ev Event) {
 		if ev.Type == EventToolExecutionEnd {
 			results[ev.ToolCallID]++
 		}

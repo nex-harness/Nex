@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nex-harness/nex/pkg/harness/tools"
 )
 
 type stubSubExecutor struct {
@@ -227,5 +229,86 @@ func TestManagerCancelByIDAndListRunningByParent(t *testing.T) {
 	}
 	if len(stateChanges) == 0 {
 		t.Fatal("expected onStateChange callbacks to fire")
+	}
+}
+
+type captureSubExecutor struct {
+	mu  sync.Mutex
+	req SpawnRequest
+}
+
+func (c *captureSubExecutor) RunChildSession(_ context.Context, _ string, req SpawnRequest, _ bool, _ string) (string, func(string), error) {
+	c.mu.Lock()
+	c.req = req
+	c.mu.Unlock()
+	return "done:" + req.Prompt, func(_ string) {}, nil
+}
+
+func (c *captureSubExecutor) NotifyParentBackgroundDone(_, _, _ string) {}
+
+type queuedExecutor struct {
+	stubSubExecutor
+	mode    string
+	started chan string
+}
+
+func (e *queuedExecutor) ParentPermissionMode(context.Context, string) string { return e.mode }
+
+func (e *queuedExecutor) RunChildSession(_ context.Context, _ string, req SpawnRequest, _ bool, _ string) (string, func(string), error) {
+	e.started <- req.PermissionMode
+	return "done", nil, nil
+}
+
+func TestQueuedWorkerInheritsModeAtSpawn(t *testing.T) {
+	exec := &queuedExecutor{mode: "plan", started: make(chan string, 1)}
+	mgr := NewManager(exec, 1, 1)
+	mgr.sem <- struct{}{}
+	var req SpawnRequest
+	if err := json.Unmarshal([]byte(`{"permission_mode":"full_access","prompt":"work","run_in_background":true}`), &req); err != nil || req.PermissionMode != "" {
+		t.Fatalf("model must not set internal permission mode: %+v, %v", req, err)
+	}
+	if _, err := mgr.Spawn(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	exec.mode = "full_access"
+	<-mgr.sem
+	select {
+	case mode := <-exec.started:
+		if mode != "plan" {
+			t.Fatalf("worker started with %q", mode)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("worker did not start")
+	}
+}
+
+func TestSubagentToolPropagatesParentToolCallIDFromContext(t *testing.T) {
+	exec := &captureSubExecutor{}
+	mgr := NewManager(exec, 1, 2)
+
+	var subTool tools.Tool
+	for _, tl := range mgr.ToolsForDepth("sess_parent_ctx", 0, nil) {
+		if tl.Name() == "subagent" {
+			subTool = tl
+			break
+		}
+	}
+	if subTool == nil {
+		t.Fatal("subagent tool not exposed at depth 0")
+	}
+
+	ctx := tools.WithToolCallID(context.Background(), "tc_sub_ctx_1")
+	if _, err := subTool.Execute(ctx, t.TempDir(), json.RawMessage(`{"agent_type":"explore","prompt":"scan repo"}`), nil); err != nil {
+		t.Fatalf("subagent execute failed: %v", err)
+	}
+
+	exec.mu.Lock()
+	got := exec.req
+	exec.mu.Unlock()
+	if got.ParentToolCallID != "tc_sub_ctx_1" {
+		t.Fatalf("expected ParentToolCallID tc_sub_ctx_1, got %q", got.ParentToolCallID)
+	}
+	if got.ParentSessionID != "sess_parent_ctx" || got.AgentType != "explore" {
+		t.Fatalf("unexpected spawn request: %+v", got)
 	}
 }

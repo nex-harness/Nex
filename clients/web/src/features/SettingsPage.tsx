@@ -399,8 +399,8 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
   const {
     locale,
     setLocale,
-    permissionMode,
-    setPermissionMode,
+    defaultPermissionMode,
+    setDefaultPermissionMode,
     preferences,
     hostInfo,
     remoteTransportStatus,
@@ -704,15 +704,16 @@ function GeneralSettingsSection({ onFlash }: { onFlash: (msg: string) => void })
           }
         >
           <select
-            value={permissionMode}
+            value={defaultPermissionMode}
             onChange={(e) =>
-              setPermissionMode(e.target.value as 'full_access' | 'interactive' | 'read_only')
+              setDefaultPermissionMode(e.target.value as 'full_access' | 'interactive' | 'read_only' | 'plan')
             }
             className={settingsSelectClass}
           >
             <option value="interactive">{formatMsg(locale, 'mode.default')}</option>
             <option value="full_access">{formatMsg(locale, 'mode.fullAccess')}</option>
             <option value="read_only">{formatMsg(locale, 'mode.readOnly')}</option>
+            <option value="plan">{formatMsg(locale, 'mode.plan')}</option>
           </select>
         </SettingsRow>
 

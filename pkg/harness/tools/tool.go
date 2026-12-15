@@ -83,6 +83,7 @@ func DefaultCodingToolsWithSessionState(bgMgr *BackgroundTaskManager, tracker *F
 		NewTodoReadTool(todoStore),
 		NewWebFetchTool(),
 		NewWebSearchTool(),
+		NewEnterPlanModeTool(),
 		NewExitPlanModeTool(),
 		NewTaskOutputTool(bgMgr),
 		NewTaskStopToolWithFallback(bgMgr, extraStop),

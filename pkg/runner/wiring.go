@@ -349,6 +349,10 @@ func (w *DefaultRuntimeWiring) resolveSubagentModel(
 	if matchedProfile != nil {
 		effort = strings.TrimSpace(matchedProfile.ThinkingEffort)
 	}
+	if effort == "" && parentSess != nil {
+		// Default: inherit the main conversation's reasoning effort identically.
+		effort = strings.TrimSpace(parentSess.ThinkingEffort)
+	}
 
 	pID, mID := parseModelRef(rawRef)
 	if pID == "" && mID == "" {
@@ -397,6 +401,33 @@ func (w *DefaultRuntimeWiring) resolveSubagentModel(
 
 // --- subagent.LocalExecutor ---
 
+// liveSessionPermissionMode returns the permission mode of the loop currently
+// running for sessionID, or "" when no loop is in flight. Callers must fall back
+// to the stored record (the NEXT-turn mode) when it returns "".
+func (n *Node) liveSessionPermissionMode(sessionID string) agent.PermissionMode {
+	if n == nil || strings.TrimSpace(sessionID) == "" {
+		return ""
+	}
+	n.mu.Lock()
+	as := n.activeSessions[sessionID]
+	n.mu.Unlock()
+	if as == nil || as.loop == nil {
+		return ""
+	}
+	return as.loop.PermissionMode()
+}
+
+// ParentPermissionMode captures the current turn's mode before a child is queued.
+func (w *DefaultRuntimeWiring) ParentPermissionMode(ctx context.Context, sessionID string) string {
+	if mode := w.node.liveSessionPermissionMode(sessionID); mode != "" {
+		return string(mode)
+	}
+	if sess, err := w.node.store.GetSession(ctx, sessionID); err == nil && sess != nil && sess.PermissionMode != "" {
+		return sess.PermissionMode
+	}
+	return string(agent.PermissionInteractive)
+}
+
 func (w *DefaultRuntimeWiring) RunChildSession(
 	ctx context.Context,
 	childSessionID string,
@@ -405,11 +436,11 @@ func (w *DefaultRuntimeWiring) RunChildSession(
 	effectiveWorkDir string,
 ) (string, func(string), error) {
 	parentSess, parentErr := w.node.store.GetSession(ctx, req.ParentSessionID)
-	permMode := agent.PermissionFullAccess
+	permMode := agent.PermissionMode(req.PermissionMode)
 	if readOnly {
 		permMode = agent.PermissionReadOnly
-	} else if parentErr == nil && parentSess.PermissionMode != "" {
-		permMode = agent.PermissionMode(parentSess.PermissionMode)
+	} else if permMode == "" { // Resuming an existing child without a queued spawn.
+		permMode = agent.PermissionMode(w.ParentPermissionMode(ctx, req.ParentSessionID))
 	}
 
 	var parentPtr *store.SessionRecord
@@ -430,6 +461,7 @@ func (w *DefaultRuntimeWiring) RunChildSession(
 		AgentProfileSlug: req.AgentType,
 		ProviderID:       childProvID,
 		ModelID:          childModelID,
+		ThinkingEffort:   childEffort,
 		PermissionMode:   string(permMode),
 		Status:           "running",
 	})
@@ -617,7 +649,17 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 		if dec.Block {
 			return fmt.Errorf("blocked by plugin: %s", dec.Reason)
 		}
-		if !readOnly && sess.PermissionMode == string(agent.PermissionInteractive) {
+		if readOnly {
+			return nil
+		}
+		permMode := node.liveSessionPermissionMode(sess.ID)
+		if permMode == "" {
+			permMode = agent.PermissionMode(sess.PermissionMode)
+		}
+		switch {
+		case permMode.AllowsUnattendedWrites():
+			return nil
+		case permMode == agent.PermissionInteractive:
 			aprID := "apr_" + uuid.NewString()
 			approved, reason, err := approver.RequestApproval(callCtx, agent.ApprovalRequest{
 				ApprovalID: aprID,
@@ -632,11 +674,10 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 			if !approved {
 				return fmt.Errorf("permission denied for %s: %s", fullName, reason)
 			}
+			return nil
+		default:
+			return fmt.Errorf("permission denied: mode %q cannot call write MCP tool %s", permMode, fullName)
 		}
-		if !readOnly && (sess.PermissionMode == string(agent.PermissionReadOnly) || sess.PermissionMode == string(agent.PermissionPlan)) {
-			return fmt.Errorf("session is read-only; cannot call write MCP tool %s", fullName)
-		}
-		return nil
 	})
 	cmTool.SetWorkspacePath(sess.WorkspacePath)
 	cmTool.SetModelBridge(&codemode.ModelBridge{

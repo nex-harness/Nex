@@ -54,11 +54,13 @@ const (
 
 	// Client Subscription & Session Control
 	TypeClientSubscribe   = "client.subscribe"
+	TypeClientUnsubscribe = "client.unsubscribe"
 	TypeClientNotify      = "client.notify"
 	TypeSessionPrompt     = "session.prompt"
 	TypeSessionSteer      = "session.steer"
 	TypeSessionFollowUp   = "session.follow_up"
 	TypeSessionAbort      = "session.abort"
+	TypeSessionConfig     = "session.config"
 	TypeSessionBgTaskStop = "session.bg_task_stop"
 	TypeSessionEvent      = "session.event"
 	TypeSessionForkSync   = "session.fork_sync"
@@ -76,16 +78,16 @@ const (
 	TypeStorageOptimizeReply = "storage.optimize_reply"
 	TypeMCPRemoteCall        = "mcp.remote_call"
 	TypeMCPRemoteResult      = "mcp.remote_result"
-	TypeSkillsDiscover     = "skills.discover"
-	TypeMCPDiscover        = "mcp.discover"
-	TypeACPProbe           = "acp.probe"
-	TypeACPLogin           = "acp.login"
-	TypeACPInstall         = "acp.install"
-	TypeMCPProbe           = "mcp.probe"
-	TypeCronRunNow         = "cron.run_now"
-	TypeCronManage         = "cron.manage"
-	TypeCredentialLocalSet = "credential.local_set"
-	TypeCredentialProbe    = "credential.probe"
+	TypeSkillsDiscover       = "skills.discover"
+	TypeMCPDiscover          = "mcp.discover"
+	TypeACPProbe             = "acp.probe"
+	TypeACPLogin             = "acp.login"
+	TypeACPInstall           = "acp.install"
+	TypeMCPProbe             = "mcp.probe"
+	TypeCronRunNow           = "cron.run_now"
+	TypeCronManage           = "cron.manage"
+	TypeCredentialLocalSet   = "credential.local_set"
+	TypeCredentialProbe      = "credential.probe"
 
 	// Remote Workspace (Files Tree, Preview, Git Diff) & Remote PTY Control
 	TypeWorkspaceReq  = "workspace.req"
@@ -113,12 +115,12 @@ const (
 	TypeDisplaySessionStart  = "display.session.start"
 	TypeDisplaySessionUpdate = "display.session.update"
 	TypeDisplaySessionStop   = "display.session.stop"
-	TypeDisplayState        = "display.state"
-	TypeDisplayWebRTCOffer  = "display.webrtc.offer"
-	TypeDisplayWebRTCAnswer = "display.webrtc.answer"
-	TypeDisplayWebRTCICE    = "display.webrtc.ice"
-	TypeDisplayInput        = "display.input"
-	TypeDisplayHandoff      = "display.handoff"
+	TypeDisplayState         = "display.state"
+	TypeDisplayWebRTCOffer   = "display.webrtc.offer"
+	TypeDisplayWebRTCAnswer  = "display.webrtc.answer"
+	TypeDisplayWebRTCICE     = "display.webrtc.ice"
+	TypeDisplayInput         = "display.input"
+	TypeDisplayHandoff       = "display.handoff"
 
 	// Legacy Computer Use aliases (kept for backward compatibility)
 	TypeComputerState   = "computer.state"
@@ -182,24 +184,24 @@ func NewEnvelope(frameType string, payload any) (Envelope, error) {
 
 // RunnerHelloPayload is sent by nex-runner immediately after opening /ws/runner.
 type RunnerHelloPayload struct {
-	RunnerID             string   `json:"runner_id"`
-	Name                 string   `json:"name"`
-	AuthToken            string   `json:"auth_token"`
-	Hostname             string   `json:"hostname"`
-	OS                   string   `json:"os"`
-	Arch                 string   `json:"arch"`
-	Shell                string   `json:"shell"`
-	Version              string   `json:"version"`
-	BuildSHA             string   `json:"build_sha,omitempty"`
-	BinarySHA256         string   `json:"binary_sha256,omitempty"`
-	ProtocolVersion      int      `json:"protocol_version,omitempty"`
-	Capabilities         []string `json:"capabilities,omitempty"`
-	IsDev                bool     `json:"is_dev,omitempty"`
-	Elevated             bool     `json:"elevated,omitempty"`
-	FullDiskAccess       *bool    `json:"full_disk_access,omitempty"`
-	AppPath              string   `json:"app_path,omitempty"`
-	UpdateState          string   `json:"update_state,omitempty"`
-	UpdateError          string   `json:"update_error,omitempty"`
+	RunnerID             string                    `json:"runner_id"`
+	Name                 string                    `json:"name"`
+	AuthToken            string                    `json:"auth_token"`
+	Hostname             string                    `json:"hostname"`
+	OS                   string                    `json:"os"`
+	Arch                 string                    `json:"arch"`
+	Shell                string                    `json:"shell"`
+	Version              string                    `json:"version"`
+	BuildSHA             string                    `json:"build_sha,omitempty"`
+	BinarySHA256         string                    `json:"binary_sha256,omitempty"`
+	ProtocolVersion      int                       `json:"protocol_version,omitempty"`
+	Capabilities         []string                  `json:"capabilities,omitempty"`
+	IsDev                bool                      `json:"is_dev,omitempty"`
+	Elevated             bool                      `json:"elevated,omitempty"`
+	FullDiskAccess       *bool                     `json:"full_disk_access,omitempty"`
+	AppPath              string                    `json:"app_path,omitempty"`
+	UpdateState          string                    `json:"update_state,omitempty"`
+	UpdateError          string                    `json:"update_error,omitempty"`
 	Tags                 []string                  `json:"tags,omitempty"`
 	WorkspaceDefault     string                    `json:"workspace_default"`
 	Environment          *RunnerEnvironmentProfile `json:"environment,omitempty"`
@@ -610,6 +612,17 @@ type ClientSubscribePayload struct {
 	LastSeenSeq uint64 `json:"last_seen_seq"`
 }
 
+// ClientUnsubscribePayload stops pushing a session's events to a UI client.
+type ClientUnsubscribePayload struct {
+	SessionID string `json:"session_id"`
+}
+
+// SessionConfigPayload updates the next turn without changing the active loop.
+type SessionConfigPayload struct {
+	SessionID      string `json:"session_id,omitempty"`
+	PermissionMode string `json:"permission_mode,omitempty"`
+}
+
 // BackgroundTaskInfo describes an active or terminal detached background command or subagent.
 type BackgroundTaskInfo struct {
 	TaskID    string `json:"task_id"`
@@ -687,6 +700,11 @@ type ApprovalResolvePayload struct {
 	Reason         string `json:"reason,omitempty"`
 	ChildSessionID string `json:"child_session_id,omitempty"`
 	TargetRunnerID string `json:"target_runner_id,omitempty"`
+	// SwitchToFullAccess is set by the approval dialog's "allow and switch to full access"
+	// button: approve this call and let the in-flight run continue without further prompts.
+	// A composer switch never sets it — that one only applies to the next prompt or steer.
+	SwitchToFullAccess bool `json:"switch_to_full_access,omitempty"`
+	ApproveDirectory bool `json:"approve_directory,omitempty"`
 }
 
 // UIPromptOption represents a structured selectable option with bold label and muted description.

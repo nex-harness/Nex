@@ -139,7 +139,11 @@ export interface MobileState {
   setPermissionMode: (mode: MobilePermissionMode) => void;
   sendMessage: (text: string, attachments?: MobileComposerAttachment[]) => Promise<void>;
   abortActiveSession: () => void;
-  resolveApproval: (approvalId: string, approved: boolean) => void;
+  resolveApproval: (
+    approvalId: string,
+    approved: boolean,
+    opts?: { switchToFullAccess?: boolean; approveDirectory?: boolean },
+  ) => void;
   resolveUIPrompt: (requestId: string, confirmed: boolean, value: string, canceled?: boolean) => void;
   onAppForeground: () => Promise<void>;
   clearErrorBanner: () => void;
@@ -377,6 +381,21 @@ function bindWSListeners(set: (fn: (s: MobileState) => Partial<MobileState>) => 
           if (!newTitle) return {};
           return {
             sessions: prev.sessions.map((s) => (s.id === sid ? { ...s, title: newTitle } : s)),
+          };
+        }
+
+        if (ev.event_type === 'permission_mode_changed') {
+          // A replayed approval must not overwrite a newer composer choice.
+          const stream = prev.streams[sid] || emptyStreamState();
+          if (ev.seq > 0 && ev.seq <= stream.lastSeq) return {};
+          const mode = normalizePermissionMode(
+            (ev.payload as { permission_mode?: string } | undefined)?.permission_mode,
+          );
+          if (!mode) return {};
+          return {
+            streams: { ...prev.streams, [sid]: applySessionEvent(stream, env.runner_id || prev.selectedRunnerId, ev) },
+            sessions: prev.sessions.map((s) => (s.id === sid ? { ...s, permission_mode: mode } : s)),
+            ...(prev.activeSessionId === sid ? { permissionMode: mode } : {}),
           };
         }
 
@@ -1096,7 +1115,11 @@ export const useMobileStore = create<MobileState>((set, get) => ({
 
   setPermissionMode: (mode) => {
     const cur = get();
-    safeStorageSet(DRAFT_PERM_STORAGE_KEY, mode);
+    // Only persist the draft default while no session is open; with an active session the
+    // mode belongs to that session and is updated by permission_mode_changed events.
+    if (!cur.activeSessionId) {
+      safeStorageSet(DRAFT_PERM_STORAGE_KEY, mode);
+    }
     const sid = cur.activeSessionId;
     const hasSession = Boolean(sid && cur.sessions.some((sess) => sess.id === sid));
     set((s) => ({
@@ -1253,12 +1276,17 @@ export const useMobileStore = create<MobileState>((set, get) => ({
     void apiFetch(`/api/v1/sessions/${encodeURIComponent(activeSessionId)}/abort`, { method: 'POST' }).catch(() => {});
   },
 
-  resolveApproval: (approvalId, approved) => {
+  resolveApproval: (approvalId, approved, opts) => {
     const { activeSessionId, selectedRunnerId, sessions } = get();
     const sess = sessions.find((s) => s.id === activeSessionId);
     wsClient.sendEnvelope(
       'approval.resolve',
-      { approval_id: approvalId, approved },
+      {
+        approval_id: approvalId,
+        approved,
+        ...(approved && opts?.switchToFullAccess ? { switch_to_full_access: true } : {}),
+        ...(approved && opts?.approveDirectory ? { approve_directory: true } : {}),
+      },
       { session_id: activeSessionId, runner_id: sess?.runner_id || selectedRunnerId },
     );
   },

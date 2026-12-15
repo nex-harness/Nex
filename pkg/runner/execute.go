@@ -29,33 +29,63 @@ type runnerApprover struct {
 	hasUI     bool
 }
 
-func (ra *runnerApprover) RequestApproval(ctx context.Context, req agent.ApprovalRequest) (bool, string, error) {
-	return agent.RequestToolApproval(ctx, ra, req, 0, func(ev agent.Event) {
-		payload, _ := json.Marshal(ev)
-		ra.node.recordAndEmitSessionEvent(context.Background(), ra.sessionID, ev.TurnIdx, string(ev.Type), payload, nil)
-	})
+type pendingToolApproval struct {
+	sessionID string
+	reply     chan protocol.ApprovalResolvePayload
 }
 
-func (ra *runnerApprover) RequestApprovalWhenReady(ctx context.Context, req agent.ApprovalRequest, publish func()) (bool, string, error) {
+func (ra *runnerApprover) emit(ev agent.Event) {
+	payload, _ := json.Marshal(ev)
+	ra.node.recordAndEmitSessionEvent(context.Background(), ra.sessionID, ev.TurnIdx, string(ev.Type), payload, nil)
+}
+
+func (ra *runnerApprover) RequestApproval(ctx context.Context, req agent.ApprovalRequest) (bool, string, error) {
+	return agent.RequestToolApproval(ctx, ra, req, 0, ra.emit)
+}
+
+func (ra *runnerApprover) RequestApprovalWhenReady(ctx context.Context, req agent.ApprovalRequest, publish func(bool)) (agent.ApprovalDecision, error) {
 	if !ra.hasUI || !ra.node.IsOnline() {
-		return false, "permission denied: runner is in headless/offline mode", nil
+		return agent.ApprovalDecision{Reason: "permission denied: runner is in headless/offline mode"}, nil
 	}
 	ch := make(chan protocol.ApprovalResolvePayload, 1)
-	ra.node.mu.Lock()
-	ra.node.pendingApproval[req.ApprovalID] = ch
-	ra.node.mu.Unlock()
+	n := ra.node
+	n.mu.Lock()
+	run := n.activeSessions[ra.sessionID]
+	n.pendingApproval[req.ApprovalID] = pendingToolApproval{sessionID: ra.sessionID, reply: ch}
+	n.mu.Unlock()
 	defer func() {
-		ra.node.mu.Lock()
-		delete(ra.node.pendingApproval, req.ApprovalID)
-		ra.node.mu.Unlock()
+		n.mu.Lock()
+		delete(n.pendingApproval, req.ApprovalID)
+		n.mu.Unlock()
 	}()
 
-	publish()
+	canSwitch := run != nil && run.loop != nil && run.loop.PermissionMode() == agent.PermissionInteractive
+	if canSwitch {
+		_, acp := run.loop.(*acpRun)
+		canSwitch = !acp
+	}
+	publish(canSwitch)
 	select {
 	case res := <-ch:
-		return res.Approved, res.Reason, nil
+		if err := ctx.Err(); err != nil {
+			return agent.ApprovalDecision{Reason: "approval canceled"}, err
+		}
+		// Only the run consuming the matching reply may change its permissions.
+		if res.Approved && res.SwitchToFullAccess && canSwitch {
+			n.mu.Lock()
+			active := n.activeSessions[ra.sessionID] == run && run.loop.PermissionMode() == agent.PermissionInteractive
+			if active {
+				run.loop.SetPermissionMode(agent.PermissionFullAccess)
+			}
+			n.mu.Unlock()
+			if active {
+				n.setStoredSessionPermissionMode(ra.sessionID, string(agent.PermissionFullAccess))
+				ra.emit(agent.Event{Type: agent.EventPermissionModeChanged, ApprovalID: req.ApprovalID, PermissionMode: string(agent.PermissionFullAccess)})
+			}
+		}
+		return agent.ApprovalDecision{Approved: res.Approved, Reason: res.Reason, ApproveDirectory: res.ApproveDirectory && !res.SwitchToFullAccess}, nil
 	case <-ctx.Done():
-		return false, "approval canceled", ctx.Err()
+		return agent.ApprovalDecision{Reason: "approval canceled"}, ctx.Err()
 	}
 }
 
@@ -334,7 +364,15 @@ func (n *Node) ExecutePrompt(
 	if workDir == "" {
 		workDir = n.cfg.WorkspaceDefault
 	}
-	permMode := agent.PermissionMode(p.PermissionMode)
+	sessRec, lookupErr := n.store.GetSession(parentCtx, p.SessionID)
+
+	// An explicit mode on the prompt always wins. When the prompt carries none (cron,
+	// background wake-ups, legacy clients) keep the mode already stored on the session
+	// instead of silently downgrading it to the interactive default.
+	permMode := agent.PermissionMode(strings.TrimSpace(p.PermissionMode))
+	if permMode == "" && sessRec != nil {
+		permMode = agent.PermissionMode(strings.TrimSpace(sessRec.PermissionMode))
+	}
 	if permMode == "" {
 		if hasUI {
 			permMode = agent.PermissionInteractive
@@ -343,7 +381,6 @@ func (n *Node) ExecutePrompt(
 		}
 	}
 
-	sessRec, lookupErr := n.store.GetSession(parentCtx, p.SessionID)
 	if strings.HasPrefix(p.ProviderID, "acp:") || (sessRec != nil && strings.HasPrefix(sessRec.ProviderID, "acp:")) {
 		return n.executeACPPrompt(parentCtx, p, workDir, hasUI, sessRec, lookupErr)
 	}
@@ -417,7 +454,9 @@ func (n *Node) ExecutePrompt(
 		if p.ThinkingEffort != "" {
 			sessRec.ThinkingEffort = string(p.ThinkingEffort)
 		}
-		sessRec.PermissionMode = string(permMode)
+		if strings.TrimSpace(p.PermissionMode) != "" || strings.TrimSpace(sessRec.PermissionMode) == "" {
+			sessRec.PermissionMode = string(permMode)
+		}
 		updated, updateErr := n.store.CreateOrUpdateSession(parentCtx, *sessRec)
 		if updateErr != nil {
 			return nil, updateErr
@@ -853,6 +892,7 @@ func (n *Node) ExecutePrompt(
 		TriggerSource:   triggerSource,
 		Tools:           sessionTools,
 		Approver:        &runnerApprover{node: n, sessionID: sessRec.ID, hasUI: hasUI && n.IsOnline()},
+		ApprovalGrants:  n.getOrCreateApprovalGrants(sessRec.ID, workDir),
 		Hooks:           hooks,
 		Store:           n.store,
 		OnEvent: func(ev agent.Event) {
@@ -928,6 +968,14 @@ func (n *Node) ExecutePrompt(
 		}
 		n.mu.Unlock()
 		sessRec.Status = "idle"
+		// A permission-mode switch made while the run was in flight must survive this
+		// end-of-run write-back, which would otherwise restore the mode captured when
+		// the run started.
+		if cur, gErr := n.store.GetSession(context.Background(), sessRec.ID); gErr == nil && cur != nil {
+			if mode := strings.TrimSpace(cur.PermissionMode); mode != "" {
+				sessRec.PermissionMode = mode
+			}
+		}
 		_, _ = n.store.CreateOrUpdateSession(context.Background(), *sessRec)
 	}()
 
@@ -1063,7 +1111,6 @@ func buildPromptSections(ctx context.Context, n *Node, sessRec *store.SessionRec
 	opts := prompts.SessionOptions{
 		RunnerID:          n.cfg.RunnerID,
 		WorkDir:           workDir,
-		PermissionMode:    sessRec.PermissionMode,
 		ConfiguredEnvKeys: configuredEnvKeys,
 		Now:               time.Now(),
 	}
