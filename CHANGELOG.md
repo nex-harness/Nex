@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-15
+
+### Added
+- **ACP Agent Support (Runner / Server / Web UI)**: added ACP runtime and transport, global tool authorization, built-in Claude/Codex and custom agents, one-click agent install, Runner version gating, login flow, effort slider ordering, Runner sidebar layout, and a single enable switch.
+- **Model-Initiated Plan Mode**: models can enter plan mode via `enter_plan_mode` / present plans via `exit_plan_mode`, with a mode-free system prompt.
+- **Subagent Side-Pane Inspector**: the Subagent tab now streams the child session's live process (thinking, tool calls, prose) with model, reasoning effort, and Runner badges; the status panel Agents list shows agent type, model, and reasoning effort.
+- **In-Page Artifact Previews**: image, sandboxed HTML, and PDF artifacts preview in-page instead of opening new tabs.
+- **Sidebar & Settings UX**: redesigned sidebar task header tabs, flat Runner filter bar, drag-reorder providers/models with persistence, and image/classifier model rename.
+
+### Changed
+- **Permission Mode Switching**: composer permission changes apply to the next turn, approval switch changes apply live, and mid-run mode switches survive the end-of-run write-back.
+- **Subagent Inheritance & Linking**: child sessions inherit the parent's directory approvals and reasoning effort, and propagate `parent_tool_call_id` for accurate UI correlation.
+- **Conversation Polish**: background task completion notices render as compact collapsible dividers; finished turn process/thumbnails auto-collapse; thinking previews strip Markdown; finished Progress auto-collapses without strikethrough.
+- **Workflow Prompt Display**: workflow-expanded prompts show the original compact command (e.g. `/release`) in user bubbles while the model still receives the full expanded template.
+- **Sidebar Sizing**: widened default sidebar width and persisted user resizing.
+
+### Fixed
+- **Approvals & Subagents**: scoped approvals to live requests, kept subagent permissions/subscriptions consistent, filtered orphan subagent sessions from the top-level list, preserved parent depth on resume, and backfilled parent/depth/workspace when a session row is created before `agent_start`.
+- **Goal Mode**: deduplicated `/goal` prompts, added pause/resume and round reset, reset auto-continue on manual run, and fixed ghost background tasks.
+- **Runner Reliability**: serialized prompts, restored checkpoints, synced skills, retained durable event receipts with replay dedupe, retried thinking-only empty streams, and suppressed late background wakeups after abort/error.
+- **MCP & Tools**: scoped MCP discovery/connections, coalesced cold starts, cancelled async posts, preserved atomic writes/bounded output/complete spill logs, joined background child reports, and retained evidence through compaction.
+- **CI**: added GitHub PR check workflow for tests and Linux builds.
+
 ## [0.10.0] - 2026-12-11
 
 ### Added
