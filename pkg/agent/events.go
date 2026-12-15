@@ -125,6 +125,18 @@ type Approver interface {
 	RequestApproval(ctx context.Context, req ApprovalRequest) (approved bool, reason string, err error)
 }
 
+// ApprovalGrants remembers directory-level approvals so interactive mode stops
+// re-prompting for every new file or subdirectory inside a folder the user already
+// allowed. Implementations must be safe for concurrent use; a nil value disables
+// the behaviour entirely.
+type ApprovalGrants interface {
+	// AutoApproved reports whether req is covered by a directory the user already
+	// approved earlier in the same session, in which case no prompt is shown.
+	AutoApproved(req ApprovalRequest) bool
+	// RecordApproval remembers the directory behind an approved call.
+	RecordApproval(req ApprovalRequest)
+}
+
 // ToolCallDecision allows plugins/hooks to mutate arguments or block a tool invocation before execution.
 type ToolCallDecision struct {
 	Block       bool

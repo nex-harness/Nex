@@ -853,6 +853,7 @@ func (n *Node) ExecutePrompt(
 		TriggerSource:   triggerSource,
 		Tools:           sessionTools,
 		Approver:        &runnerApprover{node: n, sessionID: sessRec.ID, hasUI: hasUI && n.IsOnline()},
+		ApprovalGrants:  n.getOrCreateApprovalGrants(sessRec.ID, workDir),
 		Hooks:           hooks,
 		Store:           n.store,
 		OnEvent: func(ev agent.Event) {

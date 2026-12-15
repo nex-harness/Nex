@@ -187,7 +187,8 @@ type Node struct {
 	promptQueues       map[string][]*promptSlot
 	bgWakeSuppressed   map[string]bool
 	sessionBgTasks     map[string]*tools.BackgroundTaskManager
-	sessionFileStates  map[string]*tools.FileStateTracker
+	sessionFileStates     map[string]*tools.FileStateTracker
+	sessionApprovalGrants map[string]*approvalGrantSet
 	activeTurns     int
 	activePTYs      map[string]bool
 	draining        bool
@@ -296,6 +297,7 @@ func NewNode(cfg Config) (*Node, error) {
 		activeSessions:    make(map[string]*activeSession),
 		sessionBgTasks:    make(map[string]*tools.BackgroundTaskManager),
 		sessionFileStates: make(map[string]*tools.FileStateTracker),
+		sessionApprovalGrants: make(map[string]*approvalGrantSet),
 		activePTYs:      make(map[string]bool),
 		pendingApproval: make(map[string]chan protocol.ApprovalResolvePayload),
 		pendingUI:       make(map[string]chan protocol.UIResolvePayload),
@@ -462,6 +464,21 @@ func (n *Node) getOrCreateSessionFileState(sessionID string) *tools.FileStateTra
 	tracker := tools.NewFileStateTracker()
 	n.sessionFileStates[sessionID] = tracker
 	return tracker
+}
+
+// getOrCreateApprovalGrants returns the per-session directory approval grant set.
+func (n *Node) getOrCreateApprovalGrants(sessionID, workDir string) *approvalGrantSet {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.sessionApprovalGrants == nil {
+		n.sessionApprovalGrants = make(map[string]*approvalGrantSet)
+	}
+	if existing := n.sessionApprovalGrants[sessionID]; existing != nil {
+		return existing
+	}
+	grants := newApprovalGrantSet(workDir)
+	n.sessionApprovalGrants[sessionID] = grants
+	return grants
 }
 
 func (n *Node) getOrCreateSessionBgTasks(sessionID string) *tools.BackgroundTaskManager {

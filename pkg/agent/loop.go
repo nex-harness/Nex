@@ -43,8 +43,9 @@ type LoopConfig struct {
 	DisableAutoCompact     bool
 	SuppressAgentLifecycle bool // when true, outer orchestrator (e.g., RunGoal) emits EventAgentStart/EventAgentEnd
 	Tools                  []tools.Tool
-	Approver           Approver
-	Hooks              Hooks
+	Approver               Approver
+	ApprovalGrants         ApprovalGrants // optional: skips repeat prompts for already-approved directories
+	Hooks                  Hooks
 	Store              *store.Store
 	OnEvent            EventSink
 }
@@ -1273,13 +1274,19 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 				l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
 				return res, nil
 			}
-			approved, reason, err := RequestToolApproval(ctx, l.cfg.Approver, ApprovalRequest{
+			req := ApprovalRequest{
 				ApprovalID: "apr_" + uuid.NewString(),
 				SessionID:  l.cfg.SessionID,
 				ToolCallID: call.ToolCallID,
 				ToolName:   call.ToolName,
 				Arguments:  args,
-			}, turnNo, l.emit)
+			}
+			// Directory-scoped inheritance: once the user allowed a folder, new files and
+			// subdirectories inside it must not re-prompt on every single call.
+			if l.cfg.ApprovalGrants != nil && l.cfg.ApprovalGrants.AutoApproved(req) {
+				break
+			}
+			approved, reason, err := RequestToolApproval(ctx, l.cfg.Approver, req, turnNo, l.emit)
 			if err != nil {
 				res := tools.Result{Output: "approval failed: " + err.Error(), IsError: true}
 				l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
@@ -1292,6 +1299,9 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 				res := tools.Result{Output: "Permission denied: " + reason, IsError: true}
 				l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
 				return res, nil
+			}
+			if l.cfg.ApprovalGrants != nil {
+				l.cfg.ApprovalGrants.RecordApproval(req)
 			}
 		}
 	}
