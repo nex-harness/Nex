@@ -529,6 +529,7 @@ func (p *Pool) NamespaceSummaryPromptForWorkspace(workspacePath string) string {
 		exposure string
 		desc     string
 		count    int
+		direct   bool
 	}
 	var rows []summaryRow
 	seen := map[string]bool{}
@@ -548,6 +549,7 @@ func (p *Pool) NamespaceSummaryPromptForWorkspace(workspacePath string) string {
 			exposure: exp,
 			desc:     strings.TrimSpace(srv.Description),
 			count:    counts[name],
+			direct:   exp == "direct",
 		})
 	}
 	for ns := range p.customLocal {
@@ -569,6 +571,16 @@ func (p *Pool) NamespaceSummaryPromptForWorkspace(workspacePath string) string {
 	var sb strings.Builder
 	sb.WriteString("Enabled MCP Namespaces (accessible lazily via `codemode` tool -> searchTools / describeTool / tools.<ns>.<tool>):\n")
 	for _, row := range rows {
+		if row.direct {
+			// Direct-exposure namespaces are ALSO mounted as native top-level tools
+			// ("<namespace>__<tool>") — no codemode JavaScript required.
+			if row.desc != "" {
+				fmt.Fprintf(&sb, "- %s (%s, %s, %d tools, ALSO mounted as top-level tools <ns>__<tool>): %s\n", row.name, row.mode, row.exposure, row.count, row.desc)
+			} else {
+				fmt.Fprintf(&sb, "- %s (%s, %s, %d tools, ALSO mounted as top-level tools <ns>__<tool>)\n", row.name, row.mode, row.exposure, row.count)
+			}
+			continue
+		}
 		if row.desc != "" {
 			fmt.Fprintf(&sb, "- %s (%s, %s, %d tools): %s\n", row.name, row.mode, row.exposure, row.count, row.desc)
 		} else {

@@ -753,6 +753,26 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 	}
 	extraTools = append(extraTools, cmTool)
 
+	// 1b. Mount direct-exposure MCP tools as native top-level tools (no codemode JS needed).
+	//     Visibility + plugin hooks are enforced here; interactive approval for write tools
+	//     is handled by the agent loop like any other top-level tool.
+	directGuard := func(callCtx context.Context, fullName string, args json.RawMessage) error {
+		if ns, _, ok := strings.Cut(fullName, "."); ok && ns != "" {
+			if !pool.IsNamespaceVisibleInWorkspace(ns, sess.WorkspacePath) {
+				return fmt.Errorf("MCP server %q is hidden or disabled in workspace %s", ns, sess.WorkspacePath)
+			}
+		}
+		dec, err := reg.OnToolCall(callCtx, fullName, args)
+		if err != nil {
+			return err
+		}
+		if dec.Block {
+			return fmt.Errorf("blocked by plugin: %s", dec.Reason)
+		}
+		return nil
+	}
+	extraTools = append(extraTools, codemode.NewDirectTools(pool, sess.WorkspacePath, directGuard)...)
+
 	if mcpSummary := pool.NamespaceSummaryPromptForWorkspace(sess.WorkspacePath); mcpSummary != "" {
 		extraSections = append(extraSections, ai.SystemSection{
 			Category: agent.CatMCPTools,
