@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-15
+
+### Added
+- **Reverse-Dial Auto-Connect on Send**: when sending `session.prompt` or control frames (`steer`, `follow_up`, `bg_task_stop`, `config`, `approval.resolve`, `ui.resolve`, `abort`, REST steer/abort/session config) to an offline Server → Runner active-dial target, the Server now wakes the reverse-dial worker and waits up to 5 seconds for the Runner to complete its WebSocket hello before dispatching.
+- **Pending Prompt Cancellation**: aborting during the auto-connect wait cancels the pending prompt so it is never dispatched, persists the user message, and finalizes the session as aborted.
+- **Reverse-Dial Target Lookup**: added `GetReverseDialTargetByRunner` store query and non-destructive `WakeTarget` worker wake-up.
+
+### Changed
+- **Runner Welcome Ordering**: the Server marks a Runner connection ready (`runnerConn.ready`) and wakes auto-connect waiters only after `runner.welcome` has been written, preventing prompt/control frames from preceding welcome.
+
+### Fixed
+- **Offline Runner Prompt Failures**: prompts sent during reverse-dial backoff or before Runner hello registration no longer fail immediately with "target runner is offline"; non-reverse-dial or disabled targets still fail fast.
+
 ## [0.10.1] - 2026-12-15
 
 ### Added
