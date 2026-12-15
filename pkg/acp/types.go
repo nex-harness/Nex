@@ -54,6 +54,12 @@ type Option struct {
 	Name  string `json:"name"`
 }
 
+type ModeOption struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
 type ProbeResult struct {
 	Name            string   `json:"name"`
 	Version         string   `json:"version"`
@@ -69,9 +75,11 @@ type ProbeResult struct {
 	HTTP            bool     `json:"http"`
 	Resume          bool     `json:"resume"`
 	Load            bool     `json:"load"`
-	Models          []Option `json:"models"`
-	Efforts         []Option `json:"efforts"`
-	Error           string   `json:"error,omitempty"`
+	Models          []Option     `json:"models"`
+	Efforts         []Option     `json:"efforts"`
+	Modes           []ModeOption `json:"modes"`
+	CurrentMode     string       `json:"current_mode,omitempty"`
+	Error           string       `json:"error,omitempty"`
 }
 
 type InstallResult struct {

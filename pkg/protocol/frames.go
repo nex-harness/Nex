@@ -651,6 +651,7 @@ type PromptPayload struct {
 	ModelID           string            `json:"model_id,omitempty"`
 	ThinkingEffort    ai.ThinkingEffort `json:"thinking_effort,omitempty"`
 	PermissionMode    string            `json:"permission_mode,omitempty"`
+	ACPMode           string            `json:"acp_mode,omitempty"`
 	CronCredentialIDs []string          `json:"cron_credential_ids,omitempty"`
 	Text              string            `json:"text"`
 	Images            []ai.ContentBlock `json:"images,omitempty"`

@@ -47,7 +47,7 @@ func TestConfigureACPSessionConfigOptions(t *testing.T) {
 		{"id":"model","category":"model","type":"select","currentValue":"sonnet","options":[{"value":"sonnet","name":"Sonnet"},{"value":"opus","name":"Opus"}]},
 		{"id":"reasoning_effort","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}
 	]}`
-	if err := configureACPSession(context.Background(), c, "s1", json.RawMessage(init), "opus", "xhigh"); err != nil {
+	if err := configureACPSession(context.Background(), c, "s1", json.RawMessage(init), "opus", "xhigh", ""); err != nil {
 		t.Fatalf("configureACPSession: %v", err)
 	}
 	if len(c.calls) != 2 {
@@ -71,7 +71,7 @@ func TestConfigureACPSessionConfigOptions(t *testing.T) {
 func TestConfigureACPSessionGrokEffortAlias(t *testing.T) {
 	c := &fakeACPCaller{}
 	init := `{"configOptions":[{"id":"reasoning_effort","category":"thought_level","type":"select","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"},{"value":"xhigh","name":"Extra"}]}]}`
-	if err := configureACPSession(context.Background(), c, "s1", json.RawMessage(init), "", "max"); err != nil {
+	if err := configureACPSession(context.Background(), c, "s1", json.RawMessage(init), "", "max", ""); err != nil {
 		t.Fatalf("configureACPSession: %v", err)
 	}
 	if len(c.calls) != 1 || c.calls[0].params["configId"] != "reasoning_effort" || c.calls[0].params["value"] != "xhigh" {
@@ -82,7 +82,7 @@ func TestConfigureACPSessionGrokEffortAlias(t *testing.T) {
 func TestConfigureACPSessionLegacyModels(t *testing.T) {
 	c := &fakeACPCaller{}
 	init := `{"models":{"currentModelId":"a","availableModels":[{"modelId":"a","name":"A"},{"modelId":"b","name":"B"}]}}`
-	if err := configureACPSession(context.Background(), c, "s9", json.RawMessage(init), "b", ""); err != nil {
+	if err := configureACPSession(context.Background(), c, "s9", json.RawMessage(init), "b", "", ""); err != nil {
 		t.Fatalf("configureACPSession: %v", err)
 	}
 	if len(c.calls) != 1 || c.calls[0].method != "session/set_model" {
@@ -103,7 +103,7 @@ func TestConfigureACPSessionDefaults(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &fakeACPCaller{}
 			init := `{"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"sonnet","options":[{"value":"sonnet","name":"Sonnet"},{"value":"opus","name":"Opus"}]},{"id":"reasoning_effort","category":"thought_level","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]}`
-			if err := configureACPSession(context.Background(), c, "s1", json.RawMessage(init), tc.model, tc.effort); err != nil {
+			if err := configureACPSession(context.Background(), c, "s1", json.RawMessage(init), tc.model, tc.effort, ""); err != nil {
 				t.Fatalf("configureACPSession: %v", err)
 			}
 			// "default" model only sets effort; "default" effort only sets model.
@@ -124,7 +124,7 @@ func TestConfigureACPSessionDefaults(t *testing.T) {
 func TestConfigureACPSessionNoConfigOptions(t *testing.T) {
 	c := &fakeACPCaller{}
 	for _, init := range []string{"", "null", `{"sessionId":"s1"}`} {
-		if err := configureACPSession(context.Background(), c, "s1", json.RawMessage(init), "opus", "high"); err != nil {
+		if err := configureACPSession(context.Background(), c, "s1", json.RawMessage(init), "opus", "high", ""); err != nil {
 			t.Fatalf("configureACPSession(%q): %v", init, err)
 		}
 	}
@@ -133,14 +133,73 @@ func TestConfigureACPSessionNoConfigOptions(t *testing.T) {
 	}
 }
 
+func TestConfigureACPSessionModeConfigOption(t *testing.T) {
+	c := &fakeACPCaller{}
+	init := `{"sessionId":"s1","configOptions":[
+		{"id":"model","category":"model","type":"select","currentValue":"sonnet","options":[{"value":"sonnet","name":"Sonnet"},{"value":"opus","name":"Opus"}]},
+		{"id":"mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"accept-edits","name":"Accept edits"},{"value":"auto","name":"Auto"},{"value":"plan","name":"Plan"}]}
+	]}`
+	if err := configureACPSession(context.Background(), c, "s1", json.RawMessage(init), "", "", "auto"); err != nil {
+		t.Fatalf("configureACPSession: %v", err)
+	}
+	if len(c.calls) != 1 || c.calls[0].method != "session/set_config_option" {
+		t.Fatalf("unexpected calls %+v", c.calls)
+	}
+	want := map[string]any{"sessionId": "s1", "configId": "mode", "value": "auto"}
+	if !reflect.DeepEqual(c.calls[0].params, want) {
+		t.Fatalf("mode params = %+v, want %+v", c.calls[0].params, want)
+	}
+
+	// Selecting the already-active mode must not issue a redundant RPC.
+	c2 := &fakeACPCaller{}
+	if err := configureACPSession(context.Background(), c2, "s1", json.RawMessage(init), "", "", "default"); err != nil {
+		t.Fatalf("configureACPSession default: %v", err)
+	}
+	if len(c2.calls) != 0 {
+		t.Fatalf("expected no calls for current mode, got %+v", c2.calls)
+	}
+}
+
+func TestConfigureACPSessionModeLegacySetMode(t *testing.T) {
+	c := &fakeACPCaller{}
+	init := `{"sessionId":"s1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan"}]}}`
+	if err := configureACPSession(context.Background(), c, "s1", json.RawMessage(init), "", "", "plan"); err != nil {
+		t.Fatalf("configureACPSession: %v", err)
+	}
+	if len(c.calls) != 1 || c.calls[0].method != "session/set_mode" {
+		t.Fatalf("unexpected calls %+v", c.calls)
+	}
+	want := map[string]any{"sessionId": "s1", "modeId": "plan"}
+	if !reflect.DeepEqual(c.calls[0].params, want) {
+		t.Fatalf("set_mode params = %+v, want %+v", c.calls[0].params, want)
+	}
+}
+
+func TestConfigureACPSessionModeFailsClosed(t *testing.T) {
+	c := &fakeACPCaller{}
+	init := `{"sessionId":"s1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan"}]}}`
+	err := configureACPSession(context.Background(), c, "s1", json.RawMessage(init), "", "", "bogus")
+	if err == nil || !strings.Contains(err.Error(), "does not offer mode") {
+		t.Fatalf("expected unsupported mode error, got %v", err)
+	}
+	if len(c.calls) != 0 {
+		t.Fatalf("expected no RPC calls for unsupported mode, got %+v", c.calls)
+	}
+
+	err = configureACPSession(context.Background(), c, "s1", json.RawMessage(`{"sessionId":"s1"}`), "", "", "plan")
+	if err == nil || !strings.Contains(err.Error(), "does not expose selectable permission modes") {
+		t.Fatalf("expected no-modes error, got %v", err)
+	}
+}
+
 func TestConfigureACPSessionErrors(t *testing.T) {
 	c := &fakeACPCaller{failOn: "session/set_config_option", failWith: errors.New("boom")}
 	init := `{"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"sonnet","options":[{"value":"sonnet"},{"value":"opus"}]}]}`
-	err := configureACPSession(context.Background(), c, "s1", json.RawMessage(init), "opus", "")
+	err := configureACPSession(context.Background(), c, "s1", json.RawMessage(init), "opus", "", "")
 	if err == nil || !strings.Contains(err.Error(), "model") {
 		t.Fatalf("expected set_config_option error, got %v", err)
 	}
-	if err := configureACPSession(context.Background(), c, "s1", json.RawMessage(`{"configOptions":`), "opus", ""); err == nil {
+	if err := configureACPSession(context.Background(), c, "s1", json.RawMessage(`{"configOptions":`), "opus", "", ""); err == nil {
 		t.Fatal("expected decode error")
 	}
 }

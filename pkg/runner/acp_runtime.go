@@ -233,8 +233,13 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 	if p.ModelID == "" {
 		p.ModelID = "default"
 	}
+	wantACPMode := strings.TrimSpace(p.ACPMode)
+	if wantACPMode == "" && old != nil {
+		wantACPMode = strings.TrimSpace(sess.AcpMode)
+	}
 	sess.WorkspacePath, sess.ProviderID, sess.ModelID = cwd, p.ProviderID, p.ModelID
 	sess.Status, sess.ThinkingEffort, sess.PermissionMode = "running", string(p.ThinkingEffort), string(agent.PermissionInteractive)
+	sess.AcpMode = wantACPMode
 	sess, err = n.store.CreateOrUpdateSession(ctx, sess)
 	if err != nil {
 		return nil, err
@@ -300,7 +305,7 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 	if err = n.store.SetKVSetting(ctx, key, string(encoded)); err != nil {
 		return nil, err
 	}
-	if err = configureACPSession(setupCtx, client, binding.SessionID, result, p.ModelID, string(p.ThinkingEffort)); err != nil {
+	if err = configureACPSession(setupCtx, client, binding.SessionID, result, p.ModelID, string(p.ThinkingEffort), wantACPMode); err != nil {
 		return nil, err
 	}
 	done()

@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -42,7 +43,7 @@ type acpConfigOption struct {
 }
 
 // acpConfigState is the subset of a session/new | session/resume | session/load
-// (or session/set_config_option) result that drives model / effort selection.
+// (or session/set_config_option) result that drives model / effort / mode selection.
 type acpConfigState struct {
 	ConfigOptions []acpConfigOption `json:"configOptions"`
 	Models        *struct {
@@ -53,6 +54,14 @@ type acpConfigState struct {
 		} `json:"availableModels"`
 		CurrentModelID string `json:"currentModelId"`
 	} `json:"models"`
+	Modes *struct {
+		CurrentModeID  string `json:"currentModeId"`
+		AvailableModes []struct {
+			ID          string `json:"id"`
+			Name        string `json:"name"`
+			Description string `json:"description"`
+		} `json:"availableModes"`
+	} `json:"modes"`
 }
 
 // acpEffortAliases maps a Nex thinking effort onto the closest ACP values when
@@ -150,12 +159,13 @@ func acpSetConfigOption(ctx context.Context, c acpCaller, id string, opt acpConf
 	return next, nil
 }
 
-// configureACPSession applies the requested model and thinking effort to a
-// freshly created / resumed ACP session. Empty or "default" model and empty
-// effort keep the agent's own defaults. Newer agents expose `configOptions`
-// (category model / thought_level); older ones only expose
-// `models.availableModels` plus session/set_model.
-func configureACPSession(ctx context.Context, c acpCaller, id string, init json.RawMessage, model, effort string) error {
+// configureACPSession applies the requested model, thinking effort and ACP
+// permission mode to a freshly created / resumed ACP session. Empty or "default"
+// model and empty effort keep the agent's own defaults. Newer agents expose
+// `configOptions` (category model / thought_level / mode); older ones only
+// expose `models.availableModels` plus session/set_model, and `modes` plus
+// session/set_mode for permission modes.
+func configureACPSession(ctx context.Context, c acpCaller, id string, init json.RawMessage, model, effort, mode string) error {
 	state, err := parseACPConfig(init)
 	if err != nil {
 		return err
@@ -191,21 +201,75 @@ func configureACPSession(ctx context.Context, c acpCaller, id string, init json.
 	}
 
 	wantEffort := strings.TrimSpace(effort)
-	if wantEffort == "" || strings.EqualFold(wantEffort, "default") {
+	if wantEffort != "" && !strings.EqualFold(wantEffort, "default") {
+		// The effort option may only appear after the model switch, so always read
+		// the latest configOptions reported by the agent.
+		if opt, ok := acpFindOption(state.ConfigOptions, []string{"thought_level"}, []string{"reasoning_effort", "thought_level"}); ok {
+			if value, ok := acpMatchValue(opt, wantEffort, acpEffortAliases[strings.ToLower(wantEffort)]...); ok && value != opt.CurrentValue {
+				next, err := acpSetConfigOption(ctx, c, id, opt, value)
+				if err != nil {
+					return err
+				}
+				if len(next.ConfigOptions) > 0 {
+					state.ConfigOptions = next.ConfigOptions
+				}
+			}
+		}
+	}
+
+	return applyACPMode(ctx, c, id, state, mode)
+}
+
+// applyACPMode selects the requested ACP permission mode. It prefers the newer
+// Session Config Options `mode` option (session/set_config_option) and falls
+// back to legacy `modes` + session/set_mode. Failing closed is intentional: a
+// requested mode that the agent does not advertise must not silently downgrade
+// to a more permissive default.
+func applyACPMode(ctx context.Context, c acpCaller, id string, state acpConfigState, mode string) error {
+	want := strings.TrimSpace(mode)
+	if want == "" || c == nil || id == "" {
 		return nil
 	}
-	// The effort option may only appear after the model switch, so always read
-	// the latest configOptions reported by the agent.
-	opt, ok := acpFindOption(state.ConfigOptions, []string{"thought_level"}, []string{"reasoning_effort", "thought_level"})
-	if !ok {
+	if opt, ok := acpFindOption(state.ConfigOptions, []string{"mode"}, []string{"mode", "permission_mode"}); ok {
+		value, ok := acpMatchValue(opt, want)
+		if !ok {
+			return fmt.Errorf("ACP: agent does not offer mode %q", want)
+		}
+		if value == opt.CurrentValue {
+			return nil
+		}
+		_, err := acpSetConfigOption(ctx, c, id, opt, value)
+		return err
+	}
+	if state.Modes != nil && len(state.Modes.AvailableModes) > 0 {
+		matched := ""
+		for _, m := range state.Modes.AvailableModes {
+			if m.ID == want {
+				matched = m.ID
+				break
+			}
+		}
+		if matched == "" {
+			for _, m := range state.Modes.AvailableModes {
+				if strings.EqualFold(m.ID, want) || (m.Name != "" && strings.EqualFold(m.Name, want)) {
+					matched = m.ID
+					break
+				}
+			}
+		}
+		if matched == "" {
+			return fmt.Errorf("ACP: agent does not offer mode %q", want)
+		}
+		if matched == state.Modes.CurrentModeID {
+			return nil
+		}
+		var raw json.RawMessage
+		if err := c.Call(ctx, "session/set_mode", map[string]any{"sessionId": id, "modeId": matched}, &raw); err != nil {
+			return fmt.Errorf("ACP session/set_mode %q: %w", matched, err)
+		}
 		return nil
 	}
-	value, ok := acpMatchValue(opt, wantEffort, acpEffortAliases[strings.ToLower(wantEffort)]...)
-	if !ok || value == opt.CurrentValue {
-		return nil
-	}
-	_, err = acpSetConfigOption(ctx, c, id, opt, value)
-	return err
+	return errors.New("ACP: this agent does not expose selectable permission modes via ACP")
 }
 
 // acpMatchLegacyModel resolves a model against the pre-configOptions

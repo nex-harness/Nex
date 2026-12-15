@@ -2,7 +2,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useNexStore, type AppState } from '../core/store';
-import { acpCatalog, sortACPEffortOptions } from '../core/acp';
+import { acpCatalog, resolveACPMode, sortACPEffortOptions } from '../core/acp';
 import { resolveEffortLevels } from '../core/effort';
 import type { RunnerRecord } from '../core/types';
 import {
@@ -625,6 +625,72 @@ describe('SettingsACP agents card', () => {
 
     useNexStore.getState().setSelectedRunner('run_b');
     expect(useNexStore.getState().selectedRunnerId).toBe('run_a');
+  });
+
+  it('parses ACP permission modes and resolves the effective mode', () => {
+    const probe = normalizeACPProbeResult({
+      protocol_version: 1,
+      authenticated: true,
+      modes: [
+        { id: 'default', name: 'Default', description: 'Ask first' },
+        { id: 'accept-edits', name: 'Accept edits' },
+        { id: 'plan', name: 'Plan' },
+      ],
+      current_mode: 'default',
+    });
+    expect(probe.modes?.map((m) => m.id)).toEqual(['default', 'accept-edits', 'plan']);
+    expect(probe.modes?.[0].description).toBe('Ask first');
+    expect(probe.current_mode).toBe('default');
+
+    const modes = probe.modes;
+    expect(resolveACPMode(modes, 'default', 'plan')).toBe('plan');
+    expect(resolveACPMode(modes, 'default', 'not-offered')).toBe('default');
+    expect(resolveACPMode(modes, 'unknown', '')).toBe('default');
+    expect(resolveACPMode([], 'default', 'plan')).toBe('');
+  });
+
+  it('stores ACP mode draft and patches active ACP session acp_mode', async () => {
+    const { requests } = installFetch({});
+    useNexStore.setState({
+      activeSessionId: '',
+      acpMode: '',
+      sessions: [],
+      refreshInitialData: vi.fn(async () => {}),
+    });
+    useNexStore.getState().setAcpMode('auto');
+    expect(useNexStore.getState().acpMode).toBe('auto');
+
+    useNexStore.setState({
+      activeSessionId: 'sess_acp_mode',
+      sessions: [
+        {
+          id: 'sess_acp_mode',
+          runner_id: 'run_a',
+          workspace_path: '/tmp/run_a',
+          title: 'ACP mode',
+          provider_id: 'acp:agy',
+          model_id: 'default',
+          permission_mode: 'interactive',
+          acp_mode: '',
+          depth: 0,
+          agent_profile_slug: 'main',
+          latest_context_tokens: 0,
+          context_window_limit: 0,
+          status: 'idle',
+          created_at: Date.now(),
+          updated_at: Date.now(),
+          last_active_at: Date.now(),
+        },
+      ],
+    });
+    useNexStore.getState().setAcpMode('accept-edits');
+    expect(useNexStore.getState().sessions[0].acp_mode).toBe('accept-edits');
+    const patches = requests.filter(
+      (r) => r.method === 'PATCH' && r.url.includes('/api/v1/sessions/sess_acp_mode'),
+    );
+    expect(patches).toHaveLength(1);
+    expect(patches[0].body).toEqual({ acp_mode: 'accept-edits' });
+    useNexStore.setState({ activeSessionId: '', sessions: [] });
   });
 
   it('renders runner list before global tools and displays refreshable account usage', async () => {

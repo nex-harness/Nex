@@ -569,6 +569,64 @@ func TestACPUsageRPCAndPersist(t *testing.T) {
 	}
 }
 
+func TestACPSessionModePatchValidation(t *testing.T) {
+	ctx := context.Background()
+	_, ts, st := newTestServer(t, http.DefaultClient)
+	if err := st.UpsertRunner(ctx, store.RunnerRecord{ID: "run_acp_mode", Name: "node", Status: "online"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateOrUpdateSession(ctx, store.SessionRecord{
+		ID: "s_acp_mode", RunnerID: "run_acp_mode", Title: "ACP", ProviderID: "acp:agy", ModelID: "m", PermissionMode: "interactive", Status: "idle",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateOrUpdateSession(ctx, store.SessionRecord{
+		ID: "s_native_mode", RunnerID: "run_acp_mode", Title: "Native", ProviderID: "openai", ModelID: "gpt", PermissionMode: "interactive", Status: "idle",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	patch := func(sessID, body string) int {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/sessions/"+sessID, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if code := patch("s_acp_mode", `{"acp_mode":"accept-edits"}`); code != http.StatusOK {
+		t.Fatalf("expected 200 patching acp_mode, got %d", code)
+	}
+	sess, err := st.GetSession(ctx, "s_acp_mode")
+	if err != nil || sess == nil || sess.AcpMode != "accept-edits" {
+		t.Fatalf("expected persisted acp_mode=accept-edits, got %+v err=%v", sess, err)
+	}
+	// Existing native permission_mode behavior is unchanged for ACP sessions.
+	if code := patch("s_acp_mode", `{"permission_mode":"plan"}`); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unsupported ACP permission_mode, got %d", code)
+	}
+	// Invalid acp_mode token is rejected.
+	if code := patch("s_acp_mode", `{"acp_mode":"bad mode!"}`); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid acp_mode token, got %d", code)
+	}
+	// Non-ACP sessions reject acp_mode.
+	if code := patch("s_native_mode", `{"acp_mode":"plan"}`); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for acp_mode on native session, got %d", code)
+	}
+	// Empty acp_mode clears the value.
+	if code := patch("s_acp_mode", `{"acp_mode":""}`); code != http.StatusOK {
+		t.Fatalf("expected 200 clearing acp_mode, got %d", code)
+	}
+	sess, _ = st.GetSession(ctx, "s_acp_mode")
+	if sess == nil || sess.AcpMode != "" {
+		t.Fatalf("expected cleared acp_mode, got %+v", sess)
+	}
+}
+
 func TestACPGlobalToolsAndCustomAgentCRUD(t *testing.T) {
 	ctx := context.Background()
 	_, ts, st := newTestServer(t, http.DefaultClient)
