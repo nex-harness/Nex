@@ -160,7 +160,14 @@ export function WorkbenchSidebar() {
             <button
               type="button"
               data-testid="workbench-plus-btn"
-              onClick={() => setPlusMenuOpen((v) => !v)}
+              onClick={() => {
+                if (rightTabs.length === 1) {
+                  setPlusMenuOpen(false);
+                  void openRightTab('new_tab', formatMsg(locale, 'sidePane.newTab'));
+                  return;
+                }
+                setPlusMenuOpen((v) => !v);
+              }}
               className="flex size-7 items-center justify-center rounded-lg text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
             >
               <Plus className="size-3.5" />

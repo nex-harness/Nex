@@ -154,6 +154,17 @@ function findSessionRecordById(
   return undefined;
 }
 
+/** Sending prompts/steers/edits is disallowed while the target runner is offline. */
+function isSessionRunnerOffline(
+  state: Pick<AppState, 'sessions' | 'childSessionsByParent' | 'runners' | 'selectedRunnerId'>,
+  sessionId?: string,
+): boolean {
+  const meta = sessionId ? findSessionRecordById(state, sessionId) : undefined;
+  const runnerId = meta?.runner_id || state.selectedRunnerId;
+  const runner = state.runners.find((r) => r.id === runnerId);
+  return runner?.status === 'offline';
+}
+
 /** Rebuild subscriptions from live UI state. Evicted history has no replay cursor. */
 export function sessionSubscriptionIds(state: Pick<AppState,
   'activeSessionId' | 'streams' | 'rightTabs' | 'childSessionsByParent' | 'followUpQueues'
@@ -2533,6 +2544,7 @@ export const useNexStore = create<AppState>((set, get) => ({
 
         // Automatically drain next queued follow-up message once the session run completes
         for (const sid of endedSessions) {
+          if (isSessionRunnerOffline(get(), sid)) continue;
           const q = get().followUpQueues[sid];
           if (q && q.length > 0) {
             const [nextItem, ...rest] = q;
@@ -3530,6 +3542,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   editAndResendMessage: async (sessionId, fromSeq, newText) => {
     const trimmed = newText.trim();
     if (!sessionId || !trimmed) return;
+    if (isSessionRunnerOffline(get(), sessionId)) return;
     if (fromSeq > 0) {
       try {
         await apiFetch(`/api/v1/sessions/${encodeURIComponent(sessionId)}/truncate`, {
@@ -3562,6 +3575,7 @@ export const useNexStore = create<AppState>((set, get) => ({
 
   sendPromptOrSteer: (overrideText, mode = 'follow_up', overrideAttachments) => {
     const s = get();
+    if (isSessionRunnerOffline(s, s.activeSessionId)) return;
     const rawText = (overrideText ?? s.composerText).trim();
     const text = composerDisplayToWireText(rawText, s.composerSessionRefs, s.sessions).trim();
     if (
@@ -3813,6 +3827,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     const cleanGoalId = goalId.trim();
     const cleanObjective = objective.trim();
     if (!sessionId || !cleanGoalId || !cleanObjective || !s.selectedRunnerId) return;
+    if (isSessionRunnerOffline(s, sessionId)) return;
     if (s.streams[sessionId]?.running) return;
     const activeModel = s.models.find((m) => m.provider_id === s.selectedProviderId && m.id === s.selectedModelId);
     if (!activeModel) return;
@@ -3879,6 +3894,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     const list = s.followUpQueues[sessionId] || [];
     const target = list.find((item) => item.id === id);
     if (!target) return;
+    if (isSessionRunnerOffline(s, sessionId)) return;
     set((prev) => {
       const nextQueues = {
         ...prev.followUpQueues,

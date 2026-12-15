@@ -13,7 +13,9 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   CircleHelp,
+  CloudOff,
   Copy,
   Cpu,
   Download,
@@ -71,6 +73,12 @@ import { ChatTurnItem, ThinkingEffort, ToolCallCard, WorkflowRecord } from '../c
 import { formatMsg, type LocaleCode, type MessageKey } from '../i18n/messages';
 import { AboutModal } from './AboutModal';
 import { ChatLoading } from './ChatLoading';
+import {
+  applyConversationFindHighlights,
+  clearConversationFindHighlights,
+  collectConversationFindRanges,
+  scrollConversationRangeIntoView,
+} from './conversationFind';
 import { ContextWindowsButton } from './ContextPopover';
 import { InlineQuestionCard } from './ControlModals';
 import {
@@ -1140,7 +1148,7 @@ function UserBubble({
           {renderRichUserText(displayText)}
         </div>
       )}
-      <div className="mt-0.5 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+      <div className="mt-0.5 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100" data-nex-find-ignore="true">
         <button
           type="button"
           onClick={copy}
@@ -2100,6 +2108,7 @@ function Composer({
   }, [knownProjects, projectSearch]);
 
   const activeRunner = runners.find((r) => r.id === selectedRunnerId);
+  const isRunnerOffline = activeRunner?.status === 'offline';
   const isRunnerIncompatible = Boolean(
     activeRunner &&
       activeRunner.status === 'online' &&
@@ -2123,7 +2132,24 @@ function Composer({
     (Boolean(composerText.trim()) || composerAttachments.length > 0) &&
     Boolean(selectedRunnerId) &&
     hasValidModel &&
-    !isRunnerIncompatible;
+    !isRunnerIncompatible &&
+    !isRunnerOffline;
+
+  const offlineRunnerBanner =
+    isRunnerOffline && activeRunner ? (
+      <div
+        data-testid="runner-offline-banner"
+        className="mb-2 flex items-start gap-2 rounded-xl border border-warning/40 bg-warning-surface px-3.5 py-2.5 text-ui-sm text-warning-surface-fg"
+      >
+        <CloudOff className="mt-0.5 size-4 shrink-0" />
+        <div className="min-w-0">
+          <div className="font-medium">
+            {formatMsg(locale, 'chat.runnerOfflineTitle', { name: activeRunner.name || activeRunner.id })}
+          </div>
+          <div className="text-ui-xs opacity-90">{formatMsg(locale, 'chat.runnerOfflineDesc')}</div>
+        </div>
+      </div>
+    ) : null;
 
   const incompatibleRunnerBanner =
     isRunnerIncompatible && activeRunner ? (
@@ -3399,7 +3425,7 @@ function Composer({
               const next = composerText.trim()
                 ? `${composerText.trimEnd()} ${trimmed}`
                 : trimmed;
-              if (autoSend && !isRunning && hasValidModel) {
+              if (autoSend && !isRunning && hasValidModel && !isRunnerOffline) {
                 setComposerText(next);
                 window.setTimeout(() => {
                   sendPromptOrSteer(next, 'follow_up');
@@ -3442,11 +3468,13 @@ function Composer({
                 disabled={!canSend}
                 onClick={() => sendPromptOrSteer(undefined, 'follow_up')}
                 title={
-                  !hasValidModel
-                    ? formatMsg(locale, 'chat.model.missingTooltip')
-                    : isRunning
-                      ? formatMsg(locale, 'chat.queueFollowUpRunsAfter')
-                      : formatMsg(locale, 'chat.send')
+                  isRunnerOffline
+                    ? formatMsg(locale, 'chat.runnerOfflineDesc')
+                    : !hasValidModel
+                      ? formatMsg(locale, 'chat.model.missingTooltip')
+                      : isRunning
+                        ? formatMsg(locale, 'chat.queueFollowUpRunsAfter')
+                        : formatMsg(locale, 'chat.send')
                 }
                 className="flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground text-background transition-all hover:bg-foreground/90 active:scale-95 disabled:bg-foreground/20 disabled:text-background/70"
               >
@@ -3536,9 +3564,10 @@ function Composer({
           <button
             type="button"
             data-testid={`followup-steer-${idx}`}
+            disabled={isRunnerOffline}
             onClick={() => promoteFollowUpToSteer(activeSessionId, qItem.id)}
             title={formatMsg(locale, 'chat.interruptSteerNow')}
-            className="inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium text-amber-600 transition-colors hover:bg-amber-500/15 dark:text-amber-400"
+            className="inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium text-amber-600 transition-colors hover:bg-amber-500/15 disabled:opacity-40 dark:text-amber-400"
           >
             <Zap className="size-3" />
             <span>{formatMsg(locale, 'chat.steer3')}</span>
@@ -3574,6 +3603,7 @@ function Composer({
   if (isDraft) {
     return (
       <div ref={rootRef} className="nex-bottom-dock relative z-30 mx-auto w-full max-w-4xl">
+        {offlineRunnerBanner}
         {incompatibleRunnerBanner}
         <div className="w-full rounded-2xl bg-black/[0.035] p-1.5 dark:bg-white/[0.04]">
           <div className="relative flex items-center px-2.5 py-1.5">
@@ -3729,6 +3759,7 @@ function Composer({
 
   return (
     <div ref={rootRef} className="nex-bottom-dock mx-auto w-full max-w-4xl">
+      {offlineRunnerBanner}
       {incompatibleRunnerBanner}
       {card}
     </div>
@@ -4176,6 +4207,7 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
   return (
     <div
       ref={(el) => registerRef(item.id, el)}
+      data-nex-find-turn="true"
       style={{ contain: 'layout style' }}
       className={`flex flex-col ${
         item.role === 'user'
@@ -4245,7 +4277,7 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
           )}
 
           {!item.streaming && (item.text || item.toolCalls.length > 0) && (
-            <div className="flex items-center gap-1 pt-0.5 opacity-0 transition-opacity group-hover/assistant:opacity-100">
+            <div className="flex items-center gap-1 pt-0.5 opacity-0 transition-opacity group-hover/assistant:opacity-100" data-nex-find-ignore="true">
               {item.text && (
                 <button
                   type="button"
@@ -4459,6 +4491,10 @@ export function ConversationPane() {
   const [pendingJumpId, setPendingJumpId] = useState('');
   const [statusPanelMode, setStatusPanelMode] = useState<StatusPanelMode>('auto');
   const [timelineHeight, setTimelineHeight] = useState(0);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [findMatches, setFindMatches] = useState<Range[]>([]);
+  const [findActiveIdx, setFindActiveIdx] = useState(0);
   const hasStatusPanel = useConversationStatusPanelHasContent();
   const statusPanelAutoCollapsed = useConversationStatusPanelAutoCollapsed();
 
@@ -4468,6 +4504,8 @@ export function ConversationPane() {
   const headerMenuRef = useRef<HTMLDivElement | null>(null);
   const helpMenuRef = useRef<HTMLDivElement | null>(null);
   const turnRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const findInputRef = useRef<HTMLInputElement | null>(null);
+  const findScrollKeyRef = useRef('');
 
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) ||
@@ -4644,6 +4682,120 @@ export function ConversationPane() {
     [sendPromptOrSteer, scrollToBottom],
   );
 
+  const closeConversationFind = useCallback(() => {
+    setFindOpen(false);
+    setFindQuery('');
+    setFindMatches([]);
+    setFindActiveIdx(0);
+    findScrollKeyRef.current = '';
+  }, []);
+
+  const openConversationFind = useCallback(() => {
+    if (isDraft) return;
+    if (findOpen) {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+      return;
+    }
+    const root = scrollRef.current;
+    const sel = typeof window !== 'undefined' ? window.getSelection?.() : null;
+    if (root && sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+      const anchor = sel.anchorNode;
+      if (anchor && root.contains(anchor)) {
+        const picked = sel.toString().replace(/\s+/g, ' ').trim();
+        if (picked && picked.length <= 80) {
+          setFindQuery(picked);
+          setFindActiveIdx(0);
+        }
+      }
+    }
+    setFindOpen(true);
+    window.requestAnimationFrame(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    });
+  }, [isDraft, findOpen]);
+
+  // Cmd/Ctrl+F opens (or refocuses) the in-conversation find bar.
+  useEffect(() => {
+    if (isDraft) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'f') {
+        const st = useNexStore.getState();
+        if (st.quickSearchOpen || st.previewImage) return;
+        e.preventDefault();
+        if (findOpen) {
+          findInputRef.current?.focus();
+          findInputRef.current?.select();
+          return;
+        }
+        openConversationFind();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isDraft, findOpen, openConversationFind]);
+
+  // Expand hidden earlier turns when the query matches any of them so search covers the whole conversation.
+  useEffect(() => {
+    if (!findOpen || !findQuery.trim() || hiddenTurnCount === 0) return;
+    const needle = findQuery.toLowerCase();
+    const matchesHidden = items.slice(0, hiddenTurnCount).some((it) => {
+      const chunks: string[] = [it.text || '', it.thinking || ''];
+      for (const part of it.parts || []) {
+        if (part.kind === 'text' || part.kind === 'thinking') chunks.push(part.text || '');
+      }
+      for (const tc of it.toolCalls || []) {
+        chunks.push(tc.argsText || '', tc.finalOutput || '', tc.streamOutput || '');
+      }
+      return chunks.join('\n').toLowerCase().includes(needle);
+    });
+    if (matchesHidden) {
+      setVisibleTurnLimit(Number.MAX_SAFE_INTEGER);
+    }
+  }, [findOpen, findQuery, hiddenTurnCount, items]);
+
+  // Collect matches from rendered turn text whenever the conversation or query changes.
+  useEffect(() => {
+    if (!findOpen) {
+      setFindMatches((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    const root = scrollRef.current;
+    if (!root || !findQuery.trim()) {
+      setFindMatches((prev) => (prev.length === 0 ? prev : []));
+      setFindActiveIdx(0);
+      return;
+    }
+    const ranges = collectConversationFindRanges(root, findQuery);
+    setFindMatches(ranges);
+    setFindActiveIdx((prev) => (ranges.length === 0 ? 0 : Math.min(prev, ranges.length - 1)));
+  }, [findOpen, findQuery, visibleItems, hiddenTurnCount, activeSessionId]);
+
+  // Paint highlights and scroll the active match into view on query / navigation changes.
+  useEffect(() => {
+    if (!findOpen) {
+      clearConversationFindHighlights();
+      findScrollKeyRef.current = '';
+      return;
+    }
+    applyConversationFindHighlights(findMatches, findActiveIdx);
+    if (findMatches.length === 0) return;
+    const scrollKey = `${findQuery}\u0000${findActiveIdx}`;
+    if (findScrollKeyRef.current === scrollKey) return;
+    findScrollKeyRef.current = scrollKey;
+    const activeRange = findMatches[Math.max(0, Math.min(findActiveIdx, findMatches.length - 1))];
+    const scrollEl = scrollRef.current;
+    if (activeRange && scrollEl) {
+      followingRef.current = false;
+      scrollConversationRangeIntoView(activeRange, scrollEl);
+      const distFromBottom = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
+      setScrolledUp(distFromBottom > 120);
+    }
+  }, [findOpen, findQuery, findMatches, findActiveIdx]);
+
+  useEffect(() => () => clearConversationFindHighlights(), []);
+
   // Reset bottom-following intent & tail window synchronously BEFORE paint when switching sessions
   useLayoutEffect(() => {
     followingRef.current = true;
@@ -4651,6 +4803,11 @@ export function ConversationPane() {
     setScrolledUp(false);
     setVisibleTurnLimit(INITIAL_VISIBLE_TURNS);
     setPendingJumpId('');
+    setFindOpen(false);
+    setFindQuery('');
+    setFindMatches([]);
+    setFindActiveIdx(0);
+    findScrollKeyRef.current = '';
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
     const rafId = window.requestAnimationFrame(() => {
@@ -4721,6 +4878,18 @@ export function ConversationPane() {
 
   const headerControls = (
     <div className="nex-no-drag flex shrink-0 items-center gap-1">
+      {!isDraft && (
+        <button
+          type="button"
+          data-testid="conversation-find-btn"
+          onClick={openConversationFind}
+          title={formatMsg(locale, 'chat.findInConversation')}
+          aria-label={formatMsg(locale, 'chat.findInConversation')}
+          className="flex size-7 items-center justify-center rounded-lg text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+        >
+          <Search className="size-4" />
+        </button>
+      )}
       <div className="relative" ref={helpMenuRef}>
         <button
           type="button"
@@ -4754,6 +4923,10 @@ export function ConversationPane() {
               <div className="flex items-center justify-between gap-3">
                 <span>{formatMsg(locale, 'chat.steerRunningAgent')}</span>
                 <kbd className="rounded bg-tag px-1.5 font-mono text-ui-xs">Alt+Enter</kbd>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <span>{formatMsg(locale, 'chat.findInConversation')}</span>
+                <kbd className="rounded bg-tag px-1.5 font-mono text-ui-xs">⌘F</kbd>
               </div>
             </div>
             <div className="my-1.5 h-px bg-border" />
@@ -5083,7 +5256,7 @@ export function ConversationPane() {
               setActiveTurnId(closestId);
             }
           }}
-          className={`absolute inset-0 overflow-y-auto px-4 sm:px-8 [overflow-anchor:none] transition-[padding] duration-200 ease-out ${statusTopClearanceClass} ${statusRightReserveClass}`}
+          className={`absolute inset-0 overflow-y-auto px-4 sm:px-8 [overflow-anchor:none] transition-[padding] duration-200 ease-out ${statusTopClearanceClass} ${statusRightReserveClass} ${findOpen ? '!pt-16' : ''}`}
         >
           {isDraft ? (
             <div className="flex h-full flex-col items-center justify-center pb-10">
@@ -5286,6 +5459,95 @@ export function ConversationPane() {
             </div>
           )}
         </div>
+
+        {/* In-conversation find bar (Cmd/Ctrl+F) */}
+        {!isDraft && findOpen && (
+          <div className="pointer-events-none absolute inset-x-0 top-3 z-30 flex justify-center px-4">
+            <div
+              data-testid="conversation-find-bar"
+              className="nex-popover-down pointer-events-auto flex max-w-full items-center gap-0.5 rounded-xl border border-border bg-popover p-1 shadow-lg"
+            >
+              <Search className="ml-1.5 size-3.5 shrink-0 text-foreground-subtlest" />
+              <input
+                ref={findInputRef}
+                data-testid="conversation-find-input"
+                value={findQuery}
+                onChange={(e) => {
+                  setFindQuery(e.target.value);
+                  setFindActiveIdx(0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    closeConversationFind();
+                    return;
+                  }
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (findMatches.length === 0) return;
+                    setFindActiveIdx((idx) =>
+                      e.shiftKey
+                        ? (idx - 1 + findMatches.length) % findMatches.length
+                        : (idx + 1) % findMatches.length,
+                    );
+                  }
+                }}
+                placeholder={formatMsg(locale, 'chat.findInConversationPlaceholder')}
+                aria-label={formatMsg(locale, 'chat.findInConversation')}
+                className="h-7 w-40 min-w-0 bg-transparent px-1.5 text-ui-sm text-foreground outline-none placeholder-foreground-subtlest sm:w-56"
+              />
+              <span
+                data-testid="conversation-find-count"
+                className="min-w-[3.5rem] shrink-0 px-1 text-center font-mono text-ui-xs tabular-nums text-foreground-subtle"
+              >
+                {findQuery.trim()
+                  ? findMatches.length > 0
+                    ? `${findActiveIdx + 1}/${findMatches.length}`
+                    : formatMsg(locale, 'chat.findNoResults')
+                  : ''}
+              </span>
+              <button
+                type="button"
+                data-testid="conversation-find-prev"
+                onClick={() => {
+                  if (findMatches.length === 0) return;
+                  setFindActiveIdx((idx) => (idx - 1 + findMatches.length) % findMatches.length);
+                }}
+                disabled={findMatches.length === 0}
+                title={formatMsg(locale, 'chat.findPrevious')}
+                aria-label={formatMsg(locale, 'chat.findPrevious')}
+                className="flex size-7 shrink-0 items-center justify-center rounded-lg text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground disabled:opacity-35"
+              >
+                <ChevronUp className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                data-testid="conversation-find-next"
+                onClick={() => {
+                  if (findMatches.length === 0) return;
+                  setFindActiveIdx((idx) => (idx + 1) % findMatches.length);
+                }}
+                disabled={findMatches.length === 0}
+                title={formatMsg(locale, 'chat.findNext')}
+                aria-label={formatMsg(locale, 'chat.findNext')}
+                className="flex size-7 shrink-0 items-center justify-center rounded-lg text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground disabled:opacity-35"
+              >
+                <ChevronDown className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                data-testid="conversation-find-close"
+                onClick={closeConversationFind}
+                title={formatMsg(locale, 'chat.findClose')}
+                aria-label={formatMsg(locale, 'chat.findClose')}
+                className="flex size-7 shrink-0 items-center justify-center rounded-lg text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+              >
+                <X className="size-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Left-edge turn tick navigator */}
         {!isDraft && tickLayout.entries.length > 0 && (

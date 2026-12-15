@@ -839,3 +839,13 @@ pre,
 .nex-running-dots > span:nth-child(3) {
   animation-delay: 0.75s;
 }
+
+/* In-conversation find highlights (CSS Custom Highlight API) */
+::highlight(nex-conversation-find-match) {
+  background-color: rgba(255, 196, 0, 0.42);
+}
+
+::highlight(nex-conversation-find-active) {
+  background-color: #ffb300;
+  color: #1a1a1a;
+}

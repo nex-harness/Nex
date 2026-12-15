@@ -1267,6 +1267,11 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       mainView: 'workspace',
       sidebarVisible: false,
       sidePaneVisible: true,
+      rightTabs: [
+        { id: 'tab_nav_1', kind: 'new_tab', title: '新标签页', closable: true },
+        { id: 'tab_nav_2', kind: 'files', title: '文件', closable: true },
+      ],
+      activeRightTabId: 'tab_nav_1',
       activeSessionId: 'sess_nav_1',
       sessions: [
         {
@@ -8761,5 +8766,363 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       globalThis.fetch = origFetch;
       useNexStore.setState({ authEnabled: false, authenticated: true, hostInfo: null, activeServerUrl: '' });
     }
+  });
+
+  it('searches text in the current conversation with match counter, navigation, and Cmd/Ctrl+F', async () => {
+    useNexStore.setState({
+      locale: 'zh-CN',
+      mainView: 'workspace',
+      sidebarVisible: false,
+      sidePaneVisible: false,
+      rightTabs: [],
+      activeSessionId: 'sess_find_1',
+      selectedRunnerId: 'run_1',
+      selectedProviderId: 'p1',
+      selectedModelId: 'm1',
+      selectedWorkspacePath: '/tmp/ws',
+      sessions: [
+        {
+          id: 'sess_find_1',
+          runner_id: 'run_1',
+          depth: 0,
+          title: 'Find Test',
+          workspace_path: '/tmp/ws',
+          agent_profile_slug: 'main',
+          model_id: 'm1',
+          provider_id: 'p1',
+          permission_mode: 'full_access',
+          status: 'idle',
+          latest_context_tokens: 0,
+          context_window_limit: 128000,
+          created_at: 1000,
+          updated_at: 2000,
+          last_active_at: 2000,
+        },
+      ],
+      streams: {
+        sess_find_1: {
+          lastSeq: 2,
+          running: false,
+          items: [
+            { id: 'usr_find_1', seq: 1, role: 'user', text: 'Find the needle here', thinking: '', toolCalls: [] },
+            { id: 'ast_find_2', seq: 2, role: 'assistant', text: 'Another needle and NEEDLE again', thinking: '', toolCalls: [] },
+          ],
+          latestTelemetry: null,
+          turnTelemetries: [],
+          uiBadges: {},
+          pendingApproval: null,
+          pendingUIPrompt: null,
+          todos: [],
+          goals: [],
+        },
+      },
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getByTestId('conversation-find-btn'));
+    expect(screen.getByTestId('conversation-find-bar')).toBeTruthy();
+    const input = screen.getByTestId('conversation-find-input') as HTMLInputElement;
+
+    fireEvent.change(input, { target: { value: 'needle' } });
+    await waitFor(() => expect(screen.getByTestId('conversation-find-count').textContent).toBe('1/3'));
+    // Case-insensitive matching across user & assistant turns
+    fireEvent.change(input, { target: { value: 'NEEDLE' } });
+    await waitFor(() => expect(screen.getByTestId('conversation-find-count').textContent).toBe('1/3'));
+
+    // Next / previous navigation wraps around and moves the active match selection
+    fireEvent.click(screen.getByTestId('conversation-find-next'));
+    expect(screen.getByTestId('conversation-find-count').textContent).toBe('2/3');
+    await waitFor(() => {
+      expect(window.getSelection()?.anchorNode?.nodeValue || '').toContain('Another');
+    });
+    fireEvent.click(screen.getByTestId('conversation-find-next'));
+    expect(screen.getByTestId('conversation-find-count').textContent).toBe('3/3');
+    fireEvent.click(screen.getByTestId('conversation-find-next'));
+    expect(screen.getByTestId('conversation-find-count').textContent).toBe('1/3');
+    fireEvent.click(screen.getByTestId('conversation-find-prev'));
+    expect(screen.getByTestId('conversation-find-count').textContent).toBe('3/3');
+
+    // Enter / Shift+Enter navigate while the find input is focused
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(screen.getByTestId('conversation-find-count').textContent).toBe('1/3');
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    expect(screen.getByTestId('conversation-find-count').textContent).toBe('3/3');
+
+    // Empty results show the localized no-results state and disable navigation
+    fireEvent.change(input, { target: { value: 'not-in-conversation' } });
+    await waitFor(() => expect(screen.getByTestId('conversation-find-count').textContent).toBe('无结果'));
+    expect((screen.getByTestId('conversation-find-next') as HTMLButtonElement).disabled).toBe(true);
+
+    // Hidden hover action labels (e.g. Copy) are excluded from conversation text search
+    fireEvent.change(input, { target: { value: '复制' } });
+    await waitFor(() => expect(screen.getByTestId('conversation-find-count').textContent).toBe('无结果'));
+
+    // Escape closes the find bar and clears the query
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByTestId('conversation-find-bar')).toBeNull();
+
+    // Cmd/Ctrl+F opens the find bar and focuses its input
+    fireEvent.keyDown(window, { key: 'f', metaKey: true });
+    expect(screen.getByTestId('conversation-find-bar')).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('conversation-find-input')));
+  });
+
+  it('expands hidden earlier turns when the find query matches text in older turns', async () => {
+    const longItems = Array.from({ length: 30 }, (_, idx) => ({
+      id: `usr_long_${idx}`,
+      seq: idx + 1,
+      role: 'user' as const,
+      text: idx === 0 ? 'ancient keyword here' : `turn ${idx}`,
+      thinking: '',
+      toolCalls: [],
+    }));
+    useNexStore.setState({
+      locale: 'zh-CN',
+      mainView: 'workspace',
+      sidebarVisible: false,
+      sidePaneVisible: false,
+      rightTabs: [],
+      activeSessionId: 'sess_find_long',
+      selectedRunnerId: 'run_1',
+      selectedProviderId: 'p1',
+      selectedModelId: 'm1',
+      selectedWorkspacePath: '/tmp/ws',
+      sessions: [
+        {
+          id: 'sess_find_long',
+          runner_id: 'run_1',
+          depth: 0,
+          title: 'Long Find Test',
+          workspace_path: '/tmp/ws',
+          agent_profile_slug: 'main',
+          model_id: 'm1',
+          provider_id: 'p1',
+          permission_mode: 'full_access',
+          status: 'idle',
+          latest_context_tokens: 0,
+          context_window_limit: 128000,
+          created_at: 1000,
+          updated_at: 2000,
+          last_active_at: 2000,
+        },
+      ],
+      streams: {
+        sess_find_long: {
+          lastSeq: 30,
+          running: false,
+          items: longItems,
+          latestTelemetry: null,
+          turnTelemetries: [],
+          uiBadges: {},
+          pendingApproval: null,
+          pendingUIPrompt: null,
+          todos: [],
+          goals: [],
+        },
+      },
+    });
+
+    render(<App />);
+    expect(screen.getByTestId('load-earlier-turns-bar')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('conversation-find-btn'));
+    fireEvent.change(screen.getByTestId('conversation-find-input'), { target: { value: 'ancient' } });
+    await waitFor(() => expect(screen.getByTestId('conversation-find-count').textContent).toBe('1/1'));
+    expect(screen.queryByTestId('load-earlier-turns-bar')).toBeNull();
+  });
+
+  it('blocks sending messages when the active runner is offline', async () => {
+    const sendSpy = vi.spyOn(wsClient, 'sendEnvelope').mockImplementation(() => 'env_offline');
+    try {
+      useNexStore.setState({
+        locale: 'zh-CN',
+        mainView: 'workspace',
+        sidebarVisible: false,
+        sidePaneVisible: false,
+        rightTabs: [],
+        activeSessionId: 'sess_offline_1',
+        selectedRunnerId: 'run_offline',
+        selectedProviderId: 'p1',
+        selectedModelId: 'm1',
+        selectedWorkspacePath: '/tmp/ws',
+        models: [
+          {
+            id: 'm1',
+            provider_id: 'p1',
+            display_name: 'Model One',
+            source: 'custom',
+            context_window: 128000,
+            max_output_tokens: 4096,
+            supports_vision: false,
+            supports_pdf: false,
+            supports_tools: true,
+            supports_reasoning: false,
+            supports_caching: false,
+            pricing: { input_per_1m: 0, output_per_1m: 0, cache_read_per_1m: 0, cache_write_per_1m: 0 },
+          },
+        ],
+        runners: [
+          {
+            id: 'run_offline',
+            name: 'OfflineMac',
+            hostname: 'offline-mac',
+            os: 'darwin',
+            arch: 'arm64',
+            shell: '/bin/zsh',
+            version: '0.11.0',
+            tags: [],
+            status: 'offline',
+            last_seen_at: 1000,
+            synced_config_rev: 1,
+            workspace_default: '/tmp/ws',
+          },
+          {
+            id: 'run_online',
+            name: 'OnlineMac',
+            hostname: 'online-mac',
+            os: 'darwin',
+            arch: 'arm64',
+            shell: '/bin/zsh',
+            version: '0.11.0',
+            tags: [],
+            status: 'online',
+            last_seen_at: 2000,
+            synced_config_rev: 1,
+            workspace_default: '/tmp/ws',
+          },
+        ],
+        sessions: [
+          {
+            id: 'sess_offline_1',
+            runner_id: 'run_offline',
+            depth: 0,
+            title: 'Offline Session',
+            workspace_path: '/tmp/ws',
+            agent_profile_slug: 'main',
+            model_id: 'm1',
+            provider_id: 'p1',
+            permission_mode: 'full_access',
+            status: 'idle',
+            latest_context_tokens: 0,
+            context_window_limit: 128000,
+            created_at: 1000,
+            updated_at: 2000,
+            last_active_at: 2000,
+          },
+          {
+            id: 'sess_online_1',
+            runner_id: 'run_online',
+            depth: 0,
+            title: 'Online Session',
+            workspace_path: '/tmp/ws',
+            agent_profile_slug: 'main',
+            model_id: 'm1',
+            provider_id: 'p1',
+            permission_mode: 'full_access',
+            status: 'idle',
+            latest_context_tokens: 0,
+            context_window_limit: 128000,
+            created_at: 1000,
+            updated_at: 2000,
+            last_active_at: 2000,
+          },
+        ],
+        streams: {
+          sess_offline_1: {
+            lastSeq: 1,
+            running: false,
+            items: [{ id: 'usr_off_1', seq: 1, role: 'user', text: 'existing', thinking: '', toolCalls: [] }],
+            latestTelemetry: null,
+            turnTelemetries: [],
+            uiBadges: {},
+            pendingApproval: null,
+            pendingUIPrompt: null,
+            todos: [],
+            goals: [],
+          },
+          sess_online_1: {
+            lastSeq: 1,
+            running: false,
+            items: [{ id: 'usr_on_1', seq: 1, role: 'user', text: 'online existing', thinking: '', toolCalls: [] }],
+            latestTelemetry: null,
+            turnTelemetries: [],
+            uiBadges: {},
+            pendingApproval: null,
+            pendingUIPrompt: null,
+            todos: [],
+            goals: [],
+          },
+        },
+        followUpQueues: {},
+        composerText: 'hello offline',
+        composerAttachments: [],
+        composerAttachmentsBySession: {},
+      });
+
+      render(<App />);
+      const banner = screen.getByTestId('runner-offline-banner');
+      expect(banner.textContent).toContain('OfflineMac');
+      expect(banner.textContent).toContain('请先重新连接 Runner 再发送消息');
+
+      const sendBtn = screen.getByTestId('send-btn') as HTMLButtonElement;
+      expect(sendBtn.disabled).toBe(true);
+      expect(sendBtn.title).toBe('请先重新连接 Runner 再发送消息。');
+
+      const sentPrompts = () =>
+        sendSpy.mock.calls.filter(([type]) => type === 'session.prompt' || type === 'session.steer');
+
+      // Enter must not send while the runner is offline
+      fireEvent.keyDown(screen.getByTestId('composer-input'), { key: 'Enter' });
+      expect(sentPrompts()).toHaveLength(0);
+
+      // Store-level guard blocks programmatic prompt/steer/queue sends and leaves state untouched
+      act(() => {
+        useNexStore.getState().sendPromptOrSteer('blocked prompt', 'follow_up');
+        useNexStore.getState().sendPromptOrSteer('blocked steer', 'steer');
+      });
+      expect(sentPrompts()).toHaveLength(0);
+      expect(useNexStore.getState().streams.sess_offline_1.items).toHaveLength(1);
+      expect(useNexStore.getState().composerText).toBe('hello offline');
+
+      // Switching to an online runner clears the banner and enables sending again
+      act(() => {
+        useNexStore.setState({
+          activeSessionId: 'sess_online_1',
+          selectedRunnerId: 'run_online',
+          composerText: 'online message',
+        });
+      });
+      await waitFor(() => expect(screen.queryByTestId('runner-offline-banner')).toBeNull());
+      expect((screen.getByTestId('send-btn') as HTMLButtonElement).disabled).toBe(false);
+    } finally {
+      sendSpy.mockRestore();
+    }
+  });
+
+  it('opens a new tab directly from workbench plus when one tab is open, and shows the menu with multiple tabs', async () => {
+    useNexStore.setState({
+      locale: 'zh-CN',
+      mainView: 'workspace',
+      sidebarVisible: false,
+      sidePaneVisible: true,
+      activeSessionId: '',
+      rightTabs: [{ id: 'tab_plus_1', kind: 'new_tab', title: '新标签页', closable: true }],
+      activeRightTabId: 'tab_plus_1',
+    });
+
+    render(<App />);
+
+    // Single open tab: clicking + opens another new tab directly without the menu
+    fireEvent.click(screen.getByTestId('workbench-plus-btn'));
+    expect(screen.queryByTestId('workbench-plus-menu')).toBeNull();
+    await waitFor(() => {
+      const tabs = useNexStore.getState().rightTabs;
+      expect(tabs).toHaveLength(2);
+      expect(tabs[1].kind).toBe('new_tab');
+      expect(useNexStore.getState().activeRightTabId).toBe(tabs[1].id);
+    });
+
+    // Multiple open tabs: clicking + still shows the tab-type menu
+    fireEvent.click(screen.getByTestId('workbench-plus-btn'));
+    expect(screen.getByTestId('workbench-plus-menu')).toBeTruthy();
   });
 });
