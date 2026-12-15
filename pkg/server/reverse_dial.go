@@ -160,6 +160,47 @@ func (m *reverseDialManager) ReconnectNow(ctx context.Context, targetID string) 
 	return nil
 }
 
+// WakeTarget nudges an existing reverse-dial worker to retry immediately without
+// tearing down a healthy tunnel, or starts a worker if none exists. This is the
+// preferred on-demand trigger from prompt/control dispatch paths.
+func (m *reverseDialManager) WakeTarget(target store.ReverseDialTargetRecord) {
+	if !target.Enabled || strings.TrimSpace(target.DialAddr) == "" {
+		return
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	w := m.workers[target.ID]
+	alive := w != nil && !chanClosed(w.done)
+	if alive {
+		m.mu.Unlock()
+		select {
+		case w.reconnectCh <- struct{}{}:
+		default:
+		}
+		return
+	}
+	if w != nil {
+		delete(m.workers, target.ID)
+	}
+	m.mu.Unlock()
+	m.SyncTarget(target)
+}
+
+func chanClosed(ch chan struct{}) bool {
+	if ch == nil {
+		return true
+	}
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
 func (m *reverseDialManager) runtimeState(targetID string) (reverseDialRuntimeState, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

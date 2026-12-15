@@ -33,12 +33,6 @@ func (s *Server) forwardSessionConfig(ctx context.Context, runnerID, sessionID, 
 	if strings.TrimSpace(runnerID) == "" || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(permissionMode) == "" {
 		return
 	}
-	s.mu.RLock()
-	rc := s.runners[runnerID]
-	s.mu.RUnlock()
-	if rc == nil {
-		return
-	}
 	env, err := protocol.NewEnvelope(protocol.TypeSessionConfig, protocol.SessionConfigPayload{
 		SessionID:      sessionID,
 		PermissionMode: permissionMode,
@@ -48,7 +42,31 @@ func (s *Server) forwardSessionConfig(ctx context.Context, runnerID, sessionID, 
 	}
 	env.SessionID = sessionID
 	env.RunnerID = runnerID
-	_ = rc.sendJSON(ctx, env)
+	s.mu.RLock()
+	rc := s.runners[runnerID]
+	s.mu.RUnlock()
+	if rc != nil {
+		if err := rc.waitReady(ctx); err == nil {
+			_ = rc.sendJSON(ctx, env)
+		}
+		return
+	}
+	// Runner offline: wake Server -> Runner active dial and forward once it comes online.
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := s.ensureRunnerOnline(bgCtx, runnerID); err != nil {
+			return
+		}
+		s.mu.RLock()
+		rc := s.runners[runnerID]
+		s.mu.RUnlock()
+		if rc != nil {
+			if err := rc.waitReady(bgCtx); err == nil {
+				_ = rc.sendJSON(bgCtx, env)
+			}
+		}
+	}()
 }
 
 func (s *Server) registerRoutes() {
@@ -1205,7 +1223,20 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 		rc := s.runners[runnerID]
 		s.mu.RUnlock()
 		if rc == nil {
+			if err := s.ensureRunnerOnline(r.Context(), runnerID); err != nil {
+				writeErr(w, http.StatusServiceUnavailable, errors.New(err.Error()))
+				return
+			}
+			s.mu.RLock()
+			rc = s.runners[runnerID]
+			s.mu.RUnlock()
+		}
+		if rc == nil {
 			writeErr(w, http.StatusServiceUnavailable, errors.New("target runner is offline: "+runnerID))
+			return
+		}
+		if err := rc.waitReady(r.Context()); err != nil {
+			writeErr(w, http.StatusServiceUnavailable, errors.New("target runner connection not ready"))
 			return
 		}
 		env, _ := protocol.NewEnvelope(protocol.TypeSessionSteer, body)

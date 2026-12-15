@@ -131,6 +131,32 @@ func (s *Store) GetReverseDialTargetBySSHTarget(ctx context.Context, sshTargetID
 	return &r, nil
 }
 
+// GetReverseDialTargetByRunner finds the reverse-dial target linked to runnerID.
+func (s *Store) GetReverseDialTargetByRunner(ctx context.Context, runnerID string) (*ReverseDialTargetRecord, error) {
+	runnerID = strings.TrimSpace(runnerID)
+	if runnerID == "" {
+		return nil, nil
+	}
+	var r ReverseDialTargetRecord
+	var enabledInt int
+	err := s.mainDB.QueryRowContext(ctx, `
+		SELECT id, name, runner_id, ssh_target_id, dial_addr, expected_fp,
+		       enabled, last_status, last_error, last_connected_at, created_at, updated_at
+		FROM reverse_dial_targets WHERE runner_id = ? ORDER BY updated_at DESC LIMIT 1
+	`, runnerID).Scan(
+		&r.ID, &r.Name, &r.RunnerID, &r.SSHTargetID, &r.DialAddr, &r.ExpectedFP,
+		&enabledInt, &r.LastStatus, &r.LastError, &r.LastConnectedAt, &r.CreatedAt, &r.UpdatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.Enabled = enabledInt != 0
+	return &r, nil
+}
+
 func (s *Store) ListReverseDialTargets(ctx context.Context) ([]ReverseDialTargetRecord, error) {
 	rows, err := s.mainDB.QueryContext(ctx, `
 		SELECT id, name, runner_id, ssh_target_id, dial_addr, expected_fp,

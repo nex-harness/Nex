@@ -97,6 +97,9 @@ type Message struct {
 	ID         string         `json:"id,omitempty"`
 	Role       Role           `json:"role"`
 	Content    []ContentBlock `json:"content"`
+	// DisplayText is an optional UI-only label (e.g. the original `/release` command)
+	// shown instead of Content when a prompt template was expanded for the model.
+	DisplayText string `json:"display_text,omitempty"`
 	ToolCallID string         `json:"tool_call_id,omitempty"` // Set when Role == RoleToolResult
 	ToolName   string         `json:"tool_name,omitempty"`    // Set when Role == RoleToolResult
 	IsError    bool           `json:"is_error,omitempty"`     // Set when Role == RoleToolResult

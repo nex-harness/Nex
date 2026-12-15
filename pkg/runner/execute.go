@@ -417,6 +417,9 @@ func (n *Node) ExecutePrompt(
 	}
 
 	title, modelText := buildUserTurnText(p.Text)
+	// displayText keeps the user-facing bubble compact (e.g. `/release`) when a prompt
+	// workflow template is expanded into modelText for the model.
+	displayText := ""
 
 	if lookupErr != nil {
 		created, cErr := n.store.CreateOrUpdateSession(parentCtx, store.SessionRecord{
@@ -825,6 +828,7 @@ func (n *Node) ExecutePrompt(
 
 				// Prompt-based workflow: expand template and optionally override thinking_effort / permission_mode
 				modelText = workflow.RenderPrompt(wfDef, wfArgs)
+				displayText = strings.TrimSpace(p.Text)
 				if wfDef.ThinkingEffort != "" && p.ThinkingEffort == "" {
 					p.ThinkingEffort = ai.ThinkingEffort(wfDef.ThinkingEffort)
 				}
@@ -984,7 +988,7 @@ func (n *Node) ExecutePrompt(
 		blocks = append(blocks, ai.TextBlock(modelText))
 	}
 	blocks = append(blocks, p.Images...)
-	userMsg := ai.Message{Role: ai.RoleUser, Content: blocks}
+	userMsg := ai.Message{Role: ai.RoleUser, Content: blocks, DisplayText: displayText}
 
 	var reply *ai.Message
 	if isGoal {

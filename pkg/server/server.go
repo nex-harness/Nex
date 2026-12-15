@@ -57,6 +57,21 @@ type runnerConn struct {
 	ws      *websocket.Conn
 	sendMu  sync.Mutex
 	evicted bool
+	// ready is closed once runner.welcome has been written; dispatch paths wait on it
+	// so no session/control frame is sent ahead of welcome.
+	ready chan struct{}
+}
+
+func (rc *runnerConn) waitReady(ctx context.Context) error {
+	if rc == nil || rc.ready == nil {
+		return nil
+	}
+	select {
+	case <-rc.ready:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (rc *runnerConn) sendJSON(ctx context.Context, env protocol.Envelope) error {
@@ -91,6 +106,25 @@ type clientConn struct {
 	ptyAttached      map[string]bool // pty_id -> true
 	browserAttached  map[string]bool // browser tab_id -> true
 	computerAttached map[string]bool // computer stream_id -> true
+	ctrlChainMu      sync.Mutex
+	ctrlChain        chan struct{}
+}
+
+// goOrdered runs fn after previously queued deferred control dispatches for this client,
+// preserving frame order without blocking the WebSocket read loop.
+func (cc *clientConn) goOrdered(fn func()) {
+	cc.ctrlChainMu.Lock()
+	prev := cc.ctrlChain
+	done := make(chan struct{})
+	cc.ctrlChain = done
+	cc.ctrlChainMu.Unlock()
+	go func() {
+		if prev != nil {
+			<-prev
+		}
+		defer close(done)
+		fn()
+	}()
 }
 
 func (cc *clientConn) sendJSON(ctx context.Context, env protocol.Envelope) error {
@@ -138,7 +172,10 @@ type Server struct {
 	teamChildIndex   map[string]string
 	approvalRoutes   map[string]interactionRoute
 	uiPromptRoutes   map[string]interactionRoute
-	teamDisconnectGrace time.Duration
+	teamDisconnectGrace  time.Duration
+	runnerConnectTimeout time.Duration
+	runnerOnlineWaiters  map[string][]chan struct{}
+	pendingPrompts       map[string]*pendingPromptDispatch
 	teamStore          *teamStorage
 	teamSweepStop      chan struct{}
 	appPluginHost      *appplugin.Host
@@ -214,6 +251,8 @@ func New(cfg Config) (*Server, error) {
 		teamChildIndex:   make(map[string]string),
 		approvalRoutes:   make(map[string]interactionRoute),
 		uiPromptRoutes:   make(map[string]interactionRoute),
+		runnerOnlineWaiters: make(map[string][]chan struct{}),
+		pendingPrompts:      make(map[string]*pendingPromptDispatch),
 		teamStore:          newTeamStorage(cfg.Store.DataDir()),
 		teamSweepStop:      make(chan struct{}),
 		appPluginHost:      appplugin.NewHost(cfg.Store, hc),

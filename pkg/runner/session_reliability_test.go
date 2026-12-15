@@ -201,6 +201,36 @@ func TestRunnerSessionPromptWorkflow(t *testing.T) {
 	if !strings.Contains(got, "Design Interview") || !strings.Contains(got, "example") {
 		t.Fatalf("provider received %q instead of rendered workflow", got)
 	}
+
+	// The persisted user message must keep the expanded workflow template for model
+	// history restore, while carrying the compact original command as display_text
+	// so UIs render `/grill-me example` instead of the full prompt template.
+	events, err := n.store.ListSessionEventsAfter(context.Background(), "prompt-workflow", 0)
+	if err != nil {
+		t.Fatalf("list session events: %v", err)
+	}
+	var userMsg *ai.Message
+	for _, ev := range events {
+		if ev.EventType != string(agent.EventMessageEnd) {
+			continue
+		}
+		var parsed struct {
+			Message *ai.Message `json:"message"`
+		}
+		if json.Unmarshal(ev.Payload, &parsed) == nil && parsed.Message != nil && parsed.Message.Role == ai.RoleUser {
+			userMsg = parsed.Message
+			break
+		}
+	}
+	if userMsg == nil {
+		t.Fatal("missing persisted user message event for workflow prompt")
+	}
+	if userMsg.DisplayText != "/grill-me example" {
+		t.Fatalf("expected display_text %q, got %q", "/grill-me example", userMsg.DisplayText)
+	}
+	if !strings.Contains(userMsg.PlainText(), "Design Interview") {
+		t.Fatalf("persisted user message lost rendered workflow content: %q", userMsg.PlainText())
+	}
 }
 
 func TestRunnerSessionWorkflowDirectory(t *testing.T) {
