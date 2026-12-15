@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-15
+
+### Fixed
+- **Plugin Marketplace Default Catalog URL**: updated the default plugin catalog endpoint from `https://api.nex.tylinux.cn/v1/plugins` to `https://api.nex.xnure.com/v1/plugins` across `pkg/server` and `clients/web`.
+
 ## [0.12.0] - 2026-12-15
 
 ### Added
