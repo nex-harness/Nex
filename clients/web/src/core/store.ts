@@ -2256,6 +2256,7 @@ export const useNexStore = create<AppState>((set, get) => ({
           const nextStreams = { ...state.streams };
           let nextSessions = state.sessions;
           let nextUnread = state.unreadSessionIds;
+          let nextPermissionMode = state.permissionMode;
           for (const [sid, group] of batch) {
             let cur = nextStreams[sid] || emptyStreamState();
             const reducerRows: RawSessionEventRow[] = [];
@@ -2264,6 +2265,18 @@ export const useNexStore = create<AppState>((set, get) => ({
                 const newTitle = String((raw.payload || {}).title || '').trim();
                 if (newTitle) {
                   nextSessions = nextSessions.map((s) => (s.id === sid ? { ...s, title: newTitle } : s));
+                }
+                continue;
+              }
+              if (raw.event_type === 'permission_mode_changed') {
+                // Model-initiated tightening (enter_plan_mode): reflect it in the UI so the
+                // next prompt from this client does not send the stale mode back.
+                const mode = normalizePermissionMode(
+                  (raw.payload as { permission_mode?: string } | undefined)?.permission_mode,
+                );
+                if (mode) {
+                  nextSessions = nextSessions.map((s) => (s.id === sid ? { ...s, permission_mode: mode } : s));
+                  if (sid === state.activeSessionId) nextPermissionMode = mode;
                 }
                 continue;
               }
@@ -2304,6 +2317,7 @@ export const useNexStore = create<AppState>((set, get) => ({
             streams: pruneSessionStreams(nextStreams, state.activeSessionId),
             ...(nextSessions !== state.sessions ? { sessions: nextSessions } : {}),
             ...(nextUnread !== state.unreadSessionIds ? { unreadSessionIds: nextUnread } : {}),
+            ...(nextPermissionMode !== state.permissionMode ? { permissionMode: nextPermissionMode } : {}),
           };
         });
 

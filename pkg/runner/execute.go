@@ -1081,7 +1081,6 @@ func buildPromptSections(ctx context.Context, n *Node, sessRec *store.SessionRec
 	opts := prompts.SessionOptions{
 		RunnerID:          n.cfg.RunnerID,
 		WorkDir:           workDir,
-		PermissionMode:    sessRec.PermissionMode,
 		ConfiguredEnvKeys: configuredEnvKeys,
 		Now:               time.Now(),
 	}

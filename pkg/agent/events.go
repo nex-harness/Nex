@@ -25,6 +25,7 @@ const (
 	EventToolExecutionEnd    EventType = "tool_execution_end"
 	EventApprovalRequested   EventType = "approval_requested"
 	EventApprovalResolved    EventType = "approval_resolved"
+	EventPermissionModeChanged EventType = "permission_mode_changed"
 	EventUIPromptRequested   EventType = "ui_prompt_requested"
 	EventUIPromptResolved    EventType = "ui_prompt_resolved"
 	EventUIStatusUpdated        EventType = "ui_status_updated"
@@ -86,6 +87,9 @@ type Event struct {
 	ApprovalID        string               `json:"approval_id,omitempty"`
 	Approved          *bool                `json:"approved,omitempty"`
 	Reason            string               `json:"reason,omitempty"`
+	// PermissionMode carries the new mode on EventPermissionModeChanged (currently only
+	// the tightening switches a model may trigger, e.g. enter_plan_mode -> "plan").
+	PermissionMode string `json:"permission_mode,omitempty"`
 	Compaction            *CompactionInfo      `json:"compaction,omitempty"`
 	CompactedMessages     []ai.Message         `json:"compacted_messages,omitempty"`
 	PrunedToolResults     map[string]string    `json:"pruned_tool_results,omitempty"` // tool_call_id -> compact placeholder (for lightweight microcompact persistence)

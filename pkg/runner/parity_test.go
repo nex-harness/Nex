@@ -205,17 +205,18 @@ func TestRunnerPluginSlashCommandDispatch(t *testing.T) {
 	}
 }
 
-func TestRunnerPlanModePromptAndReadOnlyBashAllowed(t *testing.T) {
+func TestRunnerPlanModeBlocksWritesAndAllowsReadOnlyBash(t *testing.T) {
 	ctx := context.Background()
 
-	var sawPlanPrompt bool
+	var sawPermissionModeText bool
 	var sawBashResult string
 	var sawWriteBlocked bool
 
 	prov := &parityScriptProvider{
 		handler: func(idx int, req *ai.StreamRequest) *ai.Message {
-			if strings.Contains(req.FullSystemPrompt(), "# Plan Mode (Read-Only)") {
-				sawPlanPrompt = true
+			if strings.Contains(req.FullSystemPrompt(), "# Plan Mode (Read-Only)") ||
+				strings.Contains(req.FullSystemPrompt(), "Permission mode:") {
+				sawPermissionModeText = true
 			}
 			if idx == 0 {
 				return &ai.Message{
@@ -257,8 +258,8 @@ func TestRunnerPlanModePromptAndReadOnlyBashAllowed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("plan mode run failed: %v", err)
 	}
-	if !sawPlanPrompt {
-		t.Fatal("expected # Plan Mode (Read-Only) section in system prompt")
+	if sawPermissionModeText {
+		t.Fatal("permission mode must not be baked into the system prompt: it goes stale on a mid-run switch and busts the cached prefix")
 	}
 	if !strings.Contains(sawBashResult, "ro-ok") {
 		t.Fatalf("expected read-only bash printf to run in Plan Mode, got %q", sawBashResult)

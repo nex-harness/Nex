@@ -86,3 +86,77 @@ func TestNewLoopDefaultsToInteractive(t *testing.T) {
 		t.Fatalf("default PermissionMode = %q, want interactive", got)
 	}
 }
+
+func TestEnterPlanModeTightensAndGatesExit(t *testing.T) {
+	approver := &mockApprover{approve: true}
+	var events []Event
+	writeTool := &funcTool{
+		name:     "write",
+		readOnly: false,
+		fn: func(_ context.Context, _ json.RawMessage) (tools.Result, error) {
+			return tools.Result{Output: "written"}, nil
+		},
+	}
+	loop := NewLoop(LoopConfig{
+		SessionID:      "sess_plan_flow",
+		PermissionMode: PermissionInteractive,
+		Tools:          []tools.Tool{tools.NewEnterPlanModeTool(), tools.NewExitPlanModeTool(), writeTool},
+		Approver:       approver,
+		OnEvent:        func(ev Event) { events = append(events, ev) },
+	}, nil)
+
+	// exit_plan_mode is rejected outside plan mode.
+	res, err := loop.ExecuteTool(context.Background(), 1, ai.ToolCallBlock("tc_exit_early", "exit_plan_mode", json.RawMessage(`{"plan_markdown":"# plan"}`)))
+	if err != nil {
+		t.Fatalf("ExecuteTool: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("exit_plan_mode outside plan mode must fail, got %+v", res)
+	}
+
+	// enter_plan_mode tightens the loop to plan and announces the switch.
+	res, err = loop.ExecuteTool(context.Background(), 1, ai.ToolCallBlock("tc_enter", "enter_plan_mode", json.RawMessage(`{"reason":"user asked for a plan first"}`)))
+	if err != nil {
+		t.Fatalf("ExecuteTool: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("enter_plan_mode failed: %+v", res)
+	}
+	if got := loop.PermissionMode(); got != PermissionPlan {
+		t.Fatalf("mode = %q, want plan after enter_plan_mode", got)
+	}
+	var sawModeEvent bool
+	for _, ev := range events {
+		if ev.Type == EventPermissionModeChanged && ev.PermissionMode == string(PermissionPlan) {
+			sawModeEvent = true
+		}
+	}
+	if !sawModeEvent {
+		t.Fatal("expected a permission_mode_changed event carrying plan")
+	}
+
+	// Mutating tools are blocked in plan mode without prompting.
+	promptsBefore := atomic.LoadInt32(&approver.calls)
+	res, err = loop.ExecuteTool(context.Background(), 1, ai.ToolCallBlock("tc_write", "write", json.RawMessage(`{"file_path":"a.ts","content":"x"}`)))
+	if err != nil {
+		t.Fatalf("ExecuteTool: %v", err)
+	}
+	if !res.IsError {
+		t.Fatalf("write must be blocked in plan mode, got %+v", res)
+	}
+	if got := atomic.LoadInt32(&approver.calls); got != promptsBefore {
+		t.Fatalf("plan mode must deny without prompting, got %d new prompts", got-promptsBefore)
+	}
+
+	// exit_plan_mode is now allowed, and submitting the plan does not leave plan mode by itself.
+	res, err = loop.ExecuteTool(context.Background(), 1, ai.ToolCallBlock("tc_exit", "exit_plan_mode", json.RawMessage(`{"plan_markdown":"# Plan\n1. do it"}`)))
+	if err != nil {
+		t.Fatalf("ExecuteTool: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("exit_plan_mode in plan mode must succeed, got %+v", res)
+	}
+	if got := loop.PermissionMode(); got != PermissionPlan {
+		t.Fatalf("exit_plan_mode must not change the mode by itself, got %q", got)
+	}
+}

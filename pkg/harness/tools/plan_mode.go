@@ -24,7 +24,11 @@ func (t *exitPlanModeTool) Definition() ai.ToolDefinition {
 		Name:     "exit_plan_mode",
 		Category: "system",
 		Description: "Present your completed implementation plan for user review and approval while in Plan Mode. " +
-			"Call this once you have finished read-only exploration and written a clear, actionable plan with exact file paths, design choices, and verification steps.",
+			"Only available while the session is in plan mode. " +
+			"Call this once you have finished read-only exploration and written a clear, actionable plan citing exact " +
+			"file_path:line_number references, design choices, trade-offs, and verification steps. " +
+			"If key requirements or architectural choices are still ambiguous, call ask_user_question to clarify " +
+			"before finalizing the plan. After calling it, present a concise summary and wait for user approval before editing files.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
@@ -34,7 +38,7 @@ func (t *exitPlanModeTool) Definition() ai.ToolDefinition {
 				},
 				"plan_markdown": {
 					"type": "string",
-					"description": "Full Markdown implementation plan including target files, key changes, risks, and test/verification steps."
+					"description": "Full Markdown implementation plan including target files (with file_path:line_number references), key changes, trade-offs, risks, and test/verification steps."
 				}
 			},
 			"required": ["plan_markdown"]
@@ -64,6 +68,58 @@ func (t *exitPlanModeTool) Execute(_ context.Context, _ string, rawArgs json.Raw
 			"kind":          "plan_proposal",
 			"title":         title,
 			"plan_markdown": plan,
+		},
+	}, nil
+}
+
+type enterPlanModeTool struct{}
+
+// NewEnterPlanModeTool creates the `enter_plan_mode` tool. It lets the model switch the
+// session into read-only Plan Mode on its own — a tightening only, never a way to grant
+// itself write access. Use it when the user asks to plan first, or when the model judges
+// that a task needs an approved plan before any edit.
+func NewEnterPlanModeTool() Tool { return &enterPlanModeTool{} }
+
+func (t *enterPlanModeTool) Name() string                    { return "enter_plan_mode" }
+func (t *enterPlanModeTool) Category() string                { return "system" }
+func (t *enterPlanModeTool) IsReadOnly(json.RawMessage) bool { return true }
+
+func (t *enterPlanModeTool) Definition() ai.ToolDefinition {
+	return ai.ToolDefinition{
+		Name:     "enter_plan_mode",
+		Category: "system",
+		Description: "Switch this session into read-only Plan Mode and explore before editing. " +
+			"Use it when the user asks you to plan first / propose an approach before implementing, or when you " +
+			"judge the task needs a user-approved plan before touching files. " +
+			"In Plan Mode all mutating tools are blocked: explore with read-only tools, clarify ambiguous " +
+			"requirements with ask_user_question, then call exit_plan_mode with a structured plan and wait for approval. " +
+			"Entering Plan Mode only tightens permissions — it never grants write access.",
+		InputSchema: json.RawMessage(`{
+			"type": "object",
+			"properties": {
+				"reason": {
+					"type": "string",
+					"description": "Short reason for entering plan mode (optional)."
+				}
+			}
+		}`),
+	}
+}
+
+func (t *enterPlanModeTool) Execute(_ context.Context, _ string, rawArgs json.RawMessage, _ UpdateFunc) (Result, error) {
+	var args struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.Unmarshal(rawArgs, &args)
+	out := "Plan mode enabled: mutating tools are now blocked. Explore with read-only tools, clarify ambiguous requirements with ask_user_question, then call exit_plan_mode with a structured plan and wait for user approval."
+	if reason := strings.TrimSpace(args.Reason); reason != "" {
+		out = "Plan mode enabled (" + reason + "): mutating tools are now blocked. Explore with read-only tools, clarify ambiguous requirements with ask_user_question, then call exit_plan_mode with a structured plan and wait for user approval."
+	}
+	return Result{
+		Output: out,
+		Metadata: map[string]any{
+			"kind":   "enter_plan_mode",
+			"reason": strings.TrimSpace(args.Reason),
 		},
 	}, nil
 }

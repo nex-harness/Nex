@@ -72,7 +72,6 @@ type SessionOptions struct {
 	MCPNamespaces     string
 	SubagentType   string // "" = main agent; "explore"/"worker" = subagent role
 	CustomPrompt   string // optional agent-profile instructions appended to the core
-	PermissionMode string // "full_access" | "interactive" | "autonomous" | "read_only" | "plan"
 
 	AgentsMDGlobalPath    string // defaults to ~/.nex/AGENTS.md
 	AgentsMDWorkspacePath string // defaults to multi-level discovery from <WorkDir> up to git root
@@ -254,20 +253,8 @@ func buildMetaContext(opts SessionOptions) string {
 	sb.WriteString("- Platform: " + platform + "\n")
 	sb.WriteString("- Shell: " + shell + "\n")
 	sb.WriteString("- OS/Arch: " + platform + "/" + arch)
-	if mode := strings.TrimSpace(opts.PermissionMode); mode != "" {
-		sb.WriteString("\n- Permission mode: " + mode)
-	}
 	if len(opts.ConfiguredEnvKeys) > 0 {
 		sb.WriteString("\n- Configured runtime CLI env keys: " + strings.Join(opts.ConfiguredEnvKeys, ", ") + " (injected automatically into bash/CLI processes and redacted from output; do not run env/printenv to inspect secret values)")
-	}
-
-	if mode := strings.TrimSpace(opts.PermissionMode); mode == "read_only" || mode == "plan" {
-		sb.WriteString("\n\n# Plan Mode (Read-Only)\n")
-		sb.WriteString("This session is currently in read-only Plan Mode (`" + mode + "`).\n")
-		sb.WriteString("- Mutating operations (`write`, `edit`, and state-changing `bash` commands) are blocked by the harness.\n")
-		sb.WriteString("- Use read-only tools (`read`, `grep`, `glob`, `websearch`, `webfetch`, and read-only `bash` inspection commands like `git status`, `git diff`, `git log`) to explore the codebase thoroughly.\n")
-		sb.WriteString("- If key requirements or architectural choices are ambiguous, use `ask_user_question` to clarify before finalizing your plan.\n")
-		sb.WriteString("- When your implementation plan is ready, call `exit_plan_mode` with a structured Markdown plan citing exact `file_path:line_number` references, trade-offs, and verification steps, then wait for user approval.")
 	}
 
 	if len(opts.Memories) > 0 {

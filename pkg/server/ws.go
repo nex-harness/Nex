@@ -537,6 +537,22 @@ func (s *Server) ingestRunnerSessionEvent(ctx context.Context, rc *runnerConn, e
 		})
 	}
 
+	// A model-initiated mode switch (enter_plan_mode) is a tightening the Server accepts
+	// as the new authoritative mode, so the next prompt from any client keeps it.
+	if savedEv.EventType == "permission_mode_changed" {
+		var pm struct {
+			PermissionMode string `json:"permission_mode"`
+		}
+		if json.Unmarshal(savedEv.Payload, &pm) == nil {
+			if mode := strings.TrimSpace(pm.PermissionMode); mode != "" {
+				if sess, gErr := s.store.GetSession(ctx, savedEv.SessionID); gErr == nil && sess != nil && sess.PermissionMode != mode {
+					sess.PermissionMode = mode
+					_, _ = s.store.CreateOrUpdateSession(ctx, *sess)
+				}
+			}
+		}
+	}
+
 	if isNewCronSession {
 		if jobID := parseCronSessionJobID(savedEv.SessionID); jobID != "" {
 			if jobs, jErr := s.store.ListCronJobs(ctx, ""); jErr == nil {

@@ -1280,7 +1280,7 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 			return res, nil
 
 		case PermissionPlan:
-			res := tools.Result{Output: "permission denied: session is in plan mode — explore read-only and call exit_plan_mode to present your implementation plan for user approval before modifying files", IsError: true}
+			res := tools.Result{Output: "permission denied: session is in plan mode — explore with read-only tools, clarify ambiguous requirements with ask_user_question, then call exit_plan_mode with a structured plan (exact file_path:line_number references, trade-offs, verification steps) and wait for user approval before modifying files", IsError: true}
 			l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
 			return res, nil
 
@@ -1332,6 +1332,14 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 			l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
 			return res, nil
 		}
+	}
+
+	// exit_plan_mode only makes sense while the session is in plan mode; in other modes it
+	// would pop a plan approval bar for a plan the user never asked for.
+	if call.ToolName == "exit_plan_mode" && l.PermissionMode() != PermissionPlan {
+		res := tools.Result{Output: "exit_plan_mode is only available in plan mode; call enter_plan_mode first if you need to present a plan for user approval.", IsError: true}
+		l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
+		return res, nil
 	}
 
 	l.emit(Event{
@@ -1392,7 +1400,29 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 		ToolName:   call.ToolName,
 		ToolResult: &resCopy,
 	})
+
+	// Model-initiated tightening: entering plan mode switches the loop to plan for the rest
+	// of the run, persists it, and notifies Server/UI. Loosening never happens here.
+	if call.ToolName == "enter_plan_mode" && err == nil && !res.IsError && l.PermissionMode() != PermissionPlan {
+		l.SetPermissionMode(PermissionPlan)
+		l.persistPermissionMode(PermissionPlan)
+		l.emit(Event{Type: EventPermissionModeChanged, TurnIdx: turnNo, PermissionMode: string(PermissionPlan)})
+	}
 	return res, err
+}
+
+// persistPermissionMode writes a model-initiated mode switch (enter_plan_mode) onto the
+// stored session record so the next turn and the end-of-run write-back keep it.
+func (l *Loop) persistPermissionMode(mode PermissionMode) {
+	if l.cfg.Store == nil || l.cfg.SessionID == "" {
+		return
+	}
+	sess, err := l.cfg.Store.GetSession(context.Background(), l.cfg.SessionID)
+	if err != nil || sess == nil || sess.PermissionMode == string(mode) {
+		return
+	}
+	sess.PermissionMode = string(mode)
+	_, _ = l.cfg.Store.CreateOrUpdateSession(context.Background(), *sess)
 }
 
 func (l *Loop) recordPreEditCheckpoint(ctx context.Context, turnNo int, toolName, toolCallID string, args json.RawMessage) {

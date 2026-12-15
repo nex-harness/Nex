@@ -384,6 +384,19 @@ function bindWSListeners(set: (fn: (s: MobileState) => Partial<MobileState>) => 
           };
         }
 
+        if (ev.event_type === 'permission_mode_changed') {
+          // Model-initiated tightening (enter_plan_mode): keep the client in sync so the
+          // next prompt does not send the stale mode back.
+          const mode = normalizePermissionMode(
+            (ev.payload as { permission_mode?: string } | undefined)?.permission_mode,
+          );
+          if (!mode) return {};
+          return {
+            sessions: prev.sessions.map((s) => (s.id === sid ? { ...s, permission_mode: mode } : s)),
+            ...(prev.activeSessionId === sid ? { permissionMode: mode } : {}),
+          };
+        }
+
         const curStream = prev.streams[sid] || emptyStreamState();
         const nextStream = applySessionEvent(curStream, env.runner_id || prev.selectedRunnerId, ev);
         let nextUnread = prev.unreadSessionIds;
