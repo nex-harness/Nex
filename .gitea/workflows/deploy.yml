@@ -16,11 +16,10 @@ jobs:
       # The self-hosted act_runner runs in host mode with a per-job
       # RUNNER_TOOL_CACHE, so GitHub-hosted actions (checkout/setup-node/setup-go)
       # re-download actions, Node, and Go from github.com on every run and often
-      # fail with TLS timeouts. Use plain git and the toolchains already on the
-      # runner host instead; no external actions or Node/Go downloads are needed.
-      # Host Node is v20.19.2 (satisfies vite/vitest ^20 and tailwind ^20.19).
-      # Host Go 1.24.4 auto-upgrades to go.mod's 1.27.4 toolchain via GOPROXY
-      # (goproxy.cn) on first use; the toolchain stays cached in GOMODCACHE.
+      # fail with TLS timeouts. Use plain git and persistent caches instead:
+      # Node 24 comes from npmmirror into ~/.cache/nex-ci (downloaded once, then
+      # reused by every job), and the host Go 1.24.4 auto-upgrades to go.mod's
+      # 1.27.4 toolchain via goproxy.cn, cached in GOMODCACHE.
       - name: Checkout
         env:
           GH_TOKEN: ${{ github.token }}
@@ -37,6 +36,31 @@ jobs:
           git checkout -q --force FETCH_HEAD
           git config --local --unset-all http.extraHeader || true
           git log -1 --oneline
+
+      - name: Setup Node 24 (cached, npmmirror)
+        run: |
+          set -euo pipefail
+          NODE_VERSION="24.24.0"
+          NEX_CI_CACHE="${HOME}/.cache/nex-ci"
+          NODE_DIR="${NEX_CI_CACHE}/node-v${NODE_VERSION}-linux-x64"
+          if [ ! -x "${NODE_DIR}/bin/node" ]; then
+            echo "Installing Node ${NODE_VERSION} from npmmirror..."
+            mkdir -p "${NEX_CI_CACHE}"
+            TMP_FILE="$(mktemp)"
+            curl -fsSL --retry 4 --retry-delay 2 --connect-timeout 15 \
+              "https://npmmirror.com/mirrors/node/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+              -o "${TMP_FILE}"
+            TMP_DIR="${NODE_DIR}.tmp.$$"
+            rm -rf "${TMP_DIR}" "${NODE_DIR}"
+            mkdir -p "${TMP_DIR}"
+            tar -xJf "${TMP_FILE}" -C "${TMP_DIR}" --strip-components=1
+            mv "${TMP_DIR}" "${NODE_DIR}"
+            rm -f "${TMP_FILE}"
+          else
+            echo "Using cached Node at ${NODE_DIR}"
+          fi
+          echo "${NODE_DIR}/bin" >> "${GITHUB_PATH}"
+          "${NODE_DIR}/bin/node" -v
 
       - name: Build Web UI (embedded into pkg/webui/dist)
         env:
