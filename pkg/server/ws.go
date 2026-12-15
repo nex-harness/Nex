@@ -11,7 +11,6 @@ import (
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
 	"github.com/nex-harness/nex/pkg/agent"
-	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/appplugin"
 	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/store"
@@ -92,13 +91,11 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 	s.evaluateRunnerUpdate(ctx, meta)
 	s.setRunnerRuntimeMeta(meta)
 
-	rc := &runnerConn{id: hello.RunnerID, ws: ws}
+	rc := &runnerConn{id: hello.RunnerID, ws: ws, ready: make(chan struct{})}
 	s.mu.Lock()
 	s.runners[hello.RunnerID] = rc
 	s.mu.Unlock()
 	s.onRunnerConnectedTeamTasks(hello.RunnerID)
-
-	s.broadcastRunnerStatus(ctx, hello.RunnerID, "online")
 
 	defer func() {
 		s.mu.Lock()
@@ -119,7 +116,9 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 		s.broadcastRunnerStatus(context.Background(), hello.RunnerID, "offline")
 	}()
 
-	// Send runner.welcome with latest config snapshot and update compatibility verdict
+	// Send runner.welcome with latest config snapshot and update compatibility verdict.
+	// The runner expects welcome as the first frame after hello, so only mark the
+	// connection ready (and wake auto-connect waiters) once it has been written.
 	snap, _ := s.buildConfigSnapshot(ctx, hello.RunnerID)
 	autoUpdatePref, updateModePref := s.effectiveRunnerUpdatePolicy(ctx, hello.RunnerID)
 	hasMatchedSSH := false
@@ -149,7 +148,16 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 		AutoUpdateAllowed:  autoUpdateAllowed,
 		Incompatible:       meta.Incompatible,
 	})
-	_ = rc.sendJSON(ctx, welcomeEnv)
+	if err := rc.sendJSON(ctx, welcomeEnv); err != nil {
+		return
+	}
+	close(rc.ready)
+	s.mu.Lock()
+	if s.runners[hello.RunnerID] == rc {
+		s.notifyRunnerOnlineLocked(hello.RunnerID)
+	}
+	s.mu.Unlock()
+	s.broadcastRunnerStatus(ctx, hello.RunnerID, "online")
 
 	if hello.ActiveSessionsSynced {
 		helloTime := now
@@ -264,7 +272,22 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 					s.mu.RUnlock()
 				}
 				if allowed {
-					_ = s.abortSession(ctx, env.SessionID, env.RunnerID, &env)
+					abortEnv := env
+					targetOnline := false
+					if sess, sErr := s.store.GetSession(ctx, abortEnv.SessionID); sErr == nil && sess != nil {
+						s.mu.RLock()
+						targetOnline = s.runners[sess.RunnerID] != nil
+						s.mu.RUnlock()
+					}
+					if targetOnline {
+						_ = s.abortSession(ctx, abortEnv.SessionID, abortEnv.RunnerID, &abortEnv)
+					} else {
+						go func() {
+							bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+							defer cancel()
+							_ = s.abortSession(bgCtx, abortEnv.SessionID, abortEnv.RunnerID, &abortEnv)
+						}()
+					}
 				}
 			}
 
@@ -1107,82 +1130,105 @@ func (s *Server) routeClientPrompt(ctx context.Context, cc *clientConn, env prot
 	cc.subscribed[p.SessionID] = true
 	cc.subMu.Unlock()
 
-	failPromptDispatch := func(errMsg string) {
-		persistAndBroadcast := func(eventType string, payload map[string]any) {
-			raw, mErr := json.Marshal(payload)
-			if mErr != nil {
-				return
-			}
-			savedEv, sErr := s.store.AppendSessionEvent(ctx, store.SessionEvent{
-				SessionID: p.SessionID,
-				TurnIdx:   0,
-				EventType: eventType,
-				Payload:   raw,
-			}, false)
-			if sErr != nil {
-				return
-			}
-			outEnv, _ := protocol.NewEnvelope(protocol.TypeSessionEvent, savedEv)
-			outEnv.SessionID = savedEv.SessionID
-			outEnv.RunnerID = p.RunnerID
-			outEnv.Seq = savedEv.Seq
-			s.broadcastSessionEvent(ctx, savedEv.SessionID, outEnv)
-		}
+	failPromptDispatch := func(dctx context.Context, errMsg string) {
+		s.persistUserMessageEvent(dctx, p.SessionID, p.RunnerID, p.Text, p.Images)
 
-		var blocks []ai.ContentBlock
-		if strings.TrimSpace(p.Text) != "" {
-			blocks = append(blocks, ai.TextBlock(p.Text))
-		}
-		blocks = append(blocks, p.Images...)
-		if len(blocks) > 0 {
-			persistAndBroadcast("message_end", map[string]any{
-				"type": "message_end",
-				"message": ai.Message{
-					Role:      ai.RoleUser,
-					Content:   blocks,
-					Timestamp: time.Now().UnixMilli(),
-				},
-			})
-		}
-
-		if sess, gErr := s.store.GetSession(ctx, p.SessionID); gErr == nil && sess != nil {
+		if sess, gErr := s.store.GetSession(dctx, p.SessionID); gErr == nil && sess != nil {
 			sess.Status = "idle"
-			_, _ = s.store.CreateOrUpdateSession(ctx, *sess)
+			_, _ = s.store.CreateOrUpdateSession(dctx, *sess)
 		}
-		persistAndBroadcast("agent_end", map[string]any{
+		raw, _ := json.Marshal(map[string]any{
 			"type":   "agent_end",
 			"reason": "error",
 			"error":  errMsg,
 		})
+		if savedEv, sErr := s.store.AppendSessionEvent(dctx, store.SessionEvent{
+			SessionID: p.SessionID,
+			TurnIdx:   0,
+			EventType: "agent_end",
+			Payload:   raw,
+		}, false); sErr == nil {
+			outEnv, _ := protocol.NewEnvelope(protocol.TypeSessionEvent, savedEv)
+			outEnv.SessionID = savedEv.SessionID
+			outEnv.RunnerID = p.RunnerID
+			outEnv.Seq = savedEv.Seq
+			s.broadcastSessionEvent(dctx, savedEv.SessionID, outEnv)
+		}
 
 		errEnv, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{
 			"error": errMsg,
 		})
 		errEnv.ReplyTo = env.ID
 		errEnv.SessionID = p.SessionID
-		_ = cc.sendJSON(ctx, errEnv)
+		_ = cc.sendJSON(dctx, errEnv)
+	}
+
+	dispatch := func(dctx context.Context, rc *runnerConn) {
+		if err := rc.waitReady(dctx); err != nil {
+			failPromptDispatch(dctx, "runner connection not ready: "+err.Error())
+			return
+		}
+		if err := s.checkRunnerCompatible(dctx, p.RunnerID); err != nil {
+			failPromptDispatch(dctx, err.Error())
+			return
+		}
+		fwdEnv, _ := protocol.NewEnvelope(protocol.TypeSessionPrompt, p)
+		fwdEnv.ID = env.ID
+		fwdEnv.SessionID = p.SessionID
+		fwdEnv.RunnerID = p.RunnerID
+		if sendErr := rc.sendJSON(dctx, fwdEnv); sendErr != nil {
+			failPromptDispatch(dctx, "failed to deliver prompt to runner: "+sendErr.Error())
+		}
 	}
 
 	s.mu.RLock()
 	rc := s.runners[p.RunnerID]
 	s.mu.RUnlock()
-	if rc == nil {
-		failPromptDispatch("target runner is offline: " + p.RunnerID)
-		return
-	}
-	if err := s.checkRunnerCompatible(ctx, p.RunnerID); err != nil {
-		failPromptDispatch(err.Error())
+	if rc != nil {
+		dispatch(ctx, rc)
 		return
 	}
 
-	fwdEnv, _ := protocol.NewEnvelope(protocol.TypeSessionPrompt, p)
-	fwdEnv.ID = env.ID
-	fwdEnv.SessionID = p.SessionID
-	fwdEnv.RunnerID = p.RunnerID
-	if sendErr := rc.sendJSON(ctx, fwdEnv); sendErr != nil {
-		failPromptDispatch("failed to deliver prompt to runner: " + sendErr.Error())
-		return
-	}
+	// Runner is offline: register a cancelable pending prompt so a client abort can suppress
+	// dispatch, wake the Server -> Runner active-dial worker, and wait up to the configured
+	// timeout for the runner to complete its WebSocket hello registration.
+	pp := s.registerPendingPrompt(p.SessionID, p.RunnerID, p.Text, p.Images)
+	go func() {
+		defer s.finishPendingPrompt(p.SessionID, pp)
+		bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		connectCtx, connectCancel := context.WithTimeout(bgCtx, s.effectiveRunnerConnectTimeout())
+		defer connectCancel()
+		waitCtx, waitCancel := context.WithCancel(connectCtx)
+		defer waitCancel()
+		go func() {
+			select {
+			case <-pp.cancel:
+				waitCancel()
+			case <-waitCtx.Done():
+			}
+		}()
+
+		if err := s.ensureRunnerOnline(waitCtx, p.RunnerID); err != nil {
+			if pp.isCanceled() {
+				return
+			}
+			failPromptDispatch(bgCtx, err.Error())
+			return
+		}
+		if !s.takePendingPromptForDispatch(p.SessionID, pp) {
+			return
+		}
+		s.mu.RLock()
+		rc := s.runners[p.RunnerID]
+		s.mu.RUnlock()
+		if rc == nil {
+			failPromptDispatch(bgCtx, "target runner is offline: "+p.RunnerID)
+			return
+		}
+		dispatch(bgCtx, rc)
+	}()
 }
 
 func (s *Server) finalizeSessionInterrupted(ctx context.Context, sessionID, runnerID, reason string) bool {
@@ -1274,6 +1320,13 @@ func (s *Server) abortSessionVisited(ctx context.Context, sessionID, hintRunnerI
 	}
 	visited[sessionID] = true
 
+	// A prompt still waiting for its offline runner to auto-connect must never be
+	// dispatched after the user pressed Stop.
+	if pp := s.cancelPendingPrompt(sessionID); pp != nil {
+		s.finalizeCanceledPendingPrompt(ctx, sessionID, pp)
+		return true
+	}
+
 	runnerID := hintRunnerID
 	if sess, err := s.store.GetSession(ctx, sessionID); err == nil && sess != nil && sess.RunnerID != "" {
 		runnerID = sess.RunnerID
@@ -1314,7 +1367,14 @@ func (s *Server) abortSessionVisited(ctx context.Context, sessionID, hintRunnerI
 	}
 
 	if rc == nil {
-		return s.finalizeSessionInterrupted(ctx, sessionID, runnerID, "aborted_offline")
+		if err := s.ensureRunnerOnline(ctx, runnerID); err == nil {
+			s.mu.RLock()
+			rc = s.runners[runnerID]
+			s.mu.RUnlock()
+		}
+		if rc == nil {
+			return s.finalizeSessionInterrupted(ctx, sessionID, runnerID, "aborted_offline")
+		}
 	}
 
 	var lastSeqBefore uint64
@@ -1330,6 +1390,9 @@ func (s *Server) abortSessionVisited(ctx context.Context, sessionID, hintRunnerI
 	}
 	fwd.SessionID = sessionID
 	fwd.RunnerID = runnerID
+	if err := rc.waitReady(ctx); err != nil {
+		return s.finalizeSessionInterrupted(ctx, sessionID, runnerID, "aborted_offline")
+	}
 	_ = rc.sendJSON(ctx, fwd)
 
 	timeout := s.effectiveAbortFallbackTimeout()
@@ -1349,10 +1412,37 @@ func (s *Server) abortSessionVisited(ctx context.Context, sessionID, hintRunnerI
 }
 
 func (s *Server) handleClientAbort(ctx context.Context, cc *clientConn, env protocol.Envelope) {
-	if strings.TrimSpace(env.SessionID) == "" {
+	sessionID := strings.TrimSpace(env.SessionID)
+	if sessionID == "" {
 		return
 	}
-	_ = s.abortSession(ctx, env.SessionID, env.RunnerID, &env)
+	if pp := s.cancelPendingPrompt(sessionID); pp != nil {
+		go func() {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			s.finalizeCanceledPendingPrompt(bgCtx, sessionID, pp)
+		}()
+		return
+	}
+	// Fast path: runner already online -> forward synchronously to preserve ordering
+	// with subsequent frames (e.g. Stop followed immediately by a new prompt).
+	runnerID := env.RunnerID
+	if sess, err := s.store.GetSession(ctx, sessionID); err == nil && sess != nil && sess.RunnerID != "" {
+		runnerID = sess.RunnerID
+	}
+	s.mu.RLock()
+	rc := s.runners[runnerID]
+	s.mu.RUnlock()
+	if rc != nil {
+		_ = s.abortSession(ctx, sessionID, runnerID, &env)
+		return
+	}
+	abortEnv := env
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = s.abortSession(bgCtx, sessionID, abortEnv.RunnerID, &abortEnv)
+	}()
 }
 
 func (s *Server) forwardControlToRunner(ctx context.Context, cc *clientConn, env protocol.Envelope) {
@@ -1420,12 +1510,75 @@ func (s *Server) forwardControlToRunner(ctx context.Context, cc *clientConn, env
 	rc := s.runners[runnerID]
 	s.mu.RUnlock()
 	if rc == nil {
+		if isAutoConnectControlFrame(env.Type) {
+			queuedEnv := env
+			cc.goOrdered(func() {
+				dctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				if done := s.pendingPromptDone(queuedEnv.SessionID); done != nil {
+					select {
+					case <-done:
+					case <-dctx.Done():
+						return
+					}
+				}
+				s.mu.RLock()
+				rc := s.runners[runnerID]
+				s.mu.RUnlock()
+				if rc == nil {
+					if err := s.ensureRunnerOnline(dctx, runnerID); err != nil {
+						errEnv, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": err.Error()})
+						errEnv.ReplyTo = queuedEnv.ID
+						errEnv.SessionID = queuedEnv.SessionID
+						_ = cc.sendJSON(context.Background(), errEnv)
+						return
+					}
+					s.mu.RLock()
+					rc = s.runners[runnerID]
+					s.mu.RUnlock()
+				}
+				if rc == nil {
+					errEnv, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "runner offline"})
+					errEnv.ReplyTo = queuedEnv.ID
+					errEnv.SessionID = queuedEnv.SessionID
+					_ = cc.sendJSON(context.Background(), errEnv)
+					return
+				}
+				if err := rc.waitReady(dctx); err != nil {
+					errEnv, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "runner connection not ready"})
+					errEnv.ReplyTo = queuedEnv.ID
+					errEnv.SessionID = queuedEnv.SessionID
+					_ = cc.sendJSON(context.Background(), errEnv)
+					return
+				}
+				_ = rc.sendJSON(dctx, queuedEnv)
+			})
+			return
+		}
 		errEnv, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "runner offline"})
 		errEnv.ReplyTo = env.ID
 		_ = cc.sendJSON(ctx, errEnv)
 		return
 	}
+	if err := rc.waitReady(ctx); err != nil {
+		errEnv, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "runner connection not ready"})
+		errEnv.ReplyTo = env.ID
+		_ = cc.sendJSON(ctx, errEnv)
+		return
+	}
 	_ = rc.sendJSON(ctx, env)
+}
+
+// isAutoConnectControlFrame reports whether a client control frame should trigger
+// Server -> Runner active-dial auto-connect when the runner is currently offline.
+func isAutoConnectControlFrame(envType string) bool {
+	switch envType {
+	case protocol.TypeSessionSteer, protocol.TypeSessionFollowUp, protocol.TypeSessionBgTaskStop,
+		protocol.TypeSessionConfig, protocol.TypeApprovalResolve, protocol.TypeUIResolve:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Server) proxyClientRPC(ctx context.Context, cc *clientConn, env protocol.Envelope) {
