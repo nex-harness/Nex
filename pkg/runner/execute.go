@@ -938,6 +938,14 @@ func (n *Node) ExecutePrompt(
 		}
 		n.mu.Unlock()
 		sessRec.Status = "idle"
+		// A permission-mode switch made while the run was in flight must survive this
+		// end-of-run write-back, which would otherwise restore the mode captured when
+		// the run started.
+		if cur, gErr := n.store.GetSession(context.Background(), sessRec.ID); gErr == nil && cur != nil {
+			if mode := strings.TrimSpace(cur.PermissionMode); mode != "" {
+				sessRec.PermissionMode = mode
+			}
+		}
 		_, _ = n.store.CreateOrUpdateSession(context.Background(), *sessRec)
 	}()
 
