@@ -3,6 +3,7 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,10 @@ import (
 
 // DefaultUsageCommand returns the built-in quota/usage query command for an ACP
 // agent when the official CLI exposes one.
+//
+// grok Build 1.x only supports `grok usage` through the TUI or the daemon route;
+// on the shell route the command exits with "can't show your plan's usage here
+// yet". ProbeUsage falls back to the `_x.ai/billing` ACP extension there.
 func DefaultUsageCommand(agentID string) (string, bool) {
 	switch agentID {
 	case "agy":
@@ -50,9 +55,74 @@ type usageBucketWire struct {
 	ResetAt           string   `json:"reset_at"`
 }
 
+// grokBillingConfig mirrors the payload returned by Grok's `_x.ai/billing` ACP
+// extension (also accepted from `grok usage --json` on newer builds).
+type grokBillingConfig struct {
+	CreditUsagePercent *float64 `json:"creditUsagePercent"`
+	CurrentPeriod      *struct {
+		Type  string `json:"type"`
+		Start string `json:"start"`
+		End   string `json:"end"`
+	} `json:"currentPeriod"`
+	OnDemandCap *struct {
+		Val float64 `json:"val"`
+	} `json:"onDemandCap"`
+	OnDemandUsed *struct {
+		Val float64 `json:"val"`
+	} `json:"onDemandUsed"`
+	PrepaidBalance     *struct {
+		Val float64 `json:"val"`
+	} `json:"prepaidBalance"`
+	IsUnifiedBillingUser bool   `json:"isUnifiedBillingUser"`
+	BillingPeriodStart   string `json:"billingPeriodStart"`
+	BillingPeriodEnd     string `json:"billingPeriodEnd"`
+}
+
+type grokBillingPayload struct {
+	Config           *grokBillingConfig `json:"config"`
+	SubscriptionTier string             `json:"subscription_tier"`
+	// Some builds return config fields at the top level.
+	CreditUsagePercent *float64 `json:"creditUsagePercent"`
+	CurrentPeriod      *struct {
+		Type  string `json:"type"`
+		Start string `json:"start"`
+		End   string `json:"end"`
+	} `json:"currentPeriod"`
+	OnDemandCap *struct {
+		Val float64 `json:"val"`
+	} `json:"onDemandCap"`
+	OnDemandUsed *struct {
+		Val float64 `json:"val"`
+	} `json:"onDemandUsed"`
+	PrepaidBalance     *struct {
+		Val float64 `json:"val"`
+	} `json:"prepaidBalance"`
+	IsUnifiedBillingUser bool   `json:"isUnifiedBillingUser"`
+	BillingPeriodStart   string `json:"billingPeriodStart"`
+	BillingPeriodEnd     string `json:"billingPeriodEnd"`
+}
+
 // ProbeUsage runs the agent's official usage/quota CLI command on this Runner and
 // normalizes the output (JSON quota buckets for agy/generic agents, or raw text).
-func ProbeUsage(ctx context.Context, agentID, customCmd, cwd string) UsageResult {
+// agentCmd is the agent startup command used for ACP extension fallbacks.
+func ProbeUsage(ctx context.Context, agentID, usageCmd, agentCmd, cwd string) UsageResult {
+	res := probeUsageViaCommand(ctx, agentID, usageCmd, cwd)
+	if agentID != "grok" {
+		return res
+	}
+	// grok Build 1.x has no shell-route plan usage. Fall back to the
+	// `_x.ai/billing` ACP extension, which works on both 1.x and 2.0.
+	if res.OK && len(res.Groups) > 0 {
+		return res
+	}
+	billing, billingErr := probeGrokBillingUsage(ctx, agentCmd, cwd)
+	if billingErr == nil && billing.OK && len(billing.Groups) > 0 {
+		return billing
+	}
+	return res
+}
+
+func probeUsageViaCommand(ctx context.Context, agentID, customCmd, cwd string) UsageResult {
 	now := time.Now().UTC()
 	res := UsageResult{
 		AgentID:   agentID,
@@ -86,9 +156,46 @@ func ProbeUsage(ctx context.Context, agentID, customCmd, cwd string) UsageResult
 		return res
 	}
 
-	runCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	timeout := 20 * time.Second
+	if agentID == "agy" {
+		// agy refreshes Google OAuth/quota caches; a cold network can take far
+		// longer than a plain CLI call. Keep enough headroom for its own error.
+		timeout = 45 * time.Second
+	}
+	attempts := 1
+	// Retry a fast transient failure once (e.g. a momentary TLS/network error).
+	// Slow attempts are not repeated to avoid multi-minute hangs in the UI.
+	if agentID == "agy" {
+		attempts = 2
+	}
+
+	var last UsageResult
+	for attempt := 1; attempt <= attempts; attempt++ {
+		started := time.Now()
+		clean, runErr, timedOut := executeUsageCLI(ctx, bin, argv[1:], cwd, timeout)
+		last = parseUsageCLIOutput(res, clean, runErr, timedOut, now, agentID)
+		if last.OK {
+			return last
+		}
+		if attempt >= attempts {
+			break
+		}
+		if time.Since(started) > 15*time.Second || !transientUsageError(last.Error) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return last
+		case <-time.After(400 * time.Millisecond):
+		}
+	}
+	return last
+}
+
+func executeUsageCLI(ctx context.Context, bin string, args []string, cwd string, timeout time.Duration) (string, error, bool) {
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, bin, argv[1:]...)
+	cmd := exec.CommandContext(runCtx, bin, args...)
 	cmd.Dir = cwd
 	for _, k := range []string{
 		"HOME", "USER", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL",
@@ -102,11 +209,20 @@ func ProbeUsage(ctx context.Context, agentID, customCmd, cwd string) UsageResult
 		}
 	}
 	cmd.Env = append(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE=true", "TERM=dumb")
-
 	rawOut, runErr := cmd.CombinedOutput()
 	clean := strings.TrimSpace(ansiRe.ReplaceAllString(string(rawOut), ""))
-	if runCtx.Err() == context.DeadlineExceeded {
+	timedOut := runCtx.Err() == context.DeadlineExceeded
+	return clean, runErr, timedOut
+}
+
+func parseUsageCLIOutput(base UsageResult, clean string, runErr error, timedOut bool, now time.Time, agentID string) UsageResult {
+	res := base
+	res.FetchedAt = now.Format(time.RFC3339)
+	if timedOut {
 		res.Error = "ACP: usage query timed out"
+		if agentID == "agy" {
+			res.Error = "agy usage could not reach Google's quota service in time; check the Runner network or proxy and retry"
+		}
 		return res
 	}
 
@@ -122,12 +238,20 @@ func ProbeUsage(ctx context.Context, agentID, customCmd, cwd string) UsageResult
 			if env.Response != "" {
 				res.RawText = strings.TrimSpace(env.Response)
 			}
+			if len(res.Groups) == 0 && strings.Contains(clean, "creditUsagePercent") {
+				if grokGroups, grokDesc, err := normalizeGrokBilling(jsonBytes); err == nil && len(grokGroups) > 0 {
+					res.Groups = grokGroups
+					if grokDesc != "" {
+						res.RawText = grokDesc
+					}
+				}
+			}
 			if runErr != nil && len(res.Groups) == 0 && res.RawText == "" {
 				res.Error = clean
 				if res.Error == "" {
 					res.Error = runErr.Error()
 				}
-				return res
+				return normalizeUsageError(res, agentID)
 			}
 			res.OK = true
 			if res.RawText == "" && len(res.Groups) == 0 {
@@ -151,10 +275,18 @@ func ProbeUsage(ctx context.Context, agentID, customCmd, cwd string) UsageResult
 			msg = "usage command failed"
 		}
 		res.Error = msg
-		return res
+		return normalizeUsageError(res, agentID)
 	}
 	res.OK = true
 	res.RawText = truncateUsageText(clean)
+	return res
+}
+
+func normalizeUsageError(res UsageResult, agentID string) UsageResult {
+	lower := strings.ToLower(res.Error)
+	if agentID == "agy" && (strings.Contains(lower, "timed out waiting for authentication") || strings.Contains(lower, "tls handshake")) {
+		res.Error = "agy usage could not reach Google's authentication service (network/TLS timeout); check the Runner network or proxy and retry"
+	}
 	return res
 }
 
@@ -173,12 +305,7 @@ func normalizeUsageGroups(groups []usageGroupWire) []UsageGroup {
 			case b.RemainingPercent != nil:
 				fraction = *b.RemainingPercent / 100
 			}
-			if fraction < 0 {
-				fraction = 0
-			}
-			if fraction > 1 {
-				fraction = 1
-			}
+			fraction = clampFraction(fraction)
 			reset := strings.TrimSpace(b.ResetTime)
 			if reset == "" {
 				reset = strings.TrimSpace(b.ResetAt)
@@ -221,6 +348,129 @@ func normalizeUsageGroups(groups []usageGroupWire) []UsageGroup {
 	return out
 }
 
+// normalizeGrokBilling converts Grok's billing payload into usage groups. The
+// payload reports the share of plan credits already used (creditUsagePercent),
+// so the exposed bucket is the remaining share for UI consistency.
+func normalizeGrokBilling(raw []byte) ([]UsageGroup, string, error) {
+	var payload grokBillingPayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, "", err
+	}
+	cfg := payload.Config
+	if cfg == nil && payload.CreditUsagePercent != nil {
+		cfg = &grokBillingConfig{
+			CreditUsagePercent:   payload.CreditUsagePercent,
+			CurrentPeriod:        payload.CurrentPeriod,
+			OnDemandCap:          payload.OnDemandCap,
+			OnDemandUsed:         payload.OnDemandUsed,
+			PrepaidBalance:       payload.PrepaidBalance,
+			IsUnifiedBillingUser: payload.IsUnifiedBillingUser,
+			BillingPeriodStart:   payload.BillingPeriodStart,
+			BillingPeriodEnd:     payload.BillingPeriodEnd,
+		}
+	}
+	if cfg == nil || cfg.CreditUsagePercent == nil {
+		return nil, "", errors.New("grok billing response did not include usage data")
+	}
+	used := clampPercent(*cfg.CreditUsagePercent)
+	remaining := (100 - used) / 100
+
+	window := "weekly"
+	label := "Weekly Limit Remaining"
+	periodType := ""
+	if cfg.CurrentPeriod != nil {
+		periodType = strings.ToUpper(cfg.CurrentPeriod.Type)
+	}
+	switch {
+	case strings.Contains(periodType, "MONTH"):
+		window, label = "monthly", "Monthly Limit Remaining"
+	case strings.Contains(periodType, "DAY"):
+		window, label = "daily", "Daily Limit Remaining"
+	case strings.Contains(periodType, "WEEK"):
+		window, label = "weekly", "Weekly Limit Remaining"
+	}
+	reset := ""
+	if cfg.CurrentPeriod != nil {
+		reset = strings.TrimSpace(cfg.CurrentPeriod.End)
+	}
+	if reset == "" {
+		reset = strings.TrimSpace(cfg.BillingPeriodEnd)
+	}
+	buckets := []UsageBucket{{
+		ID:                "grok-" + window,
+		Name:              label,
+		Window:            window,
+		RemainingFraction: remaining,
+		RemainingPercent:  remaining * 100,
+		ResetAt:           reset,
+	}}
+	if cfg.OnDemandCap != nil && cfg.OnDemandCap.Val > 0 {
+		usedOD := 0.0
+		if cfg.OnDemandUsed != nil {
+			usedOD = cfg.OnDemandUsed.Val
+		}
+		frac := clampFraction(1 - usedOD/cfg.OnDemandCap.Val)
+		buckets = append(buckets, UsageBucket{
+			ID:                "grok-on-demand",
+			Name:              "Pay-as-you-go credits left",
+			Window:            "on-demand",
+			RemainingFraction: frac,
+			RemainingPercent:  frac * 100,
+		})
+	}
+
+	descParts := []string{}
+	if tier := strings.TrimSpace(payload.SubscriptionTier); tier != "" {
+		descParts = append(descParts, tier)
+	}
+	descParts = append(descParts, fmt.Sprintf("%.0f%% of %s credits used", used, window))
+	desc := strings.Join(descParts, " · ")
+
+	groups := []UsageGroup{{
+		Name:        "Grok Build",
+		Description: desc,
+		Buckets:     buckets,
+	}}
+	return groups, desc, nil
+}
+
+// probeGrokBillingUsage queries Grok's `_x.ai/billing` ACP extension. It works
+// with grok Build 1.x, where `grok usage` is unavailable on the shell route.
+func probeGrokBillingUsage(ctx context.Context, agentCmd, cwd string) (UsageResult, error) {
+	now := time.Now().UTC()
+	res := UsageResult{
+		AgentID:   "grok",
+		Supported: true,
+		Command:   "acp:_x.ai/billing",
+		FetchedAt: now.Format(time.RFC3339),
+	}
+	c, err := StartWithCommand(ctx, "grok", agentCmd, cwd, nil)
+	if err != nil {
+		res.Error = err.Error()
+		return res, err
+	}
+	defer c.Close()
+
+	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	var rawMsg json.RawMessage
+	if err := c.Call(callCtx, "_x.ai/billing", map[string]any{"includeAi": true}, &rawMsg); err != nil {
+		res.Error = err.Error()
+		return res, err
+	}
+	res.RawJSON = rawMsg
+	groups, desc, err := normalizeGrokBilling(rawMsg)
+	if err != nil {
+		res.Error = err.Error()
+		return res, err
+	}
+	res.Groups = groups
+	res.RawText = desc
+	res.OK = true
+	finalizeUsageSummary(&res, now)
+	return res, nil
+}
+
 func finalizeUsageSummary(res *UsageResult, now time.Time) {
 	var minFrac *float64
 	var earliestReset time.Time
@@ -231,18 +481,22 @@ func finalizeUsageSummary(res *UsageResult, now time.Time) {
 			if minFrac == nil || f < *minFrac {
 				minFrac = &f
 			}
-			if b.ResetAt != "" {
-				if t, err := time.Parse(time.RFC3339, b.ResetAt); err == nil {
-					if t.After(now) {
-						b.ResetAfterSeconds = int64(time.Until(t).Seconds())
-						if b.ResetAfterSeconds < 0 {
-							b.ResetAfterSeconds = 0
-						}
-						if earliestReset.IsZero() || t.Before(earliestReset) {
-							earliestReset = t
-						}
-					}
-				}
+			if b.ResetAt == "" {
+				continue
+			}
+			t, err := time.Parse(time.RFC3339, b.ResetAt)
+			if err != nil {
+				t, err = time.Parse(time.RFC3339Nano, b.ResetAt)
+			}
+			if err != nil || !t.After(now) {
+				continue
+			}
+			b.ResetAfterSeconds = int64(time.Until(t).Seconds())
+			if b.ResetAfterSeconds < 0 {
+				b.ResetAfterSeconds = 0
+			}
+			if earliestReset.IsZero() || t.Before(earliestReset) {
+				earliestReset = t
 			}
 		}
 	}
@@ -276,4 +530,38 @@ func truncateUsageText(s string) string {
 		return s
 	}
 	return s[:8192] + "\n…"
+}
+
+func clampFraction(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func clampPercent(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return v
+}
+
+func transientUsageError(msg string) bool {
+	lower := strings.ToLower(msg)
+	for _, needle := range []string{
+		"timed out", "timeout", "tls handshake", "connection reset", "connection refused",
+		"network is unreachable", "i/o timeout", "deadline exceeded", "temporary failure",
+		"no such host",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
 }
