@@ -41,6 +41,35 @@ export interface ACPInstallResult {
   error?: string;
 }
 
+export interface ACPUsageBucket {
+  id?: string;
+  name: string;
+  window?: string;
+  remaining_fraction: number;
+  remaining_percent?: number;
+  reset_at?: string;
+  reset_after_seconds?: number;
+}
+
+export interface ACPUsageGroup {
+  name: string;
+  description?: string;
+  buckets: ACPUsageBucket[];
+}
+
+export interface ACPUsageResult {
+  agent_id?: string;
+  supported: boolean;
+  ok: boolean;
+  command?: string;
+  fetched_at?: string;
+  raw_text?: string;
+  groups: ACPUsageGroup[];
+  min_remaining_fraction?: number;
+  next_reset_at?: string;
+  error?: string;
+}
+
 export type BuiltinACPAgentId = 'grok' | 'agy' | 'claude' | 'codex';
 
 export interface ACPConfig {
@@ -48,9 +77,11 @@ export interface ACPConfig {
   agent_id: string;
   name?: string;
   command?: string;
+  usage_command?: string;
   enabled: boolean;
   tools: string[];
   probe?: ACPProbeResult;
+  usage?: ACPUsageResult | null;
 }
 
 export const acpBuiltinOrder: readonly BuiltinACPAgentId[] = ['grok', 'agy', 'claude', 'codex'];
@@ -81,6 +112,11 @@ export const acpDefaultInstallCommands: Record<string, string> = {
   agy: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
   claude: 'npm install -g @agentclientprotocol/claude-agent-acp',
   codex: 'npm install -g @agentclientprotocol/codex-acp',
+};
+
+export const acpDefaultUsageCommands: Record<string, string> = {
+  grok: 'grok usage --json',
+  agy: 'agy usage --json',
 };
 
 export const isBuiltinACP = (id?: string): id is BuiltinACPAgentId =>

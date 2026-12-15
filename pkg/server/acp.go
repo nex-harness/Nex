@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -259,10 +260,11 @@ func (s *Server) handleACPAgents(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			RunnerID string   `json:"runner_id"`
 			AgentID  string   `json:"agent_id"`
-			Name     string   `json:"name"`
-			Command  string   `json:"command"`
-			Enabled  bool     `json:"enabled"`
-			Tools    []string `json:"tools"`
+			Name         string   `json:"name"`
+			Command      string   `json:"command"`
+			UsageCommand string   `json:"usage_command"`
+			Enabled      bool     `json:"enabled"`
+			Tools        []string `json:"tools"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -272,6 +274,7 @@ func (s *Server) handleACPAgents(w http.ResponseWriter, r *http.Request) {
 		agentID := strings.TrimSpace(req.AgentID)
 		name := strings.TrimSpace(req.Name)
 		command := strings.TrimSpace(req.Command)
+		usageCommand := strings.TrimSpace(req.UsageCommand)
 		if runnerID == "" {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("runner_id is required"))
 			return
@@ -292,6 +295,15 @@ func (s *Server) handleACPAgents(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("command is required for custom ACP agent %q", agentID))
 			return
 		}
+		if usageCommand != "" {
+			if argv, err := acp.SplitCommand(usageCommand); err != nil || len(argv) == 0 {
+				if err == nil {
+					err = fmt.Errorf("usage_command cannot be empty")
+				}
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+		}
 		tools, err := normalizeACPTools(req.Tools)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
@@ -311,16 +323,20 @@ func (s *Server) handleACPAgents(w http.ResponseWriter, r *http.Request) {
 		err = s.mutateACPConfigs(r.Context(), func(all []acp.Config) ([]acp.Config, error) {
 			next := append([]acp.Config(nil), all...)
 			if i := acpConfigPos(next, runnerID, agentID); i >= 0 {
-				// Preserve the last probe result unless the startup command changed.
+				// Preserve the last probe/usage results unless the relevant command changed.
 				saved = next[i]
 				if saved.Command != command {
 					saved.Probe = nil
+				}
+				if saved.Command != command || saved.UsageCommand != usageCommand {
+					saved.Usage = nil
 				}
 			}
 			saved.RunnerID = runnerID
 			saved.AgentID = agentID
 			saved.Name = name
 			saved.Command = command
+			saved.UsageCommand = usageCommand
 			saved.Enabled = req.Enabled
 			saved.Tools = tools
 			if i := acpConfigPos(next, runnerID, agentID); i >= 0 {
@@ -559,6 +575,120 @@ func (s *Server) handleACPInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+// handleACPUsage exposes the agent's account quota/usage via HTTP and Runner RPC.
+// GET/POST /api/v1/acp/usage?runner_id=...&agent_id=... (POST also accepts a JSON body
+// with an optional "command" override) returns a normalized acp.UsageResult and caches
+// it on the matching ACP config entry for later consumers (UI, automations, CLI).
+func (s *Server) handleACPUsage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		RunnerID string `json:"runner_id"`
+		AgentID  string `json:"agent_id"`
+		Command  string `json:"command"`
+	}
+	if r.Method == http.MethodPost && r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil && err != io.EOF {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	runnerID := strings.TrimSpace(req.RunnerID)
+	if runnerID == "" {
+		runnerID = strings.TrimSpace(r.URL.Query().Get("runner_id"))
+	}
+	agentID := strings.TrimSpace(req.AgentID)
+	if agentID == "" {
+		agentID = strings.TrimSpace(r.URL.Query().Get("agent_id"))
+	}
+	command := strings.TrimSpace(req.Command)
+	if command == "" {
+		command = strings.TrimSpace(r.URL.Query().Get("command"))
+	}
+	if runnerID == "" || !acp.ValidAgent(agentID) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("valid runner_id and agent_id are required"))
+		return
+	}
+	if !s.acpRunnerExists(r.Context(), runnerID) {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("runner %q not found", runnerID))
+		return
+	}
+	if meta := s.getRunnerRuntimeMetaCopy(runnerID); meta == nil || !meta.Online {
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("runner %q is offline", runnerID))
+		return
+	}
+	if err := s.runnerSupportsACP(runnerID); err != nil {
+		writeJSON(w, http.StatusOK, acp.UsageResult{
+			AgentID:   agentID,
+			FetchedAt: time.Now().UTC().Format(time.RFC3339),
+			Error:     err.Error(),
+		})
+		return
+	}
+	if command != "" {
+		if argv, err := acp.SplitCommand(command); err != nil || len(argv) == 0 {
+			if err == nil {
+				err = fmt.Errorf("command cannot be empty")
+			}
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+	} else if all, err := s.loadACPConfigs(r.Context()); err == nil {
+		if i := acpConfigPos(all, runnerID, agentID); i >= 0 {
+			command = strings.TrimSpace(all[i].UsageCommand)
+		}
+	}
+
+	env, err := protocol.NewEnvelope(protocol.TypeACPUsage, map[string]string{
+		"agent_id": agentID,
+		"command":  command,
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	resp, err := s.callRunnerRPC(r.Context(), runnerID, env, 35*time.Second)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	var result acp.UsageResult
+	if len(resp.Payload) == 0 || json.Unmarshal(resp.Payload, &result) != nil {
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("invalid acp.usage response from runner %q", runnerID))
+		return
+	}
+	if result.AgentID == "" {
+		result.AgentID = agentID
+	}
+	s.updateACPUsage(r.Context(), runnerID, agentID, &result)
+	writeJSON(w, http.StatusOK, result)
+}
+
+// updateACPUsage caches the latest usage result without bumping the config revision or
+// broadcasting a full config sync (usage is read-only metadata and refreshes often).
+func (s *Server) updateACPUsage(ctx context.Context, runnerID, agentID string, usage *acp.UsageResult) {
+	s.acpMu.Lock()
+	defer s.acpMu.Unlock()
+	all, err := s.loadACPConfigs(ctx)
+	if err != nil {
+		return
+	}
+	changed := false
+	for i := range all {
+		if all[i].RunnerID == runnerID && all[i].AgentID == agentID {
+			all[i].Usage = usage
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return
+	}
+	_ = s.saveACPConfigs(ctx, all)
 }
 
 // mutateACPConfigs serializes the read-modify-write cycle over the persisted ACP configs

@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/nex-harness/nex/pkg/acp"
@@ -103,6 +104,31 @@ func (n *Node) handleACPInstall(ctx context.Context, env protocol.Envelope) {
 		}
 	}
 	reply, _ := protocol.NewEnvelope(protocol.TypeACPInstall, res)
+	reply.ReplyTo = env.ID
+	_ = n.sendEnvelope(ctx, reply)
+}
+
+func (n *Node) handleACPUsage(ctx context.Context, env protocol.Envelope) {
+	var req struct {
+		AgentID string `json:"agent_id"`
+		Command string `json:"command,omitempty"`
+	}
+	var res acp.UsageResult
+	if json.Unmarshal(env.Payload, &req) != nil || !acp.ValidAgent(req.AgentID) {
+		res.Error = "unknown ACP agent"
+		res.FetchedAt = time.Now().UTC().Format(time.RFC3339)
+	} else {
+		customCmd := strings.TrimSpace(req.Command)
+		if customCmd == "" {
+			if cfg, ok := n.acpAgentConfig(ctx, req.AgentID); ok {
+				customCmd = strings.TrimSpace(cfg.UsageCommand)
+			}
+		}
+		usageCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		res = acp.ProbeUsage(usageCtx, req.AgentID, customCmd, n.cfg.WorkspaceDefault)
+	}
+	reply, _ := protocol.NewEnvelope(protocol.TypeACPUsage, res)
 	reply.ReplyTo = env.ID
 	_ = n.sendEnvelope(ctx, reply)
 }

@@ -8,13 +8,45 @@ import (
 )
 
 type Config struct {
-	RunnerID string       `json:"runner_id"`
-	AgentID  string       `json:"agent_id"`
-	Name     string       `json:"name,omitempty"`
-	Command  string       `json:"command,omitempty"`
-	Enabled  bool         `json:"enabled"`
-	Tools    []string     `json:"tools"`
-	Probe    *ProbeResult `json:"probe,omitempty"`
+	RunnerID     string       `json:"runner_id"`
+	AgentID      string       `json:"agent_id"`
+	Name         string       `json:"name,omitempty"`
+	Command      string       `json:"command,omitempty"`
+	UsageCommand string       `json:"usage_command,omitempty"`
+	Enabled      bool         `json:"enabled"`
+	Tools        []string     `json:"tools"`
+	Probe        *ProbeResult `json:"probe,omitempty"`
+	Usage        *UsageResult `json:"usage,omitempty"`
+}
+
+type UsageBucket struct {
+	ID                string  `json:"id,omitempty"`
+	Name              string  `json:"name"`
+	Window            string  `json:"window,omitempty"`
+	RemainingFraction float64 `json:"remaining_fraction"`
+	RemainingPercent  float64 `json:"remaining_percent,omitempty"`
+	ResetAt           string  `json:"reset_at,omitempty"`
+	ResetAfterSeconds int64   `json:"reset_after_seconds,omitempty"`
+}
+
+type UsageGroup struct {
+	Name        string        `json:"name"`
+	Description string        `json:"description,omitempty"`
+	Buckets     []UsageBucket `json:"buckets"`
+}
+
+type UsageResult struct {
+	AgentID              string          `json:"agent_id,omitempty"`
+	Supported            bool            `json:"supported"`
+	OK                   bool            `json:"ok"`
+	Command              string          `json:"command,omitempty"`
+	FetchedAt            string          `json:"fetched_at"`
+	RawText              string          `json:"raw_text,omitempty"`
+	RawJSON              json.RawMessage `json:"raw_json,omitempty"`
+	Groups               []UsageGroup    `json:"groups,omitempty"`
+	MinRemainingFraction *float64        `json:"min_remaining_fraction,omitempty"`
+	NextResetAt          string          `json:"next_reset_at,omitempty"`
+	Error                string          `json:"error,omitempty"`
 }
 
 type Option struct {

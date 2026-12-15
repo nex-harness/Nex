@@ -11,6 +11,7 @@ import {
   ACPAgentsSettingsCard,
   normalizeACPAgentConfig,
   normalizeACPProbeResult,
+  normalizeACPUsageResult,
 } from '../features/SettingsACP';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -82,6 +83,7 @@ interface FetchHandlers {
   probe?: (body: Record<string, unknown>) => HandlerResult;
   login?: (body: Record<string, unknown>) => HandlerResult;
   install?: (body: Record<string, unknown>) => HandlerResult;
+  usage?: (body: Record<string, unknown>) => HandlerResult;
 }
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -131,6 +133,17 @@ function installFetch(handlers: FetchHandlers) {
     if (url.includes('/api/v1/acp/install') && method === 'POST') {
       const res = handlers.install?.(body ?? {}) ?? {
         data: { installed: true, command: 'npm install -g @agentclientprotocol/claude-agent-acp', output: 'added 1 package' },
+      };
+      return jsonResponse(res.data ?? null, res.status ?? 200);
+    }
+    if (url.includes('/api/v1/acp/usage') && (method === 'POST' || method === 'GET')) {
+      const res = handlers.usage?.(body ?? {}) ?? {
+        data: {
+          supported: false,
+          ok: false,
+          groups: [],
+          error: 'ACP: no usage command is configured for this agent',
+        },
       };
       return jsonResponse(res.data ?? null, res.status ?? 200);
     }
@@ -612,5 +625,130 @@ describe('SettingsACP agents card', () => {
 
     useNexStore.getState().setSelectedRunner('run_b');
     expect(useNexStore.getState().selectedRunnerId).toBe('run_a');
+  });
+
+  it('renders runner list before global tools and displays refreshable account usage', async () => {
+    const cachedUsage = {
+      supported: true,
+      ok: true,
+      fetched_at: '2026-12-15T10:00:00Z',
+      groups: [
+        {
+          name: 'Gemini Models',
+          buckets: [
+            {
+              id: 'gemini-weekly',
+              name: 'Weekly Limit Remaining',
+              window: 'weekly',
+              remaining_fraction: 0.75,
+              remaining_percent: 75,
+              reset_at: '2026-12-22T03:04:12Z',
+            },
+            {
+              id: 'gemini-5h',
+              name: 'Five Hour Limit Remaining',
+              window: '5h',
+              remaining_fraction: 0.4,
+              remaining_percent: 40,
+              reset_at: '2026-12-15T16:14:13Z',
+            },
+          ],
+        },
+      ],
+    };
+    const { requests } = installFetch({
+      agents: () => ({
+        data: [
+          {
+            runner_id: 'run_a',
+            agent_id: 'agy',
+            enabled: true,
+            tools: [],
+            probe: OK_PROBE,
+            usage_command: 'agy usage --json',
+            usage: cachedUsage,
+          },
+        ],
+      }),
+      usage: () => ({ data: { ...cachedUsage, fetched_at: '2026-12-15T11:00:00Z' } }),
+    });
+
+    const container = renderCard(vi.fn());
+    await flush();
+
+    // Device/runner list appears above the global tool authorization card.
+    const sidebar = testId(container, 'acp-runner-sidebar');
+    const toolsCard = testId(container, 'acp-global-tools-card');
+    expect(
+      Boolean(sidebar.compareDocumentPosition(toolsCard) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    // Cached usage buckets show remaining percent.
+    expect(testId(container, 'acp-usage-section-agy')).toBeTruthy();
+    const weekly = testId(container, 'acp-usage-bucket-agy-gemini-weekly');
+    expect(weekly.textContent).toContain('Weekly Limit Remaining');
+    expect(weekly.textContent).toContain('75%');
+    expect(testId(container, 'acp-usage-bucket-agy-gemini-5h').textContent).toContain('40%');
+
+    // Manual refresh posts to /api/v1/acp/usage with the configured usage command.
+    click(testId(container, 'acp-usage-refresh-agy'));
+    await flush();
+    const usageReqs = findRequests(requests, '/api/v1/acp/usage', 'POST');
+    expect(usageReqs.length).toBeGreaterThanOrEqual(1);
+    expect(usageReqs[usageReqs.length - 1].body).toMatchObject({
+      runner_id: 'run_a',
+      agent_id: 'agy',
+      command: 'agy usage --json',
+    });
+  });
+
+  it('shows unsupported usage hint and allows saving a custom usage command for unsupported agents', async () => {
+    const { requests } = installFetch({
+      agents: () => ({
+        data: [
+          {
+            runner_id: 'run_a',
+            agent_id: 'claude',
+            enabled: false,
+            tools: [],
+            probe: OK_PROBE,
+            usage: {
+              supported: false,
+              ok: false,
+              groups: [],
+              fetched_at: '2026-12-15T10:00:00Z',
+              error: 'ACP: no usage command is configured for "claude"',
+            },
+          },
+        ],
+      }),
+      put: (body) => ({ data: body }),
+    });
+    const container = renderCard(vi.fn());
+    await flush();
+
+    expect(testId(container, 'acp-usage-unsupported-claude')).toBeTruthy();
+
+    setInputValue(
+      testId(container, 'acp-usage-cmd-input-claude') as HTMLInputElement,
+      'my-cli usage --json',
+    );
+    await flush();
+    click(testId(container, 'acp-usage-cmd-save-claude'));
+    await flush();
+
+    const puts = findRequests(requests, '/api/v1/acp/agents', 'PUT');
+    expect(puts).toHaveLength(1);
+    expect(puts[0].body).toMatchObject({
+      runner_id: 'run_a',
+      agent_id: 'claude',
+      usage_command: 'my-cli usage --json',
+    });
+
+    // normalizeACPUsageResult tolerates malformed payloads.
+    const normalized = normalizeACPUsageResult({ groups: [{ name: 'G', buckets: [{ name: 'B', remaining_fraction: 1.5 }] }] });
+    expect(normalized.supported).toBe(true);
+    expect(normalized.groups[0].buckets[0].remaining_fraction).toBe(1);
+    expect(normalized.groups[0].buckets[0].remaining_percent).toBe(100);
   });
 });

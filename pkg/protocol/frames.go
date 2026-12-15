@@ -83,6 +83,7 @@ const (
 	TypeACPProbe             = "acp.probe"
 	TypeACPLogin             = "acp.login"
 	TypeACPInstall           = "acp.install"
+	TypeACPUsage             = "acp.usage"
 	TypeMCPProbe             = "mcp.probe"
 	TypeCronRunNow           = "cron.run_now"
 	TypeCronManage           = "cron.manage"
