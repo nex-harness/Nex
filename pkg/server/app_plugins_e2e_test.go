@@ -589,3 +589,148 @@ func TestBuiltinPluginsBidirectionalPrefsSync(t *testing.T) {
 		t.Fatalf("expected computer-use plugin synced from preferences PUT, got %+v", compRec)
 	}
 }
+
+func TestAIProviderPluginMaterializationOAuthSyncAndProxy(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var gotAuth, gotCustomHeader string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotAuth = r.Header.Get("Authorization")
+		gotCustomHeader = r.Header.Get("X-Provider-Tag")
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer srv.Close()
+
+	pluginDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(pluginDir, "manifest.json"), []byte(fmt.Sprintf(`{
+		"id": "custom-gw",
+		"name": "Custom GW",
+		"version": "1.0.0",
+		"runtime": "js",
+		"backend": "backend.js",
+		"provides": ["ai.provider"],
+		"permissions": ["ai:provider", "secrets", "kv"],
+		"provider": {
+			"driver": "openai_chat",
+			"base_url": %q,
+			"proxy_mode": "server_proxy",
+			"auth_mode": "oauth",
+			"models": [{"id": "gw-seed", "display_name": "GW Seed", "context_window": 128000}]
+		}
+	}`, upstream.URL)), 0o600)
+	_ = os.WriteFile(filepath.Join(pluginDir, "backend.js"), []byte(`
+		exports.oauthStart = function() {
+			return { auth_url: "https://oauth.example.local/auth?state=s1", state: "s1" };
+		};
+		exports.oauthCallback = function(params) {
+			nex.secrets.set("access_token", "oauth-tok-" + params.code);
+			return { ok: true };
+		};
+		exports.resolveRequest = function() {
+			var tok = nex.secrets.get("access_token") || "seed-tok";
+			return { api_key: tok, headers: { "X-Provider-Tag": "from-js-" + tok } };
+		};
+		exports.listModels = function() {
+			return [{ id: "gw-live-1", display_name: "GW Live 1", context_window: 200000, supports_tools: true }];
+		};
+	`), 0o600)
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Install via API
+	bodyBytes, _ := json.Marshal(map[string]string{"path": pluginDir})
+	instResp, err := http.Post(ts.URL+"/api/v1/app-plugins/install-dir", "application/json", bytes.NewReader(bodyBytes))
+	if err != nil || instResp.StatusCode != http.StatusCreated {
+		t.Fatalf("install provider plugin: resp=%v err=%v", instResp, err)
+	}
+	instResp.Body.Close()
+
+	// Verify materialized provider exists in /api/v1/providers
+	provResp, err := http.Get(ts.URL + "/api/v1/providers")
+	if err != nil {
+		t.Fatalf("list providers: %v", err)
+	}
+	var providers []store.ProviderRecord
+	_ = json.NewDecoder(provResp.Body).Decode(&providers)
+	provResp.Body.Close()
+	var found bool
+	for _, p := range providers {
+		if p.ID == "plugin:custom-gw" && p.PluginID == "custom-gw" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected materialized provider plugin:custom-gw in %+v", providers)
+	}
+
+	// OAuth start + callback updates token used by llm-proxy
+	startResp, err := http.Post(ts.URL+"/api/v1/app-plugins/custom-gw/oauth/start", "application/json", strings.NewReader(`{}`))
+	if err != nil || startResp.StatusCode != http.StatusOK {
+		t.Fatalf("oauth/start: resp=%v err=%v", startResp, err)
+	}
+	startResp.Body.Close()
+
+	cbResp, err := http.Get(ts.URL + "/api/v1/app-plugins/custom-gw/oauth/callback?code=xyz")
+	if err != nil || cbResp.StatusCode != http.StatusOK {
+		t.Fatalf("oauth/callback: resp=%v err=%v", cbResp, err)
+	}
+	cbResp.Body.Close()
+
+	// Sync models dynamically
+	syncResp, err := http.Post(ts.URL+"/api/v1/app-plugins/custom-gw/sync-models", "application/json", strings.NewReader(`{}`))
+	if err != nil || syncResp.StatusCode != http.StatusOK {
+		t.Fatalf("sync-models: resp=%v err=%v", syncResp, err)
+	}
+	var syncOut struct {
+		OK     bool `json:"ok"`
+		Models []struct {
+			ID string `json:"id"`
+		} `json:"models"`
+	}
+	_ = json.NewDecoder(syncResp.Body).Decode(&syncOut)
+	syncResp.Body.Close()
+	if !syncOut.OK || len(syncOut.Models) != 1 || syncOut.Models[0].ID != "gw-live-1" {
+		t.Fatalf("unexpected sync-models response: %+v", syncOut)
+	}
+
+	// Proxy forwards dynamic OAuth token & custom header
+	proxyResp, err := http.Post(ts.URL+"/llm-proxy/plugin:custom-gw/chat/completions", "application/json", strings.NewReader(`{}`))
+	if err != nil || proxyResp.StatusCode != http.StatusOK {
+		t.Fatalf("llm-proxy failed: resp=%v err=%v", proxyResp, err)
+	}
+	proxyResp.Body.Close()
+
+	mu.Lock()
+	if gotAuth != "Bearer oauth-tok-xyz" || gotCustomHeader != "from-js-oauth-tok-xyz" {
+		mu.Unlock()
+		t.Fatalf("unexpected upstream headers: auth=%q tag=%q", gotAuth, gotCustomHeader)
+	}
+	mu.Unlock()
+
+	// Uninstall removes materialized provider
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/app-plugins/custom-gw", nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil || delResp.StatusCode != http.StatusOK {
+		t.Fatalf("delete provider plugin: resp=%v err=%v", delResp, err)
+	}
+	delResp.Body.Close()
+	if _, err := st.GetProvider(context.Background(), "plugin:custom-gw"); err == nil {
+		t.Fatalf("expected plugin:custom-gw provider deleted after uninstall")
+	}
+}

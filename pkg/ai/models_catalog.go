@@ -195,28 +195,12 @@ func ResolveWireEffort(req *StreamRequest, driverSupported []string) (wireValue 
 
 // NewProvider instantiates a streaming Provider for the given Driver.
 func NewProvider(driver Driver, baseURL, apiKey string, httpClient *http.Client) (Provider, error) {
-	switch driver {
-	case DriverOpenAIResponses:
-		return NewOpenAIResponsesProvider(OpenAIResponsesConfig{
-			BaseURL:    baseURL,
-			APIKey:     apiKey,
-			HTTPClient: httpClient,
-		}), nil
-	case DriverOpenAIChat:
-		return NewOpenAIChatProvider(OpenAIChatConfig{
-			BaseURL:    baseURL,
-			APIKey:     apiKey,
-			HTTPClient: httpClient,
-		}), nil
-	case DriverAnthropic:
-		return NewAnthropicProvider(AnthropicConfig{
-			BaseURL:    baseURL,
-			APIKey:     apiKey,
-			HTTPClient: httpClient,
-		}), nil
-	default:
-		return nil, fmt.Errorf("ai: unsupported provider driver %q", driver)
-	}
+	return NewProviderWithOptions(ProviderOptions{
+		Driver:     driver,
+		BaseURL:    baseURL,
+		APIKey:     apiKey,
+		HTTPClient: httpClient,
+	})
 }
 
 // EmbeddedModelsCatalog returns the offline built-in models seed snapshot.

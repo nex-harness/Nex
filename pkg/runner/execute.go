@@ -258,7 +258,20 @@ func (n *Node) resolveProviderAndModel(ctx context.Context, provID, modelID stri
 		streamClient = n.hc
 	}
 	baseURL := resolveProviderBaseURL(*chosenProv, n.cfg.ServerWSURL)
-	p, err := ai.NewProvider(chosenProv.Driver, baseURL, apiKey, streamClient)
+	var extraHeaders map[string]string
+	var proxyURL string
+	if chosenProv.ProxyMode != "server_proxy" {
+		extraHeaders = chosenProv.ExtraHeaders
+		proxyURL = chosenProv.ProxyURL
+	}
+	p, err := ai.NewProviderWithOptions(ai.ProviderOptions{
+		Driver:       chosenProv.Driver,
+		BaseURL:      baseURL,
+		APIKey:       apiKey,
+		HTTPClient:   streamClient,
+		ExtraHeaders: extraHeaders,
+		ProxyURL:     proxyURL,
+	})
 	if err != nil {
 		return nil, "", "", ai.ModelMeta{}, err
 	}

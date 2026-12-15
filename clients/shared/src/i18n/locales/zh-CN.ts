@@ -2102,6 +2102,13 @@ export const zhCN = {
   "appPlugins.scopeGlobal": "全部 Runner（全局）",
   "appPlugins.scopeRunners": "指定 Runner",
   "appPlugins.scopeNoRunners": "暂无可用 Runner。",
+  "appPlugins.syncModels": "同步模型列表",
+  "appPlugins.syncingModels": "同步中…",
+  "appPlugins.modelsSynced": "已同步 {count} 个模型",
+  "appPlugins.oauthConnect": "OAuth 登录授权",
+  "appPlugins.oauthStarting": "授权中…",
+  "appPlugins.oauthDeviceCode": "请在 {url} 输入授权码 {code}",
+  "appPlugins.providerDriver": "协议：{driver}",
   "settings.notifications.externalPluginsHint": "Telegram、飞书、Bark 等外部通知渠道均以独立插件形式提供，可在插件设置中安装与测试。",
   "settings.notifications.openPluginsBtn": "前往管理通知插件",
 } satisfies Record<MessageKey, string>;

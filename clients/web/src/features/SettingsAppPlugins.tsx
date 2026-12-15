@@ -1,4 +1,4 @@
-import { AlertCircle, Check, FolderInput, Play, Puzzle, Trash2, Upload } from 'lucide-react';
+import { AlertCircle, Check, FolderInput, KeyRound, Play, Puzzle, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { apiFetch, apiUploadForm } from '../core/protocol';
 import { useNexStore } from '../core/store';
@@ -56,6 +56,8 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
   const [draftAllowedRunners, setDraftAllowedRunners] = useState<Record<string, string[]>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
   const [invokingKey, setInvokingKey] = useState<string | null>(null);
+  const [syncingModelsId, setSyncingModelsId] = useState<string | null>(null);
+  const [oauthStartingId, setOauthStartingId] = useState<string | null>(null);
   const [feedbackById, setFeedbackById] = useState<Record<string, { ok: boolean; text: string }>>({});
 
   useEffect(() => {
@@ -231,6 +233,60 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
     await refreshAppPlugins();
   };
 
+  const handleSyncProviderModels = async (p: AppPluginRecord) => {
+    setSyncingModelsId(p.id);
+    try {
+      const res = await apiFetch<{ ok?: boolean; error?: string; models?: unknown[] }>(
+        `/api/v1/app-plugins/${encodeURIComponent(p.id)}/sync-models`,
+        { method: 'POST', body: JSON.stringify({}) },
+      );
+      const count = Array.isArray(res?.models) ? res.models.length : 0;
+      const msg = formatMsg(locale, 'appPlugins.modelsSynced', { count });
+      setFeedbackById((prev) => ({ ...prev, [p.id]: { ok: true, text: msg } }));
+      onFlash(msg);
+      await refreshAppPlugins();
+    } catch (e) {
+      setFeedbackById((prev) => ({
+        ...prev,
+        [p.id]: { ok: false, text: e instanceof Error ? e.message : String(e) },
+      }));
+    } finally {
+      setSyncingModelsId(null);
+    }
+  };
+
+  const handleOAuthStart = async (p: AppPluginRecord) => {
+    setOauthStartingId(p.id);
+    try {
+      const res = await apiFetch<{
+        ok?: boolean;
+        error?: string;
+        data?: { auth_url?: string; verification_uri?: string; user_code?: string };
+      }>(`/api/v1/app-plugins/${encodeURIComponent(p.id)}/oauth/start`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      const data = res?.data || {};
+      if (data.user_code) {
+        const msg = formatMsg(locale, 'appPlugins.oauthDeviceCode', {
+          code: data.user_code,
+          url: data.verification_uri || data.auth_url || '',
+        });
+        setFeedbackById((prev) => ({ ...prev, [p.id]: { ok: true, text: msg } }));
+      }
+      if (data.auth_url && typeof window !== 'undefined' && typeof window.open === 'function') {
+        window.open(data.auth_url, '_blank', 'noopener,noreferrer');
+      }
+    } catch (e) {
+      setFeedbackById((prev) => ({
+        ...prev,
+        [p.id]: { ok: false, text: e instanceof Error ? e.message : String(e) },
+      }));
+    } finally {
+      setOauthStartingId(null);
+    }
+  };
+
   const categoryTabs = [
     { id: 'all', labelKey: 'appPlugins.filterAll' },
     { id: 'providers', labelKey: 'appPlugins.filterProviders' },
@@ -351,6 +407,9 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
           const targets = getPluginTargets(p);
           const hasRunnerTarget = targets.includes('runner') || p.scope === 'runners' || runners.length > 0;
           const isBuiltin = Boolean(p.builtin || p.runtime === 'builtin');
+          const isProviderPlugin = provides.some((c) => c.toLowerCase() === 'ai.provider');
+          const providerDriver = p.manifest?.provider?.driver;
+          const isOAuthProvider = isProviderPlugin && p.manifest?.provider?.auth_mode === 'oauth';
 
           return (
             <SettingsGroupCard key={p.id}>
@@ -393,6 +452,14 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                           {cap}
                         </span>
                       ))}
+                      {isProviderPlugin && providerDriver && (
+                        <span
+                          data-testid={`app-plugin-provider-driver-${p.id}`}
+                          className="rounded bg-surface px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtle"
+                        >
+                          {formatMsg(locale, 'appPlugins.providerDriver', { driver: providerDriver })}
+                        </span>
+                      )}
                     </div>
                     {p.description && <p className="text-ui-xs text-foreground-subtle">{p.description}</p>}
                     {(p.manifest?.permissions || []).length > 0 && (
@@ -442,7 +509,7 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                   </div>
                 </div>
 
-                {(schema.length > 0 || actions.length > 0 || hasRunnerTarget) && (
+                {(schema.length > 0 || actions.length > 0 || hasRunnerTarget || isProviderPlugin) && (
                   <div className="space-y-3 p-4 text-ui-xs">
                     {schema.length > 0 && (
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -639,6 +706,34 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
+                        {isProviderPlugin && (
+                          <button
+                            type="button"
+                            data-testid={`app-plugin-sync-models-${p.id}`}
+                            disabled={syncingModelsId === p.id || savingId === p.id || Boolean(invokingKey)}
+                            onClick={() => void handleSyncProviderModels(p)}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground hover:bg-hover disabled:opacity-60"
+                          >
+                            <RefreshCw className="size-3" />
+                            <span>
+                              {formatMsg(locale, syncingModelsId === p.id ? 'appPlugins.syncingModels' : 'appPlugins.syncModels')}
+                            </span>
+                          </button>
+                        )}
+                        {isOAuthProvider && (
+                          <button
+                            type="button"
+                            data-testid={`app-plugin-oauth-start-${p.id}`}
+                            disabled={oauthStartingId === p.id || savingId === p.id || Boolean(invokingKey)}
+                            onClick={() => void handleOAuthStart(p)}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground hover:bg-hover disabled:opacity-60"
+                          >
+                            <KeyRound className="size-3" />
+                            <span>
+                              {formatMsg(locale, oauthStartingId === p.id ? 'appPlugins.oauthStarting' : 'appPlugins.oauthConnect')}
+                            </span>
+                          </button>
+                        )}
                         {actions.map((act) => {
                           const busy = invokingKey === `${p.id}:${act.id}`;
                           return (

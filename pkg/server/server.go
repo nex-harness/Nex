@@ -407,6 +407,8 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		cp := p
 		if cp.ProxyMode == "server_proxy" {
 			cp.APIKey = "runner-proxy-token"
+			cp.ExtraHeaders = nil
+			cp.ProxyURL = ""
 			if s.cfg.PublicBaseURL != "" {
 				cp.BaseURL = strings.TrimRight(s.cfg.PublicBaseURL, "/") + "/llm-proxy/" + cp.ID
 			}
@@ -753,7 +755,33 @@ func (s *Server) handleLLMProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	targetURL := strings.TrimRight(prov.BaseURL, "/") + "/" + strings.TrimLeft(restPath, "/")
+	targetBaseURL := prov.BaseURL
+	apiKey := prov.APIKey
+	proxyURL := prov.ProxyURL
+	extraHeaders := make(map[string]string, len(prov.ExtraHeaders))
+	for k, v := range prov.ExtraHeaders {
+		extraHeaders[k] = v
+	}
+	if prov.PluginID != "" && s.appPluginHost != nil {
+		if resolved, rErr := s.appPluginHost.ResolveProviderRequest(r.Context(), prov.PluginID, ""); rErr == nil && resolved != nil {
+			if strings.TrimSpace(resolved.BaseURL) != "" {
+				targetBaseURL = strings.TrimSpace(resolved.BaseURL)
+			}
+			if strings.TrimSpace(resolved.APIKey) != "" {
+				apiKey = strings.TrimSpace(resolved.APIKey)
+			}
+			if strings.TrimSpace(resolved.ProxyURL) != "" {
+				proxyURL = strings.TrimSpace(resolved.ProxyURL)
+			}
+			for k, v := range resolved.Headers {
+				if strings.TrimSpace(k) != "" {
+					extraHeaders[k] = v
+				}
+			}
+		}
+	}
+
+	targetURL := strings.TrimRight(targetBaseURL, "/") + "/" + strings.TrimLeft(restPath, "/")
 	if r.URL.RawQuery != "" {
 		targetURL += "?" + r.URL.RawQuery
 	}
@@ -772,18 +800,30 @@ func (s *Server) handleLLMProxy(w http.ResponseWriter, r *http.Request) {
 		if b := r.Header.Get("anthropic-beta"); b != "" {
 			upReq.Header.Set("anthropic-beta", b)
 		}
-		if prov.APIKey != "" {
-			upReq.Header.Set("x-api-key", prov.APIKey)
+		if apiKey != "" {
+			upReq.Header.Set("x-api-key", apiKey)
 		}
 	} else {
-		if prov.APIKey != "" {
-			upReq.Header.Set("Authorization", "Bearer "+prov.APIKey)
+		if apiKey != "" {
+			upReq.Header.Set("Authorization", "Bearer "+apiKey)
 		}
+	}
+	for k, v := range extraHeaders {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "" || lk == "host" || lk == "content-length" {
+			continue
+		}
+		upReq.Header.Set(k, v)
 	}
 
 	hc := s.streamClient
 	if hc == nil {
 		hc = s.client
+	}
+	if strings.TrimSpace(proxyURL) != "" {
+		if proxiedHC, pErr := ai.HTTPClientWithProxy(hc, proxyURL); pErr == nil {
+			hc = proxiedHC
+		}
 	}
 	resp, err := hc.Do(upReq)
 	if err != nil {

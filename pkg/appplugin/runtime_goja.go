@@ -83,27 +83,38 @@ func toStringMap(val any) map[string]string {
 }
 
 func (h *Host) execBackendFn(ctx context.Context, pluginID, fnName string, args ...any) (any, error) {
+	found, res, err := h.execBackendFnOptional(ctx, pluginID, fnName, args...)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("appplugin %q does not export function %q", pluginID, fnName)
+	}
+	return res, nil
+}
+
+func (h *Host) execBackendFnOptional(ctx context.Context, pluginID, fnName string, args ...any) (bool, any, error) {
 	lk := h.getPluginMutex(pluginID)
 	lk.Lock()
 	defer lk.Unlock()
 
 	rec, m, err := h.LoadPluginAndManifest(ctx, pluginID)
 	if err != nil {
-		return nil, err
+		return false, nil, err
 	}
 	if !rec.Enabled {
-		return nil, fmt.Errorf("appplugin: plugin %q is disabled", pluginID)
+		return false, nil, fmt.Errorf("appplugin: plugin %q is disabled", pluginID)
 	}
 	if m.Runtime == "wasm" {
-		return nil, errors.New("appplugin: runtime \"wasm\" is reserved for future wazero integration; use \"js\"")
+		return false, nil, errors.New("appplugin: runtime \"wasm\" is reserved for future wazero integration; use \"js\"")
 	}
 	if m.Backend == "" {
-		return nil, fmt.Errorf("appplugin: plugin %q has no backend entry", pluginID)
+		return false, nil, fmt.Errorf("appplugin: plugin %q has no backend entry", pluginID)
 	}
 
 	compiledJS, err := compilePluginScript(filepath.Join(rec.InstallDir, filepath.FromSlash(m.Backend)))
 	if err != nil {
-		return nil, err
+		return false, nil, err
 	}
 
 	secrets := map[string]string{}
@@ -138,6 +149,19 @@ func (h *Host) execBackendFn(ctx context.Context, pluginID, fnName string, args 
 			throwJS(fmt.Errorf("plugin %q lacks permission secrets", m.ID))
 		}
 		return secrets[key]
+	})
+	_ = secretsObj.Set("set", func(key, val string) {
+		if !m.HasPermission("secrets") {
+			throwJS(fmt.Errorf("plugin %q lacks permission secrets", m.ID))
+		}
+		k := strings.TrimSpace(key)
+		if k == "" {
+			throwJS(errors.New("secret key is required"))
+		}
+		if sErr := h.store.UpsertAppPlugin(ctx, *rec, map[string]string{k: val}); sErr != nil {
+			throwJS(sErr)
+		}
+		secrets[k] = strings.TrimSpace(val)
 	})
 	_ = secretsObj.Set("has", func(key string) bool {
 		if !m.HasPermission("secrets") {
@@ -276,7 +300,7 @@ func (h *Host) execBackendFn(ctx context.Context, pluginID, fnName string, args 
 	_ = vm.Set("exports", exportsObj)
 
 	if _, runErr := vm.RunString(compiledJS); runErr != nil {
-		return nil, fmt.Errorf("appplugin %q load error: %w", pluginID, runErr)
+		return false, nil, fmt.Errorf("appplugin %q load error: %w", pluginID, runErr)
 	}
 
 	exported := modObj.Get("exports")
@@ -284,7 +308,7 @@ func (h *Host) execBackendFn(ctx context.Context, pluginID, fnName string, args 
 	fnVal := expObj.Get(fnName)
 	fn, ok := goja.AssertFunction(fnVal)
 	if !ok {
-		return nil, fmt.Errorf("appplugin %q does not export function %q", pluginID, fnName)
+		return false, nil, nil
 	}
 
 	jsArgs := make([]goja.Value, len(args))
@@ -293,12 +317,12 @@ func (h *Host) execBackendFn(ctx context.Context, pluginID, fnName string, args 
 	}
 	ret, callErr := fn(expObj, jsArgs...)
 	if callErr != nil {
-		return nil, fmt.Errorf("appplugin %q %s failed: %w", pluginID, fnName, callErr)
+		return true, nil, fmt.Errorf("appplugin %q %s failed: %w", pluginID, fnName, callErr)
 	}
 	if ret == nil || goja.IsUndefined(ret) || goja.IsNull(ret) {
-		return map[string]any{"ok": true}, nil
+		return true, map[string]any{"ok": true}, nil
 	}
-	return ret.Export(), nil
+	return true, ret.Export(), nil
 }
 
 func stringOrEmpty(v any) string {

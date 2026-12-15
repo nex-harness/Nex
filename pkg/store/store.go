@@ -121,6 +121,9 @@ func applyMigrations(mainDB, archiveDB *sql.DB) {
 	_, _ = mainDB.Exec(`ALTER TABLE app_plugins ADD COLUMN provides_json TEXT NOT NULL DEFAULT '[]'`)
 	_, _ = mainDB.Exec(`ALTER TABLE app_plugins ADD COLUMN scope TEXT NOT NULL DEFAULT 'global'`)
 	_, _ = mainDB.Exec(`ALTER TABLE app_plugins ADD COLUMN allowed_runners_json TEXT NOT NULL DEFAULT '[]'`)
+	_, _ = mainDB.Exec(`ALTER TABLE providers ADD COLUMN extra_headers_json TEXT NOT NULL DEFAULT '{}'`)
+	_, _ = mainDB.Exec(`ALTER TABLE providers ADD COLUMN proxy_url TEXT NOT NULL DEFAULT ''`)
+	_, _ = mainDB.Exec(`ALTER TABLE providers ADD COLUMN plugin_id TEXT NOT NULL DEFAULT ''`)
 }
 
 func openSQLite(path, ddl string) (*sql.DB, error) {
@@ -384,15 +387,18 @@ func (s *Store) SetKVSetting(ctx context.Context, key, value string) error {
 // --- Providers & Models ---
 
 type ProviderRecord struct {
-	ID               string    `json:"id"`
-	Name             string    `json:"name"`
-	Driver           ai.Driver `json:"driver"`
-	BaseURL          string    `json:"base_url"`
-	APIKey           string    `json:"api_key"`
-	ProxyMode        string    `json:"proxy_mode"`                   // "direct" | "server_proxy"
-	AllowedRunnerIDs []string  `json:"allowed_runner_ids,omitempty"` // empty => visible to all runners
-	Enabled          bool      `json:"enabled"`
-	UpdatedAt        int64     `json:"updated_at"`
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	Driver           ai.Driver         `json:"driver"`
+	BaseURL          string            `json:"base_url"`
+	APIKey           string            `json:"api_key"`
+	ProxyMode        string            `json:"proxy_mode"`                   // "direct" | "server_proxy"
+	AllowedRunnerIDs []string          `json:"allowed_runner_ids,omitempty"` // empty => visible to all runners
+	ExtraHeaders     map[string]string `json:"extra_headers,omitempty"`
+	ProxyURL         string            `json:"proxy_url,omitempty"`
+	PluginID         string            `json:"plugin_id,omitempty"`
+	Enabled          bool              `json:"enabled"`
+	UpdatedAt        int64             `json:"updated_at"`
 }
 
 func (s *Store) UpsertProvider(ctx context.Context, p ProviderRecord) error {
@@ -421,14 +427,21 @@ func (s *Store) UpsertProvider(ctx context.Context, p ProviderRecord) error {
 			allowedJSON = string(b)
 		}
 	}
+	headersJSON := "{}"
+	if len(p.ExtraHeaders) > 0 {
+		if b, err := json.Marshal(p.ExtraHeaders); err == nil {
+			headersJSON = string(b)
+		}
+	}
 	_, err := s.mainDB.ExecContext(ctx, `
-		INSERT INTO providers (id, name, driver, base_url, api_key, proxy_mode, allowed_runners_json, enabled, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO providers (id, name, driver, base_url, api_key, proxy_mode, allowed_runners_json, extra_headers_json, proxy_url, plugin_id, enabled, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			name=excluded.name, driver=excluded.driver, base_url=excluded.base_url,
 			api_key=excluded.api_key, proxy_mode=excluded.proxy_mode, allowed_runners_json=excluded.allowed_runners_json,
+			extra_headers_json=excluded.extra_headers_json, proxy_url=excluded.proxy_url, plugin_id=excluded.plugin_id,
 			enabled=excluded.enabled, updated_at=excluded.updated_at
-	`, p.ID, p.Name, string(p.Driver), p.BaseURL, p.APIKey, p.ProxyMode, allowedJSON, en, p.UpdatedAt)
+	`, p.ID, p.Name, string(p.Driver), p.BaseURL, p.APIKey, p.ProxyMode, allowedJSON, headersJSON, p.ProxyURL, p.PluginID, en, p.UpdatedAt)
 	if err == nil {
 		_, _ = s.BumpConfigRev(ctx)
 	}
@@ -437,21 +450,24 @@ func (s *Store) UpsertProvider(ctx context.Context, p ProviderRecord) error {
 
 func (s *Store) GetProvider(ctx context.Context, id string) (*ProviderRecord, error) {
 	var p ProviderRecord
-	var drv, allowedJSON string
+	var drv, allowedJSON, headersJSON string
 	var en int
-	err := s.mainDB.QueryRowContext(ctx, `SELECT id, name, driver, base_url, api_key, proxy_mode, COALESCE(allowed_runners_json, '[]'), enabled, updated_at FROM providers WHERE id = ?`, id).
-		Scan(&p.ID, &p.Name, &drv, &p.BaseURL, &p.APIKey, &p.ProxyMode, &allowedJSON, &en, &p.UpdatedAt)
+	err := s.mainDB.QueryRowContext(ctx, `SELECT id, name, driver, base_url, api_key, proxy_mode, COALESCE(allowed_runners_json, '[]'), COALESCE(extra_headers_json, '{}'), COALESCE(proxy_url, ''), COALESCE(plugin_id, ''), enabled, updated_at FROM providers WHERE id = ?`, id).
+		Scan(&p.ID, &p.Name, &drv, &p.BaseURL, &p.APIKey, &p.ProxyMode, &allowedJSON, &headersJSON, &p.ProxyURL, &p.PluginID, &en, &p.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
 	p.Driver = ai.Driver(drv)
 	p.Enabled = en == 1
 	_ = json.Unmarshal([]byte(allowedJSON), &p.AllowedRunnerIDs)
+	if strings.TrimSpace(headersJSON) != "" && headersJSON != "{}" {
+		_ = json.Unmarshal([]byte(headersJSON), &p.ExtraHeaders)
+	}
 	return &p, nil
 }
 
 func (s *Store) ListProviders(ctx context.Context) ([]ProviderRecord, error) {
-	rows, err := s.mainDB.QueryContext(ctx, `SELECT id, name, driver, base_url, api_key, proxy_mode, COALESCE(allowed_runners_json, '[]'), enabled, updated_at FROM providers ORDER BY id`)
+	rows, err := s.mainDB.QueryContext(ctx, `SELECT id, name, driver, base_url, api_key, proxy_mode, COALESCE(allowed_runners_json, '[]'), COALESCE(extra_headers_json, '{}'), COALESCE(proxy_url, ''), COALESCE(plugin_id, ''), enabled, updated_at FROM providers ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -459,14 +475,17 @@ func (s *Store) ListProviders(ctx context.Context) ([]ProviderRecord, error) {
 	var out []ProviderRecord
 	for rows.Next() {
 		var p ProviderRecord
-		var drv, allowedJSON string
+		var drv, allowedJSON, headersJSON string
 		var en int
-		if err := rows.Scan(&p.ID, &p.Name, &drv, &p.BaseURL, &p.APIKey, &p.ProxyMode, &allowedJSON, &en, &p.UpdatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &drv, &p.BaseURL, &p.APIKey, &p.ProxyMode, &allowedJSON, &headersJSON, &p.ProxyURL, &p.PluginID, &en, &p.UpdatedAt); err != nil {
 			return nil, err
 		}
 		p.Driver = ai.Driver(drv)
 		p.Enabled = en == 1
 		_ = json.Unmarshal([]byte(allowedJSON), &p.AllowedRunnerIDs)
+		if strings.TrimSpace(headersJSON) != "" && headersJSON != "{}" {
+			_ = json.Unmarshal([]byte(headersJSON), &p.ExtraHeaders)
+		}
 		out = append(out, p)
 	}
 	return out, rows.Err()

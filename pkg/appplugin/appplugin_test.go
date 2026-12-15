@@ -314,3 +314,119 @@ func TestDefaultBuiltinsAndPrefsRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected computer prefs after apply: %+v", updated)
 	}
 }
+
+func TestProviderPluginsDeclarativeAndDynamicJS(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	host := NewHost(st, nil)
+	ctx := context.Background()
+
+	// 1. Declarative provider preset
+	declDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(declDir, "manifest.json"), []byte(`{
+		"id": "openrouter-preset",
+		"name": "OpenRouter",
+		"version": "1.0.0",
+		"runtime": "declarative",
+		"provides": ["ai.provider"],
+		"permissions": ["ai:provider", "secrets"],
+		"provider": {
+			"driver": "openai_chat",
+			"base_url": "https://openrouter.ai/api/v1",
+			"proxy_url": "http://127.0.0.1:7890",
+			"default_headers": {"HTTP-Referer": "https://nex.local"},
+			"models": [
+				{"id": "anthropic/claude-sonnet-4", "display_name": "Claude Sonnet 4", "context_window": 200000, "supports_tools": true}
+			]
+		},
+		"settings_schema": [
+			{"key": "api_key", "label": "API Key", "type": "password"},
+			{"key": "proxy_url", "label": "Proxy URL", "type": "text"}
+		]
+	}`), 0o600)
+	rec, err := host.InstallFromDir(ctx, declDir)
+	if err != nil {
+		t.Fatalf("install declarative provider: %v", err)
+	}
+	rec.Config["proxy_url"] = "http://127.0.0.1:8888"
+	if err := st.UpsertAppPlugin(ctx, *rec, map[string]string{"api_key": "or-secret-1"}); err != nil {
+		t.Fatalf("save secret/config: %v", err)
+	}
+	provRec, models, err := host.MaterializeProvider(ctx, "openrouter-preset")
+	if err != nil {
+		t.Fatalf("MaterializeProvider declarative: %v", err)
+	}
+	if provRec.ID != "plugin:openrouter-preset" || provRec.APIKey != "or-secret-1" || provRec.ProxyURL != "http://127.0.0.1:8888" || provRec.ExtraHeaders["HTTP-Referer"] != "https://nex.local" {
+		t.Fatalf("unexpected declarative ProviderRecord: %+v", provRec)
+	}
+	if len(models) != 1 || models[0].ProviderID != "plugin:openrouter-preset" || models[0].Source != "plugin:openrouter-preset" {
+		t.Fatalf("unexpected declarative models: %+v", models)
+	}
+
+	// 2. Dynamic JS provider with resolveRequest, listModels, oauthStart, oauthCallback
+	jsDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(jsDir, "manifest.json"), []byte(`{
+		"id": "oauth-gw",
+		"name": "OAuth Gateway",
+		"version": "1.0.0",
+		"runtime": "js",
+		"backend": "backend.js",
+		"provides": ["ai.provider"],
+		"permissions": ["ai:provider", "secrets", "kv"],
+		"provider": {
+			"driver": "anthropic",
+			"base_url": "https://gw.example.com/v1",
+			"proxy_mode": "server_proxy",
+			"auth_mode": "oauth"
+		}
+	}`), 0o600)
+	_ = os.WriteFile(filepath.Join(jsDir, "backend.js"), []byte(`
+		exports.oauthStart = function() {
+			nex.kv.set("oauth_state", "st_123");
+			return { auth_url: "https://auth.example.com/authorize?state=st_123", state: "st_123" };
+		};
+		exports.oauthCallback = function(params) {
+			if (params.state !== nex.kv.get("oauth_state")) throw new Error("bad state");
+			nex.secrets.set("access_token", "tok_" + params.code);
+			return { ok: true, access_token: "tok_" + params.code };
+		};
+		exports.resolveRequest = function(req) {
+			return {
+				headers: { "X-Dynamic-Auth": "dyn-" + nex.secrets.get("access_token") },
+				api_key: nex.secrets.get("access_token")
+			};
+		};
+		exports.listModels = function() {
+			return [{ id: "gw-claude-4", display_name: "GW Claude 4", context_window: 200000, supports_tools: true }];
+		};
+	`), 0o600)
+	if _, err := host.InstallFromDir(ctx, jsDir); err != nil {
+		t.Fatalf("install js provider: %v", err)
+	}
+	startRes, err := host.OAuthStart(ctx, "oauth-gw")
+	if err != nil || startRes["state"] != "st_123" {
+		t.Fatalf("OAuthStart: res=%+v err=%v", startRes, err)
+	}
+	cbRes, err := host.OAuthCallback(ctx, "oauth-gw", map[string]string{"state": "st_123", "code": "abc"})
+	if err != nil || cbRes["ok"] != true {
+		t.Fatalf("OAuthCallback: res=%+v err=%v", cbRes, err)
+	}
+	jsProv, _, err := host.MaterializeProvider(ctx, "oauth-gw")
+	if err != nil {
+		t.Fatalf("MaterializeProvider js: %v", err)
+	}
+	if jsProv.APIKey != "tok_abc" || jsProv.ExtraHeaders["X-Dynamic-Auth"] != "dyn-tok_abc" {
+		t.Fatalf("unexpected dynamic provider: %+v", jsProv)
+	}
+	if err := st.UpsertProvider(ctx, *jsProv); err != nil {
+		t.Fatalf("upsert js provider before SyncProviderModels: %v", err)
+	}
+	syncedModels, err := host.SyncProviderModels(ctx, "oauth-gw")
+	if err != nil || len(syncedModels) != 1 || syncedModels[0].ID != "gw-claude-4" {
+		t.Fatalf("SyncProviderModels: models=%+v err=%v", syncedModels, err)
+	}
+}

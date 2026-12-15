@@ -16,15 +16,18 @@ CREATE TABLE IF NOT EXISTS blob_refs (
 );
 
 CREATE TABLE IF NOT EXISTS providers (
-    id          TEXT PRIMARY KEY,
-    name        TEXT NOT NULL,
-    driver      TEXT NOT NULL,
-    base_url    TEXT NOT NULL,
-    api_key     TEXT NOT NULL DEFAULT '',
-    proxy_mode         TEXT NOT NULL DEFAULT 'direct',
+    id                   TEXT PRIMARY KEY,
+    name                 TEXT NOT NULL,
+    driver               TEXT NOT NULL,
+    base_url             TEXT NOT NULL,
+    api_key              TEXT NOT NULL DEFAULT '',
+    proxy_mode           TEXT NOT NULL DEFAULT 'direct',
     allowed_runners_json TEXT NOT NULL DEFAULT '[]',
-    enabled            INTEGER NOT NULL DEFAULT 1,
-    updated_at  INTEGER NOT NULL
+    extra_headers_json   TEXT NOT NULL DEFAULT '{}',
+    proxy_url            TEXT NOT NULL DEFAULT '',
+    plugin_id            TEXT NOT NULL DEFAULT '',
+    enabled              INTEGER NOT NULL DEFAULT 1,
+    updated_at           INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS models (

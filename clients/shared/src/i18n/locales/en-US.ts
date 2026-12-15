@@ -2100,6 +2100,13 @@ export const enUS = {
   "appPlugins.scopeGlobal": "All Runners (Global)",
   "appPlugins.scopeRunners": "Specific Runners",
   "appPlugins.scopeNoRunners": "No runners available yet.",
+  "appPlugins.syncModels": "Sync Models",
+  "appPlugins.syncingModels": "Syncing…",
+  "appPlugins.modelsSynced": "Synced {count} models",
+  "appPlugins.oauthConnect": "Connect OAuth",
+  "appPlugins.oauthStarting": "Connecting…",
+  "appPlugins.oauthDeviceCode": "Enter code {code} at {url}",
+  "appPlugins.providerDriver": "Protocol: {driver}",
   "settings.notifications.externalPluginsHint": "External notification channel plugins (such as Telegram, Feishu, Bark) are managed in Plugins settings.",
   "settings.notifications.openPluginsBtn": "Manage Notification Plugins",
 } as const;

@@ -70,6 +70,28 @@ func (s *Server) handleAppPlugins(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, list)
 }
 
+func (s *Server) reconcileProviderPlugin(ctx context.Context, pluginID string) {
+	if s.appPluginHost == nil {
+		return
+	}
+	rec, m, err := s.appPluginHost.LoadPluginAndManifest(ctx, pluginID)
+	if err != nil || rec == nil || m == nil || !m.ProvidesCapability("ai.provider") {
+		return
+	}
+	provRec, models, matErr := s.appPluginHost.MaterializeProvider(ctx, pluginID)
+	if matErr != nil {
+		_ = s.store.UpdateAppPluginStatus(ctx, pluginID, "error", matErr.Error(), time.Now().UnixMilli())
+		return
+	}
+	if err := s.store.UpsertProvider(ctx, *provRec); err != nil {
+		_ = s.store.UpdateAppPluginStatus(ctx, pluginID, "error", err.Error(), time.Now().UnixMilli())
+		return
+	}
+	if len(models) > 0 {
+		_ = s.store.UpsertModelsBatch(ctx, models, true)
+	}
+}
+
 func (s *Server) handleAppPluginInstallDir(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -91,6 +113,7 @@ func (s *Server) handleAppPluginInstallDir(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	s.reconcileProviderPlugin(r.Context(), rec.ID)
 	s.BroadcastConfigSync(r.Context())
 	writeJSON(w, http.StatusCreated, rec)
 }
@@ -134,6 +157,7 @@ func (s *Server) handleAppPluginInstallArchive(w http.ResponseWriter, r *http.Re
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	s.reconcileProviderPlugin(r.Context(), rec.ID)
 	s.BroadcastConfigSync(r.Context())
 	writeJSON(w, http.StatusCreated, rec)
 }
@@ -221,6 +245,7 @@ func (s *Server) handleAppPluginSubroutes(w http.ResponseWriter, r *http.Request
 					_ = s.store.SaveUserPreferences(ctx, prefs)
 				}
 			}
+			s.reconcileProviderPlugin(ctx, pluginID)
 			s.BroadcastConfigSync(ctx)
 			saved, _ := s.store.GetAppPlugin(ctx, pluginID)
 			writeJSON(w, http.StatusOK, saved)
@@ -234,12 +259,65 @@ func (s *Server) handleAppPluginSubroutes(w http.ResponseWriter, r *http.Request
 				writeErr(w, status, err)
 				return
 			}
+			_ = s.store.DeleteProvider(ctx, appplugin.ProviderIDForPlugin(pluginID))
 			s.BroadcastConfigSync(ctx)
 			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 
 		default:
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}
+		return
+	}
+
+	if sub == "sync-models" {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		s.reconcileProviderPlugin(ctx, pluginID)
+		models, err := s.appPluginHost.SyncProviderModels(ctx, pluginID)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		s.BroadcastConfigSync(ctx)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "models": models})
+		return
+	}
+
+	if sub == "oauth/start" {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		data, err := s.appPluginHost.OAuthStart(ctx, pluginID)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": data})
+		return
+	}
+
+	if sub == "oauth/callback" {
+		if r.Method != http.MethodGet && r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		params := make(map[string]string)
+		for k, vals := range r.URL.Query() {
+			if len(vals) > 0 {
+				params[k] = vals[0]
+			}
+		}
+		data, err := s.appPluginHost.OAuthCallback(ctx, pluginID, params)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		s.reconcileProviderPlugin(ctx, pluginID)
+		s.BroadcastConfigSync(ctx)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": data})
 		return
 	}
 

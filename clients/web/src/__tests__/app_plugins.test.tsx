@@ -1293,4 +1293,86 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
       expect(putBodies.some((b) => b.includes('"scope":"runners"') && b.includes('"r1"'))).toBe(true);
     });
   });
+
+  it('renders Sync Models and Connect OAuth actions for ai.provider plugins', async () => {
+    const syncCalls: string[] = [];
+    const oauthCalls: string[] = [];
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+
+    const providerPlugin: AppPluginRecord = {
+      id: 'oauth-gw',
+      name: 'OAuth GW',
+      version: '1.0.0',
+      description: 'OAuth AI provider',
+      runtime: 'js',
+      builtin: false,
+      targets: ['server', 'ui'],
+      provides: ['ai.provider'],
+      scope: 'global',
+      allowed_runner_ids: [],
+      source_kind: 'dir',
+      install_dir: '/tmp/oauth-gw',
+      enabled: true,
+      config: {},
+      has_secrets: {},
+      last_run_at: 0,
+      created_at: 1,
+      updated_at: 1,
+      manifest: {
+        id: 'oauth-gw',
+        name: 'OAuth GW',
+        version: '1.0.0',
+        runtime: 'js',
+        provides: ['ai.provider'],
+        permissions: ['ai:provider', 'secrets'],
+        provider: {
+          driver: 'anthropic',
+          auth_mode: 'oauth',
+        },
+      },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+      const okJson = (d: unknown) =>
+        new Response(JSON.stringify(d), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (url.endsWith('/api/v1/app-plugins') && method === 'GET') {
+        return okJson([providerPlugin]);
+      }
+      if (url.endsWith('/api/v1/app-plugins/oauth-gw/sync-models') && method === 'POST') {
+        syncCalls.push(url);
+        return okJson({ ok: true, models: [{ id: 'm1' }, { id: 'm2' }] });
+      }
+      if (url.endsWith('/api/v1/app-plugins/oauth-gw/oauth/start') && method === 'POST') {
+        oauthCalls.push(url);
+        return okJson({ ok: true, data: { auth_url: 'https://auth.example.local/login', user_code: 'ABCD-1234' } });
+      }
+      return okJson([]);
+    });
+
+    useNexStore.setState({
+      mainView: 'settings',
+      settingsSection: 'plugins',
+      appPlugins: [providerPlugin],
+    });
+    render(<SettingsPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('app-plugin-provider-driver-oauth-gw')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId('app-plugin-sync-models-oauth-gw'));
+    await waitFor(() => {
+      expect(syncCalls.length).toBe(1);
+      expect(screen.getByTestId('app-plugin-feedback-oauth-gw').textContent).toContain('2');
+    });
+
+    fireEvent.click(screen.getByTestId('app-plugin-oauth-start-oauth-gw'));
+    await waitFor(() => {
+      expect(oauthCalls.length).toBe(1);
+      expect(openSpy).toHaveBeenCalledWith('https://auth.example.local/login', '_blank', 'noopener,noreferrer');
+      expect(screen.getByTestId('app-plugin-feedback-oauth-gw').textContent).toContain('ABCD-1234');
+    });
+  });
 });
