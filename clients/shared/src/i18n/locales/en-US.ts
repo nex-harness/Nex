@@ -2107,6 +2107,8 @@ export const enUS = {
   "appPlugins.oauthStarting": "Connecting…",
   "appPlugins.oauthDeviceCode": "Enter code {code} at {url}",
   "appPlugins.providerDriver": "Protocol: {driver}",
+  "appPlugins.bundledWorkflows": "Workflows: {list}",
+  "appPlugins.bundledSkills": "{count} bundled skills",
   "settings.notifications.externalPluginsHint": "External notification channel plugins (such as Telegram, Feishu, Bark) are managed in Plugins settings.",
   "settings.notifications.openPluginsBtn": "Manage Notification Plugins",
 } as const;

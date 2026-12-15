@@ -90,3 +90,52 @@ return "OK:" + wf.state.get("last") + ":" + msg;
 		t.Fatalf("unexpected logs: %+v", res.Logs)
 	}
 }
+
+func TestDiscoverPluginWorkflowsPrecedenceAndConflictAliases(t *testing.T) {
+	workDir := t.TempDir()
+	wfDir := filepath.Join(workDir, ".nex", "workflows")
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wfDir, "review.md"), []byte("Workspace review {{args}}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	extra := []Definition{
+		{Name: "review", Kind: KindPrompt, Source: SourcePlugin, PluginID: "plugin-a", Body: "Plugin A review {{args}}"},
+		{Name: "review", Kind: KindPrompt, Source: SourcePlugin, PluginID: "plugin-b", Body: "Plugin B review {{args}}"},
+		{Name: "deploy", Kind: KindPrompt, Source: SourcePlugin, PluginID: "plugin-a", Body: "Plugin A deploy {{args}}"},
+		{Name: "boost", Kind: KindPrompt, Source: SourcePlugin, PluginID: "plugin-a", Body: "Plugin A boost {{args}}"},
+		{Name: "deploy", Kind: KindPrompt, Source: SourceServer, Body: "Server deploy {{args}}"},
+	}
+
+	// Workspace overrides plugin on /review, while preserving plugin-a:review and plugin-b:review aliases.
+	rev, ok := Find(workDir, extra, "/review")
+	if !ok || rev.Source != SourceWorkspace || !strings.Contains(rev.Body, "Workspace review") {
+		t.Fatalf("expected workspace to override plugin on /review, got %+v (ok=%v)", rev, ok)
+	}
+	revA, ok := Find(workDir, extra, "/plugin-a:review")
+	if !ok || revA.PluginID != "plugin-a" || !strings.Contains(revA.Body, "Plugin A review") {
+		t.Fatalf("expected /plugin-a:review alias preserved, got %+v (ok=%v)", revA, ok)
+	}
+	revB, ok := Find(workDir, extra, "plugin-b:review")
+	if !ok || revB.PluginID != "plugin-b" || !strings.Contains(revB.Body, "Plugin B review") {
+		t.Fatalf("expected plugin-b:review alias preserved, got %+v (ok=%v)", revB, ok)
+	}
+
+	// Server overrides plugin on /deploy, while preserving plugin-a:deploy alias.
+	dep, ok := Find(workDir, extra, "deploy")
+	if !ok || dep.Source != SourceServer {
+		t.Fatalf("expected server to override plugin on deploy, got %+v (ok=%v)", dep, ok)
+	}
+	depA, ok := Find(workDir, extra, "plugin-a:deploy")
+	if !ok || depA.Source != SourcePlugin || !strings.Contains(depA.Body, "Plugin A deploy") {
+		t.Fatalf("expected plugin-a:deploy alias preserved, got %+v (ok=%v)", depA, ok)
+	}
+
+	// Plugin overrides builtin (/boost).
+	boost, ok := Find(workDir, extra, "boost")
+	if !ok || boost.Source != SourcePlugin || !strings.Contains(boost.Body, "Plugin A boost") {
+		t.Fatalf("expected plugin to override builtin /boost, got %+v (ok=%v)", boost, ok)
+	}
+}

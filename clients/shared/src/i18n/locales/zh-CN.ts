@@ -2109,6 +2109,8 @@ export const zhCN = {
   "appPlugins.oauthStarting": "授权中…",
   "appPlugins.oauthDeviceCode": "请在 {url} 输入授权码 {code}",
   "appPlugins.providerDriver": "协议：{driver}",
+  "appPlugins.bundledWorkflows": "内置工作流：{list}",
+  "appPlugins.bundledSkills": "包含 {count} 个配套 Skill",
   "settings.notifications.externalPluginsHint": "Telegram、飞书、Bark 等外部通知渠道均以独立插件形式提供，可在插件设置中安装与测试。",
   "settings.notifications.openPluginsBtn": "前往管理通知插件",
 } satisfies Record<MessageKey, string>;

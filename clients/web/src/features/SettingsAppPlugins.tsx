@@ -410,6 +410,8 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
           const isProviderPlugin = provides.some((c) => c.toLowerCase() === 'ai.provider');
           const providerDriver = p.manifest?.provider?.driver;
           const isOAuthProvider = isProviderPlugin && p.manifest?.provider?.auth_mode === 'oauth';
+          const bundledWorkflows = p.manifest?.workflows || [];
+          const bundledSkills = p.manifest?.skills || [];
 
           return (
             <SettingsGroupCard key={p.id}>
@@ -462,6 +464,20 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
                       )}
                     </div>
                     {p.description && <p className="text-ui-xs text-foreground-subtle">{p.description}</p>}
+                    {bundledWorkflows.length > 0 && (
+                      <div data-testid={`app-plugin-workflows-${p.id}`} className="font-mono text-[11px] text-foreground-subtle">
+                        {formatMsg(locale, 'appPlugins.bundledWorkflows', {
+                          list: bundledWorkflows.map((w) => `/${w.name}`).join(', '),
+                        })}
+                      </div>
+                    )}
+                    {bundledSkills.length > 0 && (
+                      <div data-testid={`app-plugin-skills-${p.id}`} className="text-[11px] text-foreground-subtlest">
+                        {formatMsg(locale, 'appPlugins.bundledSkills', {
+                          count: bundledSkills.length,
+                        })}
+                      </div>
+                    )}
                     {(p.manifest?.permissions || []).length > 0 && (
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-foreground-subtlest">
                         <span>

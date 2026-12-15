@@ -769,6 +769,24 @@ func (n *Node) ExecutePrompt(
 					}
 				}
 			}
+			for _, b := range n.ListPluginBundles() {
+				if !b.Enabled {
+					continue
+				}
+				for _, wf := range b.Workflows {
+					serverWfs = append(serverWfs, workflow.Definition{
+						Name:           wf.Name,
+						Title:          wf.Title,
+						Description:    wf.Description,
+						Kind:           workflow.Kind(wf.Kind),
+						Source:         workflow.SourcePlugin,
+						PluginID:       b.ID,
+						Body:           wf.Body,
+						ThinkingEffort: wf.ThinkingEffort,
+						PermissionMode: wf.PermissionMode,
+					})
+				}
+			}
 			if wfDef, found := workflow.Find(workDir, serverWfs, wfName); found {
 				if wfDef.Kind == workflow.KindCode {
 					defer func() {

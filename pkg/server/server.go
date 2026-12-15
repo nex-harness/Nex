@@ -542,6 +542,12 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		if !hasRunnerTarget || !appPluginAllowed(ap) {
 			continue
 		}
+		if s.appPluginHost != nil {
+			if built, bErr := s.appPluginHost.BuildRunnerBundle(ctx, ap.ID); bErr == nil && built != nil {
+				pluginBundles = append(pluginBundles, *built)
+				continue
+			}
+		}
 		var perms []string
 		provides := ap.Provides
 		if pErr == nil {

@@ -1375,4 +1375,59 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
       expect(screen.getByTestId('app-plugin-feedback-oauth-gw').textContent).toContain('ABCD-1234');
     });
   });
+
+  it('displays bundled workflows and skills metadata on workflow bundle plugin cards', async () => {
+    const wfBundlePlugin: AppPluginRecord = {
+      id: 'pr-bundle',
+      name: 'PR Bundle',
+      version: '1.0.0',
+      description: 'PR review workflows and skills',
+      runtime: 'js',
+      builtin: false,
+      targets: ['runner', 'ui'],
+      provides: ['workflow', 'agent.skill'],
+      scope: 'global',
+      allowed_runner_ids: [],
+      source_kind: 'dir',
+      install_dir: '/tmp/pr-bundle',
+      enabled: true,
+      config: {},
+      has_secrets: {},
+      last_run_at: 0,
+      created_at: 1,
+      updated_at: 1,
+      manifest: {
+        id: 'pr-bundle',
+        name: 'PR Bundle',
+        version: '1.0.0',
+        runtime: 'js',
+        provides: ['workflow', 'agent.skill'],
+        workflows: [{ name: 'pr-review', kind: 'prompt' }],
+        skills: [{ name: 'review-checklist', entry: 'skills/checklist.md' }],
+      },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/v1/app-plugins')) {
+        return new Response(JSON.stringify([wfBundlePlugin]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    useNexStore.setState({
+      mainView: 'settings',
+      settingsSection: 'plugins',
+      appPlugins: [wfBundlePlugin],
+    });
+    render(<SettingsPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('app-plugin-workflows-pr-bundle').textContent).toContain('/pr-review');
+      expect(screen.getByTestId('app-plugin-skills-pr-bundle').textContent).toContain('1');
+    });
+  });
 });

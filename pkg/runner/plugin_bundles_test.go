@@ -256,3 +256,138 @@ func TestBuiltinPluginsGateToolsAndGuidanceInExecutePrompt(t *testing.T) {
 		t.Fatalf("expected both browser and computer tools/guidance when both enabled")
 	}
 }
+
+func TestWorkflowBundlePluginExecutionAndRunnerEntry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	prov := &recordingProvider{}
+
+	node, err := NewNode(Config{
+		RunnerID:         "run_wf_bundle",
+		DataDir:          t.TempDir(),
+		WorkspaceDefault: t.TempDir(),
+		ProviderOverride: prov,
+	})
+	if err != nil {
+		t.Fatalf("new node: %v", err)
+	}
+	wiring := AttachDefaultSubsystems(node)
+	defer func() {
+		wiring.Close()
+		_ = node.Close()
+	}()
+	node.cfg.Extensions = wiring
+
+	_ = node.Store().UpsertProvider(ctx, store.ProviderRecord{
+		ID:      "p1",
+		Name:    "Mock",
+		Driver:  ai.DriverAnthropic,
+		APIKey:  "k",
+		Enabled: true,
+	})
+
+	runnerJS := `module.exports = function(nex) {
+		nex.registerTool("bundle_check_tool", {
+			description: "Check bundle tool",
+			inputSchema: { type: "object", properties: {} },
+			execute: function() { return "checked"; }
+		});
+	};`
+
+	node.ApplyConfigSnapshot(ctx, &protocol.ConfigSnapshot{
+		PluginBundlesSynced: true,
+		PluginBundles: []protocol.PluginBundleSync{
+			{
+				ID:       "qa-bundle",
+				Name:     "QA Bundle",
+				Version:  "1.0.0",
+				Runtime:  appplugin.RuntimeJS,
+				Provides: []string{"workflow", "agent.skill", "agent.tool"},
+				Enabled:  true,
+				RunnerJS: runnerJS,
+				Workflows: []protocol.PluginWorkflowSync{
+					{
+						Name:        "qa-pass",
+						Title:       "QA Pass",
+						Description: "Run QA checklist",
+						Kind:        "prompt",
+						Body:        "Execute QA steps for: {{args}}",
+					},
+				},
+				Skills: []protocol.PluginSkillSync{
+					{
+						Name:        "qa-rules",
+						Description: "QA guidelines",
+						ContentMD:   "Always verify regression tests.",
+					},
+				},
+			},
+		},
+	})
+
+	if _, err := node.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID: "sess_wf_bundle_1",
+		Text:      "/qa-pass checkout-flow",
+	}, "chat", false); err != nil {
+		t.Fatalf("ExecutePrompt workflow bundle: %v", err)
+	}
+
+	req := prov.lastReq()
+	if req == nil || len(req.Messages) == 0 {
+		t.Fatalf("expected recorded StreamRequest")
+	}
+	var userText string
+	for _, b := range req.Messages[len(req.Messages)-1].Content {
+		userText += b.Text
+	}
+	if userText != "Execute QA steps for: checkout-flow" {
+		t.Fatalf("expected expanded workflow prompt, got %q", userText)
+	}
+
+	var foundTool, foundSkill bool
+	for _, td := range req.Tools {
+		if td.Name == "bundle_check_tool" {
+			foundTool = true
+			break
+		}
+	}
+	for _, sec := range req.SystemSections {
+		if sec.Name == "plugin_skills:qa-bundle" && sec.Content != "" {
+			foundSkill = true
+			break
+		}
+	}
+	if !foundTool || !foundSkill {
+		t.Fatalf("expected bundled tool (%v) and skill section (%v) mounted", foundTool, foundSkill)
+	}
+
+	// Pruning the bundle removes the custom tool, skill section, and workflow expansion.
+	node.ApplyConfigSnapshot(ctx, &protocol.ConfigSnapshot{
+		PluginBundlesSynced: true,
+		PluginBundles:       []protocol.PluginBundleSync{},
+	})
+	if _, err := node.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID: "sess_wf_bundle_2",
+		Text:      "/qa-pass checkout-flow",
+	}, "chat", false); err != nil {
+		t.Fatalf("ExecutePrompt after prune: %v", err)
+	}
+	req2 := prov.lastReq()
+	var userText2 string
+	for _, b := range req2.Messages[len(req2.Messages)-1].Content {
+		userText2 += b.Text
+	}
+	if userText2 != "/qa-pass checkout-flow" {
+		t.Fatalf("expected unexpanded slash text after prune, got %q", userText2)
+	}
+	for _, td := range req2.Tools {
+		if td.Name == "bundle_check_tool" {
+			t.Fatalf("expected bundled tool removed after prune")
+		}
+	}
+	for _, sec := range req2.SystemSections {
+		if sec.Name == "plugin_skills:qa-bundle" {
+			t.Fatalf("expected bundled skill section removed after prune")
+		}
+	}
+}

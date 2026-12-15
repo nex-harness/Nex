@@ -21,6 +21,7 @@ type Source string
 
 const (
 	SourceBuiltin   Source = "builtin"
+	SourcePlugin    Source = "plugin"    // Unified plugin bundle (.nexapp)
 	SourceGlobal    Source = "global"    // ~/.nex/workflows/
 	SourceWorkspace Source = "workspace" // <workspace>/.nex/workflows/
 	SourceServer    Source = "server"    // Server-managed DB & ConfigSnapshot
@@ -33,6 +34,7 @@ type Definition struct {
 	Description    string `json:"description"`
 	Kind           Kind   `json:"kind"`
 	Source         Source `json:"source"`
+	PluginID       string `json:"plugin_id,omitempty"`
 	FilePath       string `json:"file_path,omitempty"`
 	Body           string `json:"body"`
 	ThinkingEffort string `json:"thinking_effort,omitempty"`
@@ -113,34 +115,83 @@ Team objective:
 	}
 }
 
-// Discover loads built-in workflows, global (~/.nex/workflows), workspace (<workDir>/.nex/workflows),
-// and optional server-managed definitions. Later layers override earlier ones by Name.
-func Discover(workDir string, serverDefs []Definition) []Definition {
+func preservePluginAlias(byName map[string]Definition, prev Definition) {
+	if prev.Source != SourcePlugin || strings.TrimSpace(prev.PluginID) == "" {
+		return
+	}
+	alias := prev.PluginID + ":" + prev.Name
+	if _, exists := byName[alias]; !exists {
+		cp := prev
+		cp.Name = alias
+		byName[alias] = cp
+	}
+}
+
+// Discover loads workflows in precedence order:
+// builtin < plugin < global (~/.nex/workflows) < workspace (<workDir>/.nex/workflows) < server.
+// Conflicting plugin workflows preserve a namespaced `<plugin_id>:<name>` alias.
+func Discover(workDir string, extraDefs []Definition) []Definition {
 	byName := make(map[string]Definition)
 	for _, b := range Builtins() {
 		byName[b.Name] = b
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		for _, d := range scanDir(filepath.Join(home, ".nex", "workflows"), SourceGlobal) {
-			byName[d.Name] = d
-		}
-	}
-	for _, d := range serverDefs {
+
+	var pluginDefs []Definition
+	var serverDefs []Definition
+	for _, d := range extraDefs {
 		if d.Name == "" {
 			continue
-		}
-		if d.Source == "" {
-			d.Source = SourceServer
 		}
 		if d.Kind == "" {
 			d.Kind = KindPrompt
 		}
+		if d.Source == SourcePlugin {
+			pluginDefs = append(pluginDefs, d)
+		} else {
+			if d.Source == "" {
+				d.Source = SourceServer
+			}
+			serverDefs = append(serverDefs, d)
+		}
+	}
+	sort.Slice(pluginDefs, func(i, j int) bool {
+		if pluginDefs[i].PluginID != pluginDefs[j].PluginID {
+			return pluginDefs[i].PluginID < pluginDefs[j].PluginID
+		}
+		return pluginDefs[i].Name < pluginDefs[j].Name
+	})
+
+	for _, d := range pluginDefs {
+		if prev, exists := byName[d.Name]; exists && prev.Source == SourcePlugin {
+			preservePluginAlias(byName, prev)
+			preservePluginAlias(byName, d)
+		}
 		byName[d.Name] = d
 	}
-	if strings.TrimSpace(workDir) != "" {
-		for _, d := range scanDir(filepath.Join(workDir, ".nex", "workflows"), SourceWorkspace) {
+
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		for _, d := range scanDir(filepath.Join(home, ".nex", "workflows"), SourceGlobal) {
+			if prev, exists := byName[d.Name]; exists {
+				preservePluginAlias(byName, prev)
+			}
 			byName[d.Name] = d
 		}
+	}
+
+	if strings.TrimSpace(workDir) != "" {
+		for _, d := range scanDir(filepath.Join(workDir, ".nex", "workflows"), SourceWorkspace) {
+			if prev, exists := byName[d.Name]; exists {
+				preservePluginAlias(byName, prev)
+			}
+			byName[d.Name] = d
+		}
+	}
+
+	for _, d := range serverDefs {
+		if prev, exists := byName[d.Name]; exists {
+			preservePluginAlias(byName, prev)
+		}
+		byName[d.Name] = d
 	}
 
 	out := make([]Definition, 0, len(byName))
@@ -157,14 +208,25 @@ func Discover(workDir string, serverDefs []Definition) []Definition {
 }
 
 // Find looks up a workflow by name (case-insensitive, leading '/' stripped).
-func Find(workDir string, serverDefs []Definition, name string) (Definition, bool) {
+// Supports `<plugin_id>:<name>` namespaced lookup for plugin-bundled workflows.
+func Find(workDir string, extraDefs []Definition, name string) (Definition, bool) {
 	key := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(name), "/"))
 	if key == "" {
 		return Definition{}, false
 	}
-	for _, d := range Discover(workDir, serverDefs) {
+	defs := Discover(workDir, extraDefs)
+	for _, d := range defs {
 		if strings.ToLower(d.Name) == key {
 			return d, true
+		}
+	}
+	if pid, wfName, ok := strings.Cut(key, ":"); ok && pid != "" && wfName != "" {
+		for _, d := range defs {
+			if d.Source == SourcePlugin && strings.ToLower(d.PluginID) == pid {
+				if strings.ToLower(d.Name) == wfName || strings.ToLower(d.Name) == key {
+					return d, true
+				}
+			}
 		}
 	}
 	return Definition{}, false

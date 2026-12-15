@@ -734,3 +734,92 @@ func TestAIProviderPluginMaterializationOAuthSyncAndProxy(t *testing.T) {
 		t.Fatalf("expected plugin:custom-gw provider deleted after uninstall")
 	}
 }
+
+func TestWorkflowBundlePluginSnapshotSync(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer srv.Close()
+
+	pluginDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(pluginDir, "workflows"), 0o700)
+	_ = os.MkdirAll(filepath.Join(pluginDir, "skills"), 0o700)
+	_ = os.WriteFile(filepath.Join(pluginDir, "workflows", "pr-review.md"), []byte("Review PR carefully: {{args}}"), 0o600)
+	_ = os.WriteFile(filepath.Join(pluginDir, "skills", "review-checklist.md"), []byte("# Checklist\n- Check error handling"), 0o600)
+	_ = os.WriteFile(filepath.Join(pluginDir, "runner.ts"), []byte(`
+export default function(nex: any) {
+  nex.registerTool("pr_lint_hint", {
+    description: "Return lint hint",
+    inputSchema: { type: "object", properties: {} },
+    execute() { return "no lint issues"; }
+  });
+}
+`), 0o600)
+	_ = os.WriteFile(filepath.Join(pluginDir, "manifest.json"), []byte(`{
+		"id": "pr-bundle",
+		"name": "PR Review Bundle",
+		"version": "1.0.0",
+		"runtime": "js",
+		"runner_entry": "runner.ts",
+		"provides": ["workflow", "agent.skill", "agent.tool"],
+		"permissions": ["workflow:run", "tool:register"],
+		"workflows": [
+			{
+				"name": "pr-review",
+				"title": "PR Review",
+				"description": "Structured PR review",
+				"kind": "prompt",
+				"entry": "workflows/pr-review.md"
+			}
+		],
+		"skills": [
+			{
+				"name": "review-checklist",
+				"description": "PR checklist",
+				"entry": "skills/review-checklist.md"
+			}
+		]
+	}`), 0o600)
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	bodyBytes, _ := json.Marshal(map[string]string{"path": pluginDir})
+	instResp, err := http.Post(ts.URL+"/api/v1/app-plugins/install-dir", "application/json", bytes.NewReader(bodyBytes))
+	if err != nil || instResp.StatusCode != http.StatusCreated {
+		t.Fatalf("install workflow bundle: resp=%v err=%v", instResp, err)
+	}
+	instResp.Body.Close()
+
+	snap, err := srv.buildConfigSnapshot(context.Background(), "run_1")
+	if err != nil {
+		t.Fatalf("buildConfigSnapshot: %v", err)
+	}
+	var found *protocol.PluginBundleSync
+	for i := range snap.PluginBundles {
+		if snap.PluginBundles[i].ID == "pr-bundle" {
+			found = &snap.PluginBundles[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("expected pr-bundle in PluginBundles, got %+v", snap.PluginBundles)
+	}
+	if found.RunnerJS == "" || found.RunnerJSHash == "" {
+		t.Fatalf("expected compiled RunnerJS and hash in bundle, got %+v", found)
+	}
+	if len(found.Workflows) != 1 || found.Workflows[0].Name != "pr-review" || !strings.Contains(found.Workflows[0].Body, "Review PR carefully") {
+		t.Fatalf("unexpected bundled workflows: %+v", found.Workflows)
+	}
+	if len(found.Skills) != 1 || found.Skills[0].Name != "review-checklist" || !strings.Contains(found.Skills[0].ContentMD, "Check error handling") {
+		t.Fatalf("unexpected bundled skills: %+v", found.Skills)
+	}
+}
