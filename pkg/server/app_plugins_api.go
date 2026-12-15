@@ -212,6 +212,15 @@ func (s *Server) handleAppPluginSubroutes(w http.ResponseWriter, r *http.Request
 				writeErr(w, http.StatusInternalServerError, err)
 				return
 			}
+			if existing.Builtin {
+				prefs, pErr := s.store.GetUserPreferences(ctx)
+				if pErr != nil {
+					prefs = store.DefaultUserPreferences()
+				}
+				if appplugin.ApplyBuiltinPluginToPrefs(existing.ID, existing.Enabled, existing.Config, &prefs) {
+					_ = s.store.SaveUserPreferences(ctx, prefs)
+				}
+			}
 			s.BroadcastConfigSync(ctx)
 			saved, _ := s.store.GetAppPlugin(ctx, pluginID)
 			writeJSON(w, http.StatusOK, saved)

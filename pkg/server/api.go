@@ -17,6 +17,7 @@ import (
 
 	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
+	"github.com/nex-harness/nex/pkg/appplugin"
 	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/store"
 )
@@ -317,6 +318,7 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
+		s.syncBuiltinsFromPrefs(r.Context(), prefs)
 		if prefs.AutoArchiveAfterDays > 0 {
 			_, _ = s.store.ArchiveIdleSessions(r.Context(), time.Duration(prefs.AutoArchiveAfterDays)*24*time.Hour, time.Now())
 		}
@@ -368,6 +370,7 @@ func (s *Server) handleGlobalInstructions(w http.ResponseWriter, r *http.Request
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
+		s.syncBuiltinsFromPrefs(r.Context(), prefs)
 		// Best-effort disk mirror: ~/.nex/AGENTS.md keeps local sessions and
 		// any non-synced runner reading the same content.
 		path := globalInstructionsPath()
@@ -381,6 +384,34 @@ func (s *Server) handleGlobalInstructions(w http.ResponseWriter, r *http.Request
 		})
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) syncBuiltinsFromPrefs(ctx context.Context, prefs store.UserPreferences) {
+	if s.appPluginHost == nil {
+		return
+	}
+	for _, id := range []string{appplugin.BuiltinBrowserUseID, appplugin.BuiltinComputerUseID} {
+		enabled, cfg, ok := appplugin.BuiltinConfigFromPrefs(id, prefs)
+		if !ok {
+			continue
+		}
+		rec, err := s.store.GetAppPlugin(ctx, id)
+		if err != nil {
+			continue
+		}
+		if rec == nil {
+			_ = s.appPluginHost.SeedBuiltins(ctx, appplugin.DefaultBuiltins(prefs))
+			continue
+		}
+		rec.Enabled = enabled
+		if rec.Config == nil {
+			rec.Config = map[string]any{}
+		}
+		for k, v := range cfg {
+			rec.Config[k] = v
+		}
+		_ = s.store.UpsertAppPlugin(ctx, *rec, nil)
 	}
 }
 

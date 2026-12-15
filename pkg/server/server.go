@@ -278,6 +278,8 @@ func New(cfg Config) (*Server, error) {
 	ctx := context.Background()
 	// Reset any stale 'online' runners persisted before a previous server restart/crash.
 	_ = s.store.MarkAllRunnersOffline(ctx)
+	prefs, _ := s.store.GetUserPreferences(ctx)
+	_ = s.appPluginHost.SeedBuiltins(ctx, appplugin.DefaultBuiltins(prefs))
 
 	s.registerRoutes()
 

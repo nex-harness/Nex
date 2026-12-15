@@ -433,20 +433,12 @@ func TestAppPluginFilteringScopeSnapshotAndBuiltinProtection(t *testing.T) {
 	defer srv.Close()
 
 	ctx := context.Background()
-	if err := srv.appPluginHost.SeedBuiltins(ctx, []appplugin.BuiltinDefinition{
-		{
-			Manifest: appplugin.Manifest{
-				ID:          "browser-use",
-				Name:        "Browser Use",
-				Version:     "1.0.0",
-				Targets:     []string{appplugin.TargetServer, appplugin.TargetRunner, appplugin.TargetUI},
-				Provides:    []string{"agent.tool", "ui.stream"},
-				Permissions: []string{"os:browser"},
-			},
-			DefaultEnabled: true,
-		},
-	}); err != nil {
-		t.Fatalf("seed builtin: %v", err)
+	// New(...) auto-seeds browser-use and computer-use builtin plugins.
+	if bRec, err := st.GetAppPlugin(ctx, appplugin.BuiltinBrowserUseID); err != nil || bRec == nil || !bRec.Builtin {
+		t.Fatalf("expected auto-seeded browser-use builtin, got rec=%+v err=%v", bRec, err)
+	}
+	if cRec, err := st.GetAppPlugin(ctx, appplugin.BuiltinComputerUseID); err != nil || cRec == nil || !cRec.Builtin {
+		t.Fatalf("expected auto-seeded computer-use builtin, got rec=%+v err=%v", cRec, err)
 	}
 
 	provDir := t.TempDir()
@@ -477,7 +469,7 @@ func TestAppPluginFilteringScopeSnapshotAndBuiltinProtection(t *testing.T) {
 		t.Fatalf("expected only deepseek-preset for provide=ai.provider, got %+v", filtered)
 	}
 
-	// Filter by target=runner
+	// Filter by target=runner returns both seeded builtins
 	resp2, err := http.Get(ts.URL + "/api/v1/app-plugins?target=runner")
 	if err != nil {
 		t.Fatalf("list filtered by target: %v", err)
@@ -485,8 +477,8 @@ func TestAppPluginFilteringScopeSnapshotAndBuiltinProtection(t *testing.T) {
 	var runnerList []store.AppPluginRecord
 	_ = json.NewDecoder(resp2.Body).Decode(&runnerList)
 	resp2.Body.Close()
-	if len(runnerList) != 1 || runnerList[0].ID != "browser-use" {
-		t.Fatalf("expected only browser-use for target=runner, got %+v", runnerList)
+	if len(runnerList) != 2 {
+		t.Fatalf("expected 2 builtin runner plugins, got %+v", runnerList)
 	}
 
 	// Update scope & allowed_runner_ids on browser-use
@@ -502,16 +494,30 @@ func TestAppPluginFilteringScopeSnapshotAndBuiltinProtection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("snapshot run_a: %v", err)
 	}
-	if !snapA.PluginBundlesSynced || len(snapA.PluginBundles) != 1 || snapA.PluginBundles[0].ID != "browser-use" || snapA.PluginBundles[0].Enabled {
+	if !snapA.PluginBundlesSynced || len(snapA.PluginBundles) != 2 {
 		t.Fatalf("unexpected snapshot PluginBundles for run_a: synced=%v bundles=%+v", snapA.PluginBundlesSynced, snapA.PluginBundles)
+	}
+	var foundBrowserA bool
+	for _, b := range snapA.PluginBundles {
+		if b.ID == appplugin.BuiltinBrowserUseID {
+			foundBrowserA = true
+			if b.Enabled {
+				t.Fatalf("expected browser-use disabled in run_a snapshot, got %+v", b)
+			}
+		}
+	}
+	if !foundBrowserA {
+		t.Fatalf("expected browser-use bundle in run_a snapshot, got %+v", snapA.PluginBundles)
 	}
 
 	snapB, err := srv.buildConfigSnapshot(ctx, "run_b")
 	if err != nil {
 		t.Fatalf("snapshot run_b: %v", err)
 	}
-	if len(snapB.PluginBundles) != 0 {
-		t.Fatalf("expected run_b excluded by scope=runners, got %+v", snapB.PluginBundles)
+	for _, b := range snapB.PluginBundles {
+		if b.ID == appplugin.BuiltinBrowserUseID {
+			t.Fatalf("expected browser-use excluded from run_b by scope=runners, got %+v", snapB.PluginBundles)
+		}
 	}
 
 	// Builtin uninstall returns 400 Bad Request
@@ -521,4 +527,65 @@ func TestAppPluginFilteringScopeSnapshotAndBuiltinProtection(t *testing.T) {
 		t.Fatalf("expected 400 deleting builtin plugin, got resp=%v err=%v", delResp, err)
 	}
 	delResp.Body.Close()
+}
+
+func TestBuiltinPluginsBidirectionalPrefsSync(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer srv.Close()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Plugin PUT -> Preferences
+	putBody := []byte(`{"enabled":false,"config":{"mode":"attach_cdp","headless":false,"profile_mode":"ephemeral"}}`)
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/app-plugins/browser-use", bytes.NewReader(putBody))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT browser-use: resp=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	prefResp, err := http.Get(ts.URL + "/api/v1/preferences")
+	if err != nil {
+		t.Fatalf("GET preferences: %v", err)
+	}
+	var prefs store.UserPreferences
+	_ = json.NewDecoder(prefResp.Body).Decode(&prefs)
+	prefResp.Body.Close()
+	if prefs.BrowserEnabled || prefs.BrowserHeadless || prefs.BrowserMode != "attach_cdp" || prefs.BrowserProfileMode != "ephemeral" {
+		t.Fatalf("expected browser prefs synced from plugin PUT, got %+v", prefs)
+	}
+
+	// 2. Preferences PUT -> Plugin
+	prefs.ComputerEnabled = false
+	prefs.ComputerMaxLongEdge = 1600
+	prefs.DisplayCodec = "av1"
+	prefBytes, _ := json.Marshal(prefs)
+	prefReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/preferences", bytes.NewReader(prefBytes))
+	prefPutResp, err := http.DefaultClient.Do(prefReq)
+	if err != nil || prefPutResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT preferences: resp=%v err=%v", prefPutResp, err)
+	}
+	prefPutResp.Body.Close()
+
+	plugResp, err := http.Get(ts.URL + "/api/v1/app-plugins/computer-use")
+	if err != nil {
+		t.Fatalf("GET computer-use: %v", err)
+	}
+	var compRec store.AppPluginRecord
+	_ = json.NewDecoder(plugResp.Body).Decode(&compRec)
+	plugResp.Body.Close()
+	if compRec.Enabled || compRec.Config["max_long_edge"] != float64(1600) || compRec.Config["display_codec"] != "av1" {
+		t.Fatalf("expected computer-use plugin synced from preferences PUT, got %+v", compRec)
+	}
 }

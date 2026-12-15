@@ -245,3 +245,72 @@ func TestUnifiedManifestValidationAndSeedBuiltins(t *testing.T) {
 		t.Fatalf("expected ErrBuiltinUninstall, got %v", err)
 	}
 }
+
+func TestDefaultBuiltinsAndPrefsRoundTrip(t *testing.T) {
+	t.Parallel()
+	prefs := store.DefaultUserPreferences()
+	prefs.BrowserEnabled = false
+	prefs.BrowserMode = "attach_cdp"
+	prefs.BrowserHeadless = false
+	prefs.BrowserAttachURL = "http://127.0.0.1:9222"
+	prefs.ComputerEnabled = true
+	prefs.ComputerMaxLongEdge = 1600
+	prefs.DisplayCodec = "h265"
+
+	defs := DefaultBuiltins(prefs)
+	if len(defs) != 2 {
+		t.Fatalf("expected 2 default builtins, got %d", len(defs))
+	}
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	host := NewHost(st, nil)
+	ctx := context.Background()
+	if err := host.SeedBuiltins(ctx, defs); err != nil {
+		t.Fatalf("seed defaults: %v", err)
+	}
+
+	bRec, err := st.GetAppPlugin(ctx, BuiltinBrowserUseID)
+	if err != nil || bRec == nil {
+		t.Fatalf("get browser-use: rec=%v err=%v", bRec, err)
+	}
+	if bRec.Enabled || bRec.Config["mode"] != "attach_cdp" || bRec.Config["headless"] != false {
+		t.Fatalf("unexpected browser-use config from prefs: enabled=%v cfg=%+v", bRec.Enabled, bRec.Config)
+	}
+
+	cRec, err := st.GetAppPlugin(ctx, BuiltinComputerUseID)
+	if err != nil || cRec == nil {
+		t.Fatalf("get computer-use: rec=%v err=%v", cRec, err)
+	}
+	if !cRec.Enabled || cRec.Config["display_codec"] != "h265" {
+		t.Fatalf("unexpected computer-use config from prefs: enabled=%v cfg=%+v", cRec.Enabled, cRec.Config)
+	}
+
+	// Apply plugin updates back to UserPreferences.
+	updated := store.DefaultUserPreferences()
+	if !ApplyBuiltinPluginToPrefs(BuiltinBrowserUseID, true, map[string]any{
+		"mode":         "managed_cdp",
+		"headless":     false,
+		"profile_mode": "ephemeral",
+	}, &updated) {
+		t.Fatalf("expected ApplyBuiltinPluginToPrefs true for browser-use")
+	}
+	if !updated.BrowserEnabled || updated.BrowserHeadless || updated.BrowserProfileMode != "ephemeral" {
+		t.Fatalf("unexpected browser prefs after apply: %+v", updated)
+	}
+
+	if !ApplyBuiltinPluginToPrefs(BuiltinComputerUseID, false, map[string]any{
+		"max_long_edge": float64(1920),
+		"stream_fps":    "8",
+		"display_codec": "av1",
+	}, &updated) {
+		t.Fatalf("expected ApplyBuiltinPluginToPrefs true for computer-use")
+	}
+	if updated.ComputerEnabled || updated.ComputerMaxLongEdge != 1920 || updated.ComputerStreamFPS != 8 || updated.DisplayCodec != "av1" {
+		t.Fatalf("unexpected computer prefs after apply: %+v", updated)
+	}
+}

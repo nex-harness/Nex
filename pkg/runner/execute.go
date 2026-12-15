@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
+	"github.com/nex-harness/nex/pkg/appplugin"
 	"github.com/nex-harness/nex/pkg/harness/computer"
 	"github.com/nex-harness/nex/pkg/harness/prompts"
 	"github.com/nex-harness/nex/pkg/harness/tools"
@@ -530,7 +531,7 @@ func (n *Node) ExecutePrompt(
 	if _, _, imgErr := n.resolveImageProvider(parentCtx, ""); imgErr == nil {
 		sessionTools = append(sessionTools, tools.NewGenerateImageTool(n.resolveImageProvider))
 	}
-	if n.cfg.Browser != nil && n.cfg.Browser.Enabled() {
+	if n.cfg.Browser != nil && n.cfg.Browser.Enabled() && n.IsBuiltinPluginEnabled(appplugin.BuiltinBrowserUseID, true) {
 		sessionTools = append(sessionTools, n.cfg.Browser.SessionTool(sessRec.ID, workDir))
 		sections = append(sections, ai.SystemSection{
 			Category: agent.CatSkills,
@@ -538,20 +539,22 @@ func (n *Node) ExecutePrompt(
 			Content:  prompts.BrowserSystemGuidance,
 		})
 	}
-	if n.cfg.DisplayManager != nil && n.cfg.DisplayManager.Enabled() {
-		sessionTools = append(sessionTools, computer.NewDisplayTool(n.cfg.DisplayManager, sessRec.ID, workDir))
-		sections = append(sections, ai.SystemSection{
-			Category: agent.CatSkills,
-			Name:     "control_computer",
-			Content:  prompts.ComputerSystemGuidance,
-		})
-	} else if n.cfg.Computer != nil && n.cfg.Computer.Enabled() {
-		sessionTools = append(sessionTools, n.cfg.Computer.SessionTool(sessRec.ID, workDir))
-		sections = append(sections, ai.SystemSection{
-			Category: agent.CatSkills,
-			Name:     "control_computer",
-			Content:  prompts.ComputerSystemGuidance,
-		})
+	if n.IsBuiltinPluginEnabled(appplugin.BuiltinComputerUseID, true) {
+		if n.cfg.DisplayManager != nil && n.cfg.DisplayManager.Enabled() {
+			sessionTools = append(sessionTools, computer.NewDisplayTool(n.cfg.DisplayManager, sessRec.ID, workDir))
+			sections = append(sections, ai.SystemSection{
+				Category: agent.CatSkills,
+				Name:     "control_computer",
+				Content:  prompts.ComputerSystemGuidance,
+			})
+		} else if n.cfg.Computer != nil && n.cfg.Computer.Enabled() {
+			sessionTools = append(sessionTools, n.cfg.Computer.SessionTool(sessRec.ID, workDir))
+			sections = append(sections, ai.SystemSection{
+				Category: agent.CatSkills,
+				Name:     "control_computer",
+				Content:  prompts.ComputerSystemGuidance,
+			})
+		}
 	}
 
 	var hooks agent.Hooks

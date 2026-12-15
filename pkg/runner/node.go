@@ -205,8 +205,9 @@ type Node struct {
 	envMu      sync.RWMutex
 	envProfile *protocol.RunnerEnvironmentProfile
 
-	pluginBundlesMu sync.RWMutex
-	pluginBundles   map[string]protocol.PluginBundleSync
+	pluginBundlesMu     sync.RWMutex
+	pluginBundles       map[string]protocol.PluginBundleSync
+	pluginBundlesSynced bool
 }
 
 // DefaultWorkspaceDirName is the default workspace folder name created under the user's home directory.
@@ -2329,6 +2330,7 @@ func (n *Node) loadPluginBundlesFromDisk() {
 	}
 	n.pluginBundlesMu.Lock()
 	n.pluginBundles = next
+	n.pluginBundlesSynced = true
 	n.pluginBundlesMu.Unlock()
 }
 
@@ -2348,6 +2350,7 @@ func (n *Node) syncPluginBundles(bundles []protocol.PluginBundleSync) {
 
 	n.pluginBundlesMu.Lock()
 	n.pluginBundles = next
+	n.pluginBundlesSynced = true
 	n.pluginBundlesMu.Unlock()
 
 	if data, err := json.MarshalIndent(ordered, "", "  "); err == nil {
@@ -2380,11 +2383,18 @@ func (n *Node) ListPluginBundles() []protocol.PluginBundleSync {
 	return out
 }
 
-// IsBuiltinPluginEnabled reports the effective enabled state of a builtin plugin,
-// falling back to fallback when no synced bundle exists.
+// IsBuiltinPluginEnabled reports the effective enabled state of a builtin plugin.
+// When plugin bundles have been synced from Server, missing entries mean the plugin was
+// excluded by runner scope and therefore disabled; before any sync occurs, it falls back
+// to fallback.
 func (n *Node) IsBuiltinPluginEnabled(id string, fallback bool) bool {
-	if b, ok := n.PluginBundle(id); ok {
+	n.pluginBundlesMu.RLock()
+	defer n.pluginBundlesMu.RUnlock()
+	if b, ok := n.pluginBundles[id]; ok {
 		return b.Enabled
+	}
+	if n.pluginBundlesSynced {
+		return false
 	}
 	return fallback
 }
