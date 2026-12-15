@@ -907,3 +907,111 @@ func TestRunnerUpdatePolicyDisablesAutoUpdateOnWelcome(t *testing.T) {
 		t.Fatalf("expected runner B AutoUpdateAllowed=true (per-runner isolation), got %+v", welcomeB)
 	}
 }
+
+func TestRunnerAutoUpdateAllowedWithScpUpdateModeAndMatchingSSHTarget(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	runnersDir := t.TempDir()
+	binBytes := []byte("fake-linux-runner-v0.4.2")
+	if err := os.WriteFile(filepath.Join(runnersDir, "nex-runner-linux-amd64"), binBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(binBytes)
+	mfBytes, _ := json.Marshal(RunnerManifest{
+		Version: "v0.4.2",
+		Binaries: map[string]RunnerBinaryEntry{
+			"linux/amd64": {
+				Filename:  "nex-runner-linux-amd64",
+				SHA256:    hex.EncodeToString(sum[:]),
+				SizeBytes: int64(len(binBytes)),
+			},
+		},
+	})
+	if err := os.WriteFile(filepath.Join(runnersDir, "manifest.json"), mfBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// SSH target matching sshTargetRunnerID("scpnode") == "run_scpnode".
+	if _, err := st.UpsertSSHTarget(ctx, store.SSHTargetRecord{
+		Name:           "scpnode",
+		Host:           "192.0.2.10",
+		Port:           22,
+		Username:       "u",
+		AuthMethod:     "key",
+		InstallMode:    "scp",
+		ConnectionMode: "server_to_runner",
+	}); err != nil {
+		t.Fatalf("upsert ssh target: %v", err)
+	}
+
+	srv, err := New(Config{Store: st, Version: "v0.4.2", RunnersDir: runnersDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	hello := protocol.RunnerHelloPayload{
+		RunnerID:        "run_scpnode",
+		Name:            "scpnode",
+		OS:              "linux",
+		Arch:            "amd64",
+		Version:         "v0.4.0",
+		ProtocolVersion: protocol.ProtocolVersion,
+		Capabilities:    protocol.DefaultRunnerCapabilities,
+	}
+
+	ws1, w1 := dialTestRunnerHello(t, ctx, wsBase+"/ws/runner", hello)
+	if !w1.AutoUpdateAllowed {
+		t.Fatalf("expected initial AutoUpdateAllowed=true, got %+v", w1)
+	}
+	_ = ws1.Close(websocket.StatusNormalClosure, "")
+
+	patchPolicy := func(body string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/v1/runners/run_scpnode", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PATCH runner expected 200, got %d", resp.StatusCode)
+		}
+	}
+
+	// Disable auto-update and switch manual delivery mode to SCP deploy.
+	patchPolicy(`{"auto_update":false,"update_mode":"scp"}`)
+	ws2, w2 := dialTestRunnerHello(t, ctx, wsBase+"/ws/runner", hello)
+	if w2.AutoUpdateAllowed {
+		t.Fatalf("expected AutoUpdateAllowed=false when auto_update is disabled, got %+v", w2)
+	}
+
+	// Re-enable auto-update while update_mode stays scp and a matching SSH target exists:
+	// runner must still be allowed to self-update, and PATCH should dispatch an immediate update.
+	patchPolicy(`{"auto_update":true,"update_mode":"scp"}`)
+	updateEnv := readRunnerFrameOfType(t, ctx, ws2, protocol.TypeRunnerUpdate)
+	var updatePayload protocol.RunnerUpdatePayload
+	if err := json.Unmarshal(updateEnv.Payload, &updatePayload); err != nil {
+		t.Fatalf("decode runner.update payload: %v", err)
+	}
+	if updatePayload.Force || updatePayload.Mode != "when_idle" || updatePayload.TargetVersion != "v0.4.2" {
+		t.Fatalf("unexpected immediate update payload: %+v", updatePayload)
+	}
+	_ = ws2.Close(websocket.StatusNormalClosure, "")
+
+	ws3, w3 := dialTestRunnerHello(t, ctx, wsBase+"/ws/runner", hello)
+	defer ws3.Close(websocket.StatusNormalClosure, "")
+	if !w3.AutoUpdateAllowed {
+		t.Fatalf("expected AutoUpdateAllowed=true for scp update_mode + matching SSH target when auto_update is enabled, got %+v", w3)
+	}
+}

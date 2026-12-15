@@ -120,13 +120,11 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 	// The runner expects welcome as the first frame after hello, so only mark the
 	// connection ready (and wake auto-connect waiters) once it has been written.
 	snap, _ := s.buildConfigSnapshot(ctx, hello.RunnerID)
-	autoUpdatePref, updateModePref := s.effectiveRunnerUpdatePolicy(ctx, hello.RunnerID)
-	hasMatchedSSH := false
-	if updateModePref == "scp" {
-		hasMatchedSSH = s.hasMatchingSSHTarget(ctx, hello.RunnerID, hello.Name, hello.Hostname)
-	}
+	autoUpdatePref, _ := s.effectiveRunnerUpdatePolicy(ctx, hello.RunnerID)
+	// update_mode only selects how manual updates are delivered (runner self-update vs
+	// server-side SCP deploy); when the user enabled Runner auto-update, the runner must
+	// be allowed to self-update regardless of the manual delivery mode.
 	autoUpdateAllowed := autoUpdatePref &&
-		!(updateModePref == "scp" && hasMatchedSSH) &&
 		!meta.IsDev &&
 		(meta.UpdateStatus == "update_available" || meta.UpdateStatus == "update_required") &&
 		len(meta.DownloadURLs) > 0
