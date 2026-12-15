@@ -349,6 +349,10 @@ func (w *DefaultRuntimeWiring) resolveSubagentModel(
 	if matchedProfile != nil {
 		effort = strings.TrimSpace(matchedProfile.ThinkingEffort)
 	}
+	if effort == "" && parentSess != nil {
+		// Default: inherit the main conversation's reasoning effort identically.
+		effort = strings.TrimSpace(parentSess.ThinkingEffort)
+	}
 
 	pID, mID := parseModelRef(rawRef)
 	if pID == "" && mID == "" {
@@ -430,6 +434,7 @@ func (w *DefaultRuntimeWiring) RunChildSession(
 		AgentProfileSlug: req.AgentType,
 		ProviderID:       childProvID,
 		ModelID:          childModelID,
+		ThinkingEffort:   childEffort,
 		PermissionMode:   string(permMode),
 		Status:           "running",
 	})

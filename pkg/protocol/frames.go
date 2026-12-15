@@ -54,6 +54,7 @@ const (
 
 	// Client Subscription & Session Control
 	TypeClientSubscribe   = "client.subscribe"
+	TypeClientUnsubscribe = "client.unsubscribe"
 	TypeClientNotify      = "client.notify"
 	TypeSessionPrompt     = "session.prompt"
 	TypeSessionSteer      = "session.steer"
@@ -77,16 +78,16 @@ const (
 	TypeStorageOptimizeReply = "storage.optimize_reply"
 	TypeMCPRemoteCall        = "mcp.remote_call"
 	TypeMCPRemoteResult      = "mcp.remote_result"
-	TypeSkillsDiscover     = "skills.discover"
-	TypeMCPDiscover        = "mcp.discover"
-	TypeACPProbe           = "acp.probe"
-	TypeACPLogin           = "acp.login"
-	TypeACPInstall         = "acp.install"
-	TypeMCPProbe           = "mcp.probe"
-	TypeCronRunNow         = "cron.run_now"
-	TypeCronManage         = "cron.manage"
-	TypeCredentialLocalSet = "credential.local_set"
-	TypeCredentialProbe    = "credential.probe"
+	TypeSkillsDiscover       = "skills.discover"
+	TypeMCPDiscover          = "mcp.discover"
+	TypeACPProbe             = "acp.probe"
+	TypeACPLogin             = "acp.login"
+	TypeACPInstall           = "acp.install"
+	TypeMCPProbe             = "mcp.probe"
+	TypeCronRunNow           = "cron.run_now"
+	TypeCronManage           = "cron.manage"
+	TypeCredentialLocalSet   = "credential.local_set"
+	TypeCredentialProbe      = "credential.probe"
 
 	// Remote Workspace (Files Tree, Preview, Git Diff) & Remote PTY Control
 	TypeWorkspaceReq  = "workspace.req"
@@ -114,12 +115,12 @@ const (
 	TypeDisplaySessionStart  = "display.session.start"
 	TypeDisplaySessionUpdate = "display.session.update"
 	TypeDisplaySessionStop   = "display.session.stop"
-	TypeDisplayState        = "display.state"
-	TypeDisplayWebRTCOffer  = "display.webrtc.offer"
-	TypeDisplayWebRTCAnswer = "display.webrtc.answer"
-	TypeDisplayWebRTCICE    = "display.webrtc.ice"
-	TypeDisplayInput        = "display.input"
-	TypeDisplayHandoff      = "display.handoff"
+	TypeDisplayState         = "display.state"
+	TypeDisplayWebRTCOffer   = "display.webrtc.offer"
+	TypeDisplayWebRTCAnswer  = "display.webrtc.answer"
+	TypeDisplayWebRTCICE     = "display.webrtc.ice"
+	TypeDisplayInput         = "display.input"
+	TypeDisplayHandoff       = "display.handoff"
 
 	// Legacy Computer Use aliases (kept for backward compatibility)
 	TypeComputerState   = "computer.state"
@@ -183,24 +184,24 @@ func NewEnvelope(frameType string, payload any) (Envelope, error) {
 
 // RunnerHelloPayload is sent by nex-runner immediately after opening /ws/runner.
 type RunnerHelloPayload struct {
-	RunnerID             string   `json:"runner_id"`
-	Name                 string   `json:"name"`
-	AuthToken            string   `json:"auth_token"`
-	Hostname             string   `json:"hostname"`
-	OS                   string   `json:"os"`
-	Arch                 string   `json:"arch"`
-	Shell                string   `json:"shell"`
-	Version              string   `json:"version"`
-	BuildSHA             string   `json:"build_sha,omitempty"`
-	BinarySHA256         string   `json:"binary_sha256,omitempty"`
-	ProtocolVersion      int      `json:"protocol_version,omitempty"`
-	Capabilities         []string `json:"capabilities,omitempty"`
-	IsDev                bool     `json:"is_dev,omitempty"`
-	Elevated             bool     `json:"elevated,omitempty"`
-	FullDiskAccess       *bool    `json:"full_disk_access,omitempty"`
-	AppPath              string   `json:"app_path,omitempty"`
-	UpdateState          string   `json:"update_state,omitempty"`
-	UpdateError          string   `json:"update_error,omitempty"`
+	RunnerID             string                    `json:"runner_id"`
+	Name                 string                    `json:"name"`
+	AuthToken            string                    `json:"auth_token"`
+	Hostname             string                    `json:"hostname"`
+	OS                   string                    `json:"os"`
+	Arch                 string                    `json:"arch"`
+	Shell                string                    `json:"shell"`
+	Version              string                    `json:"version"`
+	BuildSHA             string                    `json:"build_sha,omitempty"`
+	BinarySHA256         string                    `json:"binary_sha256,omitempty"`
+	ProtocolVersion      int                       `json:"protocol_version,omitempty"`
+	Capabilities         []string                  `json:"capabilities,omitempty"`
+	IsDev                bool                      `json:"is_dev,omitempty"`
+	Elevated             bool                      `json:"elevated,omitempty"`
+	FullDiskAccess       *bool                     `json:"full_disk_access,omitempty"`
+	AppPath              string                    `json:"app_path,omitempty"`
+	UpdateState          string                    `json:"update_state,omitempty"`
+	UpdateError          string                    `json:"update_error,omitempty"`
 	Tags                 []string                  `json:"tags,omitempty"`
 	WorkspaceDefault     string                    `json:"workspace_default"`
 	Environment          *RunnerEnvironmentProfile `json:"environment,omitempty"`
@@ -609,6 +610,11 @@ type RunnerWelcomePayload struct {
 type ClientSubscribePayload struct {
 	SessionID   string `json:"session_id"`
 	LastSeenSeq uint64 `json:"last_seen_seq"`
+}
+
+// ClientUnsubscribePayload stops pushing a session's events to a UI client.
+type ClientUnsubscribePayload struct {
+	SessionID string `json:"session_id"`
 }
 
 // SessionConfigPayload pushes live session settings to a Runner so an already-running

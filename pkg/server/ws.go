@@ -587,6 +587,14 @@ func (s *Server) ingestRunnerSessionEvent(ctx context.Context, rc *runnerConn, e
 		}
 	}
 
+	// Keep parent-session viewers informed about child subagent lifecycle/metadata
+	// (model, thinking effort, runner, status) without polling the sessions list.
+	if savedEv.EventType == "agent_start" || savedEv.EventType == "agent_end" {
+		if childSess, gErr := s.store.GetSession(ctx, savedEv.SessionID); gErr == nil && childSess != nil && childSess.ParentSessionID != "" {
+			s.bubbleChildSessionMeta(ctx, childSess)
+		}
+	}
+
 	if evPayload.Telemetry != nil {
 		tel := *evPayload.Telemetry
 		tel.SessionID = ev.SessionID
@@ -606,6 +614,35 @@ func (s *Server) ingestRunnerSessionEvent(ctx context.Context, rc *runnerConn, e
 		s.maybeBubbleChildInteraction(ctx, rc.id, savedEv)
 	}
 	s.maybeEmitSessionNotification(ctx, rc.id, savedEv)
+}
+
+// bubbleChildSessionMeta forwards a lightweight child-session metadata snapshot to clients
+// subscribed to the parent session. It is never persisted to the parent's event log.
+func (s *Server) bubbleChildSessionMeta(ctx context.Context, child *store.SessionRecord) {
+	if child == nil || child.ParentSessionID == "" {
+		return
+	}
+	raw, err := json.Marshal(map[string]any{
+		"type":             "subagent_session",
+		"session_id":       child.ParentSessionID,
+		"subagent_session": child,
+	})
+	if err != nil {
+		return
+	}
+	ev := store.SessionEvent{
+		SessionID: child.ParentSessionID,
+		EventType: "subagent_session",
+		Payload:   raw,
+		CreatedAt: time.Now().UnixMilli(),
+	}
+	env, err := protocol.NewEnvelope(protocol.TypeSessionEvent, ev)
+	if err != nil {
+		return
+	}
+	env.SessionID = child.ParentSessionID
+	env.RunnerID = child.RunnerID
+	s.broadcastSessionEvent(ctx, child.ParentSessionID, env)
 }
 
 func (s *Server) maybeBubbleChildInteraction(ctx context.Context, targetRunnerID string, savedEv store.SessionEvent) {
@@ -818,9 +855,9 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	cc := &clientConn{
-		id:              "cli_" + uuid.NewString(),
-		ws:              ws,
-		subscribed:      map[string]bool{"*": true},
+		id:               "cli_" + uuid.NewString(),
+		ws:               ws,
+		subscribed:       map[string]bool{"*": true},
 		ptyAttached:      make(map[string]bool),
 		browserAttached:  make(map[string]bool),
 		computerAttached: make(map[string]bool),
@@ -941,6 +978,14 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 						_ = cc.sendJSON(ctx, replayEnv)
 					}
 				}
+			}
+
+		case protocol.TypeClientUnsubscribe:
+			var unsub protocol.ClientUnsubscribePayload
+			if json.Unmarshal(env.Payload, &unsub) == nil && unsub.SessionID != "" {
+				cc.subMu.Lock()
+				delete(cc.subscribed, unsub.SessionID)
+				cc.subMu.Unlock()
 			}
 
 		case protocol.TypeSessionPrompt:
@@ -1125,6 +1170,9 @@ func (s *Server) finalizeSessionInterrupted(ctx context.Context, sessionID, runn
 	sess.Status = "idle"
 	if _, err := s.store.CreateOrUpdateSession(ctx, *sess); err != nil {
 		return false
+	}
+	if sess.ParentSessionID != "" {
+		s.bubbleChildSessionMeta(ctx, sess)
 	}
 
 	// Finalize running child sessions before broadcasting parent's agent_end so

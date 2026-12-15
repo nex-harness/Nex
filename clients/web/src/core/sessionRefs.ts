@@ -205,6 +205,88 @@ export function formatModelDisplayName(
 }
 
 /**
+ * Resolves a raw model reference (`provider::model`, `provider/model`, or bare model id)
+ * into a catalog display name, falling back to the raw reference when unknown.
+ */
+export function resolveModelRefLabel(
+  models: Array<{ id: string; provider_id: string; display_name?: string }>,
+  rawRef?: string,
+  fallbackProviderId?: string,
+): string {
+  const trimmed = (rawRef || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('::')) {
+    const [prov, mod] = trimmed.split('::');
+    const label = formatModelDisplayName(models, (mod || '').trim(), (prov || '').trim());
+    if (label) return label;
+  }
+  const direct = formatModelDisplayName(models, trimmed, fallbackProviderId);
+  if (direct && direct !== trimmed) return direct;
+  if (trimmed.includes('/')) {
+    const idx = trimmed.indexOf('/');
+    const prov = trimmed.slice(0, idx).trim();
+    const mod = trimmed.slice(idx + 1).trim();
+    const matched = formatModelDisplayName(models, mod, prov);
+    if (matched && matched !== mod) return matched;
+  }
+  return direct;
+}
+
+export interface SubagentChildSessionLike {
+  id?: string;
+  parent_session_id?: string;
+  parent_tool_call_id?: string;
+  model_id?: string;
+  provider_id?: string;
+  thinking_effort?: string;
+  runner_id?: string;
+  agent_profile_slug?: string;
+  title?: string;
+  status?: string;
+}
+
+/**
+ * Resolves the child session backing a `subagent` tool call.
+ * Prefers the exact `parent_tool_call_id` link, then an explicit `childSessionId`,
+ * and finally falls back to legacy child rows spawned before `parent_tool_call_id`
+ * was propagated (matched by agent role + truncated prompt title, or the only candidate).
+ */
+export function resolveSubagentChildSession<T extends SubagentChildSessionLike>(params: {
+  childSessions?: T[];
+  toolCallId?: string;
+  childSessionId?: string;
+  agentName?: string;
+  prompt?: string;
+}): T | undefined {
+  const { childSessions, toolCallId, childSessionId, agentName, prompt } = params;
+  if (!childSessions || childSessions.length === 0) return undefined;
+  if (toolCallId) {
+    const byToolCall = childSessions.find((c) => c.parent_tool_call_id === toolCallId);
+    if (byToolCall) return byToolCall;
+  }
+  if (childSessionId) {
+    const byId = childSessions.find((c) => c.id === childSessionId);
+    if (byId) return byId;
+  }
+  const legacy = childSessions.filter((c) => !c.parent_tool_call_id);
+  if (legacy.length === 0) return undefined;
+  const role = (agentName || '').trim().toLowerCase();
+  const roleMatches = role
+    ? legacy.filter((c) => (c.agent_profile_slug || '').trim().toLowerCase() === role)
+    : legacy;
+  const rawPrompt = (prompt || '').trim();
+  const collapsedPrompt = rawPrompt.replace(/\s+/g, ' ');
+  const prefixes = Array.from(new Set([rawPrompt.slice(0, 40), collapsedPrompt.slice(0, 40)].filter(Boolean)));
+  for (const prefix of prefixes) {
+    const titleMatch = roleMatches.find((c) => (c.title || '').includes(prefix));
+    if (titleMatch) return titleMatch;
+  }
+  if (roleMatches.length === 1) return roleMatches[0];
+  if (legacy.length === 1) return legacy[0];
+  return undefined;
+}
+
+/**
  * Resolves the model label for a subagent tool call from its persisted child session or tool arguments.
  */
 export function resolveSubagentModelLabel(params: {
@@ -214,11 +296,13 @@ export function resolveSubagentModelLabel(params: {
   explicitModel?: unknown;
 }): string {
   const { models, childSessions, toolCallId, explicitModel } = params;
-  const child = toolCallId && childSessions
-    ? childSessions.find((c) => c.parent_tool_call_id === toolCallId)
-    : undefined;
-  const rawModel = (child?.model_id || (typeof explicitModel === 'string' ? explicitModel : '') || '').trim();
-  return formatModelDisplayName(models, rawModel, child?.provider_id);
+  const child = resolveSubagentChildSession({ childSessions, toolCallId });
+  if (child?.model_id) {
+    const label = formatModelDisplayName(models, child.model_id, child.provider_id);
+    if (label) return label;
+  }
+  const explicit = typeof explicitModel === 'string' ? explicitModel : '';
+  return resolveModelRefLabel(models, explicit);
 }
 
 /**

@@ -680,6 +680,9 @@ func (t *subagentTool) Execute(ctx context.Context, workDir string, rawArgs json
 	req.ParentSessionID = t.parentSessionID
 	req.ParentDepth = t.parentDepth
 	req.WorkDir = workDir
+	if toolCallID := tools.ToolCallIDFromContext(ctx); toolCallID != "" {
+		req.ParentToolCallID = toolCallID
+	}
 	if raw.RunInBackgroundPtr != nil {
 		req.RunInBackground = *raw.RunInBackgroundPtr
 	} else if strings.TrimSpace(req.TargetRunnerID) != "" {

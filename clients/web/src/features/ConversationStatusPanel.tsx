@@ -26,7 +26,8 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatMsg } from '../i18n/messages';
-import { filterPluginStatusEntries, resolveSubagentModelLabel } from '../core/sessionRefs';
+import { formatEffortValue } from '../core/effort';
+import { filterPluginStatusEntries, resolveSubagentChildSession, resolveSubagentModelLabel } from '../core/sessionRefs';
 import { useNexStore } from '../core/store';
 import { ChatTurnItem, GitSummary, GoalEntry, ToolCallCard, TodoItem } from '../core/types';
 
@@ -256,6 +257,34 @@ export function ConversationStatusPanel({
 
   const runningSubagents = subagents.filter((a) => a.tc.status === 'running');
   const endedSubagents = subagents.filter((a) => a.tc.status !== 'running');
+
+  const resolveSubagentEntry = (tc: ToolCallCard, summary: string) => {
+    const args = parseToolArgs(tc);
+    const agentName =
+      String(args.agent_type || args.agent || args.name || '').trim() || formatMsg(locale, 'tool.subagent');
+    const prompt = String(args.prompt || args.description || '');
+    const child = resolveSubagentChildSession({
+      childSessions: activeSessionId ? childSessionsByParent[activeSessionId] : undefined,
+      toolCallId: tc.id,
+      agentName,
+      prompt,
+    });
+    const modelLabel = resolveSubagentModelLabel({
+      models,
+      childSessions: activeSessionId ? childSessionsByParent[activeSessionId] : undefined,
+      toolCallId: tc.id,
+      explicitModel: args.model,
+    });
+    const effortLabel = child?.thinking_effort ? formatEffortValue(child.thinking_effort, locale) : '';
+    return {
+      agentName,
+      prompt,
+      child,
+      modelLabel,
+      effortLabel,
+      title: summary || agentName,
+    };
+  };
 
   const runningBash = useMemo(
     () => extractBackgroundBashEntries(items, Boolean(stream?.running)),
@@ -922,15 +951,8 @@ export function ConversationStatusPanel({
                   {runningSubagents.length > 0 && (
                     <div className="mt-2 space-y-1.5">
                       {runningSubagents.map(({ tc, summary }) => {
-                        const args = parseToolArgs(tc);
-                        const agentName = String(args.agent || args.name || 'Subagent');
-                        const modelLabel = resolveSubagentModelLabel({
-                          models,
-                          childSessions: activeSessionId ? childSessionsByParent[activeSessionId] : undefined,
-                          toolCallId: tc.id,
-                          explicitModel: args.model,
-                        });
-                        const title = summary || agentName;
+                        const { agentName, prompt, child, modelLabel, effortLabel, title } =
+                          resolveSubagentEntry(tc, summary);
                         return (
                           <button
                             key={tc.id}
@@ -942,8 +964,12 @@ export function ConversationStatusPanel({
                                 agentName,
                                 model: modelLabel || undefined,
                                 status: 'running',
-                                prompt: String(args.prompt || args.description || ''),
+                                prompt,
                                 resultText: tc.finalOutput || tc.streamOutput || '',
+                                parentSessionId: activeSessionId || undefined,
+                                childSessionId: child?.id,
+                                runnerId: child?.runner_id,
+                                thinkingEffort: child?.thinking_effort,
                               })
                             }
                             className="flex w-full items-start gap-2 rounded-lg px-1 py-1 text-left transition-colors hover:bg-hover"
@@ -955,6 +981,11 @@ export function ConversationStatusPanel({
                                 {modelLabel && (
                                   <span className="shrink-0 rounded bg-surface px-1 py-0.5 font-mono text-[10px] leading-none text-foreground-subtlest">
                                     {modelLabel}
+                                  </span>
+                                )}
+                                {effortLabel && (
+                                  <span className="shrink-0 rounded bg-surface px-1 py-0.5 text-[10px] leading-none text-foreground-subtlest">
+                                    {effortLabel}
                                   </span>
                                 )}
                               </div>
@@ -989,15 +1020,8 @@ export function ConversationStatusPanel({
                         <div className="nex-collapsible-inner">
                           <div className="space-y-1 pb-1 pl-6 pr-1">
                             {endedSubagents.map(({ tc, summary }) => {
-                              const args = parseToolArgs(tc);
-                              const agentName = String(args.agent || args.name || 'Subagent');
-                              const modelLabel = resolveSubagentModelLabel({
-                                models,
-                                childSessions: activeSessionId ? childSessionsByParent[activeSessionId] : undefined,
-                                toolCallId: tc.id,
-                                explicitModel: args.model,
-                              });
-                              const title = summary || agentName;
+                              const { agentName, prompt, child, modelLabel, effortLabel, title } =
+                                resolveSubagentEntry(tc, summary);
                               return (
                                 <button
                                   key={tc.id}
@@ -1009,8 +1033,12 @@ export function ConversationStatusPanel({
                                       agentName,
                                       model: modelLabel || undefined,
                                       status: tc.status === 'error' ? 'error' : 'done',
-                                      prompt: String(args.prompt || args.description || ''),
+                                      prompt,
                                       resultText: tc.finalOutput || tc.streamOutput || '',
+                                      parentSessionId: activeSessionId || undefined,
+                                      childSessionId: child?.id,
+                                      runnerId: child?.runner_id,
+                                      thinkingEffort: child?.thinking_effort,
                                     })
                                   }
                                   className="flex w-full flex-col rounded-md px-2 py-1 text-left transition-colors hover:bg-hover"
@@ -1020,6 +1048,11 @@ export function ConversationStatusPanel({
                                     {modelLabel && (
                                       <span className="shrink-0 rounded bg-surface px-1 py-0.5 font-mono text-[10px] leading-none text-foreground-subtlest">
                                         {modelLabel}
+                                      </span>
+                                    )}
+                                    {effortLabel && (
+                                      <span className="shrink-0 rounded bg-surface px-1 py-0.5 text-[10px] leading-none text-foreground-subtlest">
+                                        {effortLabel}
                                       </span>
                                     )}
                                   </span>

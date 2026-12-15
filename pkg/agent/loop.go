@@ -18,36 +18,36 @@ import (
 
 // LoopConfig configures an Agent Loop instance for a session.
 type LoopConfig struct {
-	SessionID       string
-	RunnerID        string
-	ProviderID      string
-	Model           string
-	Provider        ai.Provider
-	WorkDir         string
-	SystemPrompt    string
-	SystemSections  []ai.SystemSection
-	ThinkingEffort  ai.ThinkingEffort
-	ReasoningLevels []string
-	ReasoningMap    map[string]string
-	MaxOutputTokens int
+	SessionID                  string
+	RunnerID                   string
+	ProviderID                 string
+	Model                      string
+	Provider                   ai.Provider
+	WorkDir                    string
+	SystemPrompt               string
+	SystemSections             []ai.SystemSection
+	ThinkingEffort             ai.ThinkingEffort
+	ReasoningLevels            []string
+	ReasoningMap               map[string]string
+	MaxOutputTokens            int
 	MaxTurns                   int
 	ContextWindow              int
 	AutoCompactThresholdPct    int // 0 => default (80%)
 	InitialObservedInputTokens int // optional seed from latest real provider telemetry
 	Pricing                    ai.ModelPricing
-	PermissionMode     PermissionMode
-	TriggerSource      string // "chat" | "subagent" | "cron"
-	MaxRetries         int           // 0 defaults to 3; <0 disables retries
-	RetryBaseDelay     time.Duration // backoff base duration
-	StreamIdleTimeout      time.Duration // 0 defaults to DefaultStreamIdleTimeout (90s); <0 disables idle watchdog
-	DisableAutoCompact     bool
-	SuppressAgentLifecycle bool // when true, outer orchestrator (e.g., RunGoal) emits EventAgentStart/EventAgentEnd
-	Tools                  []tools.Tool
-	Approver               Approver
-	ApprovalGrants         ApprovalGrants // optional: skips repeat prompts for already-approved directories
-	Hooks                  Hooks
-	Store              *store.Store
-	OnEvent            EventSink
+	PermissionMode             PermissionMode
+	TriggerSource              string        // "chat" | "subagent" | "cron"
+	MaxRetries                 int           // 0 defaults to 3; <0 disables retries
+	RetryBaseDelay             time.Duration // backoff base duration
+	StreamIdleTimeout          time.Duration // 0 defaults to DefaultStreamIdleTimeout (90s); <0 disables idle watchdog
+	DisableAutoCompact         bool
+	SuppressAgentLifecycle     bool // when true, outer orchestrator (e.g., RunGoal) emits EventAgentStart/EventAgentEnd
+	Tools                      []tools.Tool
+	Approver                   Approver
+	ApprovalGrants             ApprovalGrants // optional: skips repeat prompts for already-approved directories
+	Hooks                      Hooks
+	Store                      *store.Store
+	OnEvent                    EventSink
 }
 
 // Loop implements the pi-agent-style stateful Agent Loop with Steer and FollowUp control queues.
@@ -1353,7 +1353,7 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 	// Capture file-level checkpoint right BEFORE write/edit modifies disk so any turn can be rewound!
 	l.recordPreEditCheckpoint(ctx, turnNo, call.ToolName, call.ToolCallID, args)
 
-	res, err := toolImpl.Execute(ctx, l.cfg.WorkDir, args, func(delta string) {
+	res, err := toolImpl.Execute(tools.WithToolCallID(ctx, call.ToolCallID), l.cfg.WorkDir, args, func(delta string) {
 		l.emit(Event{
 			Type:       EventToolExecutionUpdate,
 			TurnIdx:    turnNo,

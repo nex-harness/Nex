@@ -861,6 +861,14 @@ export interface SubagentInspectorData {
   status: 'running' | 'done' | 'error';
   prompt: string;
   resultText: string;
+  /** Parent session owning the `subagent` tool call. */
+  parentSessionId?: string;
+  /** Child session id once resolved (used for live event subscription). */
+  childSessionId?: string;
+  /** Runner executing the subagent (may differ from the parent runner). */
+  runnerId?: string;
+  /** Reasoning effort resolved for the child session (raw wire value). */
+  thinkingEffort?: string;
 }
 
 export interface QueuedFollowUp {

@@ -727,7 +727,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
 
   if (tc.name === 'subagent') {
     const summary = truncateText(String(args.prompt || args.description || args.title || ''), 60);
-    const agentName = String(args.agent || args.name || '').trim();
+    const agentName = String(args.agent_type || args.agent || args.name || '').trim();
     const modelLabel = resolveSubagentModelLabel({
       models,
       childSessions: activeSessionId ? childSessionsByParent[activeSessionId] : undefined,
@@ -1505,7 +1505,7 @@ function BrowserSessionGroup({
   );
 }
 
-function renderWebTimelineNode(
+export function renderWebTimelineNode(
   node: TurnTimelineNode,
   locale: LocaleCode,
   expandThinking: boolean,
