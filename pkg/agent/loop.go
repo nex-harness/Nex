@@ -69,6 +69,8 @@ type Loop struct {
 	cancelActiveTurn        context.CancelFunc
 	lastObservedInputTokens int // authoritative prompt token count reported by provider on latest turn
 	lastObservedMsgCount    int // len(l.messages) when lastObservedInputTokens was recorded
+	repeatFailKey           string // loop breaker: key of the most recent identical failing tool call
+	repeatFailCount         int    // loop breaker: consecutive failures with that key
 }
 
 type queuedBgNotification struct {
@@ -316,6 +318,8 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 		return nil, errors.New("agent: loop is already running")
 	}
 	l.running = true
+	l.repeatFailKey = ""
+	l.repeatFailCount = 0
 	l.mu.Unlock()
 
 	defer func() {
@@ -1196,6 +1200,18 @@ func (l *Loop) executeToolBatch(ctx context.Context, turnNo int, calls []ai.Cont
 		for idx, res := range outcomes {
 			call := group[idx]
 			l.appendMessage(ai.NewToolResultMessage(call.ToolCallID, call.ToolName, res.Output, res.IsError, res.ExtraBlocks...))
+			if res.IsError {
+				if l.noteToolFailure(call) {
+					// Same tool + identical arguments failed RepeatToolFailureLimit times in a row:
+					// the tool is unavailable or misconfigured and the model is stuck. Abort the run
+					// instead of burning tokens on an identical retry.
+					reason := fmt.Sprintf("[Skipped: aborted after %s failed %d times in a row with identical arguments]", call.ToolName, RepeatToolFailureLimit)
+					l.skipTools(turnNo, calls[i+idx+1:], reason)
+					return collectedSteers, &RepeatToolFailureError{ToolName: call.ToolName, Count: RepeatToolFailureLimit}
+				}
+			} else {
+				l.resetRepeatFailure()
+			}
 		}
 		i = end
 	}
@@ -1207,6 +1223,47 @@ func (l *Loop) parallelSafe(call ai.ContentBlock) bool {
 		return false
 	}
 	return l.isCallReadOnly(call)
+}
+
+// RepeatToolFailureLimit is how many times the same tool may fail in a row with
+// byte-identical arguments before the loop aborts (0 disables the breaker).
+const RepeatToolFailureLimit = 3
+
+// RepeatToolFailureError is returned by Run when the loop breaker trips.
+type RepeatToolFailureError struct {
+	ToolName string
+	Count    int
+}
+
+func (e *RepeatToolFailureError) Error() string {
+	return fmt.Sprintf("agent: tool %q failed %d times in a row with identical arguments; aborting to avoid a dead loop. "+
+		"The tool is unavailable or misconfigured — fix the environment (install/enable its backend) or use a different tool/approach and retry.", e.ToolName, e.Count)
+}
+
+// noteToolFailure records a failing tool call keyed by tool name + raw arguments and
+// reports whether the consecutive-failure threshold has been reached. Any success, or a
+// failure with different arguments, resets the counter.
+func (l *Loop) noteToolFailure(call ai.ContentBlock) bool {
+	if RepeatToolFailureLimit <= 0 {
+		return false
+	}
+	key := call.ToolName + "\x00" + strings.TrimSpace(string(call.Arguments))
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if key == l.repeatFailKey {
+		l.repeatFailCount++
+	} else {
+		l.repeatFailKey = key
+		l.repeatFailCount = 1
+	}
+	return l.repeatFailCount >= RepeatToolFailureLimit
+}
+
+func (l *Loop) resetRepeatFailure() {
+	l.mu.Lock()
+	l.repeatFailKey = ""
+	l.repeatFailCount = 0
+	l.mu.Unlock()
 }
 
 func (l *Loop) skipTools(turnNo int, calls []ai.ContentBlock, reason string) {

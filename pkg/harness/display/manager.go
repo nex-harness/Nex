@@ -121,6 +121,20 @@ func (m *Manager) Enabled() bool {
 	return m.cfg.ComputerEnabled
 }
 
+// Available reports whether the NexDisplay backend can actually be reached right now:
+// either the companion app's IPC socket exists or a nex-display binary is installed.
+// Enabled() only reflects the settings flag; gating tool registration on Available()
+// avoids handing the model a `computer` tool that is guaranteed to fail.
+func (m *Manager) Available() bool {
+	if m == nil || m.ipc == nil {
+		return false
+	}
+	if socketExists(m.ipc.SocketPath()) {
+		return true
+	}
+	return ResolveBinaryPath() != ""
+}
+
 func (m *Manager) StreamIDForSession(sessionID string) string {
 	if strings.TrimSpace(sessionID) == "" {
 		return "disp_" + m.runnerID
