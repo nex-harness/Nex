@@ -245,6 +245,9 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
       expect(screen.getByTestId('app-plugin-card-telegram-notify')).toBeTruthy();
     });
 
+    fireEvent.click(screen.getByTestId('app-plugin-settings-telegram-notify'));
+    expect(screen.getByTestId('app-plugin-settings-modal')).toBeTruthy();
+
     fireEvent.change(screen.getByTestId('app-plugin-field-telegram-notify-bot_token'), {
       target: { value: 'tg-tok-123' },
     });
@@ -1280,11 +1283,13 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
     expect(screen.queryByTestId('app-plugin-card-browser-use')).toBeNull();
     expect(screen.getByTestId('app-plugin-card-openrouter-preset')).toBeTruthy();
 
-    // Switch to builtin filter and update runner scope.
+    // Switch to builtin filter and update runner scope inside Settings modal.
     fireEvent.click(screen.getByTestId('app-plugins-filter-builtin'));
     expect(screen.getByTestId('app-plugin-card-browser-use')).toBeTruthy();
     expect(screen.queryByTestId('app-plugin-card-openrouter-preset')).toBeNull();
 
+    fireEvent.click(screen.getByTestId('app-plugin-settings-browser-use'));
+    expect(screen.getByTestId('app-plugin-settings-modal')).toBeTruthy();
     fireEvent.change(screen.getByTestId('app-plugin-scope-select-browser-use'), { target: { value: 'runners' } });
     fireEvent.click(screen.getByTestId('app-plugin-runner-browser-use-r1'));
     fireEvent.click(screen.getByTestId('app-plugin-save-browser-use'));
@@ -1359,9 +1364,11 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
     render(<SettingsPage />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('app-plugin-provider-driver-oauth-gw')).toBeTruthy();
+      expect(screen.getByTestId('app-plugin-settings-oauth-gw')).toBeTruthy();
     });
 
+    fireEvent.click(screen.getByTestId('app-plugin-settings-oauth-gw'));
+    expect(screen.getByTestId('app-plugin-provider-driver-oauth-gw')).toBeTruthy();
     fireEvent.click(screen.getByTestId('app-plugin-sync-models-oauth-gw'));
     await waitFor(() => {
       expect(syncCalls.length).toBe(1);
@@ -1426,9 +1433,12 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
     render(<SettingsPage />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('app-plugin-workflows-pr-bundle').textContent).toContain('/pr-review');
-      expect(screen.getByTestId('app-plugin-skills-pr-bundle').textContent).toContain('1');
+      expect(screen.getByTestId('app-plugin-settings-pr-bundle')).toBeTruthy();
     });
+
+    fireEvent.click(screen.getByTestId('app-plugin-settings-pr-bundle'));
+    expect(screen.getByTestId('app-plugin-workflows-pr-bundle').textContent).toContain('/pr-review');
+    expect(screen.getByTestId('app-plugin-skills-pr-bundle').textContent).toContain('1');
   });
 
   it('renders Marketplace Official/Community tabs, opens detail modal, and installs from catalog', async () => {
@@ -1529,6 +1539,165 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
     await waitFor(() => {
       expect(installUrlPayloads.some((b) => b.includes('nex-plugin-openrouter.nexapp') && b.includes('deadbeef'))).toBe(true);
       expect(screen.getByTestId('app-plugin-card-nex-plugin-openrouter')).toBeTruthy();
+    });
+  });
+
+  it('opens Browser/Computer full settings inside Settings modal and manages agent.hook scripts', async () => {
+    const builtinBrowser: AppPluginRecord = {
+      id: 'browser-use',
+      name: 'Browser Use',
+      version: '1.0.0',
+      description: 'Builtin browser automation tool',
+      runtime: 'builtin',
+      builtin: true,
+      targets: ['runner', 'ui'],
+      provides: ['agent.tool'],
+      scope: 'global',
+      allowed_runner_ids: [],
+      source_kind: 'builtin',
+      install_dir: '',
+      enabled: true,
+      config: {},
+      has_secrets: {},
+      last_run_at: 0,
+      created_at: 1,
+      updated_at: 1,
+      manifest: {
+        id: 'browser-use',
+        name: 'Browser Use',
+        version: '1.0.0',
+        runtime: 'builtin',
+        provides: ['agent.tool'],
+      },
+    };
+    const builtinComputer: AppPluginRecord = {
+      id: 'computer-use',
+      name: 'Computer Use',
+      version: '1.0.0',
+      description: 'Builtin desktop control and WebRTC display',
+      runtime: 'builtin',
+      builtin: true,
+      targets: ['runner', 'ui'],
+      provides: ['agent.tool', 'ui.stream'],
+      scope: 'global',
+      allowed_runner_ids: [],
+      source_kind: 'builtin',
+      install_dir: '',
+      enabled: true,
+      config: {},
+      has_secrets: {},
+      last_run_at: 0,
+      created_at: 1,
+      updated_at: 1,
+      manifest: {
+        id: 'computer-use',
+        name: 'Computer Use',
+        version: '1.0.0',
+        runtime: 'builtin',
+        provides: ['agent.tool', 'ui.stream'],
+      },
+    };
+
+    let hookSource = 'export default function (nex: any) { nex.on("tool_call", () => {}); }';
+    let listPlugins: AppPluginRecord[] = [builtinBrowser, builtinComputer];
+    const hookPosts: string[] = [];
+    const hookPuts: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+      const okJson = (d: unknown, status = 200) =>
+        new Response(JSON.stringify(d), { status, headers: { 'Content-Type': 'application/json' } });
+
+      if (url.endsWith('/api/v1/app-plugins') && method === 'GET') {
+        return okJson(listPlugins);
+      }
+      if (url.endsWith('/api/v1/app-plugins/install-hook') && method === 'POST') {
+        hookPosts.push(String(init?.body || ''));
+        const rec: AppPluginRecord = {
+          id: 'safety-guard',
+          name: 'Safety Guard',
+          version: '1.0.0',
+          description: 'Block destructive shell commands',
+          runtime: 'js',
+          builtin: false,
+          targets: ['runner'],
+          provides: ['agent.hook'],
+          scope: 'global',
+          allowed_runner_ids: [],
+          source_kind: 'hook',
+          install_dir: '/tmp/app_plugins/safety-guard',
+          enabled: true,
+          config: {},
+          has_secrets: {},
+          last_run_at: 0,
+          created_at: 2,
+          updated_at: 2,
+          manifest: {
+            id: 'safety-guard',
+            name: 'Safety Guard',
+            version: '1.0.0',
+            runtime: 'js',
+            provides: ['agent.hook'],
+            runner_entry: 'hook.ts',
+          },
+        };
+        listPlugins = [...listPlugins, rec];
+        return okJson(rec, 201);
+      }
+      if (url.endsWith('/api/v1/app-plugins/safety-guard/source') && method === 'GET') {
+        return okJson({ source_ts: hookSource });
+      }
+      if (url.endsWith('/api/v1/app-plugins/safety-guard/source') && method === 'PUT') {
+        hookPuts.push(String(init?.body || ''));
+        hookSource = JSON.parse(String(init?.body || '{}')).source_ts || hookSource;
+        return okJson(listPlugins.find((p) => p.id === 'safety-guard'));
+      }
+      return okJson([]);
+    });
+
+    useNexStore.setState({
+      mainView: 'settings',
+      settingsSection: 'plugins',
+      appPlugins: listPlugins,
+    });
+    render(<SettingsPage />);
+
+    // Browser Use & Computer Use no longer clutter left nav
+    expect(screen.queryByTestId('settings-nav-browser')).toBeNull();
+    expect(screen.queryByTestId('settings-nav-computer')).toBeNull();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('app-plugin-settings-browser-use')).toBeTruthy();
+      expect(screen.getByTestId('app-plugin-settings-computer-use')).toBeTruthy();
+    });
+
+    // Open Browser Use settings modal
+    fireEvent.click(screen.getByTestId('app-plugin-settings-browser-use'));
+    expect(screen.getByTestId('settings-browser-section')).toBeTruthy();
+
+    // Switch to Computer Use settings modal
+    fireEvent.click(screen.getByTestId('app-plugin-settings-computer-use'));
+    expect(screen.getByTestId('settings-computer-section')).toBeTruthy();
+
+    // Open New Hook modal and submit
+    fireEvent.click(screen.getByTestId('app-plugins-new-hook-btn'));
+    expect(screen.getByTestId('app-plugins-hook-modal')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('app-plugins-hook-submit-btn'));
+
+    await waitFor(() => {
+      expect(hookPosts.length).toBe(1);
+      expect(screen.getByTestId('app-plugin-card-safety-guard')).toBeTruthy();
+    });
+
+    // Open Settings modal for newly created safety-guard hook and save edited script
+    fireEvent.click(screen.getByTestId('app-plugin-settings-safety-guard'));
+    await waitFor(() => {
+      expect(screen.getByTestId('app-plugin-hook-save-safety-guard')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId('app-plugin-hook-save-safety-guard'));
+    await waitFor(() => {
+      expect(hookPuts.length).toBe(1);
     });
   });
 });

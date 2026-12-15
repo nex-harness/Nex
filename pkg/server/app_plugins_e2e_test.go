@@ -946,3 +946,91 @@ func TestAppPluginMarketplaceCatalogAndInstallURL(t *testing.T) {
 		t.Fatalf("expected installed=true in catalog after install-url, got %+v", cat2)
 	}
 }
+
+func TestAppPluginHookInstallSourceAndStartupMigration(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	// Seed a legacy TS plugin before starting Server to verify automatic migration on startup.
+	if err := st.UpsertPlugin(context.Background(), store.PluginRecord{
+		Name:     "legacy-guard",
+		SourceTS: `export default function (nex: any) { nex.on("tool_call", () => {}); }`,
+		Enabled:  true,
+	}); err != nil {
+		t.Fatalf("UpsertPlugin: %v", err)
+	}
+
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer srv.Close()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Migrated hook should appear in app_plugins and legacy table should be empty.
+	migRec, err := st.GetAppPlugin(context.Background(), "legacy-guard")
+	if err != nil || migRec == nil || migRec.SourceKind != "hook" {
+		t.Fatalf("expected migrated legacy-guard hook plugin, got %+v err=%v", migRec, err)
+	}
+	if left, _ := st.ListPlugins(context.Background()); len(left) != 0 {
+		t.Fatalf("expected legacy plugins_registry empty after startup migration, got %+v", left)
+	}
+
+	// Install new hook via HTTP
+	createBody, _ := json.Marshal(map[string]any{
+		"id":          "custom-hook",
+		"name":        "Custom Hook",
+		"description": "Blocks rm -rf",
+		"source_ts":   `export default function (nex: any) { nex.on("tool_call", () => ({ block: false })); }`,
+	})
+	resp, err := http.Post(ts.URL+"/api/v1/app-plugins/install-hook", "application/json", bytes.NewReader(createBody))
+	if err != nil || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/v1/app-plugins/install-hook failed: resp=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	// GET source
+	getResp, err := http.Get(ts.URL + "/api/v1/app-plugins/custom-hook/source")
+	if err != nil || getResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /source failed: resp=%v err=%v", getResp, err)
+	}
+	var srcOut struct {
+		SourceTS string `json:"source_ts"`
+	}
+	_ = json.NewDecoder(getResp.Body).Decode(&srcOut)
+	getResp.Body.Close()
+	if !strings.Contains(srcOut.SourceTS, "tool_call") {
+		t.Fatalf("unexpected source_ts: %q", srcOut.SourceTS)
+	}
+
+	// PUT source
+	putBody, _ := json.Marshal(map[string]string{
+		"source_ts": `export default function (nex: any) { nex.on("turn_end", () => {}); }`,
+	})
+	putReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/app-plugins/custom-hook/source", bytes.NewReader(putBody))
+	putReq.Header.Set("Content-Type", "application/json")
+	putResp, err := http.DefaultClient.Do(putReq)
+	if err != nil || putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /source failed: resp=%v err=%v", putResp, err)
+	}
+	putResp.Body.Close()
+
+	getResp2, err := http.Get(ts.URL + "/api/v1/app-plugins/custom-hook/source")
+	if err != nil || getResp2.StatusCode != http.StatusOK {
+		t.Fatalf("GET /source after PUT failed: resp=%v err=%v", getResp2, err)
+	}
+	var srcOut2 struct {
+		SourceTS string `json:"source_ts"`
+	}
+	_ = json.NewDecoder(getResp2.Body).Decode(&srcOut2)
+	getResp2.Body.Close()
+	if !strings.Contains(srcOut2.SourceTS, "turn_end") {
+		t.Fatalf("expected updated source_ts with turn_end, got %q", srcOut2.SourceTS)
+	}
+}

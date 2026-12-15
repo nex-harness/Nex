@@ -1,13 +1,16 @@
 import {
   AlertCircle,
   Check,
+  Code2,
   Download,
   FolderInput,
   KeyRound,
   Play,
+  Plus,
   Puzzle,
   RefreshCw,
   Search,
+  Settings,
   ShieldCheck,
   Trash2,
   Upload,
@@ -22,17 +25,124 @@ import {
   PluginCatalogItem,
   PluginCatalogResponse,
 } from '../core/types';
-import { formatMsg, formatRelativeTimeShort } from '../i18n/messages';
+import { formatMsg, formatRelativeTimeShort, type MessageKey } from '../i18n/messages';
+import { CodeEditorWithHighlight } from './MarkdownRenderer';
+import { SettingsBrowserSection } from './SettingsBrowser';
+import { SettingsComputerSection } from './SettingsComputer';
 import {
   SectionHeading,
   SettingsGroupCard,
   Toggle,
   settingsInputClass,
+  settingsMonoInputClass,
   settingsSelectClass,
 } from './SettingsPage';
 
-type PluginCategory = 'all' | 'providers' | 'workflows' | 'builtin' | 'tools' | 'apps';
+type PluginCategory = 'all' | 'providers' | 'workflows' | 'hooks' | 'builtin' | 'tools' | 'apps';
 type MarketTab = 'official' | 'community';
+
+const HOOK_PRESETS: Array<{
+  id: string;
+  labelKey: MessageKey;
+  name: string;
+  description: string;
+  code: string;
+}> = [
+  {
+    id: 'safety-guard',
+    labelKey: 'capabilities.templateSafetyGuard',
+    name: 'Safety Guard',
+    description: 'Block destructive shell commands before execution',
+    code: `export default function (nex: any) {
+  nex.on("tool_call", (ev: any) => {
+    if (ev.toolName === "bash" && String(ev.input.command).includes("rm -rf /")) {
+      return { block: true, reason: "Blocked destructive root command" };
+    }
+  });
+}`,
+  },
+  {
+    id: 'auto-continue',
+    labelKey: 'capabilities.templateAutoContinue',
+    name: 'Auto Continue',
+    description: 'Automatically recover from transient stream drops or truncated output',
+    code: `const MAX_CONTINUES = 5;
+const BASE_DELAY_MS = 1500;
+const MAX_DELAY_MS = 15000;
+
+function hasUnclosedCodeFence(text: string): boolean {
+  const matches = text.match(/\`\`\`/g);
+  return Boolean(matches && matches.length % 2 === 1);
+}
+
+function isTransientStreamFailure(ev: any): boolean {
+  if (ev.isIdleTimeout || ev.isRetryable) return true;
+  const err = String(ev.error || "").toLowerCase();
+  return (
+    err.includes("timeout") ||
+    err.includes("eof") ||
+    err.includes("connection reset") ||
+    err.includes("stream") ||
+    err.includes("502") ||
+    err.includes("503") ||
+    err.includes("504") ||
+    err.includes("429")
+  );
+}
+
+export default function (nex: any) {
+  nex.on("turn_end", (ev: any, ctx: any) => {
+    if (!ev.willStop || ev.aborted) return;
+    if ((ev.autoContinueCount || 0) >= MAX_CONTINUES) {
+      ctx.ui.setStatus("auto-continue", "limit reached");
+      return;
+    }
+
+    const attempt = (ev.autoContinueCount || 0) + 1;
+    const delayMs = Math.min(BASE_DELAY_MS * Math.pow(2, attempt - 1), MAX_DELAY_MS);
+    const hasPartial = String(ev.text || "").trim().length > 0;
+
+    if (ev.stopReason === "error" || ev.error) {
+      if (!isTransientStreamFailure(ev) && !ev.incompleteStream) {
+        return;
+      }
+      ctx.ui.setStatus("auto-continue", "recovering " + attempt + "/" + MAX_CONTINUES);
+      return {
+        continue: true,
+        delayMs,
+        message: hasPartial
+          ? "The upstream stream dropped mid-response. Continue cleanly from exactly where you stopped without repeating earlier text."
+          : "",
+      };
+    }
+
+    if (ev.isEmpty || ev.incompleteStream) {
+      ctx.ui.setStatus("auto-continue", "retrying empty " + attempt + "/" + MAX_CONTINUES);
+      return {
+        continue: true,
+        delayMs,
+        message: "The previous response stopped with no output. Please continue and complete the task.",
+      };
+    }
+
+    if (ev.stopReason === "max_tokens" || hasUnclosedCodeFence(String(ev.text || ""))) {
+      ctx.ui.setStatus("auto-continue", "continuing " + attempt + "/" + MAX_CONTINUES);
+      return {
+        continue: true,
+        delayMs: 500,
+        message: "Continue directly from where you left off without repeating previous output.",
+      };
+    }
+  });
+
+  nex.on("agent_end", (ev: any, ctx: any) => {
+    if (!ev.error && (ev.autoContinueCount || 0) > 0) {
+      ctx.ui.setStatus("auto-continue", "recovered (" + ev.autoContinueCount + "x)");
+    }
+  });
+}`,
+  },
+];
 
 function getPluginProvides(p: AppPluginRecord): string[] {
   return p.provides && p.provides.length > 0 ? p.provides : p.manifest?.provides || [];
@@ -42,11 +152,17 @@ function getPluginTargets(p: AppPluginRecord): string[] {
   return p.targets && p.targets.length > 0 ? p.targets : p.manifest?.targets || [];
 }
 
+function isHookAppPlugin(p: AppPluginRecord): boolean {
+  const provides = getPluginProvides(p).map((s) => s.toLowerCase());
+  return p.source_kind === 'hook' || provides.includes('agent.hook');
+}
+
 function matchesPluginCategory(p: AppPluginRecord, cat: PluginCategory): boolean {
   if (cat === 'all') return true;
   const provides = getPluginProvides(p).map((s) => s.toLowerCase());
   if (cat === 'providers') return provides.includes('ai.provider');
   if (cat === 'workflows') return provides.includes('workflow') || (p.manifest?.workflows?.length || 0) > 0;
+  if (cat === 'hooks') return isHookAppPlugin(p);
   if (cat === 'builtin') return Boolean(p.builtin || p.runtime === 'builtin');
   if (cat === 'tools') {
     return provides.some((c) => c.startsWith('agent.') || c === 'ui.stream');
@@ -72,6 +188,7 @@ function matchesCatalogCategory(item: PluginCatalogItem, cat: PluginCategory): b
   const provides = (item.provides || []).map((s) => s.toLowerCase());
   if (cat === 'providers') return provides.includes('ai.provider');
   if (cat === 'workflows') return provides.includes('workflow') || (item.workflows?.length || 0) > 0;
+  if (cat === 'hooks') return provides.includes('agent.hook');
   if (cat === 'tools') return provides.some((c) => c.startsWith('agent.') || c === 'ui.stream');
   if (cat === 'apps') {
     return Boolean(
@@ -89,7 +206,44 @@ function matchesCatalogCategory(item: PluginCatalogItem, cat: PluginCategory): b
   return true;
 }
 
-export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void }) {
+function buildBuiltinFallbackRecord(id: string): AppPluginRecord | null {
+  if (id !== 'browser-use' && id !== 'computer-use') return null;
+  const name = id === 'browser-use' ? 'Browser Use' : 'Computer Use';
+  const provides = [id === 'browser-use' ? 'agent.tool' : 'ui.stream'];
+  return {
+    id,
+    name,
+    version: '1.0.0',
+    description: '',
+    runtime: 'builtin',
+    builtin: true,
+    provides,
+    targets: ['runner'],
+    source_kind: 'builtin',
+    install_dir: '',
+    enabled: true,
+    config: {},
+    has_secrets: {},
+    last_run_at: 0,
+    created_at: 0,
+    updated_at: 0,
+    manifest: {
+      id,
+      name,
+      version: '1.0.0',
+      runtime: 'builtin',
+      provides,
+    },
+  };
+}
+
+export function SettingsAppPlugins({
+  onFlash,
+  initialSettingsPluginId,
+}: {
+  onFlash: (msg: string) => void;
+  initialSettingsPluginId?: string;
+}) {
   const locale = useNexStore((s) => s.locale);
   const appPlugins = useNexStore((s) => s.appPlugins);
   const runners = useNexStore((s) => s.runners);
@@ -108,6 +262,7 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
 
   // Installed plugins state
   const [categoryFilter, setCategoryFilter] = useState<PluginCategory>('all');
+  const [settingsPluginId, setSettingsPluginId] = useState<string | null>(() => initialSettingsPluginId || null);
   const [dirInput, setDirInput] = useState('');
   const [mounting, setMounting] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -123,6 +278,27 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
   const [syncingModelsId, setSyncingModelsId] = useState<string | null>(null);
   const [oauthStartingId, setOauthStartingId] = useState<string | null>(null);
   const [feedbackById, setFeedbackById] = useState<Record<string, { ok: boolean; text: string }>>({});
+
+  // New Hook creation modal state
+  const [hookModalOpen, setHookModalOpen] = useState(false);
+  const [newHookId, setNewHookId] = useState(HOOK_PRESETS[0].id);
+  const [newHookName, setNewHookName] = useState(HOOK_PRESETS[0].name);
+  const [newHookDesc, setNewHookDesc] = useState(HOOK_PRESETS[0].description);
+  const [newHookSource, setNewHookSource] = useState(HOOK_PRESETS[0].code);
+  const [creatingHook, setCreatingHook] = useState(false);
+  const [hookCreateError, setHookCreateError] = useState('');
+
+  // Hook script source editor state inside Settings modal
+  const [hookEditSource, setHookEditSource] = useState('');
+  const [hookSourceLoading, setHookSourceLoading] = useState(false);
+  const [hookSourceSaving, setHookSourceSaving] = useState(false);
+  const [hookSourceError, setHookSourceError] = useState('');
+
+  useEffect(() => {
+    if (initialSettingsPluginId) {
+      setSettingsPluginId(initialSettingsPluginId);
+    }
+  }, [initialSettingsPluginId]);
 
   const fetchCatalog = useCallback(async () => {
     setCatalogLoading(true);
@@ -172,6 +348,37 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
       return next;
     });
   }, [appPlugins]);
+
+  const settingsPlugin: AppPluginRecord | null = settingsPluginId
+    ? appPlugins.find((p) => p.id === settingsPluginId) || buildBuiltinFallbackRecord(settingsPluginId)
+    : null;
+
+  useEffect(() => {
+    if (!settingsPlugin || !isHookAppPlugin(settingsPlugin)) {
+      setHookEditSource('');
+      setHookSourceError('');
+      setHookSourceLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setHookSourceLoading(true);
+    setHookSourceError('');
+    apiFetch<{ source_ts?: string }>(`/api/v1/app-plugins/${encodeURIComponent(settingsPlugin.id)}/source`)
+      .then((res) => {
+        if (cancelled) return;
+        setHookEditSource(res?.source_ts || '');
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setHookSourceError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (!cancelled) setHookSourceLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [settingsPlugin?.id]);
 
   const handleMountDir = async () => {
     const trimmed = dirInput.trim();
@@ -237,6 +444,61 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
       setInstallError(e instanceof Error ? e.message : String(e));
     } finally {
       setInstallingCatalogId(null);
+    }
+  };
+
+  const handleCreateHook = async () => {
+    const id = newHookId.trim();
+    if (!id || !newHookSource.trim()) return;
+    setCreatingHook(true);
+    setHookCreateError('');
+    try {
+      const created = await apiFetch<AppPluginRecord>('/api/v1/app-plugins/install-hook', {
+        method: 'POST',
+        body: JSON.stringify({
+          id,
+          name: newHookName.trim() || id,
+          description: newHookDesc.trim(),
+          source_ts: newHookSource,
+        }),
+      });
+      setHookModalOpen(false);
+      await refreshAppPlugins();
+      onFlash(formatMsg(locale, 'appPlugins.hookSourceSaved', { name: created.name || id }));
+    } catch (e) {
+      setHookCreateError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCreatingHook(false);
+    }
+  };
+
+  const handleSaveHookSource = async (p: AppPluginRecord) => {
+    setHookSourceSaving(true);
+    setHookSourceError('');
+    try {
+      const saved = await apiFetch<AppPluginRecord>(`/api/v1/app-plugins/${encodeURIComponent(p.id)}/source`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: p.name,
+          description: p.description,
+          source_ts: hookEditSource,
+        }),
+      });
+      setFeedbackById((prev) => ({
+        ...prev,
+        [p.id]: { ok: true, text: formatMsg(locale, 'appPlugins.hookSourceSaved', { name: saved.name || p.name }) },
+      }));
+      onFlash(formatMsg(locale, 'appPlugins.hookSourceSaved', { name: saved.name || p.name }));
+      await refreshAppPlugins();
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setHookSourceError(msg);
+      setFeedbackById((prev) => ({
+        ...prev,
+        [p.id]: { ok: false, text: msg },
+      }));
+    } finally {
+      setHookSourceSaving(false);
     }
   };
 
@@ -341,6 +603,9 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
   };
 
   const handleUninstall = async (pluginId: string) => {
+    if (settingsPluginId === pluginId) {
+      setSettingsPluginId(null);
+    }
     await apiFetch(`/api/v1/app-plugins/${encodeURIComponent(pluginId)}`, { method: 'DELETE' });
     await refreshAppPlugins();
     await fetchCatalog();
@@ -404,6 +669,7 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
     { id: 'all', labelKey: 'appPlugins.filterAll' },
     { id: 'providers', labelKey: 'appPlugins.filterProviders' },
     { id: 'workflows', labelKey: 'appPlugins.filterWorkflows' },
+    { id: 'hooks', labelKey: 'appPlugins.filterHooks' },
     { id: 'builtin', labelKey: 'appPlugins.filterBuiltin' },
     { id: 'tools', labelKey: 'appPlugins.filterTools' },
     { id: 'apps', labelKey: 'appPlugins.filterApps' },
@@ -413,6 +679,7 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
     { id: 'all', labelKey: 'appPlugins.filterAll' },
     { id: 'providers', labelKey: 'appPlugins.filterProviders' },
     { id: 'workflows', labelKey: 'appPlugins.filterWorkflows' },
+    { id: 'hooks', labelKey: 'appPlugins.filterHooks' },
     { id: 'tools', labelKey: 'appPlugins.filterTools' },
     { id: 'apps', labelKey: 'appPlugins.filterApps' },
   ] as const;
@@ -428,7 +695,9 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
     .map((item) => {
       const localVer = installedVersions.get(item.id);
       const isInstalled = Boolean(item.installed || installedIds.has(item.id));
-      const hasUpdate = Boolean(item.update_available || (isInstalled && localVer && item.version && localVer !== item.version));
+      const hasUpdate = Boolean(
+        item.update_available || (isInstalled && localVer && item.version && localVer !== item.version),
+      );
       return {
         ...item,
         installed: isInstalled,
@@ -452,6 +721,389 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
     });
 
   const filteredPlugins = appPlugins.filter((p) => matchesPluginCategory(p, categoryFilter));
+
+  const renderSettingsModalBody = (p: AppPluginRecord) => {
+    const schema = p.manifest?.settings_schema || [];
+    const actions = p.manifest?.actions || [];
+    const cfg = draftConfig[p.id] || p.config || {};
+    const secs = draftSecrets[p.id] || {};
+    const scopeVal = draftScope[p.id] ?? (p.scope === 'runners' ? 'runners' : 'global');
+    const allowedRunnerIds = draftAllowedRunners[p.id] ?? p.allowed_runner_ids ?? [];
+    const fb = feedbackById[p.id];
+    const provides = getPluginProvides(p);
+    const targets = getPluginTargets(p);
+    const hasRunnerTarget = targets.includes('runner') || p.scope === 'runners' || runners.length > 0;
+    const isBuiltin = Boolean(p.builtin || p.runtime === 'builtin');
+    const isProviderPlugin = provides.some((c) => c.toLowerCase() === 'ai.provider');
+    const isHookPlugin = isHookAppPlugin(p);
+    const providerDriver = p.manifest?.provider?.driver;
+    const isOAuthProvider = isProviderPlugin && p.manifest?.provider?.auth_mode === 'oauth';
+    const bundledWorkflows = p.manifest?.workflows || [];
+    const bundledSkills = p.manifest?.skills || [];
+
+    return (
+      <div className="space-y-4">
+        <div className="space-y-2 rounded-xl border border-border bg-surface/60 p-4 text-ui-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {isBuiltin && (
+              <span
+                data-testid={`app-plugin-builtin-badge-${p.id}`}
+                className="rounded-md border border-border bg-card px-1.5 py-0.5 text-ui-xs font-medium text-foreground"
+              >
+                {formatMsg(locale, 'appPlugins.badgeBuiltin')}
+              </span>
+            )}
+            <span
+              data-testid={`app-plugin-runtime-badge-${p.id}`}
+              className="rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle"
+            >
+              {formatMsg(locale, 'appPlugins.badgeRuntime', { runtime: p.runtime || 'js' })}
+            </span>
+            {provides.map((cap) => (
+              <span
+                key={cap}
+                className="rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle"
+              >
+                {cap}
+              </span>
+            ))}
+            {isProviderPlugin && providerDriver && (
+              <span
+                data-testid={`app-plugin-provider-driver-${p.id}`}
+                className="rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle"
+              >
+                {formatMsg(locale, 'appPlugins.providerDriver', { driver: providerDriver })}
+              </span>
+            )}
+          </div>
+          {p.description && <p className="text-ui-sm leading-relaxed text-foreground-subtle">{p.description}</p>}
+          {bundledWorkflows.length > 0 && (
+            <div data-testid={`app-plugin-workflows-${p.id}`} className="font-mono text-ui-xs text-foreground-subtle">
+              {formatMsg(locale, 'appPlugins.bundledWorkflows', {
+                list: bundledWorkflows.map((w) => `/${w.name}`).join(', '),
+              })}
+            </div>
+          )}
+          {bundledSkills.length > 0 && (
+            <div data-testid={`app-plugin-skills-${p.id}`} className="text-ui-xs text-foreground-subtlest">
+              {formatMsg(locale, 'appPlugins.bundledSkills', {
+                count: bundledSkills.length,
+              })}
+            </div>
+          )}
+          {(p.manifest?.permissions || []).length > 0 && (
+            <div className="text-ui-xs text-foreground-subtlest">
+              {formatMsg(locale, 'appPlugins.permissionsLabel', {
+                perms: (p.manifest?.permissions || []).join(', '),
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Dedicated rich panels for builtin Browser Use & Computer Use */}
+        {p.id === 'browser-use' && <SettingsBrowserSection onFlash={onFlash} />}
+        {p.id === 'computer-use' && <SettingsComputerSection onFlash={onFlash} />}
+
+        {/* TypeScript Hook Script editor for agent.hook plugins */}
+        {isHookPlugin && (
+          <div className="space-y-3 rounded-xl border border-border p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-ui-xs font-medium text-foreground-subtle">
+                <Code2 className="size-3.5" />
+                <span>{formatMsg(locale, 'appPlugins.hookSourceLabel')}</span>
+              </span>
+              {hookSourceLoading && (
+                <span className="text-ui-xs text-foreground-subtlest">
+                  {formatMsg(locale, 'appPlugins.hookLoadingSource')}
+                </span>
+              )}
+            </div>
+            <CodeEditorWithHighlight
+              value={hookEditSource}
+              onChange={setHookEditSource}
+              language="ts"
+              rows={11}
+            />
+            {hookSourceError && (
+              <div className="flex items-center gap-1.5 text-ui-xs text-destructive">
+                <AlertCircle className="size-3.5 shrink-0" />
+                <span>{hookSourceError}</span>
+              </div>
+            )}
+            <div className="flex justify-end">
+              <button
+                type="button"
+                data-testid={`app-plugin-hook-save-${p.id}`}
+                disabled={hookSourceLoading || hookSourceSaving}
+                onClick={() => void handleSaveHookSource(p)}
+                className="inline-flex h-8 items-center rounded-lg bg-primary px-3.5 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {formatMsg(locale, 'appPlugins.hookSaveSource')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Generic Schema Fields */}
+        {schema.length > 0 && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {schema.map((field) => {
+              const testId = `app-plugin-field-${p.id}-${field.key}`;
+              if (field.type === 'boolean') {
+                const boolVal = Boolean(cfg[field.key] ?? field.default);
+                return (
+                  <div
+                    key={field.key}
+                    className="flex items-center justify-between gap-4 rounded-xl border border-border px-4 py-3 sm:col-span-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-ui-sm font-medium text-foreground">{field.label}</div>
+                      {field.description && (
+                        <div className="mt-0.5 text-ui-xs text-foreground-subtle">{field.description}</div>
+                      )}
+                    </div>
+                    <Toggle
+                      testId={testId}
+                      checked={boolVal}
+                      onChange={(checked) => updateFieldVal(p.id, field, checked)}
+                      label={field.label}
+                    />
+                  </div>
+                );
+              }
+
+              if (field.type === 'multiselect' && Array.isArray(field.options)) {
+                const selected = Array.isArray(cfg[field.key])
+                  ? (cfg[field.key] as string[])
+                  : Array.isArray(field.default)
+                    ? (field.default as string[])
+                    : [];
+                return (
+                  <div key={field.key} className="space-y-1.5 sm:col-span-2">
+                    <div className="text-ui-xs font-medium text-foreground-subtle">{field.label}</div>
+                    <div className="flex flex-wrap gap-3">
+                      {field.options.map((opt) => {
+                        const checked = selected.includes(opt.value);
+                        return (
+                          <label key={opt.value} className="inline-flex cursor-pointer items-center gap-1.5 text-ui-sm text-foreground">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {
+                                const next = checked
+                                  ? selected.filter((v) => v !== opt.value)
+                                  : [...selected, opt.value];
+                                updateFieldVal(p.id, field, next);
+                              }}
+                            />
+                            <span>{opt.label}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              }
+
+              if (field.type === 'select' && Array.isArray(field.options)) {
+                const selVal = String(cfg[field.key] ?? field.default ?? '');
+                return (
+                  <div key={field.key}>
+                    <label className="mb-1.5 block text-ui-xs font-medium text-foreground-subtle">{field.label}</label>
+                    <select
+                      data-testid={testId}
+                      value={selVal}
+                      onChange={(e) => updateFieldVal(p.id, field, e.target.value)}
+                      className={settingsSelectClass}
+                    >
+                      {field.options.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              }
+
+              const isSecret = field.type === 'password';
+              const rawVal = isSecret
+                ? secs[field.key] || ''
+                : cfg[field.key] !== undefined
+                  ? String(cfg[field.key])
+                  : field.default !== undefined
+                    ? String(field.default)
+                    : '';
+              const secretSet = isSecret && Boolean(p.has_secrets?.[field.key]);
+
+              return (
+                <div key={field.key}>
+                  <label className="mb-1.5 block text-ui-xs font-medium text-foreground-subtle">{field.label}</label>
+                  <input
+                    type={isSecret ? 'password' : field.type === 'number' ? 'number' : 'text'}
+                    data-testid={testId}
+                    value={rawVal}
+                    onChange={(e) =>
+                      updateFieldVal(
+                        p.id,
+                        field,
+                        field.type === 'number' ? Number(e.target.value) || 0 : e.target.value,
+                      )
+                    }
+                    placeholder={
+                      secretSet ? formatMsg(locale, 'appPlugins.secretSetPlaceholder') : field.placeholder || ''
+                    }
+                    className={settingsInputClass}
+                  />
+                  {field.description && (
+                    <div className="mt-1 text-ui-xs text-foreground-subtlest">{field.description}</div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Runner Scope */}
+        {hasRunnerTarget && (
+          <div className="space-y-2.5 rounded-xl border border-border p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-ui-xs font-medium text-foreground-subtle">
+                {formatMsg(locale, 'appPlugins.scopeLabel')}
+              </span>
+              <select
+                data-testid={`app-plugin-scope-select-${p.id}`}
+                value={scopeVal}
+                onChange={(e) =>
+                  setDraftScope((prev) => ({
+                    ...prev,
+                    [p.id]: e.target.value === 'runners' ? 'runners' : 'global',
+                  }))
+                }
+                className={`${settingsSelectClass} h-8 w-auto min-w-[140px] text-ui-xs`}
+              >
+                <option value="global">{formatMsg(locale, 'appPlugins.scopeGlobal')}</option>
+                <option value="runners">{formatMsg(locale, 'appPlugins.scopeRunners')}</option>
+              </select>
+            </div>
+            {scopeVal === 'runners' &&
+              (runners.length === 0 ? (
+                <div className="text-ui-xs text-foreground-subtlest">
+                  {formatMsg(locale, 'appPlugins.scopeNoRunners')}
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-3 pt-1">
+                  {runners.map((r) => {
+                    const checked = allowedRunnerIds.includes(r.id);
+                    return (
+                      <label key={r.id} className="inline-flex cursor-pointer items-center gap-1.5 text-ui-sm text-foreground">
+                        <input
+                          type="checkbox"
+                          data-testid={`app-plugin-runner-${p.id}-${r.id}`}
+                          checked={checked}
+                          onChange={() => {
+                            const next = checked
+                              ? allowedRunnerIds.filter((id) => id !== r.id)
+                              : [...allowedRunnerIds, r.id];
+                            setDraftAllowedRunners((prev) => ({ ...prev, [p.id]: next }));
+                          }}
+                        />
+                        <span>{r.name || r.id}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              ))}
+          </div>
+        )}
+
+        {/* Status, Actions & Save */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+          <div className="space-y-0.5 text-ui-xs">
+            {fb && (
+              <div
+                data-testid={`app-plugin-feedback-${p.id}`}
+                className={`flex items-center gap-1 ${fb.ok ? 'text-success-surface-fg' : 'text-destructive'}`}
+              >
+                {fb.ok ? <Check className="size-3.5" /> : <AlertCircle className="size-3.5" />}
+                <span>{fb.text}</span>
+              </div>
+            )}
+            {p.last_run_at > 0 && (
+              <div className="text-foreground-subtlest">
+                {formatMsg(locale, 'appPlugins.lastRun', {
+                  time: formatRelativeTimeShort(p.last_run_at, locale),
+                })}
+              </div>
+            )}
+            {p.last_error && (
+              <div className="text-destructive">{formatMsg(locale, 'appPlugins.lastError', { error: p.last_error })}</div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {isProviderPlugin && (
+              <button
+                type="button"
+                data-testid={`app-plugin-sync-models-${p.id}`}
+                disabled={syncingModelsId === p.id || savingId === p.id || Boolean(invokingKey)}
+                onClick={() => void handleSyncProviderModels(p)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
+              >
+                <RefreshCw className="size-3.5" />
+                <span>
+                  {formatMsg(locale, syncingModelsId === p.id ? 'appPlugins.syncingModels' : 'appPlugins.syncModels')}
+                </span>
+              </button>
+            )}
+            {isOAuthProvider && (
+              <button
+                type="button"
+                data-testid={`app-plugin-oauth-start-${p.id}`}
+                disabled={oauthStartingId === p.id || savingId === p.id || Boolean(invokingKey)}
+                onClick={() => void handleOAuthStart(p)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
+              >
+                <KeyRound className="size-3.5" />
+                <span>
+                  {formatMsg(locale, oauthStartingId === p.id ? 'appPlugins.oauthStarting' : 'appPlugins.oauthConnect')}
+                </span>
+              </button>
+            )}
+            {actions.map((act) => {
+              const busy = invokingKey === `${p.id}:${act.id}`;
+              return (
+                <button
+                  key={act.id}
+                  type="button"
+                  data-testid={`app-plugin-action-${p.id}-${act.id}`}
+                  disabled={Boolean(invokingKey) || savingId === p.id}
+                  onClick={() => void handleInvokeAction(p, act.id, act.label)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
+                >
+                  <Play className="size-3.5" />
+                  <span>{act.label}</span>
+                  {busy && <span>…</span>}
+                </button>
+              );
+            })}
+
+            {(schema.length > 0 || hasRunnerTarget) && (
+              <button
+                type="button"
+                data-testid={`app-plugin-save-${p.id}`}
+                disabled={savingId === p.id || Boolean(invokingKey)}
+                onClick={() => void handleSavePlugin(p)}
+                className="inline-flex h-8 items-center rounded-lg bg-primary px-3.5 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {formatMsg(locale, savingId === p.id ? 'appPlugins.saving' : 'appPlugins.saveConfig')}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div data-testid="settings-app-plugins" className="space-y-6">
@@ -669,9 +1321,23 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
         )}
       </div>
 
-      {/* Installed & Built-in Plugins */}
+      {/* Compact Single-Row Installed & Built-in Plugins */}
       <div className="space-y-3">
-        <SectionHeading title={formatMsg(locale, 'appPlugins.installedHeading')} />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <SectionHeading title={formatMsg(locale, 'appPlugins.installedHeading')} />
+          <button
+            type="button"
+            data-testid="app-plugins-new-hook-btn"
+            onClick={() => {
+              setHookCreateError('');
+              setHookModalOpen(true);
+            }}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover"
+          >
+            <Plus className="size-3.5" />
+            <span>{formatMsg(locale, 'appPlugins.newHookBtn')}</span>
+          </button>
+        </div>
 
         {appPlugins.length > 0 && (
           <div data-testid="app-plugins-category-tabs" className="flex flex-wrap items-center gap-1.5">
@@ -696,421 +1362,126 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
           </div>
         )}
 
-        {appPlugins.length === 0 ? (
-          <SettingsGroupCard>
+        <SettingsGroupCard>
+          {appPlugins.length === 0 ? (
             <div className="px-5 py-10 text-center text-ui-sm text-foreground-subtlest">
               {formatMsg(locale, 'appPlugins.empty')}
             </div>
-          </SettingsGroupCard>
-        ) : filteredPlugins.length === 0 ? (
-          <SettingsGroupCard>
+          ) : filteredPlugins.length === 0 ? (
             <div className="px-5 py-10 text-center text-ui-sm text-foreground-subtlest">
               {formatMsg(locale, 'appPlugins.filterEmpty')}
             </div>
-          </SettingsGroupCard>
-        ) : (
-          filteredPlugins.map((p) => {
-            const schema = p.manifest?.settings_schema || [];
-            const actions = p.manifest?.actions || [];
-            const cfg = draftConfig[p.id] || p.config || {};
-            const secs = draftSecrets[p.id] || {};
-            const scopeVal = draftScope[p.id] ?? (p.scope === 'runners' ? 'runners' : 'global');
-            const allowedRunnerIds = draftAllowedRunners[p.id] ?? p.allowed_runner_ids ?? [];
-            const fb = feedbackById[p.id];
-            const hasUi = Boolean(p.manifest?.ui?.entry);
-            const hasRail = Boolean(p.manifest?.ui?.slots?.includes('rail'));
-            const provides = getPluginProvides(p);
-            const targets = getPluginTargets(p);
-            const hasRunnerTarget = targets.includes('runner') || p.scope === 'runners' || runners.length > 0;
-            const isBuiltin = Boolean(p.builtin || p.runtime === 'builtin');
-            const isProviderPlugin = provides.some((c) => c.toLowerCase() === 'ai.provider');
-            const providerDriver = p.manifest?.provider?.driver;
-            const isOAuthProvider = isProviderPlugin && p.manifest?.provider?.auth_mode === 'oauth';
-            const bundledWorkflows = p.manifest?.workflows || [];
-            const bundledSkills = p.manifest?.skills || [];
+          ) : (
+            filteredPlugins.map((p) => {
+              const schema = p.manifest?.settings_schema || [];
+              const actions = p.manifest?.actions || [];
+              const hasUi = Boolean(p.manifest?.ui?.entry);
+              const hasRail = Boolean(p.manifest?.ui?.slots?.includes('rail'));
+              const provides = getPluginProvides(p);
+              const targets = getPluginTargets(p);
+              const hasRunnerTarget = targets.includes('runner') || p.scope === 'runners' || runners.length > 0;
+              const isBuiltin = Boolean(p.builtin || p.runtime === 'builtin');
+              const isProviderPlugin = provides.some((c) => c.toLowerCase() === 'ai.provider');
+              const isHookPlugin = isHookAppPlugin(p);
+              const isSpecialBuiltin = p.id === 'browser-use' || p.id === 'computer-use';
+              const hasSettings =
+                isSpecialBuiltin ||
+                isHookPlugin ||
+                schema.length > 0 ||
+                actions.length > 0 ||
+                hasRunnerTarget ||
+                isProviderPlugin;
 
-            return (
-              <SettingsGroupCard key={p.id}>
-                <div data-testid={`app-plugin-card-${p.id}`} className="divide-y divide-border">
-                  <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Puzzle className="size-4 shrink-0 text-foreground-subtle" />
-                        <span className="text-ui-base font-medium text-foreground">{p.name}</span>
-                        <span className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle">
-                          v{p.version}
-                        </span>
-                        {isBuiltin && (
-                          <span
-                            data-testid={`app-plugin-builtin-badge-${p.id}`}
-                            className="rounded-md border border-border bg-surface px-1.5 py-0.5 text-ui-xs font-medium text-foreground"
-                          >
-                            {formatMsg(locale, 'appPlugins.badgeBuiltin')}
-                          </span>
-                        )}
+              return (
+                <div
+                  key={p.id}
+                  data-testid={`app-plugin-card-${p.id}`}
+                  className="flex items-center justify-between gap-3 px-5 py-3.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Puzzle className="size-4 shrink-0 text-foreground-subtle" />
+                      <span className="truncate text-ui-base font-medium text-foreground">{p.name}</span>
+                      <span className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle">
+                        v{p.version}
+                      </span>
+                      {isBuiltin && (
                         <span
-                          data-testid={`app-plugin-runtime-badge-${p.id}`}
+                          data-testid={`app-plugin-builtin-badge-${p.id}`}
+                          className="rounded-md border border-border bg-surface px-1.5 py-0.5 text-ui-xs font-medium text-foreground"
+                        >
+                          {formatMsg(locale, 'appPlugins.badgeBuiltin')}
+                        </span>
+                      )}
+                      {isHookPlugin && (
+                        <span className="rounded-md border border-border bg-surface px-1.5 py-0.5 text-ui-xs text-foreground-subtle">
+                          {formatMsg(locale, 'appPlugins.badgeHook')}
+                        </span>
+                      )}
+                      {provides.slice(0, 2).map((cap) => (
+                        <span
+                          key={cap}
                           className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle"
                         >
-                          {formatMsg(locale, 'appPlugins.badgeRuntime', { runtime: p.runtime || 'js' })}
+                          {cap}
                         </span>
-                        <span className="rounded-md border border-border bg-surface px-1.5 py-0.5 text-ui-xs text-foreground-subtle">
-                          {formatMsg(locale, hasUi ? 'appPlugins.badgeUi' : 'appPlugins.badgeHeadless')}
+                      ))}
+                      {p.last_error && (
+                        <span className="inline-flex items-center gap-1 text-ui-xs text-destructive">
+                          <AlertCircle className="size-3.5 shrink-0" />
                         </span>
-                        {!isBuiltin && (
-                          <span className="rounded-md border border-border bg-surface px-1.5 py-0.5 text-ui-xs text-foreground-subtlest">
-                            {formatMsg(locale, p.source_kind === 'archive' ? 'appPlugins.badgeArchive' : 'appPlugins.badgeDevDir')}
-                          </span>
-                        )}
-                        {provides.map((cap) => (
-                          <span
-                            key={cap}
-                            className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle"
-                          >
-                            {cap}
-                          </span>
-                        ))}
-                        {isProviderPlugin && providerDriver && (
-                          <span
-                            data-testid={`app-plugin-provider-driver-${p.id}`}
-                            className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle"
-                          >
-                            {formatMsg(locale, 'appPlugins.providerDriver', { driver: providerDriver })}
-                          </span>
-                        )}
-                      </div>
-                      {p.description && (
-                        <p className="text-ui-sm leading-relaxed text-foreground-subtle">{p.description}</p>
-                      )}
-                      {bundledWorkflows.length > 0 && (
-                        <div data-testid={`app-plugin-workflows-${p.id}`} className="font-mono text-ui-xs text-foreground-subtle">
-                          {formatMsg(locale, 'appPlugins.bundledWorkflows', {
-                            list: bundledWorkflows.map((w) => `/${w.name}`).join(', '),
-                          })}
-                        </div>
-                      )}
-                      {bundledSkills.length > 0 && (
-                        <div data-testid={`app-plugin-skills-${p.id}`} className="text-ui-xs text-foreground-subtlest">
-                          {formatMsg(locale, 'appPlugins.bundledSkills', {
-                            count: bundledSkills.length,
-                          })}
-                        </div>
-                      )}
-                      {(p.manifest?.permissions || []).length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1.5 text-ui-xs text-foreground-subtlest">
-                          <span>
-                            {formatMsg(locale, 'appPlugins.permissionsLabel', {
-                              perms: (p.manifest?.permissions || []).join(', '),
-                            })}
-                          </span>
-                        </div>
-                      )}
-                      {isBuiltin && (
-                        <div className="text-ui-xs text-foreground-subtlest">
-                          {formatMsg(locale, 'appPlugins.builtinProtected')}
-                        </div>
                       )}
                     </div>
-
-                    <div className="flex shrink-0 items-center gap-2">
-                      {hasUi && p.enabled && (
-                        <button
-                          type="button"
-                          data-testid={`app-plugin-open-${p.id}`}
-                          onClick={() => (hasRail ? openPluginView(p.id) : openPluginRightTab(p.id))}
-                          className="inline-flex h-8 items-center rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover"
-                        >
-                          {formatMsg(locale, 'appPlugins.openUi')}
-                        </button>
-                      )}
-                      <Toggle
-                        testId={`app-plugin-toggle-${p.id}`}
-                        checked={p.enabled}
-                        onChange={(checked) => void handleSavePlugin(p, checked)}
-                        label={formatMsg(locale, 'appPlugins.enabled')}
-                      />
-                      {!isBuiltin && (
-                        <button
-                          type="button"
-                          data-testid={`app-plugin-uninstall-${p.id}`}
-                          title={formatMsg(locale, 'appPlugins.uninstall')}
-                          onClick={() => void handleUninstall(p.id)}
-                          className="flex size-8 items-center justify-center rounded-lg text-foreground-subtlest transition-colors hover:bg-destructive/10 hover:text-destructive"
-                        >
-                          <Trash2 className="size-4" />
-                        </button>
-                      )}
-                    </div>
+                    {p.description && (
+                      <p className="mt-0.5 truncate text-ui-sm text-foreground-subtle">{p.description}</p>
+                    )}
                   </div>
 
-                  {(schema.length > 0 || actions.length > 0 || hasRunnerTarget || isProviderPlugin) && (
-                    <div className="space-y-4 px-5 py-4 text-ui-sm">
-                      {schema.length > 0 && (
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                          {schema.map((field) => {
-                            const testId = `app-plugin-field-${p.id}-${field.key}`;
-                            if (field.type === 'boolean') {
-                              const boolVal = Boolean(cfg[field.key] ?? field.default);
-                              return (
-                                <div key={field.key} className="flex items-center justify-between gap-4 rounded-xl border border-border px-4 py-3 sm:col-span-2">
-                                  <div className="min-w-0">
-                                    <div className="text-ui-sm font-medium text-foreground">{field.label}</div>
-                                    {field.description && (
-                                      <div className="mt-0.5 text-ui-xs text-foreground-subtle">{field.description}</div>
-                                    )}
-                                  </div>
-                                  <Toggle
-                                    testId={testId}
-                                    checked={boolVal}
-                                    onChange={(checked) => updateFieldVal(p.id, field, checked)}
-                                    label={field.label}
-                                  />
-                                </div>
-                              );
-                            }
-
-                            if (field.type === 'multiselect' && Array.isArray(field.options)) {
-                              const selected = Array.isArray(cfg[field.key])
-                                ? (cfg[field.key] as string[])
-                                : Array.isArray(field.default)
-                                  ? (field.default as string[])
-                                  : [];
-                              return (
-                                <div key={field.key} className="space-y-1.5 sm:col-span-2">
-                                  <div className="text-ui-xs font-medium text-foreground-subtle">{field.label}</div>
-                                  <div className="flex flex-wrap gap-3">
-                                    {field.options.map((opt) => {
-                                      const checked = selected.includes(opt.value);
-                                      return (
-                                        <label key={opt.value} className="inline-flex cursor-pointer items-center gap-1.5 text-ui-sm text-foreground">
-                                          <input
-                                            type="checkbox"
-                                            checked={checked}
-                                            onChange={() => {
-                                              const next = checked
-                                                ? selected.filter((v) => v !== opt.value)
-                                                : [...selected, opt.value];
-                                              updateFieldVal(p.id, field, next);
-                                            }}
-                                          />
-                                          <span>{opt.label}</span>
-                                        </label>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-                              );
-                            }
-
-                            if (field.type === 'select' && Array.isArray(field.options)) {
-                              const selVal = String(cfg[field.key] ?? field.default ?? '');
-                              return (
-                                <div key={field.key}>
-                                  <label className="mb-1.5 block text-ui-xs font-medium text-foreground-subtle">
-                                    {field.label}
-                                  </label>
-                                  <select
-                                    data-testid={testId}
-                                    value={selVal}
-                                    onChange={(e) => updateFieldVal(p.id, field, e.target.value)}
-                                    className={settingsSelectClass}
-                                  >
-                                    {field.options.map((opt) => (
-                                      <option key={opt.value} value={opt.value}>
-                                        {opt.label}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
-                              );
-                            }
-
-                            const isSecret = field.type === 'password';
-                            const rawVal = isSecret
-                              ? secs[field.key] || ''
-                              : cfg[field.key] !== undefined
-                                ? String(cfg[field.key])
-                                : field.default !== undefined
-                                  ? String(field.default)
-                                  : '';
-                            const secretSet = isSecret && Boolean(p.has_secrets?.[field.key]);
-
-                            return (
-                              <div key={field.key}>
-                                <label className="mb-1.5 block text-ui-xs font-medium text-foreground-subtle">
-                                  {field.label}
-                                </label>
-                                <input
-                                  type={isSecret ? 'password' : field.type === 'number' ? 'number' : 'text'}
-                                  data-testid={testId}
-                                  value={rawVal}
-                                  onChange={(e) =>
-                                    updateFieldVal(
-                                      p.id,
-                                      field,
-                                      field.type === 'number' ? Number(e.target.value) || 0 : e.target.value,
-                                    )
-                                  }
-                                  placeholder={
-                                    secretSet
-                                      ? formatMsg(locale, 'appPlugins.secretSetPlaceholder')
-                                      : field.placeholder || ''
-                                  }
-                                  className={settingsInputClass}
-                                />
-                                {field.description && (
-                                  <div className="mt-1 text-ui-xs text-foreground-subtlest">{field.description}</div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {hasRunnerTarget && (
-                        <div className="space-y-2.5 rounded-xl border border-border p-4">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-ui-xs font-medium text-foreground-subtle">
-                              {formatMsg(locale, 'appPlugins.scopeLabel')}
-                            </span>
-                            <select
-                              data-testid={`app-plugin-scope-select-${p.id}`}
-                              value={scopeVal}
-                              onChange={(e) =>
-                                setDraftScope((prev) => ({
-                                  ...prev,
-                                  [p.id]: e.target.value === 'runners' ? 'runners' : 'global',
-                                }))
-                              }
-                              className={`${settingsSelectClass} h-8 w-auto min-w-[140px] text-ui-xs`}
-                            >
-                              <option value="global">{formatMsg(locale, 'appPlugins.scopeGlobal')}</option>
-                              <option value="runners">{formatMsg(locale, 'appPlugins.scopeRunners')}</option>
-                            </select>
-                          </div>
-                          {scopeVal === 'runners' &&
-                            (runners.length === 0 ? (
-                              <div className="text-ui-xs text-foreground-subtlest">
-                                {formatMsg(locale, 'appPlugins.scopeNoRunners')}
-                              </div>
-                            ) : (
-                              <div className="flex flex-wrap gap-3 pt-1">
-                                {runners.map((r) => {
-                                  const checked = allowedRunnerIds.includes(r.id);
-                                  return (
-                                    <label key={r.id} className="inline-flex cursor-pointer items-center gap-1.5 text-ui-sm text-foreground">
-                                      <input
-                                        type="checkbox"
-                                        data-testid={`app-plugin-runner-${p.id}-${r.id}`}
-                                        checked={checked}
-                                        onChange={() => {
-                                          const next = checked
-                                            ? allowedRunnerIds.filter((id) => id !== r.id)
-                                            : [...allowedRunnerIds, r.id];
-                                          setDraftAllowedRunners((prev) => ({ ...prev, [p.id]: next }));
-                                        }}
-                                      />
-                                      <span>{r.name || r.id}</span>
-                                    </label>
-                                  );
-                                })}
-                              </div>
-                            ))}
-                        </div>
-                      )}
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <div className="space-y-0.5 text-ui-xs">
-                          {fb && (
-                            <div
-                              data-testid={`app-plugin-feedback-${p.id}`}
-                              className={`flex items-center gap-1 ${fb.ok ? 'text-success-surface-fg' : 'text-destructive'}`}
-                            >
-                              {fb.ok ? <Check className="size-3.5" /> : <AlertCircle className="size-3.5" />}
-                              <span>{fb.text}</span>
-                            </div>
-                          )}
-                          {p.last_run_at > 0 && (
-                            <div className="text-foreground-subtlest">
-                              {formatMsg(locale, 'appPlugins.lastRun', {
-                                time: formatRelativeTimeShort(p.last_run_at, locale),
-                              })}
-                            </div>
-                          )}
-                          {p.last_error && (
-                            <div className="text-destructive">
-                              {formatMsg(locale, 'appPlugins.lastError', { error: p.last_error })}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2">
-                          {isProviderPlugin && (
-                            <button
-                              type="button"
-                              data-testid={`app-plugin-sync-models-${p.id}`}
-                              disabled={syncingModelsId === p.id || savingId === p.id || Boolean(invokingKey)}
-                              onClick={() => void handleSyncProviderModels(p)}
-                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
-                            >
-                              <RefreshCw className="size-3.5" />
-                              <span>
-                                {formatMsg(locale, syncingModelsId === p.id ? 'appPlugins.syncingModels' : 'appPlugins.syncModels')}
-                              </span>
-                            </button>
-                          )}
-                          {isOAuthProvider && (
-                            <button
-                              type="button"
-                              data-testid={`app-plugin-oauth-start-${p.id}`}
-                              disabled={oauthStartingId === p.id || savingId === p.id || Boolean(invokingKey)}
-                              onClick={() => void handleOAuthStart(p)}
-                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
-                            >
-                              <KeyRound className="size-3.5" />
-                              <span>
-                                {formatMsg(locale, oauthStartingId === p.id ? 'appPlugins.oauthStarting' : 'appPlugins.oauthConnect')}
-                              </span>
-                            </button>
-                          )}
-                          {actions.map((act) => {
-                            const busy = invokingKey === `${p.id}:${act.id}`;
-                            return (
-                              <button
-                                key={act.id}
-                                type="button"
-                                data-testid={`app-plugin-action-${p.id}-${act.id}`}
-                                disabled={Boolean(invokingKey) || savingId === p.id}
-                                onClick={() => void handleInvokeAction(p, act.id, act.label)}
-                                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
-                              >
-                                <Play className="size-3.5" />
-                                <span>{act.label}</span>
-                                {busy && <span>…</span>}
-                              </button>
-                            );
-                          })}
-
-                          {(schema.length > 0 || hasRunnerTarget) && (
-                            <button
-                              type="button"
-                              data-testid={`app-plugin-save-${p.id}`}
-                              disabled={savingId === p.id || Boolean(invokingKey)}
-                              onClick={() => void handleSavePlugin(p)}
-                              className="inline-flex h-8 items-center rounded-lg bg-primary px-3.5 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
-                            >
-                              {formatMsg(locale, savingId === p.id ? 'appPlugins.saving' : 'appPlugins.saveConfig')}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  )}
+                  <div className="flex shrink-0 items-center gap-2">
+                    {hasUi && p.enabled && (
+                      <button
+                        type="button"
+                        data-testid={`app-plugin-open-${p.id}`}
+                        onClick={() => (hasRail ? openPluginView(p.id) : openPluginRightTab(p.id))}
+                        className="inline-flex h-8 items-center rounded-lg border border-border bg-card px-2.5 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover"
+                      >
+                        {formatMsg(locale, 'appPlugins.openUi')}
+                      </button>
+                    )}
+                    {hasSettings && (
+                      <button
+                        type="button"
+                        data-testid={`app-plugin-settings-${p.id}`}
+                        onClick={() => setSettingsPluginId(p.id)}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover"
+                      >
+                        <Settings className="size-3.5" />
+                        <span>{formatMsg(locale, 'appPlugins.settingsBtn')}</span>
+                      </button>
+                    )}
+                    <Toggle
+                      testId={`app-plugin-toggle-${p.id}`}
+                      checked={p.enabled}
+                      onChange={(checked) => void handleSavePlugin(p, checked)}
+                      label={formatMsg(locale, 'appPlugins.enabled')}
+                    />
+                    {!isBuiltin && (
+                      <button
+                        type="button"
+                        data-testid={`app-plugin-uninstall-${p.id}`}
+                        title={formatMsg(locale, 'appPlugins.uninstall')}
+                        onClick={() => void handleUninstall(p.id)}
+                        className="flex size-8 items-center justify-center rounded-lg text-foreground-subtlest transition-colors hover:bg-destructive/10 hover:text-destructive"
+                      >
+                        <Trash2 className="size-4" />
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </SettingsGroupCard>
-            );
-          })
-        )}
+              );
+            })
+          )}
+        </SettingsGroupCard>
       </div>
 
       {/* Quick-Install Bar (local folder / URL / .nexapp archive) */}
@@ -1168,6 +1539,180 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
           </div>
         </SettingsGroupCard>
       </div>
+
+      {/* Plugin Settings Modal */}
+      {settingsPlugin && (
+        <div
+          data-testid="app-plugin-settings-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setSettingsPluginId(null)}
+        >
+          <div
+            className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl border border-border bg-card shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-border px-6 py-4">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-border bg-surface text-foreground-subtle">
+                  <Puzzle className="size-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="truncate text-ui-lg font-semibold text-foreground">
+                    {formatMsg(locale, 'appPlugins.settingsModalTitle', { name: settingsPlugin.name })}
+                  </h3>
+                  <div className="font-mono text-ui-xs text-foreground-subtlest">
+                    {settingsPlugin.id} · v{settingsPlugin.version}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label={formatMsg(locale, 'appPlugins.marketClose')}
+                onClick={() => setSettingsPluginId(null)}
+                className="rounded-lg p-1 text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+              {renderSettingsModalBody(settingsPlugin)}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* New Hook Script Modal */}
+      {hookModalOpen && (
+        <div
+          data-testid="app-plugins-hook-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setHookModalOpen(false)}
+        >
+          <div
+            className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl border border-border bg-card shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-border px-6 py-4">
+              <div>
+                <h3 className="text-ui-lg font-semibold text-foreground">
+                  {formatMsg(locale, 'appPlugins.hookModalTitle')}
+                </h3>
+                <p className="mt-0.5 text-ui-xs text-foreground-subtle">
+                  {formatMsg(locale, 'appPlugins.hookModalDesc')}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label={formatMsg(locale, 'appPlugins.marketClose')}
+                onClick={() => setHookModalOpen(false)}
+                className="rounded-lg p-1 text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-ui-xs text-foreground-subtle">
+                  {formatMsg(locale, 'capabilities.pluginTemplates')}
+                </span>
+                {HOOK_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      setNewHookId(preset.id);
+                      setNewHookName(preset.name);
+                      setNewHookDesc(preset.description);
+                      setNewHookSource(preset.code);
+                    }}
+                    className="rounded-lg border border-border bg-surface px-2.5 py-1 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover"
+                  >
+                    {formatMsg(locale, preset.labelKey)}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-ui-xs font-medium text-foreground-subtle">
+                    {formatMsg(locale, 'appPlugins.hookIdLabel')}
+                  </label>
+                  <input
+                    data-testid="app-plugins-hook-id-input"
+                    value={newHookId}
+                    onChange={(e) => setNewHookId(e.target.value)}
+                    className={settingsMonoInputClass}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-ui-xs font-medium text-foreground-subtle">
+                    {formatMsg(locale, 'appPlugins.hookNameLabel')}
+                  </label>
+                  <input
+                    data-testid="app-plugins-hook-name-input"
+                    value={newHookName}
+                    onChange={(e) => setNewHookName(e.target.value)}
+                    className={settingsInputClass}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-ui-xs font-medium text-foreground-subtle">
+                  {formatMsg(locale, 'appPlugins.hookDescLabel')}
+                </label>
+                <input
+                  data-testid="app-plugins-hook-desc-input"
+                  value={newHookDesc}
+                  onChange={(e) => setNewHookDesc(e.target.value)}
+                  className={settingsInputClass}
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-ui-xs font-medium text-foreground-subtle">
+                  {formatMsg(locale, 'appPlugins.hookSourceLabel')}
+                </label>
+                <CodeEditorWithHighlight
+                  testId="plugin-ts-editor"
+                  value={newHookSource}
+                  onChange={setNewHookSource}
+                  language="ts"
+                  rows={11}
+                />
+              </div>
+
+              {hookCreateError && (
+                <div className="flex items-center gap-1.5 text-ui-xs text-destructive">
+                  <AlertCircle className="size-3.5 shrink-0" />
+                  <span>{hookCreateError}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-border px-6 py-4">
+              <button
+                type="button"
+                onClick={() => setHookModalOpen(false)}
+                className="inline-flex h-8 items-center rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover"
+              >
+                {formatMsg(locale, 'appPlugins.marketClose')}
+              </button>
+              <button
+                type="button"
+                data-testid="app-plugins-hook-submit-btn"
+                disabled={creatingHook || !newHookId.trim() || !newHookSource.trim()}
+                onClick={() => void handleCreateHook()}
+                className="inline-flex h-8 items-center rounded-lg bg-primary px-4 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {formatMsg(locale, 'appPlugins.hookCreateSubmit')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Catalog Plugin Detail Modal */}
       {selectedCatalogItem && (

@@ -199,6 +199,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/app-plugins/install-dir", s.handleAppPluginInstallDir)
 	s.mux.HandleFunc("/api/v1/app-plugins/install-archive", s.handleAppPluginInstallArchive)
 	s.mux.HandleFunc("/api/v1/app-plugins/install-url", s.handleAppPluginInstallURL)
+	s.mux.HandleFunc("/api/v1/app-plugins/install-hook", s.handleAppPluginInstallHook)
 	s.mux.HandleFunc("/api/v1/app-plugins/", s.handleAppPluginSubroutes)
 
 	if s.relay != nil {

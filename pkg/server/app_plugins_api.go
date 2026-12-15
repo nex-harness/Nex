@@ -379,6 +379,25 @@ func (s *Server) handleAppPluginInstallArchive(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusCreated, rec)
 }
 
+func (s *Server) handleAppPluginInstallHook(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var body appplugin.HookScriptInput
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	rec, err := s.appPluginHost.InstallHookScript(r.Context(), body)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	s.BroadcastConfigSync(r.Context())
+	writeJSON(w, http.StatusCreated, rec)
+}
+
 func (s *Server) handleAppPluginSubroutes(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/api/v1/app-plugins/")
 	rest = strings.TrimLeft(rest, "/")
@@ -480,6 +499,43 @@ func (s *Server) handleAppPluginSubroutes(w http.ResponseWriter, r *http.Request
 			s.BroadcastConfigSync(ctx)
 			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+		return
+	}
+
+	if sub == "source" {
+		switch r.Method {
+		case http.MethodGet:
+			src, err := s.appPluginHost.ReadHookSource(ctx, pluginID)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"source_ts": src})
+		case http.MethodPut:
+			var body struct {
+				SourceTS    string `json:"source_ts"`
+				Name        string `json:"name"`
+				Description string `json:"description"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+			rec, err := s.appPluginHost.InstallHookScript(ctx, appplugin.HookScriptInput{
+				ID:          pluginID,
+				Name:        body.Name,
+				Description: body.Description,
+				SourceTS:    body.SourceTS,
+			})
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+			s.BroadcastConfigSync(ctx)
+			writeJSON(w, http.StatusOK, rec)
 		default:
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}

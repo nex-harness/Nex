@@ -61,8 +61,6 @@ import {
   MemoriesSettingsSection,
   SkillsAndPluginsSection,
 } from './SettingsCapabilities';
-import { SettingsBrowserSection } from './SettingsBrowser';
-import { SettingsComputerSection } from './SettingsComputer';
 import { SettingsCredentialsSection } from './SettingsCredentials';
 import { SettingsWorkflows } from './SettingsWorkflows';
 import { ClassifierSettingsCard, ImageGenerationSettingsCard, VoiceInputSettingsCard } from './SettingsMultimodal';
@@ -188,8 +186,6 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'skills', icon: WandSparkles, titleKey: 'settings.skills.title', descKey: 'settings.skills.desc', groupKey: 'settings.group.agentCapabilities' },
   { id: 'workflows', icon: Workflow, titleKey: 'settings.workflows.title', descKey: 'settings.workflows.desc', groupKey: 'settings.group.agentCapabilities' },
   { id: 'automations', icon: AlarmClock, titleKey: 'settings.automations.title', descKey: 'settings.automations.desc', groupKey: 'settings.group.agentCapabilities' },
-  { id: 'browser', icon: Globe, titleKey: 'settings.browser.title', descKey: 'settings.browser.desc', groupKey: 'settings.group.agentCapabilities' },
-  { id: 'computer', icon: Monitor, titleKey: 'settings.computer.title', descKey: 'settings.computer.desc', groupKey: 'settings.group.agentCapabilities' },
 
   { id: 'usage', icon: BarChart3, titleKey: 'settings.usage.title', descKey: 'settings.usage.desc', groupKey: 'settings.group.dataAndStats' },
   { id: 'archives', icon: Archive, titleKey: 'settings.archives.title', descKey: 'settings.archives.desc', groupKey: 'settings.group.dataAndStats' },
@@ -230,7 +226,15 @@ export function SettingsPage() {
     setTimeout(() => setFlashMsg(''), 3000);
   };
 
-  const activeMeta = NAV_ITEMS.find((n) => n.id === settingsSection) || NAV_ITEMS[0];
+  const resolvedSection: SettingsSectionId =
+    settingsSection === 'browser' || settingsSection === 'computer' ? 'plugins' : settingsSection;
+  const initialSettingsPluginId =
+    settingsSection === 'browser'
+      ? 'browser-use'
+      : settingsSection === 'computer'
+        ? 'computer-use'
+        : undefined;
+  const activeMeta = NAV_ITEMS.find((n) => n.id === resolvedSection) || NAV_ITEMS[0];
   const query = navFilter.trim().toLowerCase();
   const filteredNav = NAV_ITEMS.filter((n) => {
     if (!query) return true;
@@ -372,15 +376,13 @@ export function SettingsPage() {
           {activeMeta.id === 'runners' && <RunnersSettingsSection onFlash={showFlash} />}
           {activeMeta.id === 'credentials' && <SettingsCredentialsSection onFlash={showFlash} />}
           {activeMeta.id === 'remote' && <SettingsRemoteAccessSection onFlash={showFlash} />}
-          {activeMeta.id === 'browser' && <SettingsBrowserSection onFlash={showFlash} />}
-          {activeMeta.id === 'computer' && <SettingsComputerSection onFlash={showFlash} />}
           {activeMeta.id === 'agents' && <AgentsSettingsSection onFlash={showFlash} />}
           {activeMeta.id === 'memories' && <MemoriesSettingsSection onFlash={showFlash} />}
           {activeMeta.id === 'plugins' && (
-            <div className="space-y-8">
-              <SettingsAppPlugins onFlash={showFlash} />
-              <SkillsAndPluginsSection mode="plugins" onFlash={showFlash} />
-            </div>
+            <SettingsAppPlugins
+              onFlash={showFlash}
+              initialSettingsPluginId={initialSettingsPluginId}
+            />
           )}
           {activeMeta.id === 'mcp' && <MCPSettingsSection onFlash={showFlash} />}
           {activeMeta.id === 'skills' && (

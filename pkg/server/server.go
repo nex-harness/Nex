@@ -288,6 +288,7 @@ func New(cfg Config) (*Server, error) {
 	_ = s.store.MarkAllRunnersOffline(ctx)
 	prefs, _ := s.store.GetUserPreferences(ctx)
 	_ = s.appPluginHost.SeedBuiltins(ctx, appplugin.DefaultBuiltins(prefs))
+	_, _ = s.appPluginHost.MigrateLegacyPlugins(ctx)
 
 	s.registerRoutes()
 

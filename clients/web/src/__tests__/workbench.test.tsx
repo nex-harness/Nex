@@ -1337,6 +1337,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
 
     useNexStore.setState({ settingsSection: 'plugins' });
     rerender(<App />);
+    fireEvent.click(screen.getByTestId('app-plugins-new-hook-btn'));
     expect(screen.getByTestId('plugin-ts-editor')).toBeTruthy();
     expect(document.querySelector('[data-highlighted-lang="ts"]')).toBeTruthy();
 

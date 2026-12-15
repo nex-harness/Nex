@@ -330,7 +330,7 @@ func (h *Host) Uninstall(ctx context.Context, pluginID string) error {
 	if err := h.store.DeleteAppPlugin(ctx, pluginID); err != nil {
 		return err
 	}
-	if rec.SourceKind == "archive" && rec.InstallDir != "" {
+	if (rec.SourceKind == "archive" || rec.SourceKind == "hook") && rec.InstallDir != "" {
 		rootAbs, _ := filepath.Abs(h.installRoot())
 		instAbs, _ := filepath.Abs(rec.InstallDir)
 		if rootAbs != "" && strings.HasPrefix(instAbs, rootAbs+string(filepath.Separator)) {
