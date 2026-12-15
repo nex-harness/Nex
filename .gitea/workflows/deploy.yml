@@ -13,32 +13,97 @@ jobs:
   build-and-deploy:
     runs-on: linux-amd64
     steps:
+      # The self-hosted act_runner runs in host mode with a per-job
+      # RUNNER_TOOL_CACHE, so GitHub-hosted actions (checkout/setup-node/setup-go)
+      # re-download actions, Node, and Go from github.com on every run and often
+      # fail with TLS timeouts. Use plain git + mirror-backed toolchains cached
+      # under ~/.cache/nex-ci instead; no external actions are required.
       - name: Checkout
-        uses: actions/checkout@v4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SERVER_URL: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          rm -rf .git
+          git init -q .
+          git remote add origin "${SERVER_URL}/${REPO}.git"
+          git config --local http.extraHeader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git fetch --depth=1 --no-tags origin "${SHA}"
+          git checkout -q --force FETCH_HEAD
+          git config --local --unset-all http.extraHeader || true
+          git log -1 --oneline
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
+      - name: Setup Node 24 (cached, npmmirror)
+        run: |
+          set -euo pipefail
+          NODE_VERSION="24.24.0"
+          NEX_CI_CACHE="${HOME}/.cache/nex-ci"
+          NODE_DIR="${NEX_CI_CACHE}/node-v${NODE_VERSION}-linux-x64"
+          if [ ! -x "${NODE_DIR}/bin/node" ]; then
+            echo "Installing Node ${NODE_VERSION} from npmmirror..."
+            mkdir -p "${NEX_CI_CACHE}"
+            TMP_FILE="$(mktemp)"
+            curl -fsSL --retry 4 --retry-delay 2 --connect-timeout 15 \
+              "https://npmmirror.com/mirrors/node/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+              -o "${TMP_FILE}"
+            TMP_DIR="${NODE_DIR}.tmp.$$"
+            rm -rf "${TMP_DIR}" "${NODE_DIR}"
+            mkdir -p "${TMP_DIR}"
+            tar -xJf "${TMP_FILE}" -C "${TMP_DIR}" --strip-components=1
+            mv "${TMP_DIR}" "${NODE_DIR}"
+            rm -f "${TMP_FILE}"
+          else
+            echo "Using cached Node at ${NODE_DIR}"
+          fi
+          echo "${NODE_DIR}/bin" >> "${GITHUB_PATH}"
+          "${NODE_DIR}/bin/node" -v
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
+      - name: Setup Go 1.27.4 (cached, mirror)
+        run: |
+          set -euo pipefail
+          GO_VERSION="1.27.4"
+          NEX_CI_CACHE="${HOME}/.cache/nex-ci"
+          GO_DIR="${NEX_CI_CACHE}/go${GO_VERSION}"
+          if [ ! -x "${GO_DIR}/bin/go" ]; then
+            echo "Installing Go ${GO_VERSION} from mirror..."
+            mkdir -p "${NEX_CI_CACHE}"
+            TMP_FILE="$(mktemp)"
+            curl -fsSL --retry 4 --retry-delay 2 --connect-timeout 15 \
+              "https://mirrors.aliyun.com/golang/go${GO_VERSION}.linux-amd64.tar.gz" -o "${TMP_FILE}" \
+            || curl -fsSL --retry 4 --retry-delay 2 --connect-timeout 15 \
+              "https://golang.google.cn/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o "${TMP_FILE}"
+            TMP_DIR="${GO_DIR}.tmp.$$"
+            rm -rf "${TMP_DIR}" "${GO_DIR}"
+            mkdir -p "${TMP_DIR}"
+            tar -xzf "${TMP_FILE}" -C "${TMP_DIR}" --strip-components=1
+            mv "${TMP_DIR}" "${GO_DIR}"
+            rm -f "${TMP_FILE}"
+          else
+            echo "Using cached Go at ${GO_DIR}"
+          fi
+          echo "${GO_DIR}/bin" >> "${GITHUB_PATH}"
+          "${GO_DIR}/bin/go" version
 
       - name: Build Web UI (embedded into pkg/webui/dist)
+        env:
+          NPM_CONFIG_REGISTRY: https://registry.npmmirror.com
         run: |
           npm --prefix clients/web ci
           npm --prefix clients/web test
           npm --prefix clients/web run build
 
       - name: Run Go Unit Tests (CGO_ENABLED=0)
+        env:
+          GOPROXY: https://goproxy.cn,direct
         run: CGO_ENABLED=0 go test ./...
 
       - name: Build Linux amd64 Binaries & Multi-Platform Runners (CGO_ENABLED=0)
         env:
           APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
           APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          GOPROXY: https://goproxy.cn,direct
         run: |
           BASE_VER="$(node -p "require('./mygo.json').version")"
           SHA="$(git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)"
@@ -56,11 +121,21 @@ jobs:
           if [ -n "${APPLE_CERT_P12:-}" ] && [ -n "${APPLE_CERT_PASSWORD:-}" ]; then
             RCODESIGN_BIN="$(command -v rcodesign || true)"
             if [ -z "$RCODESIGN_BIN" ]; then
-              mkdir -p /tmp/rcodesign-bin
-              curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz" \
-                | tar -xz -C /tmp/rcodesign-bin --strip-components=1
-              RCODESIGN_BIN="/tmp/rcodesign-bin/rcodesign"
-              chmod +x "$RCODESIGN_BIN"
+              RCODESIGN_CACHE="${HOME}/.cache/nex-ci/rcodesign"
+              if [ ! -x "$RCODESIGN_CACHE" ] && [ -x /tmp/rcodesign-bin/rcodesign ]; then
+                mkdir -p "$(dirname "$RCODESIGN_CACHE")"
+                cp /tmp/rcodesign-bin/rcodesign "$RCODESIGN_CACHE"
+                chmod +x "$RCODESIGN_CACHE"
+              fi
+              if [ ! -x "$RCODESIGN_CACHE" ]; then
+                mkdir -p "$(dirname "$RCODESIGN_CACHE")" /tmp/rcodesign-bin
+                curl -fsSL --retry 4 --retry-delay 2 --connect-timeout 15 \
+                  "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz" \
+                  | tar -xz -C /tmp/rcodesign-bin --strip-components=1
+                cp /tmp/rcodesign-bin/rcodesign "$RCODESIGN_CACHE"
+                chmod +x "$RCODESIGN_CACHE"
+              fi
+              RCODESIGN_BIN="$RCODESIGN_CACHE"
             fi
             TMP_P12="$(mktemp)"
             TMP_PW="$(mktemp)"
