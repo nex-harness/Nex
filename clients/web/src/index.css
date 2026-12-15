@@ -849,3 +849,43 @@ pre,
   background-color: #ffb300;
   color: #1a1a1a;
 }
+
+/* Integrated terminal settings preview cursor */
+.nex-term-preview {
+  line-height: 1.45;
+}
+
+.nex-term-cursor {
+  display: inline-block;
+  vertical-align: text-bottom;
+  animation: nex-term-cursor-blink 1.1s steps(1, end) infinite;
+}
+
+.nex-term-cursor-block {
+  width: 0.6em;
+  height: 1.15em;
+}
+
+.nex-term-cursor-bar {
+  width: 2px;
+  height: 1.15em;
+}
+
+.nex-term-cursor-underline {
+  width: 0.6em;
+  height: 2px;
+  margin-bottom: 0.1em;
+}
+
+.nex-term-cursor-static {
+  animation: none;
+}
+
+@keyframes nex-term-cursor-blink {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0.15;
+  }
+}

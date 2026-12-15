@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNexStore } from '../core/store';
+import { resolveTerminalPrefs, TERMINAL_SMOOTH_SCROLL_DURATION_MS } from '../core/terminalPrefs';
 import { resolveTerminalTheme } from '../core/terminalThemes';
 import { wsClient } from '../core/wsClient';
 
@@ -41,6 +42,21 @@ export function GhosttyTerminal({
   const fontRef = useRef(monoFont || 'JetBrains Mono, Menlo, Consolas, monospace');
   fontRef.current = monoFont || 'JetBrains Mono, Menlo, Consolas, monospace';
 
+  const terminalFontSize = useNexStore((s) => s.preferences.terminal_font_size);
+  const terminalCursorStyle = useNexStore((s) => s.preferences.terminal_cursor_style);
+  const terminalCursorBlink = useNexStore((s) => s.preferences.terminal_cursor_blink);
+  const terminalScrollback = useNexStore((s) => s.preferences.terminal_scrollback);
+  const terminalSmoothScroll = useNexStore((s) => s.preferences.terminal_smooth_scroll);
+  const terminalPrefs = resolveTerminalPrefs({
+    terminal_font_size: terminalFontSize,
+    terminal_cursor_style: terminalCursorStyle,
+    terminal_cursor_blink: terminalCursorBlink,
+    terminal_scrollback: terminalScrollback,
+    terminal_smooth_scroll: terminalSmoothScroll,
+  });
+  const terminalPrefsRef = useRef(terminalPrefs);
+  terminalPrefsRef.current = terminalPrefs;
+
   const [fallbackMode, setFallbackMode] = useState<string | null>(null);
 
   useEffect(() => {
@@ -67,10 +83,14 @@ export function GhosttyTerminal({
     ensureGhosttyLoaded()
       .then((ghostty) => {
         if (disposed || !containerRef.current) return;
+        const initialPrefs = terminalPrefsRef.current;
         const term = new ghostty.Terminal({
-          fontSize: 13,
+          fontSize: initialPrefs.fontSize,
           fontFamily: fontRef.current,
-          cursorBlink: true,
+          cursorBlink: initialPrefs.cursorBlink,
+          cursorStyle: initialPrefs.cursorStyle,
+          scrollback: initialPrefs.scrollback,
+          smoothScrollDuration: initialPrefs.smoothScroll ? TERMINAL_SMOOTH_SCROLL_DURATION_MS : 0,
           theme: themeRef.current,
         });
         const fitAddon = new ghostty.FitAddon();
@@ -226,8 +246,47 @@ export function GhosttyTerminal({
     if (!term) return;
     const nextFont = monoFont || 'JetBrains Mono, Menlo, Consolas, monospace';
     term.renderer?.setTheme(resolvedTheme.theme);
-    term.renderer?.setFontFamily(nextFont);
-  }, [resolvedTheme, monoFont]);
+
+    let fontChanged = false;
+    if (term.options.fontFamily !== nextFont) {
+      term.options.fontFamily = nextFont;
+      fontChanged = true;
+    }
+    if (term.options.fontSize !== terminalPrefs.fontSize) {
+      term.options.fontSize = terminalPrefs.fontSize;
+      fontChanged = true;
+    }
+    if (term.options.cursorStyle !== terminalPrefs.cursorStyle) {
+      term.options.cursorStyle = terminalPrefs.cursorStyle;
+    }
+    if (term.options.cursorBlink !== terminalPrefs.cursorBlink) {
+      term.options.cursorBlink = terminalPrefs.cursorBlink;
+    }
+    const smoothDuration = terminalPrefs.smoothScroll ? TERMINAL_SMOOTH_SCROLL_DURATION_MS : 0;
+    if (term.options.smoothScrollDuration !== smoothDuration) {
+      term.options.smoothScrollDuration = smoothDuration;
+    }
+
+    if (!fontChanged) return;
+    const timer = window.setTimeout(() => {
+      const target = containerRef.current;
+      const fitAddon = fitAddonRef.current;
+      if (!target || target.clientWidth < 20 || target.clientHeight < 20) return;
+      try {
+        fitAddon?.fit();
+      } catch {
+        // ignore transient layout resize
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [
+    resolvedTheme,
+    monoFont,
+    terminalPrefs.fontSize,
+    terminalPrefs.cursorStyle,
+    terminalPrefs.cursorBlink,
+    terminalPrefs.smoothScroll,
+  ]);
 
   if (!ptyId) {
     return (

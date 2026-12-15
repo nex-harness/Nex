@@ -171,6 +171,11 @@ type UserPreferences struct {
 	Theme                        string                      `json:"theme"`                                   // "dark" | "light" | "system"
 	CodeTheme                    string                      `json:"code_theme"`                              // e.g. "github-dark"
 	TerminalTheme                string                      `json:"terminal_theme,omitempty"`                // e.g. "nex-dark" | "tokyo-night" | "dracula"
+	TerminalFontSize             int                         `json:"terminal_font_size,omitempty"`            // Integrated terminal font size in px (10-24, default 13)
+	TerminalCursorStyle          string                      `json:"terminal_cursor_style,omitempty"`         // "block" | "bar" | "underline"
+	TerminalCursorBlink          bool                        `json:"terminal_cursor_blink"`                   // Blink the integrated terminal cursor
+	TerminalScrollback           int                         `json:"terminal_scrollback,omitempty"`           // Scrollback buffer lines (1000-100000, default 10000)
+	TerminalSmoothScroll         bool                        `json:"terminal_smooth_scroll"`                  // Smooth scrolling in the integrated terminal
 	FontFamily                   string                      `json:"font_family"`                             // UI body font
 	MonoFontFamily               string                      `json:"mono_font_family"`                        // Code & terminal font
 	ExpandThinking               bool                        `json:"expand_thinking"`                         // Auto-expand thinking blocks
@@ -254,6 +259,11 @@ func DefaultUserPreferences() UserPreferences {
 		Theme:                        "dark",
 		CodeTheme:                    "github-dark",
 		TerminalTheme:                "nex-dark",
+		TerminalFontSize:             13,
+		TerminalCursorStyle:          "block",
+		TerminalCursorBlink:          true,
+		TerminalScrollback:           10000,
+		TerminalSmoothScroll:         true,
 		FontFamily:                   "Inter, system-ui, sans-serif",
 		MonoFontFamily:               "JetBrains Mono, Menlo, monospace",
 		ExpandThinking:               false,

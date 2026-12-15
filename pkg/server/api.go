@@ -311,6 +311,26 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 			prefs.GoalMaxConsecutiveNoProgress = 5
 		}
 		prefs.TerminalTheme = strings.TrimSpace(prefs.TerminalTheme)
+		if prefs.TerminalFontSize <= 0 {
+			prefs.TerminalFontSize = 13
+		} else if prefs.TerminalFontSize < 10 {
+			prefs.TerminalFontSize = 10
+		} else if prefs.TerminalFontSize > 24 {
+			prefs.TerminalFontSize = 24
+		}
+		prefs.TerminalCursorStyle = strings.ToLower(strings.TrimSpace(prefs.TerminalCursorStyle))
+		switch prefs.TerminalCursorStyle {
+		case "block", "bar", "underline":
+		default:
+			prefs.TerminalCursorStyle = "block"
+		}
+		if prefs.TerminalScrollback <= 0 {
+			prefs.TerminalScrollback = 10000
+		} else if prefs.TerminalScrollback < 1000 {
+			prefs.TerminalScrollback = 1000
+		} else if prefs.TerminalScrollback > 100000 {
+			prefs.TerminalScrollback = 100000
+		}
 		prefs.GoalVerifierProviderID = strings.TrimSpace(prefs.GoalVerifierProviderID)
 		prefs.GoalVerifierModelID = strings.TrimSpace(prefs.GoalVerifierModelID)
 		if err := s.store.SaveUserPreferences(r.Context(), prefs); err != nil {

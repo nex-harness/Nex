@@ -9,7 +9,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "ghostty-web": "^0.3.0",
+    "ghostty-web": "^0.4.0",
     "jsqr": "^1.4.0",
     "lucide-react": "^0.475.0",
     "mygo-runtime": "0.10.0",

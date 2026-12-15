@@ -36,7 +36,17 @@ import {
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '../core/protocol';
 import { useNexStore } from '../core/store';
-import { TERMINAL_THEMES } from '../core/terminalThemes';
+import {
+  resolveTerminalFontSize,
+  resolveTerminalPrefs,
+  resolveTerminalScrollback,
+  TERMINAL_FONT_SIZE_MAX,
+  TERMINAL_FONT_SIZE_MIN,
+  TERMINAL_SCROLLBACK_MAX,
+  TERMINAL_SCROLLBACK_MIN,
+  type TerminalCursorStyle,
+} from '../core/terminalPrefs';
+import { resolveTerminalTheme, TERMINAL_THEMES } from '../core/terminalThemes';
 import { ModelMeta, ProviderRecord, SettingsSectionId, UserPreferences } from '../core/types';
 import { hostBridge } from '../host/bridge';
 import { formatMsg, type LocaleCode, type MessageKey, SUPPORTED_LOCALES } from '../i18n/messages';
@@ -1203,7 +1213,31 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
   const [runnerBadgeStyle, setRunnerBadgeStyle] = useState<'tinted' | 'neutral'>(
     preferences.runner_badge_style || 'tinted',
   );
+  const initialTerminalPrefs = resolveTerminalPrefs(preferences);
+  const [terminalFontSize, setTerminalFontSize] = useState(initialTerminalPrefs.fontSize);
+  const [terminalCursorStyle, setTerminalCursorStyle] = useState<TerminalCursorStyle>(
+    initialTerminalPrefs.cursorStyle,
+  );
+  const [terminalCursorBlink, setTerminalCursorBlink] = useState(initialTerminalPrefs.cursorBlink);
+  const [terminalScrollback, setTerminalScrollback] = useState(String(initialTerminalPrefs.scrollback));
+  const [terminalSmoothScroll, setTerminalSmoothScroll] = useState(initialTerminalPrefs.smoothScroll);
+  const resolvedTerminalTheme = resolveTerminalTheme(preferences.terminal_theme);
   const [saving, setSaving] = useState(false);
+
+  // Preferences arrive asynchronously during bootstrap; resync drafts once the
+  // server snapshot changes so a reload on the settings view shows saved values.
+  useEffect(() => {
+    setSansFont(preferences.font_family);
+    setMonoFont(preferences.mono_font_family);
+    setExpandThinking(preferences.expand_thinking);
+    setRunnerBadgeStyle(preferences.runner_badge_style || 'tinted');
+    const termPrefs = resolveTerminalPrefs(preferences);
+    setTerminalFontSize(termPrefs.fontSize);
+    setTerminalCursorStyle(termPrefs.cursorStyle);
+    setTerminalCursorBlink(termPrefs.cursorBlink);
+    setTerminalScrollback(String(termPrefs.scrollback));
+    setTerminalSmoothScroll(termPrefs.smoothScroll);
+  }, [preferences]);
 
   const chooseRunnerBadgeStyle = async (style: 'tinted' | 'neutral') => {
     setRunnerBadgeStyle(style);
@@ -1227,6 +1261,11 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
           mono_font_family: monoFont.trim() || preferences.mono_font_family,
           expand_thinking: expandThinking,
           runner_badge_style: runnerBadgeStyle,
+          terminal_font_size: resolveTerminalFontSize(terminalFontSize),
+          terminal_cursor_style: terminalCursorStyle,
+          terminal_cursor_blink: terminalCursorBlink,
+          terminal_scrollback: resolveTerminalScrollback(terminalScrollback),
+          terminal_smooth_scroll: terminalSmoothScroll,
         }),
       }).catch(() => {});
       await refreshInitialData();
@@ -1470,6 +1509,110 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
           </div>
         </div>
 
+        <div className="space-y-3 px-5 py-4">
+          <div>
+            <div className="text-ui-base font-medium text-foreground">
+              {formatMsg(locale, 'settings.terminalOptions')}
+            </div>
+            <p className="mt-1 text-ui-sm leading-relaxed text-foreground-subtle">
+              {formatMsg(locale, 'settings.terminalOptionsDesc')}
+            </p>
+          </div>
+          <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
+            <SettingsRow
+              label={formatMsg(locale, 'settings.terminalFontSize')}
+              description={formatMsg(locale, 'settings.terminalFontSizeDesc')}
+            >
+              <input
+                type="range"
+                min={TERMINAL_FONT_SIZE_MIN}
+                max={TERMINAL_FONT_SIZE_MAX}
+                value={terminalFontSize}
+                data-testid="terminal-font-size-range"
+                onChange={(e) => setTerminalFontSize(Number(e.target.value))}
+                className="min-w-0 flex-1 cursor-pointer accent-brand-blue"
+              />
+              <span className="w-10 shrink-0 text-right font-mono text-ui-sm tabular-nums text-foreground">
+                {terminalFontSize}px
+              </span>
+            </SettingsRow>
+
+            <SettingsRow
+              label={formatMsg(locale, 'settings.terminalCursorStyle')}
+              description={formatMsg(locale, 'settings.terminalCursorStyleDesc')}
+            >
+              <div className="inline-flex items-center rounded-lg bg-selected/80 p-0.5 text-ui-xs">
+                {(
+                  [
+                    { id: 'block', labelKey: 'settings.terminalCursorStyleBlock' },
+                    { id: 'bar', labelKey: 'settings.terminalCursorStyleBar' },
+                    { id: 'underline', labelKey: 'settings.terminalCursorStyleUnderline' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`terminal-cursor-style-${opt.id}`}
+                    onClick={() => setTerminalCursorStyle(opt.id)}
+                    className={`rounded-md px-2.5 py-1 font-medium transition-all ${
+                      terminalCursorStyle === opt.id
+                        ? 'bg-background text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
+                        : 'text-foreground-subtle hover:text-foreground'
+                    }`}
+                  >
+                    {formatMsg(locale, opt.labelKey)}
+                  </button>
+                ))}
+              </div>
+            </SettingsRow>
+
+            <SettingsRow
+              label={formatMsg(locale, 'settings.terminalCursorBlink')}
+              description={formatMsg(locale, 'settings.terminalCursorBlinkDesc')}
+            >
+              <Toggle
+                checked={terminalCursorBlink}
+                onChange={setTerminalCursorBlink}
+                label={formatMsg(locale, 'settings.terminalCursorBlink')}
+                testId="terminal-cursor-blink-toggle"
+              />
+            </SettingsRow>
+
+            <SettingsRow
+              label={formatMsg(locale, 'settings.terminalScrollback')}
+              description={formatMsg(locale, 'settings.terminalScrollbackDesc')}
+            >
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min={TERMINAL_SCROLLBACK_MIN}
+                  max={TERMINAL_SCROLLBACK_MAX}
+                  step={1000}
+                  value={terminalScrollback}
+                  data-testid="terminal-scrollback-input"
+                  onChange={(e) => setTerminalScrollback(e.target.value)}
+                  className={`${settingsInputClass} w-28 text-right font-mono tabular-nums`}
+                />
+                <span className="shrink-0 text-ui-sm text-foreground-subtle">
+                  {formatMsg(locale, 'settings.terminalScrollbackUnit')}
+                </span>
+              </div>
+            </SettingsRow>
+
+            <SettingsRow
+              label={formatMsg(locale, 'settings.terminalSmoothScroll')}
+              description={formatMsg(locale, 'settings.terminalSmoothScrollDesc')}
+            >
+              <Toggle
+                checked={terminalSmoothScroll}
+                onChange={setTerminalSmoothScroll}
+                label={formatMsg(locale, 'settings.terminalSmoothScroll')}
+                testId="terminal-smooth-scroll-toggle"
+              />
+            </SettingsRow>
+          </div>
+        </div>
+
         <div className="space-y-2 px-5 py-4">
           <div className="text-ui-base font-medium text-foreground">
             {formatMsg(locale, 'settings.livePreview')}
@@ -1479,11 +1622,47 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
             style={{ fontFamily: monoFont || undefined, fontSize: `${Math.max(11, uiFontPx - 1)}px` }}
             code={`export async function reviewPatch(patch: string) {\n  const diff = await readDiff(patch);\n  return diff.hunks.map((hunk) => hunk.header);\n}`}
           />
+          <div
+            data-testid="terminal-settings-preview"
+            style={{
+              backgroundColor: resolvedTerminalTheme.theme.background,
+              color: resolvedTerminalTheme.theme.foreground,
+              fontFamily: monoFont || undefined,
+              fontSize: `${terminalFontSize}px`,
+            }}
+            className="nex-term-preview overflow-hidden rounded-xl border border-border px-4 py-3 font-mono"
+          >
+            <div className="flex items-center gap-1.5">
+              <span style={{ color: resolvedTerminalTheme.theme.green }}>➜</span>
+              <span style={{ color: resolvedTerminalTheme.theme.cyan }}>~/nex</span>
+              <span>git status</span>
+            </div>
+            <div style={{ color: resolvedTerminalTheme.theme.brightBlack }}>
+              On branch main · working tree clean
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span style={{ color: resolvedTerminalTheme.theme.green }}>➜</span>
+              <span style={{ color: resolvedTerminalTheme.theme.cyan }}>~/nex</span>
+              <span>echo $SHELL</span>
+              <span
+                data-testid="terminal-preview-cursor"
+                data-cursor-style={terminalCursorStyle}
+                className={`nex-term-cursor nex-term-cursor-${terminalCursorStyle}${
+                  terminalCursorBlink ? '' : ' nex-term-cursor-static'
+                }`}
+                style={{
+                  backgroundColor:
+                    resolvedTerminalTheme.theme.cursor || resolvedTerminalTheme.theme.foreground,
+                }}
+              />
+            </div>
+          </div>
         </div>
 
         <div className="flex items-center justify-end gap-2 px-5 py-4">
           <button
             type="button"
+            data-testid="appearance-save-btn"
             disabled={saving}
             onClick={() => void saveAppearance()}
             className="h-8 rounded-lg bg-primary px-4 text-ui-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"

@@ -256,6 +256,55 @@ func TestPreferencesTerminalThemeRoundTrip(t *testing.T) {
 	}
 }
 
+func TestPreferencesTerminalOptionsRoundTrip(t *testing.T) {
+	_, ts, _ := newTestServer(t, http.DefaultClient)
+
+	putPrefs := func(body string) store.UserPreferences {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/preferences", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PUT /api/v1/preferences status=%d", resp.StatusCode)
+		}
+		var saved store.UserPreferences
+		if err := json.NewDecoder(resp.Body).Decode(&saved); err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	}
+
+	saved := putPrefs(`{"terminal_font_size":18,"terminal_cursor_style":" UNDERLINE ","terminal_cursor_blink":false,"terminal_scrollback":50000,"terminal_smooth_scroll":false}`)
+	if saved.TerminalFontSize != 18 || saved.TerminalCursorStyle != "underline" || saved.TerminalCursorBlink || saved.TerminalScrollback != 50000 || saved.TerminalSmoothScroll {
+		t.Fatalf("unexpected normalized terminal prefs: %+v", saved)
+	}
+
+	getResp, err := http.Get(ts.URL + "/api/v1/preferences")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer getResp.Body.Close()
+	var loaded store.UserPreferences
+	if err := json.NewDecoder(getResp.Body).Decode(&loaded); err != nil {
+		t.Fatal(err)
+	}
+	if loaded.TerminalFontSize != 18 || loaded.TerminalCursorStyle != "underline" || loaded.TerminalCursorBlink || loaded.TerminalScrollback != 50000 || loaded.TerminalSmoothScroll {
+		t.Fatalf("expected persisted terminal prefs, got %+v", loaded)
+	}
+
+	clamped := putPrefs(`{"terminal_font_size":99,"terminal_cursor_style":"bogus","terminal_scrollback":10}`)
+	if clamped.TerminalFontSize != 24 || clamped.TerminalCursorStyle != "block" || clamped.TerminalScrollback != 1000 {
+		t.Fatalf("expected clamped terminal prefs, got %+v", clamped)
+	}
+}
+
 func TestRunnerBrowseDirsEndpointAndCRUDRoutes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

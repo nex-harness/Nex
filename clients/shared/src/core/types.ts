@@ -137,6 +137,11 @@ export interface UserPreferences {
   theme: 'dark' | 'light' | 'system';
   code_theme: string;
   terminal_theme?: string;
+  terminal_font_size?: number;
+  terminal_cursor_style?: 'block' | 'bar' | 'underline' | string;
+  terminal_cursor_blink?: boolean;
+  terminal_scrollback?: number;
+  terminal_smooth_scroll?: boolean;
   font_family: string;
   mono_font_family: string;
   expand_thinking: boolean;
