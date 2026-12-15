@@ -78,6 +78,9 @@ func TestSnapshotJSONOrderingAndToolReadOnly(t *testing.T) {
 	if tool.IsReadOnly(json.RawMessage(`{"action":"eval","expression":"1+1"}`)) {
 		t.Fatalf("eval must not be read-only")
 	}
+	if tool.ParallelSafe() {
+		t.Fatalf("browser actions share one session and must stay serialized")
+	}
 }
 
 func TestCDPClientScreencastAndHandoffWithMockServer(t *testing.T) {

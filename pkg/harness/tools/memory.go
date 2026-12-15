@@ -53,6 +53,9 @@ func (t *memorySaveTool) Name() string                  { return "memory_save" }
 func (t *memorySaveTool) Category() string              { return "system" }
 func (t *memorySaveTool) IsReadOnly(json.RawMessage) bool { return true }
 
+// Writes the memory store; keep saves serialized so same-title upserts stay deterministic.
+func (t *memorySaveTool) ParallelSafe() bool { return false }
+
 func (t *memorySaveTool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{
 		Name:     "memory_save",
@@ -299,6 +302,9 @@ func NewMemoryDeleteTool(st MemoryStore) Tool {
 func (t *memoryDeleteTool) Name() string                  { return "memory_delete" }
 func (t *memoryDeleteTool) Category() string              { return "system" }
 func (t *memoryDeleteTool) IsReadOnly(json.RawMessage) bool { return true }
+
+// Mutates the memory store; keep deletes serialized with other memory writes.
+func (t *memoryDeleteTool) ParallelSafe() bool { return false }
 
 func (t *memoryDeleteTool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{

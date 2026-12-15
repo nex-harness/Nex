@@ -96,6 +96,9 @@ func (t *AskUserQuestionTool) Name() string                      { return "ask_u
 func (t *AskUserQuestionTool) Category() string                  { return "system" }
 func (t *AskUserQuestionTool) IsReadOnly(_ json.RawMessage) bool { return true }
 
+// Prompts are rendered in a single UI card slot; concurrent questions would overwrite each other.
+func (t *AskUserQuestionTool) ParallelSafe() bool { return false }
+
 func (t *AskUserQuestionTool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{
 		Name:        "ask_user_question",

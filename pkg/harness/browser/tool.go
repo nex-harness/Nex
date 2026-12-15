@@ -20,6 +20,9 @@ type BrowserTool struct {
 func (b *BrowserTool) Name() string     { return "browser" }
 func (b *BrowserTool) Category() string { return "system" }
 
+// Navigation/observation actions share one browser session and must keep their call order.
+func (b *BrowserTool) ParallelSafe() bool { return false }
+
 type browserArgs struct {
 	Action        string   `json:"action"`
 	TabID         string   `json:"tab_id,omitempty"`

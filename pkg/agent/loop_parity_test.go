@@ -236,6 +236,82 @@ func TestLoopParallelReadOnlyToolsAndDeterministicOrder(t *testing.T) {
 	}
 }
 
+// serialReadTool is read-only but opts out of parallel batching (e.g. ask_user_question,
+// browser, memory_save), mirroring tools that share UI slots or mutable state.
+type serialReadTool struct {
+	*funcTool
+}
+
+func (t *serialReadTool) ParallelSafe() bool { return false }
+
+func TestLoopSerializesReadOnlyToolOptingOutOfParallel(t *testing.T) {
+	var inFlight, maxInFlight atomic.Int32
+	mk := func(name string) tools.Tool {
+		return &serialReadTool{funcTool: &funcTool{
+			name:     name,
+			readOnly: true,
+			fn: func(_ context.Context, _ json.RawMessage) (tools.Result, error) {
+				n := inFlight.Add(1)
+				for {
+					prev := maxInFlight.Load()
+					if n <= prev || maxInFlight.CompareAndSwap(prev, n) {
+						break
+					}
+				}
+				time.Sleep(20 * time.Millisecond)
+				inFlight.Add(-1)
+				return tools.Result{Output: "ok:" + name}, nil
+			},
+		}}
+	}
+
+	prov := &scriptedProvider{
+		turns: []func(req *ai.StreamRequest) []ai.StreamEvent{
+			func(_ *ai.StreamRequest) []ai.StreamEvent {
+				msg := &ai.Message{
+					Role: ai.RoleAssistant,
+					Content: []ai.ContentBlock{
+						ai.ToolCallBlock("tc_a", "serial_a", json.RawMessage(`{}`)),
+						ai.ToolCallBlock("tc_b", "serial_b", json.RawMessage(`{}`)),
+					},
+				}
+				return []ai.StreamEvent{{Type: ai.StreamEventDone, Message: msg, StopReason: ai.StopReasonToolUse}}
+			},
+			func(req *ai.StreamRequest) []ai.StreamEvent {
+				var order []string
+				for _, m := range req.Messages {
+					if m.Role == ai.RoleToolResult {
+						order = append(order, m.ToolCallID+":"+m.PlainText())
+					}
+				}
+				if len(order) != 2 || order[0] != "tc_a:ok:serial_a" || order[1] != "tc_b:ok:serial_b" {
+					t.Errorf("unexpected tool result order: %v", order)
+				}
+				return []ai.StreamEvent{{
+					Type:       ai.StreamEventDone,
+					Message:    &ai.Message{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("done")}},
+					StopReason: ai.StopReasonEndTurn,
+				}}
+			},
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	loop := NewLoop(LoopConfig{
+		Model:    "deepseek-flash",
+		Provider: prov,
+		Tools:    []tools.Tool{mk("serial_a"), mk("serial_b")},
+	}, nil)
+	prompt := ai.NewUserTextMessage("ask both")
+	if _, err := loop.Run(ctx, &prompt); err != nil {
+		t.Fatalf("serial batch failed: %v", err)
+	}
+	if got := maxInFlight.Load(); got != 1 {
+		t.Fatalf("expected serialized execution, max in-flight = %d", got)
+	}
+}
+
 type schemaTool struct {
 	name     string
 	schema   json.RawMessage
