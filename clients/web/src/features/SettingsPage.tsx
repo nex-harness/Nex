@@ -2244,6 +2244,9 @@ function ProvidersAndModelsSection({
                     <option value="openai_chat">OpenAI Chat Completions (/chat/completions)</option>
                     <option value="anthropic">Anthropic Messages (/v1/messages)</option>
                   </select>
+                  <span className="block text-ui-xs text-foreground-subtlest">
+                    {formatMsg(locale, 'settings.apiFormatHint')}
+                  </span>
                 </label>
 
                 <label className="block space-y-1.5">

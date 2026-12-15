@@ -820,6 +820,7 @@ export const zhCN = {
   "settings.providerEnabled": "启用供应商",
   "settings.deleteProvider": "删除供应商",
   "settings.apiFormat": "API 格式",
+  "settings.apiFormatHint": "Responses 会为官方 OpenAI/Codex 保留推理状态；若本地服务（如 llama.cpp）在 /v1/responses 拒绝 reasoning item，请改用 Chat Completions。",
   "settings.hideApiKey": "隐藏密钥",
   "settings.showApiKey": "显示密钥",
   "settings.providerId": "供应商 ID",
