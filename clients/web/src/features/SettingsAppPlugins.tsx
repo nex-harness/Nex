@@ -452,7 +452,7 @@ export function SettingsAppPlugins({ onFlash }: { onFlash: (msg: string) => void
       <SectionHeading
         title={formatMsg(locale, 'appPlugins.marketTitle')}
         description={formatMsg(locale, 'appPlugins.marketDesc', {
-          source: catalog?.source_url || 'https://api.nex.tylinux.cn/v1/plugins',
+          source: catalog?.source_url || 'https://api.nex.xnure.com/v1/plugins',
         })}
       />
 

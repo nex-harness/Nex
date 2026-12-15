@@ -42,7 +42,7 @@ type Config struct {
 	BuildSHA                   string          // Server short commit hash (exposed for debug/about diagnostics)
 	ReleaseManifestURL         string          // Optional URL pointing to GitHub/Gitea Release manifest.json / version.json
 	AppReleaseAPIURL           string          // Optional URL overriding GitHub Releases latest API for server/desktop update checks
-	PluginCatalogURL           string          // Optional URL overriding https://api.nex.tylinux.cn/v1/plugins for marketplace catalog
+	PluginCatalogURL           string          // Optional URL overriding https://api.nex.xnure.com/v1/plugins for marketplace catalog
 	MinRunnerProtocolVersion   int             // Minimum runner protocol_version required (defaults to protocol.MinRunnerProtocolVersion)
 	RequiredRunnerCapabilities []string        // Optional capabilities required for compatibility gating
 	StaticFS                   fs.FS           // Optional embedded clients/web/dist filesystem

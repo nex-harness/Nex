@@ -1447,7 +1447,7 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
         driver: 'openai_chat',
         models: [{ id: 'anthropic/claude-sonnet-4', display_name: 'Claude Sonnet 4' }],
       },
-      download_url: 'https://api.nex.tylinux.cn/downloads/nex-plugin-openrouter.nexapp',
+      download_url: 'https://api.nex.xnure.com/downloads/nex-plugin-openrouter.nexapp',
       sha256: 'deadbeef',
       official: true,
       author: 'Nex Official',
@@ -1464,7 +1464,7 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
           official: [catalogItem],
           community: [],
           updated_at: 1797340000,
-          source_url: 'https://api.nex.tylinux.cn/v1/plugins',
+          source_url: 'https://api.nex.xnure.com/v1/plugins',
         });
       }
       if (url.endsWith('/api/v1/app-plugins') && method === 'GET') {

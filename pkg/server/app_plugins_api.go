@@ -20,7 +20,7 @@ import (
 	"github.com/nex-harness/nex/pkg/store"
 )
 
-const defaultPluginCatalogURL = "https://api.nex.tylinux.cn/v1/plugins"
+const defaultPluginCatalogURL = "https://api.nex.xnure.com/v1/plugins"
 
 type pluginCatalogItem struct {
 	ID               string           `json:"id"`
