@@ -579,6 +579,13 @@ func (t *Tool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, o
 				post(func() { pendingAsync--; _ = reject(vm.ToValue("MCP namespace unavailable in this workspace")) })
 				return
 			}
+			if !pool.IsCodemodeExposure(namespace) {
+				post(func() {
+					pendingAsync--
+					_ = reject(vm.ToValue("MCP namespace is not exposed via codemode (it uses direct or deferred exposure)"))
+				})
+				return
+			}
 			// Resolve permissions against the live local descriptor, even if discovery used cached metadata.
 			readOnly := pool.liveReadOnly(execCtx, namespace, toolName)
 			if t.authorizer != nil {

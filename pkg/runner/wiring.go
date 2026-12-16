@@ -755,13 +755,15 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 	}
 	extraTools = append(extraTools, cmTool)
 
-	// 1b. Anthropic-style Tool Search for direct-exposure MCP servers: no
-	//     upfront schemas — a single `tool_search` tool discovers tools on demand,
-	//     and matched tools become first-class (mcp__<ns>__<tool>) for the rest of
-	//     the session. The guard enforces workspace visibility; plugin OnToolCall
-	//     hooks and interactive approval are handled by the agent loop (the adapter
-	//     exposes HookToolName so policies still match "<ns>.<tool>").
-	directGuard := func(callCtx context.Context, fullName string, _ json.RawMessage) error {
+	// 1b. Top-level MCP exposure, one discovery surface per server:
+	//     - "deferred": Anthropic Tool Search — a single `tool_search` tool
+	//       discovers tools on demand, and matched tools become first-class
+	//       (mcp__<ns>__<tool>) for the rest of the session.
+	//     - "direct": every tool is mounted upfront as a first-class top-level tool.
+	//     The guard enforces workspace visibility; plugin OnToolCall hooks and
+	//     interactive approval are handled by the agent loop (the adapter exposes
+	//     HookToolName so policies still match "<ns>.<tool>").
+	mcpVisibilityGuard := func(callCtx context.Context, fullName string, _ json.RawMessage) error {
 		if ns, _, ok := strings.Cut(fullName, "."); ok && ns != "" {
 			if !pool.IsNamespaceVisibleInWorkspace(ns, sess.WorkspacePath) {
 				return fmt.Errorf("MCP server %q is hidden or disabled in workspace %s", ns, sess.WorkspacePath)
@@ -769,8 +771,14 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 		}
 		return nil
 	}
+	if pool.HasDeferredExposureServers(sess.WorkspacePath) {
+		extraTools = append(extraTools, codemode.NewToolSearchTool(pool, sess.WorkspacePath, sess.ID, mcpVisibilityGuard, w.mcpRetrieved))
+	}
 	if pool.HasDirectExposureServers(sess.WorkspacePath) {
-		extraTools = append(extraTools, codemode.NewToolSearchTool(pool, sess.WorkspacePath, sess.ID, directGuard, w.mcpRetrieved))
+		pool.HydrateLocalExposure(ctx, sess.WorkspacePath, "direct")
+		for _, e := range pool.DirectToolEntries(sess.WorkspacePath) {
+			extraTools = append(extraTools, codemode.NewMCPToolAdapter(pool, e, sess.WorkspacePath, mcpVisibilityGuard))
+		}
 	}
 
 	if mcpSummary := pool.NamespaceSummaryPromptForWorkspace(sess.WorkspacePath); mcpSummary != "" {

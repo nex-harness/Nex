@@ -15,22 +15,26 @@ import (
 	"github.com/nex-harness/nex/pkg/store"
 )
 
-// Direct exposure follows the Anthropic Tool Search pattern: no MCP tool
-// schemas are mounted upfront. The model sees a single `tool_search` tool,
-// searches on demand, and matched tools are dynamically exposed as first-class
-// tools for the rest of the session (named mcp__<namespace>__<tool>, matching
-// the Claude Code / Codex / DSH convention).
+// Exposure modes implemented here:
+//   - "direct": every tool is mounted upfront as a first-class top-level tool
+//     (named mcp__<namespace>__<tool>, matching the Claude Code / Codex / DSH
+//     convention).
+//   - "deferred": Anthropic Tool Search. Nothing is mounted upfront except a
+//     single `tool_search` tool; matched tools are promoted to first-class tools
+//     for the rest of the session.
+//
+// Both share the same adapter; only discovery differs.
 
-// directToolNameMaxLen matches the strictest provider tool-name limit (OpenAI: ^[a-zA-Z0-9_-]{1,64}).
-const directToolNameMaxLen = 64
+// mcpToolNameMaxLen matches the strictest provider tool-name limit (OpenAI: ^[a-zA-Z0-9_-]{1,64}).
+const mcpToolNameMaxLen = 64
 
-var directNameSanitizer = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
+var mcpToolNameSanitizer = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
 
-// SanitizeDirectToolName maps "<namespace>.<tool>" to a provider-safe top-level
+// SanitizeMCPToolName maps "<namespace>.<tool>" to a provider-safe top-level
 // tool name: "vision.analyze_image" -> "mcp__vision__analyze_image".
-func SanitizeDirectToolName(namespace, toolName string) string {
+func SanitizeMCPToolName(namespace, toolName string) string {
 	sanitize := func(s string) string {
-		s = directNameSanitizer.ReplaceAllString(strings.TrimSpace(s), "_")
+		s = mcpToolNameSanitizer.ReplaceAllString(strings.TrimSpace(s), "_")
 		return strings.Trim(s, "_")
 	}
 	ns, name := sanitize(namespace), sanitize(toolName)
@@ -41,18 +45,18 @@ func SanitizeDirectToolName(namespace, toolName string) string {
 		name = "tool"
 	}
 	full := "mcp__" + ns + "__" + name
-	if len(full) > directToolNameMaxLen {
+	if len(full) > mcpToolNameMaxLen {
 		// Keep the truncated name unique by appending a short hash of the original
 		// name; otherwise two long tool names sharing a 64-char prefix would collide
 		// and silently shadow each other in the tool registry.
 		suffix := "_" + shortToolNameHash(full)
-		keep := directToolNameMaxLen - len(suffix)
+		keep := mcpToolNameMaxLen - len(suffix)
 		if keep < 0 {
 			keep = 0
 		}
 		full = strings.TrimRight(full[:keep], "_") + suffix
-		if len(full) > directToolNameMaxLen {
-			full = full[:directToolNameMaxLen]
+		if len(full) > mcpToolNameMaxLen {
+			full = full[:mcpToolNameMaxLen]
 		}
 	}
 	return full
@@ -65,9 +69,9 @@ func shortToolNameHash(s string) string {
 	return fmt.Sprintf("%08x", h.Sum32())
 }
 
-// DirectToolEntries returns the catalog entries of every MCP server that is
-// enabled, visible in workspacePath, and configured with exposure "direct".
-func (p *Pool) DirectToolEntries(workspacePath string) []ToolEntry {
+// exposureToolEntries returns the catalog entries of every MCP server that is
+// enabled, visible in workspacePath, and configured with the given exposure.
+func (p *Pool) exposureToolEntries(workspacePath, exposure string) []ToolEntry {
 	p = p.scoped(workspacePath)
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -77,7 +81,7 @@ func (p *Pool) DirectToolEntries(workspacePath string) []ToolEntry {
 		if !ok {
 			continue
 		}
-		if store.NormalizeMCPExposure(srv.Exposure) != "direct" {
+		if store.NormalizeMCPExposure(srv.Exposure) != exposure {
 			continue
 		}
 		if !p.isNamespaceVisibleLocked(t.Namespace, workspacePath) {
@@ -89,12 +93,24 @@ func (p *Pool) DirectToolEntries(workspacePath string) []ToolEntry {
 	return out
 }
 
-// HasDirectExposureServers reports whether any enabled, workspace-visible MCP
-// server is configured with direct exposure. Unlike DirectToolEntries it also
+// DeferredToolEntries returns the catalog entries of servers configured with
+// exposure "deferred" (discovered through `tool_search`).
+func (p *Pool) DeferredToolEntries(workspacePath string) []ToolEntry {
+	return p.exposureToolEntries(workspacePath, "deferred")
+}
+
+// DirectToolEntries returns the catalog entries of servers configured with
+// exposure "direct" (mounted upfront as top-level tools).
+func (p *Pool) DirectToolEntries(workspacePath string) []ToolEntry {
+	return p.exposureToolEntries(workspacePath, "direct")
+}
+
+// HasExposureServers reports whether any enabled, workspace-visible MCP server
+// is configured with the given exposure. Unlike the entry listings it also
 // considers configured local servers whose catalog has not been hydrated yet, so
-// the runner still mounts `tool_search` for them.
-func (p *Pool) HasDirectExposureServers(workspacePath string) bool {
-	if len(p.DirectToolEntries(workspacePath)) > 0 {
+// the runner still mounts `tool_search` (or direct tools) for them.
+func (p *Pool) HasExposureServers(workspacePath, exposure string) bool {
+	if len(p.exposureToolEntries(workspacePath, exposure)) > 0 {
 		return true
 	}
 	sp := p.scoped(workspacePath)
@@ -104,7 +120,7 @@ func (p *Pool) HasDirectExposureServers(workspacePath string) bool {
 		if !rec.Enabled {
 			continue
 		}
-		if store.NormalizeMCPExposure(rec.Exposure) != "direct" {
+		if store.NormalizeMCPExposure(rec.Exposure) != exposure {
 			continue
 		}
 		if !sp.isNamespaceVisibleLocked(name, workspacePath) {
@@ -115,9 +131,21 @@ func (p *Pool) HasDirectExposureServers(workspacePath string) bool {
 	return false
 }
 
-// hydrateDirectLocal lazily hydrates uncached runner-local MCP servers that are
-// configured with direct exposure, so tool_search can discover their tools.
-func (p *Pool) hydrateDirectLocal(ctx context.Context, workspacePath string) {
+// HasDeferredExposureServers reports whether any server is exposed via
+// `tool_search` dynamic discovery.
+func (p *Pool) HasDeferredExposureServers(workspacePath string) bool {
+	return p.HasExposureServers(workspacePath, "deferred")
+}
+
+// HasDirectExposureServers reports whether any server mounts all its tools
+// upfront as top-level tools.
+func (p *Pool) HasDirectExposureServers(workspacePath string) bool {
+	return p.HasExposureServers(workspacePath, "direct")
+}
+
+// HydrateLocalExposure lazily hydrates uncached runner-local MCP servers that
+// use the given exposure, so their tools can be discovered/mounted.
+func (p *Pool) HydrateLocalExposure(ctx context.Context, workspacePath, exposure string) {
 	p = p.scoped(workspacePath)
 	p.mu.Lock()
 	var names []string
@@ -125,7 +153,7 @@ func (p *Pool) hydrateDirectLocal(ctx context.Context, workspacePath string) {
 		if !rec.Enabled || (rec.HostMode != "" && rec.HostMode != "runner_local") {
 			continue
 		}
-		if store.NormalizeMCPExposure(rec.Exposure) != "direct" {
+		if store.NormalizeMCPExposure(rec.Exposure) != exposure {
 			continue
 		}
 		if _, inProc := p.customLocal[name]; inProc {
@@ -146,40 +174,46 @@ func (p *Pool) hydrateDirectLocal(ctx context.Context, workspacePath string) {
 	}
 }
 
-// DirectToolGuard runs before every direct tool invocation: workspace visibility
-// and plugin hooks. Interactive approval is NOT handled here — the agent loop
-// already prompts for non-read-only tools.
-type DirectToolGuard func(ctx context.Context, fullName string, args json.RawMessage) error
+// hydrateDeferredLocal hydrates uncached runner-local deferred servers so
+// tool_search can discover their tools.
+func (p *Pool) hydrateDeferredLocal(ctx context.Context, workspacePath string) {
+	p.HydrateLocalExposure(ctx, workspacePath, "deferred")
+}
 
-// DirectMCPTool adapts one MCP catalog ToolEntry into a native top-level tools.Tool.
-type DirectMCPTool struct {
+// MCPToolGuard runs before every top-level MCP tool invocation (visibility check).
+// Plugin OnToolCall hooks and interactive approval are owned by the agent loop.
+type MCPToolGuard func(ctx context.Context, fullName string, args json.RawMessage) error
+
+// MCPToolAdapter adapts one MCP catalog ToolEntry into a native top-level tools.Tool.
+type MCPToolAdapter struct {
 	pool      *Pool
 	entry     ToolEntry
 	toolName  string
 	workspace string
-	guard     DirectToolGuard
+	guard     MCPToolGuard
 }
 
-// NewDirectMCPTool builds the top-level adapter for one direct-exposure catalog entry.
-func NewDirectMCPTool(pool *Pool, entry ToolEntry, workspacePath string, guard DirectToolGuard) *DirectMCPTool {
-	return &DirectMCPTool{
+// NewMCPToolAdapter builds the top-level adapter for one catalog entry (used by
+// both direct eager mounting and deferred tool_search promotion).
+func NewMCPToolAdapter(pool *Pool, entry ToolEntry, workspacePath string, guard MCPToolGuard) *MCPToolAdapter {
+	return &MCPToolAdapter{
 		pool:      pool,
 		entry:     entry,
-		toolName:  SanitizeDirectToolName(entry.Namespace, entry.Name),
+		toolName:  SanitizeMCPToolName(entry.Namespace, entry.Name),
 		workspace: workspacePath,
 		guard:     guard,
 	}
 }
 
-func (t *DirectMCPTool) Name() string     { return t.toolName }
-func (t *DirectMCPTool) Category() string { return "mcp" }
+func (t *MCPToolAdapter) Name() string     { return t.toolName }
+func (t *MCPToolAdapter) Category() string { return "mcp" }
 
 // HookToolName returns the catalog full name ("<namespace>.<tool>") used when
 // matching plugin OnToolCall policies, keeping hook keys stable across the
 // codemode and direct-exposure paths.
-func (t *DirectMCPTool) HookToolName() string { return t.entry.FullName }
+func (t *MCPToolAdapter) HookToolName() string { return t.entry.FullName }
 
-func (t *DirectMCPTool) IsReadOnly(_ json.RawMessage) bool {
+func (t *MCPToolAdapter) IsReadOnly(_ json.RawMessage) bool {
 	// Prefer the freshest catalog entry so an annotation change (e.g. a write
 	// tool reclassified as read-only or vice versa) is honored without respawning.
 	if e, ok := t.pool.LookupEntry(t.entry.Namespace, t.entry.Name); ok {
@@ -188,7 +222,7 @@ func (t *DirectMCPTool) IsReadOnly(_ json.RawMessage) bool {
 	return t.entry.ReadOnly
 }
 
-func (t *DirectMCPTool) Definition() ai.ToolDefinition {
+func (t *MCPToolAdapter) Definition() ai.ToolDefinition {
 	desc := strings.TrimSpace(t.entry.Description)
 	if desc == "" {
 		desc = "MCP tool " + t.entry.FullName
@@ -205,7 +239,7 @@ func (t *DirectMCPTool) Definition() ai.ToolDefinition {
 	}
 }
 
-func (t *DirectMCPTool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, _ tools.UpdateFunc) (tools.Result, error) {
+func (t *MCPToolAdapter) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, _ tools.UpdateFunc) (tools.Result, error) {
 	if t.guard != nil {
 		if err := t.guard(ctx, t.entry.FullName, rawArgs); err != nil {
 			return tools.Result{Output: err.Error(), IsError: true}, nil
@@ -264,13 +298,13 @@ func (r *RetrievedTools) Has(sessionID, fullName string) bool {
 }
 
 // ToolSearchTool implements the Anthropic-style Tool Search tool for
-// direct-exposure MCP servers. It is itself a tools.Tool and an agent.ToolProvider:
+// deferred-exposure MCP servers. It is itself a tools.Tool and an agent.ToolProvider:
 // retrieved tools are exposed to the loop dynamically, as first-class tools.
 type ToolSearchTool struct {
 	pool      *Pool
 	workspace string
 	sessionID string
-	guard     DirectToolGuard
+	guard     MCPToolGuard
 	retrieved *RetrievedTools
 
 	mu    sync.Mutex
@@ -279,7 +313,7 @@ type ToolSearchTool struct {
 
 // NewToolSearchTool builds the tool_search tool for one session prompt run.
 // retrieved must be shared across the session's runs for cross-prompt persistence.
-func NewToolSearchTool(pool *Pool, workspacePath, sessionID string, guard DirectToolGuard, retrieved *RetrievedTools) *ToolSearchTool {
+func NewToolSearchTool(pool *Pool, workspacePath, sessionID string, guard MCPToolGuard, retrieved *RetrievedTools) *ToolSearchTool {
 	return &ToolSearchTool{
 		pool:      pool,
 		workspace: workspacePath,
@@ -317,7 +351,7 @@ func (t *ToolSearchTool) Definition() ai.ToolDefinition {
 // DynamicTools exposes previously retrieved tools to the agent loop. It
 // implements agent.ToolProvider; the loop merges these into every request.
 func (t *ToolSearchTool) DynamicTools() []tools.Tool {
-	entries := t.pool.DirectToolEntries(t.workspace)
+	entries := t.pool.DeferredToolEntries(t.workspace)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	var out []tools.Tool
@@ -325,7 +359,7 @@ func (t *ToolSearchTool) DynamicTools() []tools.Tool {
 		if !t.retrieved.Has(t.sessionID, e.FullName) {
 			continue
 		}
-		adapter := NewDirectMCPTool(t.pool, e, t.workspace, t.guard)
+		adapter := NewMCPToolAdapter(t.pool, e, t.workspace, t.guard)
 		t.cache[adapter.Name()] = adapter
 		out = append(out, adapter)
 	}
@@ -351,11 +385,11 @@ func (t *ToolSearchTool) Execute(ctx context.Context, _ string, rawArgs json.Raw
 		limit = 32
 	}
 
-	// Discovery: hydrate workspace-local direct MCP servers that have no catalog yet
+	// Discovery: hydrate workspace-local deferred MCP servers that have no catalog yet
 	// so their tools are searchable on the first tool_search call.
-	t.pool.hydrateDirectLocal(ctx, t.workspace)
-	entries := t.pool.DirectToolEntries(t.workspace)
-	matched := searchDirectEntries(entries, args.Queries, limit)
+	t.pool.hydrateDeferredLocal(ctx, t.workspace)
+	entries := t.pool.DeferredToolEntries(t.workspace)
+	matched := searchDeferredEntries(entries, args.Queries, limit)
 
 	var sb strings.Builder
 	if len(matched) == 0 {
@@ -366,7 +400,7 @@ func (t *ToolSearchTool) Execute(ctx context.Context, _ string, rawArgs json.Raw
 	fmt.Fprintf(&sb, "Found %d tool(s). They are now available as first-class tools for the rest of this session — call them directly by name:\n\n", len(matched))
 	for _, e := range matched {
 		t.retrieved.Add(t.sessionID, e.FullName)
-		adapter := NewDirectMCPTool(t.pool, e, t.workspace, t.guard)
+		adapter := NewMCPToolAdapter(t.pool, e, t.workspace, t.guard)
 		t.mu.Lock()
 		t.cache[adapter.Name()] = adapter
 		t.mu.Unlock()
@@ -377,10 +411,10 @@ func (t *ToolSearchTool) Execute(ctx context.Context, _ string, rawArgs json.Raw
 	return tools.Result{Output: strings.TrimRight(sb.String(), "\n")}, nil
 }
 
-// searchDirectEntries returns catalog entries whose full name or description
+// searchDeferredEntries returns catalog entries whose full name or description
 // contains all terms of at least one query (substring match, case-insensitive),
 // capped at limit.
-func searchDirectEntries(entries []ToolEntry, queries []string, limit int) []ToolEntry {
+func searchDeferredEntries(entries []ToolEntry, queries []string, limit int) []ToolEntry {
 	type scored struct {
 		entry ToolEntry
 		order int

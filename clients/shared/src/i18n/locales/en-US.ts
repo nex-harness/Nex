@@ -1273,7 +1273,7 @@ export const enUS = {
   "mcp.exposure.deferred": "Deferred (search)",
   "mcp.exposure.direct": "Direct tools",
   "mcp.exposure.hidden": "Hidden",
-  "mcp.exposure.hint": "CodeMode keeps tool schemas out of context until discovered; Direct declares tools immediately; Hidden keeps installed but unreachable.",
+  "mcp.exposure.hint": "CodeMode discovers tools lazily inside the JS sandbox with zero upfront context; Deferred exposes a tool_search tool that promotes matched tools to first-class tools on demand; Direct declares all tools as top-level tools immediately; Hidden keeps the server installed but unreachable.",
   "mcp.testBtn": "Test",
   "mcp.testing": "Testing…",
   "mcp.probeSuccess": "{name}: connected ({count} tools, {ms}ms)",

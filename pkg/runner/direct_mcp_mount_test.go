@@ -28,7 +28,7 @@ func TestPrepareSessionMountsToolSearch(t *testing.T) {
 			"input_schema": json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`)},
 	})
 	w.mcpPool.SyncServers([]store.MCPServerRecord{
-		{Name: "vision", Enabled: true, Exposure: "direct", HostMode: "server_hosted", CatalogCache: cat},
+		{Name: "vision", Enabled: true, Exposure: "deferred", HostMode: "server_hosted", CatalogCache: cat},
 		{Name: "lazy", Enabled: true, Exposure: "codemode", HostMode: "server_hosted", CatalogCache: cat},
 	})
 
@@ -69,7 +69,7 @@ func TestPrepareSessionMountsToolSearch(t *testing.T) {
 		}
 	}
 	if !strings.Contains(summary, "tool_search") {
-		t.Fatalf("MCP summary should point direct namespaces at tool_search: %q", summary)
+		t.Fatalf("MCP summary should point deferred namespaces at tool_search: %q", summary)
 	}
 
 	// Simulate the model running tool_search: dynamic tools appear as first-class.
@@ -110,7 +110,7 @@ func TestPrepareSessionMountsToolSearch(t *testing.T) {
 	}
 }
 
-// No direct servers => no tool_search mounted at all.
+// No deferred servers => no tool_search mounted at all.
 func TestPrepareSessionNoToolSearchWithoutDirectServers(t *testing.T) {
 	n := newSessionTestRunner(t, nil)
 	ctx := context.Background()
@@ -132,7 +132,53 @@ func TestPrepareSessionNoToolSearchWithoutDirectServers(t *testing.T) {
 	defer cleanup()
 	for _, tool := range extra {
 		if tool.Name() == "tool_search" {
-			t.Fatal("tool_search must not mount without direct-exposure servers")
+			t.Fatal("tool_search must not mount without deferred-exposure servers")
 		}
+	}
+}
+
+// Direct-exposure servers mount every tool upfront as a top-level tool and do
+// not need tool_search; the MCP summary should say they are mounted directly.
+func TestPrepareSessionMountsDirectExposureTools(t *testing.T) {
+	n := newSessionTestRunner(t, nil)
+	ctx := context.Background()
+	s, err := n.store.CreateOrUpdateSession(ctx, store.SessionRecord{ID: "s_direct", RunnerID: "review", WorkspacePath: n.cfg.WorkspaceDefault, PermissionMode: string(agent.PermissionFullAccess)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := AttachDefaultSubsystems(n)
+	defer w.Close()
+
+	cat, _ := json.Marshal([]map[string]any{
+		{"name": "analyze_image", "description": "Analyze an image", "read_only": true,
+			"input_schema": json.RawMessage(`{"type":"object","properties":{}}`)},
+	})
+	w.mcpPool.SyncServers([]store.MCPServerRecord{
+		{Name: "vision", Enabled: true, Exposure: "direct", HostMode: "server_hosted", CatalogCache: cat},
+	})
+	extra, sections, _, cleanup, err := w.PrepareSession(ctx, s, n, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	names := make(map[string]bool)
+	for _, tool := range extra {
+		names[tool.Name()] = true
+	}
+	if !names["mcp__vision__analyze_image"] {
+		t.Fatalf("direct-exposure tool not mounted upfront; got %v", names)
+	}
+	if names["tool_search"] {
+		t.Fatal("tool_search must not mount for direct-exposure servers")
+	}
+	var summary string
+	for _, sec := range sections {
+		if sec.Category == agent.CatMCPTools {
+			summary = sec.Content
+		}
+	}
+	if !strings.Contains(summary, "mounted directly") {
+		t.Fatalf("MCP summary should describe direct exposure: %q", summary)
 	}
 }

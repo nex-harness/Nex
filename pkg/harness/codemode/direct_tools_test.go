@@ -28,42 +28,42 @@ func directPool(t *testing.T) *Pool {
 	pool := NewPool(&stubRemoteCaller{})
 	t.Cleanup(func() { pool.Close() })
 	pool.SyncServers([]store.MCPServerRecord{
-		{Name: "vision", Enabled: true, Exposure: "direct", CatalogCache: directTestCatalog(t)},
+		{Name: "vision", Enabled: true, Exposure: "deferred", CatalogCache: directTestCatalog(t)},
 		{Name: "other", Enabled: true, Exposure: "codemode", CatalogCache: directTestCatalog(t)},
 		{Name: "secret", Enabled: true, Exposure: "hidden", CatalogCache: directTestCatalog(t)},
-		{Name: "off", Enabled: false, Exposure: "direct", CatalogCache: directTestCatalog(t)},
+		{Name: "off", Enabled: false, Exposure: "deferred", CatalogCache: directTestCatalog(t)},
 	})
 	return pool
 }
 
-func TestDirectToolEntriesFiltering(t *testing.T) {
-	entries := directPool(t).DirectToolEntries("")
+func TestDeferredToolEntriesFiltering(t *testing.T) {
+	entries := directPool(t).DeferredToolEntries("")
 	if len(entries) != 3 {
-		t.Fatalf("want 3 direct entries (vision.*), got %d: %+v", len(entries), entries)
+		t.Fatalf("want 3 deferred entries (vision.*), got %d: %+v", len(entries), entries)
 	}
 	if entries[0].FullName != "vision.analyze_image" || entries[2].FullName != "vision.vision_status" {
 		t.Fatalf("unexpected entries: %+v", entries)
 	}
 }
 
-func TestSanitizeDirectToolName(t *testing.T) {
-	if got := SanitizeDirectToolName("vision", "analyze_image"); got != "mcp__vision__analyze_image" {
+func TestSanitizeMCPToolName(t *testing.T) {
+	if got := SanitizeMCPToolName("vision", "analyze_image"); got != "mcp__vision__analyze_image" {
 		t.Fatalf("got %q", got)
 	}
-	if got := SanitizeDirectToolName("my.mcp server", "weird tool.name!"); got != "mcp__my_mcp_server__weird_tool_name" {
+	if got := SanitizeMCPToolName("my.mcp server", "weird tool.name!"); got != "mcp__my_mcp_server__weird_tool_name" {
 		t.Fatalf("got %q", got)
 	}
-	for _, ch := range SanitizeDirectToolName("my.mcp server", "weird tool.name!") {
+	for _, ch := range SanitizeMCPToolName("my.mcp server", "weird tool.name!") {
 		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
 			t.Fatalf("illegal char %q", ch)
 		}
 	}
-	if got := SanitizeDirectToolName("a", strings.Repeat("x", 100)); len(got) > 64 {
+	if got := SanitizeMCPToolName("a", strings.Repeat("x", 100)); len(got) > 64 {
 		t.Fatalf("too long: %q", got)
 	}
 }
 
-func newTestSearchTool(t *testing.T, guard DirectToolGuard) (*ToolSearchTool, *RetrievedTools) {
+func newTestSearchTool(t *testing.T, guard MCPToolGuard) (*ToolSearchTool, *RetrievedTools) {
 	t.Helper()
 	pool := directPool(t)
 	retrieved := NewRetrievedTools()
@@ -171,11 +171,11 @@ func TestDynamicToolGuardBlocks(t *testing.T) {
 	}
 }
 
-func TestSanitizeDirectToolNameTruncationIsUnique(t *testing.T) {
+func TestSanitizeMCPToolNameTruncationIsUnique(t *testing.T) {
 	longA := strings.Repeat("create_user_profile_with_permissions_", 2) + "v1"
 	longB := strings.Repeat("create_user_profile_with_permissions_", 2) + "v2"
-	a := SanitizeDirectToolName("very_long_server_namespace", longA)
-	b := SanitizeDirectToolName("very_long_server_namespace", longB)
+	a := SanitizeMCPToolName("very_long_server_namespace", longA)
+	b := SanitizeMCPToolName("very_long_server_namespace", longB)
 	if a == b {
 		t.Fatalf("truncated names collide: %q", a)
 	}
@@ -194,23 +194,23 @@ func TestDirectToolIsReadOnlyUsesFreshCatalog(t *testing.T) {
 	// Adapter was built from a stale entry claiming read-only, but the live catalog
 	// now marks the tool as a write tool: IsReadOnly must follow the fresh catalog.
 	stale := ToolEntry{Namespace: "vision", Name: "tag_image", FullName: "vision.tag_image", ReadOnly: true}
-	adapter := NewDirectMCPTool(pool, stale, "", nil)
+	adapter := NewMCPToolAdapter(pool, stale, "", nil)
 	if adapter.IsReadOnly(nil) {
 		t.Fatalf("IsReadOnly = true, want false from fresh catalog entry")
 	}
 }
 
-func TestHasDirectExposureServersIncludesUnhydratedLocal(t *testing.T) {
+func TestHasDeferredExposureServersIncludesUnhydratedLocal(t *testing.T) {
 	pool := NewPool(&stubRemoteCaller{})
 	t.Cleanup(func() { pool.Close() })
 	pool.SyncServers([]store.MCPServerRecord{
-		{Name: "local_direct", Enabled: true, Exposure: "direct", HostMode: "runner_local"},
+		{Name: "local_deferred", Enabled: true, Exposure: "deferred", HostMode: "runner_local"},
 	})
-	if len(pool.DirectToolEntries("")) != 0 {
-		t.Fatal("expected no cached direct entries before hydration")
+	if len(pool.DeferredToolEntries("")) != 0 {
+		t.Fatal("expected no cached deferred entries before hydration")
 	}
-	if !pool.HasDirectExposureServers("") {
-		t.Fatal("HasDirectExposureServers = false, want true for uncached local direct server")
+	if !pool.HasDeferredExposureServers("") {
+		t.Fatal("HasDeferredExposureServers = false, want true for uncached local deferred server")
 	}
 
 	poolOff := NewPool(&stubRemoteCaller{})
@@ -218,8 +218,8 @@ func TestHasDirectExposureServersIncludesUnhydratedLocal(t *testing.T) {
 	poolOff.SyncServers([]store.MCPServerRecord{
 		{Name: "local_codemode", Enabled: true, Exposure: "codemode", HostMode: "runner_local"},
 	})
-	if poolOff.HasDirectExposureServers("") {
-		t.Fatal("HasDirectExposureServers = true for codemode-exposure server")
+	if poolOff.HasDeferredExposureServers("") {
+		t.Fatal("HasDeferredExposureServers = true for codemode-exposure server")
 	}
 }
 
@@ -239,7 +239,7 @@ func TestDynamicToolsRefreshesCachedAdapter(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.pool.SyncServers([]store.MCPServerRecord{
-		{Name: "vision", Enabled: true, Exposure: "direct", CatalogCache: updatedCat},
+		{Name: "vision", Enabled: true, Exposure: "deferred", CatalogCache: updatedCat},
 	})
 	dyn = st.DynamicTools()
 	if len(dyn) != 1 {
@@ -250,5 +250,44 @@ func TestDynamicToolsRefreshesCachedAdapter(t *testing.T) {
 	}
 	if !strings.Contains(dyn[0].Definition().Description, "refreshed") {
 		t.Fatalf("refreshed adapter kept stale definition: %q", dyn[0].Definition().Description)
+	}
+}
+
+func TestDirectExposureEntriesAreSeparateFromDeferred(t *testing.T) {
+	pool := NewPool(&stubRemoteCaller{})
+	t.Cleanup(func() { pool.Close() })
+	pool.SyncServers([]store.MCPServerRecord{
+		{Name: "eager", Enabled: true, Exposure: "direct", CatalogCache: directTestCatalog(t)},
+	})
+	if got := len(pool.DirectToolEntries("")); got != 3 {
+		t.Fatalf("direct entries = %d, want 3", got)
+	}
+	if got := len(pool.DeferredToolEntries("")); got != 0 {
+		t.Fatalf("deferred entries = %d, want 0", got)
+	}
+	if !pool.HasDirectExposureServers("") || pool.HasDeferredExposureServers("") {
+		t.Fatal("exposure detection mixed up direct with deferred")
+	}
+}
+
+func TestCodemodeSandboxOnlySeesCodemodeExposure(t *testing.T) {
+	pool := directPool(t) // vision=deferred, other=codemode, secret=hidden, off=disabled
+	if pool.IsCodemodeExposure("vision") {
+		t.Fatal("deferred namespace reported as codemode-accessible")
+	}
+	if !pool.IsCodemodeExposure("other") {
+		t.Fatal("codemode namespace not reported as codemode-accessible")
+	}
+	hits := pool.SearchTools("image", "", 20)
+	if len(hits) == 0 {
+		t.Fatal("expected codemode hits")
+	}
+	for _, h := range hits {
+		if h["namespace"] != "other" {
+			t.Fatalf("search leaked non-codemode namespace: %v", h)
+		}
+	}
+	if _, err := pool.DescribeToolCtx(context.Background(), "vision.analyze_image"); err == nil {
+		t.Fatal("describeToolCtx should reject deferred-exposure namespace")
 	}
 }
