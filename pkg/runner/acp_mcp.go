@@ -82,7 +82,7 @@ func (n *Node) startACPMCP(ctx context.Context, sess store.SessionRecord, cfg ac
 		candidates = append(candidates, n.cfg.Browser.SessionTool(sess.ID, ws))
 	}
 	if slices.Contains(cfg.Tools, "computer") {
-		if n.cfg.DisplayManager != nil && n.cfg.DisplayManager.Enabled() {
+		if n.cfg.DisplayManager != nil && n.cfg.DisplayManager.Enabled() && n.cfg.DisplayManager.Available() {
 			candidates = append(candidates, computer.NewDisplayTool(n.cfg.DisplayManager, sess.ID, ws))
 		} else if n.cfg.Computer != nil && n.cfg.Computer.Enabled() {
 			candidates = append(candidates, n.cfg.Computer.SessionTool(sess.ID, ws))

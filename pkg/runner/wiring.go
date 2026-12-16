@@ -27,14 +27,15 @@ import (
 
 // DefaultRuntimeWiring connects WorkspaceRPC, PTY, Browser, CodeMode MCP, TS/Go Extensions, Subagents, and Autonomous Cron onto a Node.
 type DefaultRuntimeWiring struct {
-	node        *Node
-	mcpPool     *codemode.Pool
-	subMgr      *subagent.Manager
-	team        *teamCoordinator
-	cronEng     *scheduler.Engine
-	browserMgr  *browser.Manager
-	computerMgr *computer.Manager
-	displayMgr  *display.Manager
+	node         *Node
+	mcpPool      *codemode.Pool
+	mcpRetrieved *codemode.RetrievedTools
+	subMgr       *subagent.Manager
+	team         *teamCoordinator
+	cronEng      *scheduler.Engine
+	browserMgr   *browser.Manager
+	computerMgr  *computer.Manager
+	displayMgr   *display.Manager
 }
 
 // AttachDefaultSubsystems wires all M3, M4, M5, and Browser Use subsystems onto n.
@@ -132,11 +133,12 @@ func AttachDefaultSubsystems(n *Node) *DefaultRuntimeWiring {
 	}
 
 	w := &DefaultRuntimeWiring{
-		node:        n,
-		team:        newTeamCoordinator(n.cfg.DataDir),
-		browserMgr:  browserMgr,
-		computerMgr: computerMgr,
-		displayMgr:  displayMgr,
+		node:         n,
+		mcpRetrieved: codemode.NewRetrievedTools(),
+		team:         newTeamCoordinator(n.cfg.DataDir),
+		browserMgr:   browserMgr,
+		computerMgr:  computerMgr,
+		displayMgr:   displayMgr,
 	}
 	w.mcpPool = codemode.NewPool(w)
 	w.subMgr = subagent.NewManager(w, subagent.DefaultMaxDepth, subagent.DefaultMaxConcurrent)
@@ -752,6 +754,32 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 		})
 	}
 	extraTools = append(extraTools, cmTool)
+
+	// 1b. Top-level MCP exposure, one discovery surface per server:
+	//     - "deferred": Anthropic Tool Search — a single `tool_search` tool
+	//       discovers tools on demand, and matched tools become first-class
+	//       (mcp__<ns>__<tool>) for the rest of the session.
+	//     - "direct": every tool is mounted upfront as a first-class top-level tool.
+	//     The guard enforces workspace visibility; plugin OnToolCall hooks and
+	//     interactive approval are handled by the agent loop (the adapter exposes
+	//     HookToolName so policies still match "<ns>.<tool>").
+	mcpVisibilityGuard := func(callCtx context.Context, fullName string, _ json.RawMessage) error {
+		if ns, _, ok := strings.Cut(fullName, "."); ok && ns != "" {
+			if !pool.IsNamespaceVisibleInWorkspace(ns, sess.WorkspacePath) {
+				return fmt.Errorf("MCP server %q is hidden or disabled in workspace %s", ns, sess.WorkspacePath)
+			}
+		}
+		return nil
+	}
+	if pool.HasDeferredExposureServers(sess.WorkspacePath) {
+		extraTools = append(extraTools, codemode.NewToolSearchTool(pool, sess.WorkspacePath, sess.ID, mcpVisibilityGuard, w.mcpRetrieved))
+	}
+	if pool.HasDirectExposureServers(sess.WorkspacePath) {
+		pool.HydrateLocalExposure(ctx, sess.WorkspacePath, "direct")
+		for _, e := range pool.DirectToolEntries(sess.WorkspacePath) {
+			extraTools = append(extraTools, codemode.NewMCPToolAdapter(pool, e, sess.WorkspacePath, mcpVisibilityGuard))
+		}
+	}
 
 	if mcpSummary := pool.NamespaceSummaryPromptForWorkspace(sess.WorkspacePath); mcpSummary != "" {
 		extraSections = append(extraSections, ai.SystemSection{

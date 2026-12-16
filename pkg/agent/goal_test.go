@@ -276,9 +276,10 @@ func TestRunGoalContinuesAfterRoundHitsMaxTurnsPerRound(t *testing.T) {
 	}
 
 	loop := NewLoop(LoopConfig{
-		Model:    "claude-sonnet-4-5",
-		Provider: prov,
-		Tools:    []tools.Tool{editTool},
+		Model:          "claude-sonnet-4-5",
+		Provider:       prov,
+		PermissionMode: PermissionFullAccess, // let edit_file actually run; repeated identical failures would trip the loop breaker
+		Tools:          []tools.Tool{editTool},
 	}, nil)
 
 	reply, err := RunGoal(context.Background(), loop, "Finish large refactor", ai.NewUserTextMessage("start"), GoalConfig{

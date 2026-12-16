@@ -553,7 +553,7 @@ func (n *Node) ExecutePrompt(
 		})
 	}
 	if n.IsBuiltinPluginEnabled(appplugin.BuiltinComputerUseID, true) {
-		if n.cfg.DisplayManager != nil && n.cfg.DisplayManager.Enabled() {
+		if n.cfg.DisplayManager != nil && n.cfg.DisplayManager.Enabled() && n.cfg.DisplayManager.Available() {
 			sessionTools = append(sessionTools, computer.NewDisplayTool(n.cfg.DisplayManager, sessRec.ID, workDir))
 			sections = append(sections, ai.SystemSection{
 				Category: agent.CatSkills,

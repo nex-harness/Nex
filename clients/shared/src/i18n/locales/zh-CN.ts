@@ -1275,7 +1275,7 @@ export const zhCN = {
   "mcp.exposure.deferred": "Deferred（按需检索）",
   "mcp.exposure.direct": "Direct（直接暴露）",
   "mcp.exposure.hidden": "Hidden（隐藏）",
-  "mcp.exposure.hint": "CodeMode 仅在脚本调用时按需发现，零上下文膨胀；Direct 直接声明为顶层工具；Hidden 保留安装但对模型不可见。",
+  "mcp.exposure.hint": "CodeMode 在 JS 沙箱内按需发现工具，零上下文膨胀；Deferred 通过 tool_search 按需检索，命中的工具提升为顶层工具；Direct 立即将全部工具声明为顶层工具；Hidden 保留安装但对模型不可见。",
   "mcp.testBtn": "测试",
   "mcp.testing": "探测中…",
   "mcp.probeSuccess": "{name}：已连通（{count} 个工具，{ms}ms）",

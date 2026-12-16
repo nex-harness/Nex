@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -50,11 +51,21 @@ type LoopConfig struct {
 	OnEvent                    EventSink
 }
 
+// ToolProvider is implemented by tools (e.g. an MCP tool_search tool) that expose
+// additional tools dynamically mid-run. Discovered from LoopConfig.Tools at
+// construction; DynamicTools is consulted when building each request and when
+// resolving tool calls, so dynamically provided tools behave as first-class tools.
+// Implementations must be safe for concurrent use.
+type ToolProvider interface {
+	DynamicTools() []tools.Tool
+}
+
 // Loop implements the pi-agent-style stateful Agent Loop with Steer and FollowUp control queues.
 type Loop struct {
-	cfg      LoopConfig
-	toolMap  map[string]tools.Tool
-	toolDefs []ai.ToolDefinition
+	cfg           LoopConfig
+	toolMap       map[string]tools.Tool
+	toolDefs      []ai.ToolDefinition
+	toolProviders []ToolProvider
 
 	mu                      sync.Mutex
 	emitMu                  sync.Mutex
@@ -67,8 +78,10 @@ type Loop struct {
 	turnIdx                 int
 	running                 bool
 	cancelActiveTurn        context.CancelFunc
-	lastObservedInputTokens int // authoritative prompt token count reported by provider on latest turn
-	lastObservedMsgCount    int // len(l.messages) when lastObservedInputTokens was recorded
+	lastObservedInputTokens int    // authoritative prompt token count reported by provider on latest turn
+	lastObservedMsgCount    int    // len(l.messages) when lastObservedInputTokens was recorded
+	repeatFailKey           string // loop breaker: key of the most recent identical failing tool call
+	repeatFailCount         int    // loop breaker: consecutive failures with that key
 }
 
 type queuedBgNotification struct {
@@ -108,11 +121,65 @@ func NewLoop(cfg LoopConfig, history []ai.Message) *Loop {
 		toolDefs: defs,
 		messages: msgs,
 	}
+	for _, t := range cfg.Tools {
+		if p, ok := t.(ToolProvider); ok {
+			l.toolProviders = append(l.toolProviders, p)
+		}
+	}
 	if cfg.InitialObservedInputTokens > 0 && len(msgs) > 0 {
 		l.lastObservedInputTokens = cfg.InitialObservedInputTokens
 		l.lastObservedMsgCount = len(msgs)
 	}
 	return l
+}
+
+// currentToolDefs merges the static tool definitions with every ToolProvider's
+// current dynamic tools (deduplicated by name). Called when building requests
+// and estimating context usage.
+func (l *Loop) currentToolDefs() []ai.ToolDefinition {
+	if len(l.toolProviders) == 0 {
+		return l.toolDefs
+	}
+	seen := make(map[string]bool, len(l.toolDefs)+8)
+	out := make([]ai.ToolDefinition, 0, len(l.toolDefs)+8)
+	for _, td := range l.toolDefs {
+		seen[td.Name] = true
+		out = append(out, td)
+	}
+	for _, p := range l.toolProviders {
+		for _, t := range p.DynamicTools() {
+			if t == nil {
+				continue
+			}
+			name := t.Name()
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			td := t.Definition()
+			if td.Category == "" {
+				td.Category = t.Category()
+			}
+			out = append(out, td)
+		}
+	}
+	return out
+}
+
+// findTool resolves a tool by name from the static set first, then from every
+// ToolProvider's dynamic tools.
+func (l *Loop) findTool(name string) (tools.Tool, bool) {
+	if t, ok := l.toolMap[name]; ok {
+		return t, true
+	}
+	for _, p := range l.toolProviders {
+		for _, t := range p.DynamicTools() {
+			if t != nil && t.Name() == name {
+				return t, true
+			}
+		}
+	}
+	return nil, false
 }
 
 // PermissionMode returns the permission mode applied to tool calls that have not
@@ -316,6 +383,8 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 		return nil, errors.New("agent: loop is already running")
 	}
 	l.running = true
+	l.repeatFailKey = ""
+	l.repeatFailCount = 0
 	l.mu.Unlock()
 
 	defer func() {
@@ -476,7 +545,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 			}
 
 			// Inject final wrap-up notice if hitting MaxTurns ceiling (0 = unlimited)
-			activeTools := l.toolDefs
+			activeTools := l.currentToolDefs()
 			if l.cfg.MaxTurns > 0 && turnsThisRun >= l.cfg.MaxTurns {
 				activeTools = nil
 				reqMsgs = append(reqMsgs, ai.NewUserTextMessage("[System notice: maximum turn budget reached; summarize findings now without further tool calls.]"))
@@ -806,7 +875,11 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 				return lastAssistant, err
 			}
 			steeredMsgs, execErr := l.executeToolBatch(ctx, turnNo, toolCalls)
-			l.emit(Event{Type: EventTurnEnd, TurnIdx: turnNo, Telemetry: telemetryPtr})
+			endEv := Event{Type: EventTurnEnd, TurnIdx: turnNo, Telemetry: telemetryPtr}
+			if execErr != nil {
+				endEv.Error = execErr.Error()
+			}
+			l.emit(endEv)
 			if execErr != nil {
 				for _, sm := range steeredMsgs {
 					l.appendAndEmitMessage(sm)
@@ -933,7 +1006,7 @@ func (l *Loop) waitForReports(ctx context.Context, done <-chan struct{}) {
 }
 
 func (l *Loop) effectiveContextTokens(activeSections []ai.SystemSection, snapshot []ai.Message) int {
-	estTokens := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.toolDefs, snapshot)
+	estTokens := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.currentToolDefs(), snapshot)
 
 	l.mu.Lock()
 	observed := l.lastObservedInputTokens
@@ -977,8 +1050,8 @@ func (l *Loop) maybePreFlightCompact(ctx context.Context, turnNo int, activeSect
 	// prompt caching without duplicating the entire message history into session_events.
 	pruned, prunedMap := MicrocompactMessagesDetailed(snapshot, microcompactKeepRecent)
 	if len(prunedMap) > 0 {
-		beforeHeuristic := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.toolDefs, snapshot)
-		afterHeuristic := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.toolDefs, pruned)
+		beforeHeuristic := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.currentToolDefs(), snapshot)
+		afterHeuristic := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.currentToolDefs(), pruned)
 		savedTokens := max(0, beforeHeuristic-afterHeuristic)
 		adjustedAfter := max(afterHeuristic, estTokens-savedTokens)
 
@@ -1069,7 +1142,7 @@ func (l *Loop) forceCompact(ctx context.Context, turnNo int, reason string, acti
 		return false
 	}
 	// Check whether anything actually shrank (either message count or estimated token size)
-	afterTokens := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.toolDefs, compacted)
+	afterTokens := EstimateContextTokens(activeSections, l.cfg.SystemPrompt, l.currentToolDefs(), compacted)
 	if len(compacted) >= len(snapshot) && afterTokens >= beforeTokens {
 		l.emit(Event{
 			Type:    EventCompaction,
@@ -1121,7 +1194,7 @@ func (l *Loop) forceCompact(ctx context.Context, turnNo int, reason string, acti
 }
 
 func (l *Loop) isCallReadOnly(call ai.ContentBlock) bool {
-	toolImpl, exists := l.toolMap[call.ToolName]
+	toolImpl, exists := l.findTool(call.ToolName)
 	if !exists {
 		return false
 	}
@@ -1134,6 +1207,9 @@ func (l *Loop) isCallReadOnly(call ai.ContentBlock) bool {
 
 func (l *Loop) executeToolBatch(ctx context.Context, turnNo int, calls []ai.ContentBlock) ([]ai.Message, error) {
 	var collectedSteers []ai.Message
+	// Identical failing calls executed in the same batch (e.g. parallel fan-out) only
+	// advance the loop breaker once; see noteToolFailure.
+	countedInBatch := make(map[string]bool)
 
 	// Bind a child context to l.cancelActiveTurn while each tool/group runs so a live Steer()
 	// immediately cancels long-running tools (bash, subagent, etc.) without aborting the parent session.
@@ -1196,6 +1272,26 @@ func (l *Loop) executeToolBatch(ctx context.Context, turnNo int, calls []ai.Cont
 		for idx, res := range outcomes {
 			call := group[idx]
 			l.appendMessage(ai.NewToolResultMessage(call.ToolCallID, call.ToolName, res.Output, res.IsError, res.ExtraBlocks...))
+			if res.IsError {
+				// Parallel calls inside one batch that fail identically count as a single
+				// failure occurrence, so the breaker measures repeated attempts across turns
+				// instead of tripping on one fan-out.
+				key := toolFailureKey(call)
+				if countedInBatch[key] {
+					continue
+				}
+				countedInBatch[key] = true
+				if l.noteToolFailure(key) {
+					// Same tool + identical arguments failed RepeatToolFailureLimit times in a row:
+					// the tool is unavailable or misconfigured and the model is stuck. Abort the run
+					// instead of burning tokens on an identical retry.
+					reason := fmt.Sprintf("[Skipped: aborted after %s failed %d times in a row with identical arguments]", call.ToolName, RepeatToolFailureLimit)
+					l.skipTools(turnNo, calls[i+idx+1:], reason)
+					return collectedSteers, &RepeatToolFailureError{ToolName: call.ToolName, Count: RepeatToolFailureLimit}
+				}
+			} else {
+				l.resetRepeatFailure()
+			}
 		}
 		i = end
 	}
@@ -1203,10 +1299,78 @@ func (l *Loop) executeToolBatch(ctx context.Context, turnNo int, calls []ai.Cont
 }
 
 func (l *Loop) parallelSafe(call ai.ContentBlock) bool {
-	if policy, ok := l.toolMap[call.ToolName].(interface{ ParallelSafe() bool }); ok && !policy.ParallelSafe() {
+	impl, _ := l.findTool(call.ToolName)
+	if policy, ok := impl.(interface{ ParallelSafe() bool }); ok && !policy.ParallelSafe() {
 		return false
 	}
 	return l.isCallReadOnly(call)
+}
+
+// RepeatToolFailureLimit is how many times the same tool may fail in a row with
+// byte-identical arguments before the loop aborts (0 disables the breaker).
+const RepeatToolFailureLimit = 3
+
+// RepeatToolFailureError is returned by Run when the loop breaker trips.
+type RepeatToolFailureError struct {
+	ToolName string
+	Count    int
+}
+
+func (e *RepeatToolFailureError) Error() string {
+	return fmt.Sprintf("agent: tool %q failed %d times in a row with identical arguments; aborting to avoid a dead loop. "+
+		"The tool is unavailable or misconfigured — fix the environment (install/enable its backend) or use a different tool/approach and retry.", e.ToolName, e.Count)
+}
+
+// toolFailureKey identifies a failing tool call by tool name plus canonicalized
+// arguments, so insignificant JSON differences (key order, whitespace) do not
+// defeat the identical-retry check.
+func toolFailureKey(call ai.ContentBlock) string {
+	return call.ToolName + "\x00" + canonicalJSONArgs(call.Arguments)
+}
+
+// canonicalJSONArgs normalizes JSON arguments to a canonical encoding. It falls
+// back to the trimmed raw text when the arguments are not valid JSON.
+func canonicalJSONArgs(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	var v any
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		return string(trimmed)
+	}
+	// JSON arrays keep their element order; object keys are sorted by encoding/json
+	// so semantically identical arguments produce the same key.
+	canon, err := json.Marshal(v)
+	if err != nil {
+		return string(trimmed)
+	}
+	return string(canon)
+}
+
+// noteToolFailure records a failing tool call keyed by toolFailureKey and
+// reports whether the consecutive-failure threshold has been reached. Any success, or a
+// failure with different arguments, resets the counter.
+func (l *Loop) noteToolFailure(key string) bool {
+	if RepeatToolFailureLimit <= 0 {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if key == l.repeatFailKey {
+		l.repeatFailCount++
+	} else {
+		l.repeatFailKey = key
+		l.repeatFailCount = 1
+	}
+	return l.repeatFailCount >= RepeatToolFailureLimit
+}
+
+func (l *Loop) resetRepeatFailure() {
+	l.mu.Lock()
+	l.repeatFailKey = ""
+	l.repeatFailCount = 0
+	l.mu.Unlock()
 }
 
 func (l *Loop) skipTools(turnNo int, calls []ai.ContentBlock, reason string) {
@@ -1220,7 +1384,7 @@ func (l *Loop) skipTools(turnNo int, calls []ai.ContentBlock, reason string) {
 // ExecuteTool runs a tool through the same checks and hooks used for model
 // calls. The caller owns the outer event lifecycle for non-chat invocations.
 func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock) (tools.Result, error) {
-	toolImpl, exists := l.toolMap[call.ToolName]
+	toolImpl, exists := l.findTool(call.ToolName)
 	if err := ctx.Err(); err != nil {
 		res := tools.Result{Output: "[Skipped: interrupted before tool execution]", IsError: true}
 		l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
@@ -1246,7 +1410,16 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 
 	// 1. Plugin / Extension Pre-Tool Hook
 	if l.cfg.Hooks != nil {
-		dec, err := l.cfg.Hooks.OnToolCall(ctx, call.ToolName, args)
+		// Tools that expose a hook-facing name (e.g. direct MCP adapters whose model
+		// name is mcp__<ns>__<tool> but whose hook key is <ns>.<tool>) are matched
+		// against that canonical name so plugin policies keep working unchanged.
+		hookToolName := call.ToolName
+		if named, ok := toolImpl.(interface{ HookToolName() string }); ok {
+			if hn := named.HookToolName(); hn != "" {
+				hookToolName = hn
+			}
+		}
+		dec, err := l.cfg.Hooks.OnToolCall(ctx, hookToolName, args)
 		if err != nil {
 			res := tools.Result{Output: "hook error: " + err.Error(), IsError: true}
 			l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})

@@ -567,12 +567,25 @@ func (p *Pool) NamespaceSummaryPromptForWorkspace(workspacePath string) string {
 	sort.Slice(rows, func(i, j int) bool { return rows[i].name < rows[j].name })
 
 	var sb strings.Builder
-	sb.WriteString("Enabled MCP Namespaces (accessible lazily via `codemode` tool -> searchTools / describeTool / tools.<ns>.<tool>):\n")
+	sb.WriteString("Enabled MCP Namespaces (each server has exactly one access path):\n")
 	for _, row := range rows {
+		// Explain the access path for the server's exposure mode:
+		//   codemode -> JS sandbox searchTools/describeTool/tools.<ns>.<tool>
+		//   deferred -> `tool_search` promotes matched tools to first-class mcp__<ns>__<tool>
+		//   direct   -> every tool is already mounted upfront as mcp__<ns>__<tool>
+		var access string
+		switch row.exposure {
+		case "deferred":
+			access = fmt.Sprintf("discover via `tool_search`; matched tools become first-class mcp__%s__<tool>", row.name)
+		case "direct":
+			access = fmt.Sprintf("mounted directly as first-class mcp__%s__<tool>", row.name)
+		default:
+			access = "via `codemode` tool -> searchTools / describeTool / tools." + row.name + ".<tool>"
+		}
 		if row.desc != "" {
-			fmt.Fprintf(&sb, "- %s (%s, %s, %d tools): %s\n", row.name, row.mode, row.exposure, row.count, row.desc)
+			fmt.Fprintf(&sb, "- %s (%s, %s, %d tools, %s): %s\n", row.name, row.mode, row.exposure, row.count, access, row.desc)
 		} else {
-			fmt.Fprintf(&sb, "- %s (%s, %s, %d tools)\n", row.name, row.mode, row.exposure, row.count)
+			fmt.Fprintf(&sb, "- %s (%s, %s, %d tools, %s)\n", row.name, row.mode, row.exposure, row.count, access)
 		}
 	}
 	return strings.TrimRight(sb.String(), "\n")
@@ -741,6 +754,7 @@ func (p *Pool) searchCatalog(query, namespace, workspacePath string, limit int) 
 	snapshot := make([]ToolEntry, len(p.catalog))
 	copy(snapshot, p.catalog)
 	visibleNS := make(map[string]bool)
+	codemodeNS := make(map[string]bool)
 	if workspacePath != "" {
 		for _, t := range snapshot {
 			if _, seen := visibleNS[t.Namespace]; !seen {
@@ -748,11 +762,21 @@ func (p *Pool) searchCatalog(query, namespace, workspacePath string, limit int) 
 			}
 		}
 	}
+	// The codemode sandbox only exposes servers with codemode exposure; direct and
+	// deferred servers are reachable through their own top-level tools instead.
+	for _, t := range snapshot {
+		if _, seen := codemodeNS[t.Namespace]; !seen {
+			codemodeNS[t.Namespace] = p.isCodemodeExposureLocked(t.Namespace)
+		}
+	}
 	p.mu.Unlock()
 
 	out := make([]map[string]any, 0)
 	for _, t := range snapshot {
 		if namespace != "" && t.Namespace != namespace {
+			continue
+		}
+		if !codemodeNS[t.Namespace] {
 			continue
 		}
 		if workspacePath != "" && !visibleNS[t.Namespace] {
@@ -819,6 +843,9 @@ func (p *Pool) DescribeToolCtx(ctx context.Context, fullName string) (map[string
 }
 
 func (p *Pool) describeToolCtx(ctx context.Context, fullName, ws string) (map[string]any, error) {
+	if ns, _, ok := strings.Cut(fullName, "."); ok && ns != "" && !p.IsCodemodeExposure(ns) {
+		return nil, fmt.Errorf("MCP namespace %q is not exposed via codemode", ns)
+	}
 	if desc, err := p.describeVisible(fullName, ws); err == nil {
 		return desc, nil
 	}
@@ -863,6 +890,27 @@ func (p *Pool) LookupEntry(namespace, toolName string) (ToolEntry, bool) {
 		}
 	}
 	return ToolEntry{}, false
+}
+
+// isCodemodeExposureLocked reports whether namespace is reachable from the
+// codemode sandbox. p.mu must be held.
+func (p *Pool) isCodemodeExposureLocked(namespace string) bool {
+	if _, ok := p.customLocal[namespace]; ok {
+		return true
+	}
+	rec, ok := p.servers[namespace]
+	if !ok {
+		return false
+	}
+	return store.NormalizeMCPExposure(rec.Exposure) == "codemode"
+}
+
+// IsCodemodeExposure reports whether namespace is exposed through the codemode
+// sandbox (exposure "codemode", or an in-process workspace .mcp.json server).
+func (p *Pool) IsCodemodeExposure(namespace string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.isCodemodeExposureLocked(namespace)
 }
 
 // IsLocallyInstalled reports whether namespace is an MCP server spawned/connected by this runner itself
