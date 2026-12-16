@@ -1588,7 +1588,17 @@ func isAutoConnectControlFrame(envType string) bool {
 }
 
 func (s *Server) proxyClientRPC(ctx context.Context, cc *clientConn, env protocol.Envelope) {
-	s.proxyClientRPCWithTimeout(ctx, cc, env, 15*time.Second)
+	timeout := 15 * time.Second
+	if env.Type == protocol.TypeWorkspaceReq {
+		// fs_upload carries a base64 file chunk, which can take longer than a metadata RPC on slow links.
+		var wr struct {
+			Action string `json:"action"`
+		}
+		if json.Unmarshal(env.Payload, &wr) == nil && wr.Action == "fs_upload" {
+			timeout = 2 * time.Minute
+		}
+	}
+	s.proxyClientRPCWithTimeout(ctx, cc, env, timeout)
 }
 
 func (s *Server) proxyClientRPCWithTimeout(ctx context.Context, cc *clientConn, env protocol.Envelope, timeout time.Duration) {

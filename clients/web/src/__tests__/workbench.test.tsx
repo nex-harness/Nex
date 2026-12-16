@@ -1016,6 +1016,65 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     }
   });
 
+  it('uploads pasted non-image files into the workspace and references them by path', async () => {
+    const origBootstrap = useNexStore.getState().bootstrap;
+    const uploadSpy = vi.fn(async () => ({ relPath: 'report.pdf', name: 'report.pdf', size: 5 }));
+    try {
+      useNexStore.setState({
+        bootstrap: vi.fn().mockResolvedValue(undefined),
+        authEnabled: false,
+        authenticated: true,
+        hiddenModelKeys: {},
+        mainView: 'workspace',
+        activeSessionId: '',
+        locale: 'zh-CN',
+        selectedRunnerId: 'run_1',
+        selectedProviderId: 'p1',
+        selectedModelId: 'm1',
+        draftProviderId: 'p1',
+        draftModelId: 'm1',
+        selectedWorkspacePath: '/repo',
+        composerText: '',
+        composerAttachments: [],
+        uploadWorkspaceFile: uploadSpy,
+      });
+
+      render(<App />);
+      const input = screen.getByTestId('composer-input') as HTMLTextAreaElement;
+
+      // 1. Pasting a non-image file uploads it and inserts an `@rel_path` reference
+      const pdf = new File(['hello'], 'report.pdf', { type: 'application/pdf' });
+      fireEvent.paste(input, {
+        clipboardData: { items: [{ kind: 'file', type: 'application/pdf', getAsFile: () => pdf }] },
+      });
+      await waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(useNexStore.getState().composerText).toBe('@report.pdf '));
+      expect(screen.getByTestId('composer-file-uploads')).toBeTruthy();
+      expect(screen.getByTestId('composer-file-upload-done').textContent).toContain('report.pdf');
+
+      // 2. Failed uploads surface an error chip and leave the composer text untouched
+      uploadSpy.mockRejectedValueOnce(new Error('boom'));
+      const txt = new File(['x'], 'note.txt', { type: 'text/plain' });
+      fireEvent.paste(input, {
+        clipboardData: { items: [{ kind: 'file', type: 'text/plain', getAsFile: () => txt }] },
+      });
+      await waitFor(() =>
+        expect(screen.getByTestId('composer-file-upload-error').textContent).toContain('boom'),
+      );
+      expect(useNexStore.getState().composerText).toBe('@report.pdf ');
+
+      // 3. Pasted images keep going to the multimodal attachment strip (no workspace upload)
+      const png = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' });
+      fireEvent.paste(input, {
+        clipboardData: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => png }] },
+      });
+      await waitFor(() => expect(useNexStore.getState().composerAttachments.length).toBe(1));
+      expect(uploadSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      useNexStore.setState({ bootstrap: origBootstrap, composerText: '', composerAttachments: [] });
+    }
+  });
+
   it('exposes Branch & Edit / Fork actions on turns and Stage / Commit controls in Review tab', async () => {
     const forkSpy = vi.fn(async () => 'sess_forked_1');
     const stageSpy = vi.fn(async () => {});

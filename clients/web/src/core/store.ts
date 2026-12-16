@@ -342,6 +342,36 @@ function attachmentsToWireImages(attachments?: ComposerAttachment[]) {
   }));
 }
 
+// Chunked uploads into the runner workspace (fs_upload). The Server WS read limit is 16 MiB, so
+// 512 KiB raw chunks keep every frame comfortably small.
+const WORKSPACE_UPLOAD_CHUNK_BYTES = 512 * 1024;
+const WORKSPACE_UPLOAD_MAX_BYTES = 512 * 1024 * 1024;
+
+interface WorkspaceUploadPayload {
+  upload_id?: string;
+  rel_path?: string;
+  name?: string;
+  size?: number;
+  done?: boolean;
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      const idx = dataUrl.indexOf(',');
+      if (idx < 0) {
+        reject(new Error('Failed to read file chunk'));
+        return;
+      }
+      resolve(dataUrl.slice(idx + 1));
+    };
+    reader.onerror = () => reject(reader.error || new Error('Failed to read file chunk'));
+    reader.readAsDataURL(blob);
+  });
+}
+
 function readPersistedFollowUpQueues(): Record<string, QueuedFollowUp[]> {
   try {
     const raw = safeStorageGet(FOLLOW_UP_QUEUES_STORAGE_KEY);
@@ -1007,6 +1037,7 @@ export interface AppState {
   focusRightTab: (tabId: string) => void;
   openFileInPreviewTab: (relPath: string, line?: number) => Promise<void>;
   listWorkspaceDir: (relPath: string) => Promise<DirEntry[]>;
+  uploadWorkspaceFile: (file: File) => Promise<{ relPath: string; name: string; size: number }>;
   browseRunnerDirs: (runnerId: string, dirPath?: string, includeHidden?: boolean) => Promise<BrowseDirsResult>;
   searchWorkspaceFiles: (query: string) => Promise<string[]>;
   listWorkspaceWorkflows: () => Promise<WorkflowRecord[]>;
@@ -4403,6 +4434,63 @@ export const useNexStore = create<AppState>((set, get) => ({
       { runner_id: rid },
     );
     return resp.payload?.entries || [];
+  },
+
+  uploadWorkspaceFile: async (file) => {
+    const rid = get().selectedRunnerId;
+    if (!rid || !wsClient.connected) {
+      throw new Error('No connected runner');
+    }
+    if (file.size > WORKSPACE_UPLOAD_MAX_BYTES) {
+      throw new Error(`File exceeds the ${WORKSPACE_UPLOAD_MAX_BYTES / (1024 * 1024)} MiB upload limit`);
+    }
+    const workspacePath = get().selectedWorkspacePath || undefined;
+    const fileName = file.name || 'upload.bin';
+    let uploadId = '';
+    let offset = 0;
+    for (;;) {
+      const end = Math.min(offset + WORKSPACE_UPLOAD_CHUNK_BYTES, file.size);
+      const final = end >= file.size;
+      const dataB64 = file.size === 0 ? '' : await blobToBase64(file.slice(offset, end));
+      const resp = await wsClient.requestRPC<
+        {
+          action: string;
+          workspace_path?: string;
+          upload_id?: string;
+          file_name?: string;
+          offset: number;
+          final: boolean;
+          data_b64: string;
+        },
+        WorkspaceUploadPayload
+      >(
+        'workspace.req',
+        {
+          action: 'fs_upload',
+          workspace_path: workspacePath,
+          upload_id: uploadId || undefined,
+          file_name: offset === 0 ? fileName : undefined,
+          offset,
+          final,
+          data_b64: dataB64,
+        },
+        { runner_id: rid },
+        60000,
+      );
+      const payload = resp.payload;
+      if (!payload?.rel_path) {
+        throw new Error('Upload failed: empty response');
+      }
+      uploadId = payload.upload_id || uploadId;
+      if (final) {
+        return {
+          relPath: payload.rel_path,
+          name: payload.name || fileName,
+          size: payload.size ?? file.size,
+        };
+      }
+      offset = end;
+    }
   },
 
   browseRunnerDirs: async (runnerId, dirPath = '', includeHidden = false) => {

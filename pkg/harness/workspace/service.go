@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/nex-harness/nex/pkg/harness/tools"
 	"github.com/nex-harness/nex/pkg/harness/workflow"
@@ -28,7 +29,7 @@ const (
 
 // Request dispatches workspace FS and Git Review actions on a Runner.
 type Request struct {
-	Action        string `json:"action"` // "fs_list" | "fs_browse_dirs" | "fs_search" | "fs_read_preview" | "workflows_list" | "git_summary" | "git_diff" | "git_stage" | "git_unstage" | "git_discard" | "git_commit" | "git_branches" | "git_checkout"
+	Action        string `json:"action"` // "fs_list" | "fs_browse_dirs" | "fs_search" | "fs_read_preview" | "fs_upload" | "workflows_list" | "git_summary" | "git_diff" | "git_stage" | "git_unstage" | "git_discard" | "git_commit" | "git_branches" | "git_checkout"
 	WorkspacePath string `json:"workspace_path,omitempty"`
 	RelPath       string `json:"rel_path,omitempty"`
 	Query         string `json:"query,omitempty"`
@@ -38,6 +39,12 @@ type Request struct {
 	Message       string `json:"message,omitempty"`
 	Branch        string `json:"branch,omitempty"`
 	CreateBranch  bool   `json:"create_branch,omitempty"`
+	// fs_upload (chunked file upload into the workspace root)
+	UploadID string `json:"upload_id,omitempty"`
+	FileName string `json:"file_name,omitempty"`
+	DataB64  string `json:"data_b64,omitempty"`
+	Offset   int64  `json:"offset,omitempty"`
+	Final    bool   `json:"final,omitempty"`
 }
 
 // BrowseDirEntry describes a subdirectory in the host/runner directory browser.
@@ -102,10 +109,13 @@ type GitSummary struct {
 	Files        []GitFileChange `json:"files,omitempty"`
 }
 
-// Service implements Runner-side workspace browsing, safe previewing, and Git diff inspection.
-type Service struct{}
+// Service implements Runner-side workspace browsing, safe previewing, uploads, and Git diff inspection.
+type Service struct {
+	mu      sync.Mutex
+	uploads map[string]*uploadState
+}
 
-func NewService() *Service { return &Service{} }
+func NewService() *Service { return &Service{uploads: map[string]*uploadState{}} }
 
 func safeJoinWorkspace(rootDir, relPath string) (string, string, error) {
 	if strings.TrimSpace(rootDir) == "" {
@@ -158,6 +168,8 @@ func (s *Service) HandleRequest(ctx context.Context, defaultWorkDir string, rawP
 		resp, err = s.SearchFiles(ctx, root, req.Query, req.Limit)
 	case "fs_read_preview":
 		resp, err = s.ReadPreview(ctx, root, req.RelPath)
+	case "fs_upload":
+		resp, err = s.UploadFile(ctx, root, req)
 	case "workflows_list":
 		defs := workflow.Discover(root, nil)
 		out := make([]workflow.Definition, 0, len(defs))

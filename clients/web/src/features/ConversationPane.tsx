@@ -1787,6 +1787,14 @@ function detectAutocomplete(text: string, cursor: number): AutocompleteTrigger |
   return null;
 }
 
+interface ComposerFileUpload {
+  id: string;
+  name: string;
+  status: 'uploading' | 'done' | 'error';
+  relPath?: string;
+  error?: string;
+}
+
 function readImageFileAsAttachment(file: File): Promise<import('../core/types').ComposerAttachment | null> {
   return new Promise((resolve) => {
     if (!file.type.startsWith('image/') || file.size > 8 * 1024 * 1024) {
@@ -1899,6 +1907,11 @@ function Composer({
   const [projectSearch, setProjectSearch] = useState('');
   const [hoveredStop, setHoveredStop] = useState<string | null>(null);
   const [cursorPos, setCursorPos] = useState<number>(composerText.length);
+  const composerTextRef = useRef(composerText);
+  composerTextRef.current = composerText;
+  const cursorPosRef = useRef(cursorPos);
+  cursorPosRef.current = cursorPos;
+  const [fileUploads, setFileUploads] = useState<ComposerFileUpload[]>([]);
   const [mentionFiles, setMentionFiles] = useState<string[]>([]);
   const [mentionLoading, setMentionLoading] = useState(false);
   const [acDismissed, setAcDismissed] = useState(false);
@@ -2047,6 +2060,7 @@ function Composer({
   const modelOrder = useNexStore((s) => s.modelOrder);
   const composerAttachments = useNexStore((s) => s.composerAttachments);
   const addComposerAttachment = useNexStore((s) => s.addComposerAttachment);
+  const uploadWorkspaceFile = useNexStore((s) => s.uploadWorkspaceFile);
   const editingMessage = useNexStore((s) => s.editingMessage);
   const cancelEditingMessage = useNexStore((s) => s.cancelEditingMessage);
   const removeComposerAttachment = useNexStore((s) => s.removeComposerAttachment);
@@ -2574,12 +2588,64 @@ function Composer({
     }
   }, [activeAcIdx, acTrigger?.kind, acTrigger?.query]);
 
+  const updateFileUpload = (id: string, patch: Partial<ComposerFileUpload>) => {
+    setFileUploads((prev) => prev.map((u) => (u.id === id ? { ...u, ...patch } : u)));
+  };
+
+  const dismissFileUpload = (id: string) => {
+    setFileUploads((prev) => prev.filter((u) => u.id !== id));
+  };
+
+  // Insert a snippet (e.g. an uploaded file's `@rel_path`) at the current caret position.
+  const insertComposerSnippet = (snippet: string) => {
+    const prev = composerTextRef.current;
+    const start = Math.min(Math.max(cursorPosRef.current, 0), prev.length);
+    const next = prev.slice(0, start) + snippet + prev.slice(start);
+    const nextCursor = start + snippet.length;
+    composerTextRef.current = next;
+    cursorPosRef.current = nextCursor;
+    setComposerText(next);
+    setCursorPos(nextCursor);
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
+
+  // Non-image files are chunk-uploaded into the runner workspace root and referenced by path.
+  const uploadFilesToWorkspace = async (files: File[]) => {
+    for (const file of files) {
+      const uploadId = `upl_${crypto.randomUUID().slice(0, 8)}`;
+      const name = file.name || 'upload.bin';
+      setFileUploads((prev) => [...prev, { id: uploadId, name, status: 'uploading' }]);
+      try {
+        const res = await uploadWorkspaceFile(file);
+        updateFileUpload(uploadId, { status: 'done', relPath: res.relPath, name: res.name });
+        insertComposerSnippet(`@${res.relPath} `);
+        window.setTimeout(() => dismissFileUpload(uploadId), 4000);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err || 'Upload failed');
+        updateFileUpload(uploadId, { status: 'error', error: message });
+      }
+    }
+  };
+
   const handleAttachFiles = async (fileList: FileList | File[]) => {
     const arr = Array.from(fileList);
+    const otherFiles: File[] = [];
     for (const file of arr) {
-      if (!file.type.startsWith('image/')) continue;
-      const att = await readImageFileAsAttachment(file);
-      if (att) addComposerAttachment(att);
+      if (file.type.startsWith('image/')) {
+        const att = await readImageFileAsAttachment(file);
+        if (att) addComposerAttachment(att);
+        continue;
+      }
+      otherFiles.push(file);
+    }
+    if (otherFiles.length > 0) {
+      void uploadFilesToWorkspace(otherFiles);
     }
   };
 
@@ -2865,6 +2931,51 @@ function Composer({
     </div>
   ) : null;
 
+  const fileUploadStrip = fileUploads.length > 0 ? (
+    <div data-testid="composer-file-uploads" className="mb-2 flex flex-wrap gap-2">
+      {fileUploads.map((u) => (
+        <div
+          key={u.id}
+          data-testid={`composer-file-upload-${u.status}`}
+          title={u.error || u.relPath || u.name}
+          className={`group relative flex items-center gap-1.5 rounded-xl border p-1.5 pr-2 text-ui-xs ${
+            u.status === 'error'
+              ? 'border-destructive/50 bg-destructive/8 text-destructive'
+              : 'border-border bg-surface/80 text-foreground'
+          }`}
+        >
+          {u.status === 'uploading' ? (
+            <LoaderCircle className="size-3.5 shrink-0 animate-spin text-foreground-subtle" />
+          ) : u.status === 'done' ? (
+            <Check className="size-3.5 shrink-0 text-emerald-500" />
+          ) : (
+            <AlertCircle className="size-3.5 shrink-0" />
+          )}
+          <div className="min-w-0 max-w-[180px]">
+            <div className="truncate font-medium">{u.name}</div>
+            <div className="truncate text-[10px] text-foreground-subtlest">
+              {u.status === 'uploading'
+                ? formatMsg(locale, 'chat.fileUploading')
+                : u.status === 'done'
+                  ? formatMsg(locale, 'chat.fileUploadedTo', { path: u.relPath || u.name })
+                  : u.error || formatMsg(locale, 'chat.fileUploadFailed')}
+            </div>
+          </div>
+          {u.status === 'error' && (
+            <button
+              type="button"
+              aria-label={formatMsg(locale, 'notify.dismiss')}
+              onClick={() => dismissFileUpload(u.id)}
+              className="flex size-4 shrink-0 items-center justify-center rounded-full text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+            >
+              <X className="size-2.5" />
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  ) : null;
+
   const knownSlashCommands = useMemo(() => {
     const set = new Set<string>(BUILTIN_SLASH_COMMAND_SET);
     for (const cmd of slashCommands) {
@@ -2891,7 +3002,6 @@ function Composer({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/png,image/jpeg,image/webp,image/gif"
         multiple
         className="sr-only"
         onChange={(e) => {
@@ -2922,6 +3032,7 @@ function Composer({
         </div>
       )}
       {attachmentStrip}
+      {fileUploadStrip}
       <div className="pr-6">
         <div className="relative w-full">
         {hasSpecialTokens && (
@@ -2960,17 +3071,16 @@ function Composer({
         onPaste={(e) => {
           const items = e.clipboardData?.items;
           if (!items) return;
-          const imgFiles: File[] = [];
+          const pastedFiles: File[] = [];
           for (let i = 0; i < items.length; i++) {
             const it = items[i];
-            if (it.kind === 'file' && it.type.startsWith('image/')) {
-              const f = it.getAsFile();
-              if (f) imgFiles.push(f);
-            }
+            if (it.kind !== 'file') continue;
+            const f = it.getAsFile();
+            if (f) pastedFiles.push(f);
           }
-          if (imgFiles.length > 0) {
+          if (pastedFiles.length > 0) {
             e.preventDefault();
-            void handleAttachFiles(imgFiles);
+            void handleAttachFiles(pastedFiles);
           }
         }}
         onCompositionStart={() => {
