@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-16
+
+### Added
+- **Composer Workspace File Upload**: pasting, dropping, or picking any file in the composer now uploads it into the Runner workspace through the new `fs_upload` workspace RPC (chunked base64 append, de-duplicated names, path-sanitized filenames, 8 MiB chunk / 512 MiB file caps, stale partial cleanup) and inserts an `@relative/path` reference with uploading/done/error chips; images keep the vision attachment path.
+- **Resizable & Expanded Composer**: drag the composer top edge to resize (persisted in `localStorage`, double-click resets to auto-grow), and toggle a half-screen expanded compose mode with `Cmd/Ctrl+Enter` to send and `Esc` to collapse.
+
+### Changed
+- **Plugin Settings Consolidation**: plugins page now uses a compact plugin settings modal, unifies the `agent.hook` configuration surface, and merges the separate browser/computer settings sections.
+- **Settings Layout**: settings sections reorganized with aligned plugins page styling.
+- **CI (Gitea)**: deploy workflow no longer depends on GitHub-hosted actions, using plain-git checkout plus a persistent `~/.cache/nex-ci` Node 24 / Go toolchain cache with npmmirror and goproxy.cn mirrors.
+
+### Fixed
+- **Composer Expand Layout**: the expanded composer grows in place with an animated half-screen height instead of a dimmed fixed sheet, reserves a right gutter so the scrollbar and expand button never overlap, and keeps conversation/draft content anchored above while resizing.
+- **Conversation Find Shortcut**: `Cmd+F` is only bound on macOS (platform read at keydown) and focuses the find input when opened.
+- **ACP Usage Queries**: added a `_x.ai/billing` fallback for Grok 1.x usage and hardened `agy` usage queries (#11).
+- **Read-Only Tool Ordering**: `ask_user_question`, `browser`, `memory_save`, and `memory_delete` now opt out of parallel tool batches so their call order is preserved and single-slot UI state is not overwritten.
+
 ## [0.12.1] - 2026-12-15
 
 ### Fixed
