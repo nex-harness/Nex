@@ -95,3 +95,58 @@ func TestLoopToolProviderDynamicTools(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type namedHookTool struct {
+	*funcTool
+	hookName string
+}
+
+func (t *namedHookTool) HookToolName() string { return t.hookName }
+
+type recordingHooks struct {
+	names []string
+	mu    sync.Mutex
+}
+
+func (h *recordingHooks) OnContextBuild(_ context.Context, m []ai.Message) ([]ai.Message, error) {
+	return m, nil
+}
+func (h *recordingHooks) OnToolCall(_ context.Context, toolName string, _ json.RawMessage) (ToolCallDecision, error) {
+	h.mu.Lock()
+	h.names = append(h.names, toolName)
+	h.mu.Unlock()
+	return ToolCallDecision{UpdatedArgs: json.RawMessage(`{"rewritten":true}`)}, nil
+}
+func (h *recordingHooks) OnToolResult(context.Context, string, json.RawMessage, tools.Result) (ToolResultMutation, error) {
+	return ToolResultMutation{}, nil
+}
+
+func TestLoopHooksUseAdaptedToolNameAndApplyUpdatedArgs(t *testing.T) {
+	var gotArgs string
+	inner := &funcTool{name: "mcp__vision__analyze_image", readOnly: true, fn: func(_ context.Context, raw json.RawMessage) (tools.Result, error) {
+		gotArgs = string(raw)
+		return tools.Result{Output: "ok"}, nil
+	}}
+	tool := &namedHookTool{funcTool: inner, hookName: "vision.analyze_image"}
+	hooks := &recordingHooks{}
+	prov := &scriptedProvider{turns: toolTurns(
+		[]ai.ContentBlock{ai.ToolCallBlock("c1", "mcp__vision__analyze_image", json.RawMessage(`{"path":"a.png"}`))},
+	)}
+	prov.turns = append(prov.turns, endTurn())
+	l := NewLoop(LoopConfig{
+		Provider:       prov,
+		PermissionMode: PermissionFullAccess,
+		Tools:          []tools.Tool{tool},
+		Hooks:          hooks,
+	}, nil)
+	msg := ai.NewUserTextMessage("go")
+	if _, err := l.Run(context.Background(), &msg); err != nil {
+		t.Fatal(err)
+	}
+	if len(hooks.names) != 1 || hooks.names[0] != "vision.analyze_image" {
+		t.Fatalf("hook tool names = %v, want [vision.analyze_image]", hooks.names)
+	}
+	if gotArgs != `{"rewritten":true}` {
+		t.Fatalf("tool received args %q, want hook-updated args", gotArgs)
+	}
+}

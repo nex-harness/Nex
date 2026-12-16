@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nex-harness/nex/pkg/ai"
@@ -106,5 +107,92 @@ func TestLoopBreakerResetsOnSuccess(t *testing.T) {
 	}
 	if executions != 5 {
 		t.Fatalf("tool executed %d times, want 5", executions)
+	}
+}
+
+func TestLoopBreakerCanonicalizesArgs(t *testing.T) {
+	// Same call semantics with different key order / whitespace must still trip.
+	a := []ai.ContentBlock{ai.ToolCallBlock("a1", "bash", json.RawMessage(`{"command":"ls","timeout":5}`))}
+	b := []ai.ContentBlock{ai.ToolCallBlock("a2", "bash", json.RawMessage(`{ "timeout" : 5, "command" : "ls" }`))}
+	c := []ai.ContentBlock{ai.ToolCallBlock("a3", "bash", json.RawMessage(`{"command":"ls","timeout":5}`))}
+	p := &scriptedProvider{turns: toolTurns(a, b, c, a, a)}
+	executions := 0
+	tool := &funcTool{name: "bash", readOnly: true, fn: func(context.Context, json.RawMessage) (tools.Result, error) {
+		executions++
+		return tools.Result{Output: "boom", IsError: true}, nil
+	}}
+	l := NewLoop(LoopConfig{Provider: p, PermissionMode: PermissionFullAccess, Tools: []tools.Tool{tool}}, nil)
+
+	msg := ai.NewUserTextMessage("go")
+	_, err := l.Run(context.Background(), &msg)
+	var brk *RepeatToolFailureError
+	if !errors.As(err, &brk) {
+		t.Fatalf("expected RepeatToolFailureError for canonicalized args, got %v", err)
+	}
+	if executions != RepeatToolFailureLimit {
+		t.Fatalf("executed %d times, want %d", executions, RepeatToolFailureLimit)
+	}
+}
+
+func TestLoopBreakerCountsParallelBatchOnce(t *testing.T) {
+	// Three identical failing calls issued in parallel in a single turn count as one
+	// failed attempt, so the breaker trips on the third turn (9 executions), not the first.
+	sameBatch := func() []ai.ContentBlock {
+		return []ai.ContentBlock{
+			ai.ToolCallBlock("p1", "computer", json.RawMessage(`{"action":"screenshot"}`)),
+			ai.ToolCallBlock("p2", "computer", json.RawMessage(`{"action":"screenshot"}`)),
+			ai.ToolCallBlock("p3", "computer", json.RawMessage(`{"action":"screenshot"}`)),
+		}
+	}
+	p := &scriptedProvider{turns: toolTurns(sameBatch(), sameBatch(), sameBatch(), sameBatch())}
+	var executions atomic.Int32
+	tool := &funcTool{name: "computer", readOnly: true, fn: func(context.Context, json.RawMessage) (tools.Result, error) {
+		executions.Add(1)
+		return tools.Result{Output: "NexDisplay.app is not running", IsError: true}, nil
+	}}
+	l := NewLoop(LoopConfig{Provider: p, PermissionMode: PermissionFullAccess, Tools: []tools.Tool{tool}}, nil)
+
+	msg := ai.NewUserTextMessage("go")
+	_, err := l.Run(context.Background(), &msg)
+	var brk *RepeatToolFailureError
+	if !errors.As(err, &brk) {
+		t.Fatalf("expected RepeatToolFailureError, got %v", err)
+	}
+	if got := int(executions.Load()); got != RepeatToolFailureLimit*3 {
+		t.Fatalf("executed %d times, want %d (3 calls over %d turns)", got, RepeatToolFailureLimit*3, RepeatToolFailureLimit)
+	}
+}
+
+func TestLoopBreakerEmitsTurnEndError(t *testing.T) {
+	same := func() []ai.ContentBlock {
+		return []ai.ContentBlock{ai.ToolCallBlock("c", "computer", json.RawMessage(`{"action":"screenshot"}`))}
+	}
+	p := &scriptedProvider{turns: toolTurns(same(), same(), same(), same())}
+	tool := &funcTool{name: "computer", readOnly: true, fn: func(context.Context, json.RawMessage) (tools.Result, error) {
+		return tools.Result{Output: "NexDisplay.app is not running", IsError: true}, nil
+	}}
+	var turnEnds []Event
+	l := NewLoop(LoopConfig{
+		Provider:       p,
+		PermissionMode: PermissionFullAccess,
+		Tools:          []tools.Tool{tool},
+		OnEvent: func(ev Event) {
+			if ev.Type == EventTurnEnd {
+				turnEnds = append(turnEnds, ev)
+			}
+		},
+	}, nil)
+
+	msg := ai.NewUserTextMessage("go")
+	_, err := l.Run(context.Background(), &msg)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if len(turnEnds) == 0 {
+		t.Fatal("no EventTurnEnd emitted")
+	}
+	last := turnEnds[len(turnEnds)-1]
+	if last.Error == "" {
+		t.Fatalf("EventTurnEnd missing Error on breaker abort: %+v", last)
 	}
 }

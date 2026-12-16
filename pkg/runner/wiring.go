@@ -758,24 +758,18 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 	// 1b. Anthropic-style Tool Search for direct-exposure MCP servers: no
 	//     upfront schemas — a single `tool_search` tool discovers tools on demand,
 	//     and matched tools become first-class (mcp__<ns>__<tool>) for the rest of
-	//     the session. Visibility + plugin hooks are enforced per call; interactive
-	//     approval for write tools is handled by the agent loop.
-	directGuard := func(callCtx context.Context, fullName string, args json.RawMessage) error {
+	//     the session. The guard enforces workspace visibility; plugin OnToolCall
+	//     hooks and interactive approval are handled by the agent loop (the adapter
+	//     exposes HookToolName so policies still match "<ns>.<tool>").
+	directGuard := func(callCtx context.Context, fullName string, _ json.RawMessage) error {
 		if ns, _, ok := strings.Cut(fullName, "."); ok && ns != "" {
 			if !pool.IsNamespaceVisibleInWorkspace(ns, sess.WorkspacePath) {
 				return fmt.Errorf("MCP server %q is hidden or disabled in workspace %s", ns, sess.WorkspacePath)
 			}
 		}
-		dec, err := reg.OnToolCall(callCtx, fullName, args)
-		if err != nil {
-			return err
-		}
-		if dec.Block {
-			return fmt.Errorf("blocked by plugin: %s", dec.Reason)
-		}
 		return nil
 	}
-	if len(pool.DirectToolEntries(sess.WorkspacePath)) > 0 {
+	if pool.HasDirectExposureServers(sess.WorkspacePath) {
 		extraTools = append(extraTools, codemode.NewToolSearchTool(pool, sess.WorkspacePath, sess.ID, directGuard, w.mcpRetrieved))
 	}
 

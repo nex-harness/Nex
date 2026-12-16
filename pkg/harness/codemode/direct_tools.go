@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"regexp"
 	"sort"
 	"strings"
@@ -41,9 +42,27 @@ func SanitizeDirectToolName(namespace, toolName string) string {
 	}
 	full := "mcp__" + ns + "__" + name
 	if len(full) > directToolNameMaxLen {
-		full = full[:directToolNameMaxLen]
+		// Keep the truncated name unique by appending a short hash of the original
+		// name; otherwise two long tool names sharing a 64-char prefix would collide
+		// and silently shadow each other in the tool registry.
+		suffix := "_" + shortToolNameHash(full)
+		keep := directToolNameMaxLen - len(suffix)
+		if keep < 0 {
+			keep = 0
+		}
+		full = strings.TrimRight(full[:keep], "_") + suffix
+		if len(full) > directToolNameMaxLen {
+			full = full[:directToolNameMaxLen]
+		}
 	}
 	return full
+}
+
+// shortToolNameHash returns a stable 8-hex-char FNV-1a hash of a full tool name.
+func shortToolNameHash(s string) string {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(s))
+	return fmt.Sprintf("%08x", h.Sum32())
 }
 
 // DirectToolEntries returns the catalog entries of every MCP server that is
@@ -68,6 +87,63 @@ func (p *Pool) DirectToolEntries(workspacePath string) []ToolEntry {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].FullName < out[j].FullName })
 	return out
+}
+
+// HasDirectExposureServers reports whether any enabled, workspace-visible MCP
+// server is configured with direct exposure. Unlike DirectToolEntries it also
+// considers configured local servers whose catalog has not been hydrated yet, so
+// the runner still mounts `tool_search` for them.
+func (p *Pool) HasDirectExposureServers(workspacePath string) bool {
+	if len(p.DirectToolEntries(workspacePath)) > 0 {
+		return true
+	}
+	sp := p.scoped(workspacePath)
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	for name, rec := range sp.servers {
+		if !rec.Enabled {
+			continue
+		}
+		if store.NormalizeMCPExposure(rec.Exposure) != "direct" {
+			continue
+		}
+		if !sp.isNamespaceVisibleLocked(name, workspacePath) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// hydrateDirectLocal lazily hydrates uncached runner-local MCP servers that are
+// configured with direct exposure, so tool_search can discover their tools.
+func (p *Pool) hydrateDirectLocal(ctx context.Context, workspacePath string) {
+	p = p.scoped(workspacePath)
+	p.mu.Lock()
+	var names []string
+	for name, rec := range p.servers {
+		if !rec.Enabled || (rec.HostMode != "" && rec.HostMode != "runner_local") {
+			continue
+		}
+		if store.NormalizeMCPExposure(rec.Exposure) != "direct" {
+			continue
+		}
+		if _, inProc := p.customLocal[name]; inProc {
+			continue
+		}
+		names = append(names, name)
+	}
+	p.mu.Unlock()
+	if len(names) == 0 {
+		return
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if workspacePath != "" && !p.IsNamespaceVisibleInWorkspace(name, workspacePath) {
+			continue
+		}
+		_ = p.EnsureNamespaceHydrated(ctx, name)
+	}
 }
 
 // DirectToolGuard runs before every direct tool invocation: workspace visibility
@@ -98,7 +174,19 @@ func NewDirectMCPTool(pool *Pool, entry ToolEntry, workspacePath string, guard D
 func (t *DirectMCPTool) Name() string     { return t.toolName }
 func (t *DirectMCPTool) Category() string { return "mcp" }
 
-func (t *DirectMCPTool) IsReadOnly(_ json.RawMessage) bool { return t.entry.ReadOnly }
+// HookToolName returns the catalog full name ("<namespace>.<tool>") used when
+// matching plugin OnToolCall policies, keeping hook keys stable across the
+// codemode and direct-exposure paths.
+func (t *DirectMCPTool) HookToolName() string { return t.entry.FullName }
+
+func (t *DirectMCPTool) IsReadOnly(_ json.RawMessage) bool {
+	// Prefer the freshest catalog entry so an annotation change (e.g. a write
+	// tool reclassified as read-only or vice versa) is honored without respawning.
+	if e, ok := t.pool.LookupEntry(t.entry.Namespace, t.entry.Name); ok {
+		return e.ReadOnly
+	}
+	return t.entry.ReadOnly
+}
 
 func (t *DirectMCPTool) Definition() ai.ToolDefinition {
 	desc := strings.TrimSpace(t.entry.Description)
@@ -238,10 +326,8 @@ func (t *ToolSearchTool) DynamicTools() []tools.Tool {
 			continue
 		}
 		adapter := NewDirectMCPTool(t.pool, e, t.workspace, t.guard)
-		if _, clash := t.cache[adapter.Name()]; !clash {
-			t.cache[adapter.Name()] = adapter
-		}
-		out = append(out, t.cache[adapter.Name()])
+		t.cache[adapter.Name()] = adapter
+		out = append(out, adapter)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name() < out[j].Name() })
 	return out
@@ -265,6 +351,9 @@ func (t *ToolSearchTool) Execute(ctx context.Context, _ string, rawArgs json.Raw
 		limit = 32
 	}
 
+	// Discovery: hydrate workspace-local direct MCP servers that have no catalog yet
+	// so their tools are searchable on the first tool_search call.
+	t.pool.hydrateDirectLocal(ctx, t.workspace)
 	entries := t.pool.DirectToolEntries(t.workspace)
 	matched := searchDirectEntries(entries, args.Queries, limit)
 

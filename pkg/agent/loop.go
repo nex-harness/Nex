@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -874,7 +875,11 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 				return lastAssistant, err
 			}
 			steeredMsgs, execErr := l.executeToolBatch(ctx, turnNo, toolCalls)
-			l.emit(Event{Type: EventTurnEnd, TurnIdx: turnNo, Telemetry: telemetryPtr})
+			endEv := Event{Type: EventTurnEnd, TurnIdx: turnNo, Telemetry: telemetryPtr}
+			if execErr != nil {
+				endEv.Error = execErr.Error()
+			}
+			l.emit(endEv)
 			if execErr != nil {
 				for _, sm := range steeredMsgs {
 					l.appendAndEmitMessage(sm)
@@ -1202,6 +1207,9 @@ func (l *Loop) isCallReadOnly(call ai.ContentBlock) bool {
 
 func (l *Loop) executeToolBatch(ctx context.Context, turnNo int, calls []ai.ContentBlock) ([]ai.Message, error) {
 	var collectedSteers []ai.Message
+	// Identical failing calls executed in the same batch (e.g. parallel fan-out) only
+	// advance the loop breaker once; see noteToolFailure.
+	countedInBatch := make(map[string]bool)
 
 	// Bind a child context to l.cancelActiveTurn while each tool/group runs so a live Steer()
 	// immediately cancels long-running tools (bash, subagent, etc.) without aborting the parent session.
@@ -1265,7 +1273,15 @@ func (l *Loop) executeToolBatch(ctx context.Context, turnNo int, calls []ai.Cont
 			call := group[idx]
 			l.appendMessage(ai.NewToolResultMessage(call.ToolCallID, call.ToolName, res.Output, res.IsError, res.ExtraBlocks...))
 			if res.IsError {
-				if l.noteToolFailure(call) {
+				// Parallel calls inside one batch that fail identically count as a single
+				// failure occurrence, so the breaker measures repeated attempts across turns
+				// instead of tripping on one fan-out.
+				key := toolFailureKey(call)
+				if countedInBatch[key] {
+					continue
+				}
+				countedInBatch[key] = true
+				if l.noteToolFailure(key) {
 					// Same tool + identical arguments failed RepeatToolFailureLimit times in a row:
 					// the tool is unavailable or misconfigured and the model is stuck. Abort the run
 					// instead of burning tokens on an identical retry.
@@ -1305,14 +1321,40 @@ func (e *RepeatToolFailureError) Error() string {
 		"The tool is unavailable or misconfigured — fix the environment (install/enable its backend) or use a different tool/approach and retry.", e.ToolName, e.Count)
 }
 
-// noteToolFailure records a failing tool call keyed by tool name + raw arguments and
+// toolFailureKey identifies a failing tool call by tool name plus canonicalized
+// arguments, so insignificant JSON differences (key order, whitespace) do not
+// defeat the identical-retry check.
+func toolFailureKey(call ai.ContentBlock) string {
+	return call.ToolName + "\x00" + canonicalJSONArgs(call.Arguments)
+}
+
+// canonicalJSONArgs normalizes JSON arguments to a canonical encoding. It falls
+// back to the trimmed raw text when the arguments are not valid JSON.
+func canonicalJSONArgs(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	var v any
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		return string(trimmed)
+	}
+	// JSON arrays keep their element order; object keys are sorted by encoding/json
+	// so semantically identical arguments produce the same key.
+	canon, err := json.Marshal(v)
+	if err != nil {
+		return string(trimmed)
+	}
+	return string(canon)
+}
+
+// noteToolFailure records a failing tool call keyed by toolFailureKey and
 // reports whether the consecutive-failure threshold has been reached. Any success, or a
 // failure with different arguments, resets the counter.
-func (l *Loop) noteToolFailure(call ai.ContentBlock) bool {
+func (l *Loop) noteToolFailure(key string) bool {
 	if RepeatToolFailureLimit <= 0 {
 		return false
 	}
-	key := call.ToolName + "\x00" + strings.TrimSpace(string(call.Arguments))
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if key == l.repeatFailKey {
@@ -1368,7 +1410,16 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 
 	// 1. Plugin / Extension Pre-Tool Hook
 	if l.cfg.Hooks != nil {
-		dec, err := l.cfg.Hooks.OnToolCall(ctx, call.ToolName, args)
+		// Tools that expose a hook-facing name (e.g. direct MCP adapters whose model
+		// name is mcp__<ns>__<tool> but whose hook key is <ns>.<tool>) are matched
+		// against that canonical name so plugin policies keep working unchanged.
+		hookToolName := call.ToolName
+		if named, ok := toolImpl.(interface{ HookToolName() string }); ok {
+			if hn := named.HookToolName(); hn != "" {
+				hookToolName = hn
+			}
+		}
+		dec, err := l.cfg.Hooks.OnToolCall(ctx, hookToolName, args)
 		if err != nil {
 			res := tools.Result{Output: "hook error: " + err.Error(), IsError: true}
 			l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})

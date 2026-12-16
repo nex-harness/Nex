@@ -170,3 +170,85 @@ func TestDynamicToolGuardBlocks(t *testing.T) {
 		t.Fatalf("guard result: %+v", res)
 	}
 }
+
+func TestSanitizeDirectToolNameTruncationIsUnique(t *testing.T) {
+	longA := strings.Repeat("create_user_profile_with_permissions_", 2) + "v1"
+	longB := strings.Repeat("create_user_profile_with_permissions_", 2) + "v2"
+	a := SanitizeDirectToolName("very_long_server_namespace", longA)
+	b := SanitizeDirectToolName("very_long_server_namespace", longB)
+	if a == b {
+		t.Fatalf("truncated names collide: %q", a)
+	}
+	for _, name := range []string{a, b} {
+		if len(name) > 64 {
+			t.Fatalf("name too long (%d): %q", len(name), name)
+		}
+		if strings.HasPrefix(name, "_") || strings.HasSuffix(name, "_") {
+			t.Fatalf("name has leading/trailing underscore: %q", name)
+		}
+	}
+}
+
+func TestDirectToolIsReadOnlyUsesFreshCatalog(t *testing.T) {
+	pool := directPool(t)
+	// Adapter was built from a stale entry claiming read-only, but the live catalog
+	// now marks the tool as a write tool: IsReadOnly must follow the fresh catalog.
+	stale := ToolEntry{Namespace: "vision", Name: "tag_image", FullName: "vision.tag_image", ReadOnly: true}
+	adapter := NewDirectMCPTool(pool, stale, "", nil)
+	if adapter.IsReadOnly(nil) {
+		t.Fatalf("IsReadOnly = true, want false from fresh catalog entry")
+	}
+}
+
+func TestHasDirectExposureServersIncludesUnhydratedLocal(t *testing.T) {
+	pool := NewPool(&stubRemoteCaller{})
+	t.Cleanup(func() { pool.Close() })
+	pool.SyncServers([]store.MCPServerRecord{
+		{Name: "local_direct", Enabled: true, Exposure: "direct", HostMode: "runner_local"},
+	})
+	if len(pool.DirectToolEntries("")) != 0 {
+		t.Fatal("expected no cached direct entries before hydration")
+	}
+	if !pool.HasDirectExposureServers("") {
+		t.Fatal("HasDirectExposureServers = false, want true for uncached local direct server")
+	}
+
+	poolOff := NewPool(&stubRemoteCaller{})
+	t.Cleanup(func() { poolOff.Close() })
+	poolOff.SyncServers([]store.MCPServerRecord{
+		{Name: "local_codemode", Enabled: true, Exposure: "codemode", HostMode: "runner_local"},
+	})
+	if poolOff.HasDirectExposureServers("") {
+		t.Fatal("HasDirectExposureServers = true for codemode-exposure server")
+	}
+}
+
+func TestDynamicToolsRefreshesCachedAdapter(t *testing.T) {
+	st, _ := newTestSearchTool(t, nil)
+	if _, err := st.Execute(context.Background(), "", json.RawMessage(`{"queries":["analyze"]}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	dyn := st.DynamicTools()
+	if len(dyn) != 1 || !dyn[0].IsReadOnly(nil) {
+		t.Fatalf("initial dynamic tools wrong: %+v", dyn)
+	}
+	updatedCat, err := json.Marshal([]ToolEntry{
+		{Name: "analyze_image", Description: "Analyze an image (refreshed)", ReadOnly: false},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.pool.SyncServers([]store.MCPServerRecord{
+		{Name: "vision", Enabled: true, Exposure: "direct", CatalogCache: updatedCat},
+	})
+	dyn = st.DynamicTools()
+	if len(dyn) != 1 {
+		t.Fatalf("dynamic tools after refresh = %d", len(dyn))
+	}
+	if dyn[0].IsReadOnly(nil) {
+		t.Fatal("refreshed adapter still read-only; cache was not updated")
+	}
+	if !strings.Contains(dyn[0].Definition().Description, "refreshed") {
+		t.Fatalf("refreshed adapter kept stale definition: %q", dyn[0].Definition().Description)
+	}
+}
