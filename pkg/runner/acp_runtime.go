@@ -256,7 +256,8 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 	msg := ai.NewUserTextMessage(p.Text)
 	msg.Content = append(msg.Content, p.Images...)
 	emit(agent.Event{Type: agent.EventMessageEnd, Message: &msg})
-	client, err := acp.StartWithCommand(ctx, agentID, cfg.Command, cwd, r.handle)
+	launchCmd, effectiveACPMode := acp.CommandForMode(agentID, cfg.Command, wantACPMode)
+	client, err := acp.StartWithCommand(ctx, agentID, launchCmd, cwd, r.handle)
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +306,7 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 	if err = n.store.SetKVSetting(ctx, key, string(encoded)); err != nil {
 		return nil, err
 	}
-	if err = configureACPSession(setupCtx, client, binding.SessionID, result, p.ModelID, string(p.ThinkingEffort), wantACPMode); err != nil {
+	if err = configureACPSession(setupCtx, client, binding.SessionID, result, p.ModelID, string(p.ThinkingEffort), effectiveACPMode); err != nil {
 		return nil, err
 	}
 	done()
