@@ -2,7 +2,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useNexStore, type AppState } from '../core/store';
-import { acpCatalog, resolveACPMode, sortACPEffortOptions } from '../core/acp';
+import { acpCatalog, acpModeTone, resolveACPMode, sortACPEffortOptions } from '../core/acp';
 import { resolveEffortLevels } from '../core/effort';
 import type { RunnerRecord } from '../core/types';
 import {
@@ -647,6 +647,16 @@ describe('SettingsACP agents card', () => {
     expect(resolveACPMode(modes, 'default', 'not-offered')).toBe('default');
     expect(resolveACPMode(modes, 'unknown', '')).toBe('default');
     expect(resolveACPMode([], 'default', 'plan')).toBe('');
+  });
+
+  it('maps ACP modes onto Nex permission tones for consistent composer styling', () => {
+    expect(acpModeTone({ id: 'default', name: 'Default' })).toBe('interactive');
+    expect(acpModeTone({ id: 'accept-edits', name: 'Accept edits' })).toBe('interactive');
+    expect(acpModeTone({ id: 'bypassPermissions', name: 'Bypass permissions' })).toBe('full_access');
+    expect(acpModeTone({ id: 'full-access', name: 'Full access' })).toBe('full_access');
+    expect(acpModeTone({ id: 'plan', name: 'Plan mode' })).toBe('plan');
+    expect(acpModeTone({ id: 'read-only', name: 'Read only' })).toBe('read_only');
+    expect(acpModeTone(null)).toBe('interactive');
   });
 
   it('stores ACP mode draft and patches active ACP session acp_mode', async () => {

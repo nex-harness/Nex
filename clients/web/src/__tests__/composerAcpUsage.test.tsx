@@ -353,4 +353,42 @@ describe('Composer model popover ACP Usage panel', () => {
     expect(screen.getByTestId('composer-acp-usage-offline')).toBeInTheDocument();
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  it('styles the ACP mode trigger like the built-in permission mode trigger', () => {
+    useNexStore.setState({
+      acpMode: '',
+      activeSessionId: '',
+      acpAgents: [
+        makeAgyAgent({
+          probe: {
+            ...makeAgyAgent().probe!,
+            modes: [
+              { id: 'default', name: 'Default', description: 'Ask first' },
+              { id: 'bypassPermissions', name: 'Bypass permissions' },
+              { id: 'plan', name: 'Plan mode' },
+              { id: 'read-only', name: 'Read only' },
+            ],
+            current_mode: 'bypassPermissions',
+          },
+        }),
+      ],
+    });
+
+    const { rerender } = render(<ConversationPane />);
+    const acpBtn = screen.getByTestId('acp-mode-btn');
+    expect(acpBtn.className).toContain('text-amber-600');
+
+    fireEvent.click(acpBtn);
+    expect(screen.getByTestId('acp-mode-menu')).toBeInTheDocument();
+    expect(screen.getByTestId('acp-mode-option-bypassPermissions')).toHaveClass('bg-selected');
+
+    useNexStore.setState({
+      selectedProviderId: 'p_api',
+      selectedModelId: 'gpt-5',
+      permissionMode: 'full_access',
+    });
+    rerender(<ConversationPane />);
+    const permissionBtn = screen.getByTestId('permission-mode-btn');
+    expect(permissionBtn.className).toBe(acpBtn.className);
+  });
 });

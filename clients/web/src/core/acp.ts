@@ -235,6 +235,27 @@ export function resolveACPMode(
   return list[0].id;
 }
 
+export type ACPModeTone = 'interactive' | 'full_access' | 'plan' | 'read_only';
+
+const ACP_MODE_TONE_PATTERNS: Array<[ACPModeTone, RegExp]> = [
+  ['full_access', /bypass|full[-_ ]?access|full[-_ ]?auto|unrestricted|yolo|danger|auto[-_ ]?approve|dont[-_ ]?ask/],
+  ['plan', /plan/],
+  ['read_only', /read[-_ ]?only|inspect|no[-_ ]?write/],
+];
+
+/**
+ * Map an ACP mode to the closest Nex permission mode tone so the ACP composer
+ * control can reuse the same icons and colors as the built-in permission modes.
+ */
+export function acpModeTone(mode?: Pick<ACPModeOption, 'id' | 'name'> | null): ACPModeTone {
+  const key = `${mode?.id || ''} ${mode?.name || ''}`.trim().toLowerCase();
+  if (!key) return 'interactive';
+  for (const [tone, pattern] of ACP_MODE_TONE_PATTERNS) {
+    if (pattern.test(key)) return tone;
+  }
+  return 'interactive';
+}
+
 const EFFORT_RANK: Record<string, number> = {
   none: 0,
   off: 0,

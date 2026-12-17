@@ -60,7 +60,7 @@ import {
 } from 'lucide-react';
 import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clampEffortIndex, formatEffortLabel, resolveEffortLevels } from '../core/effort';
-import { acpCatalog, acpSupportsUsage, acpUsageKey, changesRuntime, isACP, resolveACPMode, runnerSupportsACP } from '../core/acp';
+import { acpCatalog, acpModeTone, acpSupportsUsage, acpUsageKey, changesRuntime, isACP, resolveACPMode, runnerSupportsACP } from '../core/acp';
 import { emptyStreamState } from '../core/reducer';
 import { getRunnerTint } from '../core/runnerColors';
 import {
@@ -1672,6 +1672,29 @@ const PERMISSION_OPTIONS: Array<{
   { value: 'read_only', icon: BookOpen, labelKey: 'mode.readOnly', descKey: 'mode.readOnly.desc' },
 ];
 
+type PermissionModeValue = (typeof PERMISSION_OPTIONS)[number]['value'];
+
+function permissionOptionForTone(tone: PermissionModeValue) {
+  return PERMISSION_OPTIONS.find((o) => o.value === tone) || PERMISSION_OPTIONS[0];
+}
+
+function permissionTriggerIcon(tone: PermissionModeValue) {
+  return tone === 'full_access' ? ShieldAlert : permissionOptionForTone(tone).icon;
+}
+
+function permissionTriggerToneClass(tone: PermissionModeValue): string {
+  switch (tone) {
+    case 'full_access':
+      return 'text-amber-600 hover:text-amber-600 dark:text-amber-400 dark:hover:text-amber-400';
+    case 'plan':
+      return 'text-violet-600 hover:text-violet-600 dark:text-violet-400 dark:hover:text-violet-400';
+    case 'read_only':
+      return 'text-brand-blue hover:text-brand-blue';
+    default:
+      return 'text-foreground-subtle hover:text-foreground';
+  }
+}
+
 function formatContextLabel(n: number): string {
   if (n >= 1_000_000) return `${Number((n / 1_000_000).toFixed(1))}M`;
   if (n >= 1_000) return `${Math.round(n / 1_000)}K`;
@@ -2061,6 +2084,8 @@ function Composer({
       )
     : '';
   const currentAcpModeMeta = acpModes.find((m) => m.id === currentAcpModeId);
+  const currentAcpModeTone = acpModeTone(currentAcpModeMeta || { id: currentAcpModeId, name: '' });
+  const AcpModeIcon = permissionTriggerIcon(currentAcpModeTone);
   const composerSessionRefs = useNexStore((s) => s.composerSessionRefs);
   const registerComposerSessionRef = useNexStore((s) => s.registerComposerSessionRef);
   const runnerBadgeStyle = useNexStore((s) => s.preferences.runner_badge_style);
@@ -2128,7 +2153,7 @@ function Composer({
   }, [selectedProviderId, selectedRunnerId]);
 
   const permissionMeta = PERMISSION_OPTIONS.find((o) => o.value === permissionMode) || PERMISSION_OPTIONS[0];
-  const PermissionIcon = permissionMode === 'full_access' ? ShieldAlert : permissionMeta.icon;
+  const PermissionIcon = permissionTriggerIcon(permissionMode);
 
   const orderedProviders = useMemo(() => {
     if (!providerOrder || providerOrder.length === 0) return providers;
@@ -3313,16 +3338,16 @@ function Composer({
               data-testid="acp-mode-btn"
               onClick={() => setOpenMenu((m) => (m === 'perm' ? null : 'perm'))}
               title={formatMsg(locale, 'composer.acp.modeHint')}
-              className="flex h-7 min-w-0 shrink items-center gap-1 rounded-lg px-2 text-ui-sm text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+              className={`flex h-7 min-w-0 shrink items-center gap-1 rounded-lg px-2 text-ui-sm transition-colors hover:bg-hover ${permissionTriggerToneClass(currentAcpModeTone)}`}
             >
-              <ShieldAlert className="size-3.5 shrink-0" />
+              <AcpModeIcon className="size-3.5 shrink-0" />
               <RollingLabel
                 text={
                   currentAcpModeMeta?.name ||
                   currentAcpModeId ||
                   formatMsg(locale, 'composer.acp.cli')
                 }
-                className="min-w-0 max-w-[110px] font-medium"
+                className="min-w-0 max-w-[92px] font-medium"
               />
               <ChevronDown className="size-3.5 shrink-0 opacity-70" />
             </button>
@@ -3336,15 +3361,7 @@ function Composer({
           data-testid="permission-mode-btn"
           onClick={() => setOpenMenu((m) => (m === 'perm' ? null : 'perm'))}
           title={formatMsg(locale, permissionMeta.labelKey)}
-          className={`flex h-7 min-w-0 shrink items-center gap-1 rounded-lg px-2 text-ui-sm transition-colors hover:bg-hover ${
-            permissionMode === 'full_access'
-              ? 'text-amber-600 hover:text-amber-600 dark:text-amber-400 dark:hover:text-amber-400'
-              : permissionMode === 'plan'
-                ? 'text-violet-600 hover:text-violet-600 dark:text-violet-400 dark:hover:text-violet-400'
-                : permissionMode === 'read_only'
-                  ? 'text-brand-blue hover:text-brand-blue'
-                  : 'text-foreground-subtle hover:text-foreground'
-          }`}
+          className={`flex h-7 min-w-0 shrink items-center gap-1 rounded-lg px-2 text-ui-sm transition-colors hover:bg-hover ${permissionTriggerToneClass(permissionMode)}`}
         >
           <PermissionIcon className="size-3.5 shrink-0" />
           <RollingLabel text={formatMsg(locale, permissionMeta.labelKey)} className="min-w-0 max-w-[92px] font-medium" />
@@ -3391,6 +3408,7 @@ function Composer({
           >
             {acpModes.map((mode) => {
               const active = mode.id === currentAcpModeId;
+              const ModeIcon = permissionOptionForTone(acpModeTone(mode)).icon;
               return (
                 <button
                   key={mode.id}
@@ -3404,7 +3422,7 @@ function Composer({
                     active ? 'bg-selected' : ''
                   }`}
                 >
-                  <ShieldAlert className="mt-0.5 size-4 shrink-0 text-foreground-subtle" />
+                  <ModeIcon className="mt-0.5 size-4 shrink-0 text-foreground-subtle" />
                   <span className="min-w-0">
                     <span className="block text-ui-sm font-medium text-foreground">
                       {mode.name || mode.id}
