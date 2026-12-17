@@ -649,12 +649,34 @@ describe('SettingsACP agents card', () => {
     expect(resolveACPMode([], 'default', 'plan')).toBe('');
   });
 
-  it('maps ACP modes onto Nex permission tones for consistent composer styling', () => {
-    expect(acpModeTone({ id: 'default', name: 'Default' })).toBe('interactive');
-    expect(acpModeTone({ id: 'accept-edits', name: 'Accept edits' })).toBe('interactive');
+  it('maps real agy/grok ACP modes onto Nex permission tones for consistent composer styling', () => {
+    // agy: ACP session modes plus the CLI-only full-access mode appended by pkg/acp/modes.go.
+    const agyModes = [
+      { id: 'default', name: 'Default' },
+      { id: 'accept-edits', name: 'Accept edits' },
+      { id: 'auto', name: 'Auto' },
+      { id: 'plan', name: 'Plan' },
+      { id: 'full-access', name: 'Full access (Turbo)' },
+    ];
+    expect(agyModes.map(acpModeTone)).toEqual([
+      'interactive',
+      'interactive',
+      'interactive',
+      'plan',
+      'full_access',
+    ]);
+
+    // grok: permission modes synthesized from its --permission-mode launch flag.
+    const grokModes = [
+      { id: 'default', name: 'Default' },
+      { id: 'auto', name: 'Auto' },
+      { id: 'bypassPermissions', name: 'Full access' },
+      { id: 'plan', name: 'Plan' },
+    ];
+    expect(grokModes.map(acpModeTone)).toEqual(['interactive', 'interactive', 'full_access', 'plan']);
+
+    // claude/codex style modes
     expect(acpModeTone({ id: 'bypassPermissions', name: 'Bypass permissions' })).toBe('full_access');
-    expect(acpModeTone({ id: 'full-access', name: 'Full access' })).toBe('full_access');
-    expect(acpModeTone({ id: 'plan', name: 'Plan mode' })).toBe('plan');
     expect(acpModeTone({ id: 'read-only', name: 'Read only' })).toBe('read_only');
     expect(acpModeTone(null)).toBe('interactive');
   });
