@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/nex-harness/nex/pkg/acp"
 	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/appplugin"
@@ -1219,6 +1220,9 @@ func buildPromptSections(
 		opts.SubagentType = subagentRoleSlug(sessRec.AgentProfileSlug)
 	}
 	opts.CustomPrompt = agentProfilePrompt(ctx, n, sessRec.AgentProfileSlug)
+	if !isSubagent {
+		opts.SubagentRoles = subagentRoleInfos(ctx, n)
+	}
 
 	opts.Skills = loadSkillInfosScoped(ctx, n, workDir, isSubagent && isReadOnlySubagentRole(opts.SubagentType))
 	opts.Memories = n.loadSessionMemoryLines(ctx, sessRec.ID, workDir, hasHistory)
@@ -1269,6 +1273,70 @@ func hasCodemodeExposureServers(ctx context.Context, n *Node, workDir string) bo
 		}
 	}
 	return false
+}
+
+// builtinSubagentRoles are always delegate-able, independently of any agent profile.
+var builtinSubagentRoles = []prompts.SubagentRoleInfo{
+	{Slug: prompts.SubagentExplore, Summary: "read-only code search and Q&A in this workspace"},
+	{Slug: prompts.SubagentWorker, Summary: "implement and verify a scoped task (`isolation: \"worktree\"` for parallel edits)"},
+	{Slug: prompts.SubagentBrowser, Summary: "drive the browser: navigate, click, read pages, screenshot"},
+	{Slug: prompts.SubagentComputer, Summary: "control the desktop: screenshot, mouse, keyboard"},
+}
+
+// acpSubagentCapability summarizes what an external ACP agent can do beyond the shared
+// workspace, so the main agent can pick the right role for a task.
+func acpSubagentCapability(agentID string) string {
+	switch strings.ToLower(strings.TrimSpace(agentID)) {
+	case "grok":
+		return "external Grok Build agent (own login): searches X/Twitter and the web with its own tools"
+	case "agy":
+		return "external Antigravity agent (own login): runs with its own tools and model"
+	case "claude":
+		return "external Claude Code agent (own login): runs with its own tools and model"
+	case "codex":
+		return "external Codex agent (own login): runs with its own tools and model"
+	default:
+		return "external " + agentID + " ACP agent (own login): runs with its own tools and model"
+	}
+}
+
+// isBuiltinSubagentSlug reports whether a profile slug is one of the four canonical
+// built-in roles that are always listed above (legacy aliases like "reviewer" stay
+// custom so their own profile description and prompt are still advertised).
+func isBuiltinSubagentSlug(slug string) bool {
+	switch strings.ToLower(strings.TrimSpace(slug)) {
+	case prompts.SubagentExplore, prompts.SubagentWorker, prompts.SubagentBrowser, prompts.SubagentComputer:
+		return true
+	}
+	return false
+}
+
+// subagentRoleInfos lists the values `subagent(agent_type=...)` accepts on this Runner,
+// including custom profiles and ACP agents (with the Runners they are enabled on).
+func subagentRoleInfos(ctx context.Context, n *Node) []prompts.SubagentRoleInfo {
+	out := append([]prompts.SubagentRoleInfo(nil), builtinSubagentRoles...)
+	profiles, err := n.store.ListAgentProfiles(ctx)
+	if err != nil {
+		return out
+	}
+	for _, p := range profiles {
+		slug := strings.TrimSpace(p.Slug)
+		if slug == "" || isBuiltinSubagentSlug(slug) {
+			continue
+		}
+		info := prompts.SubagentRoleInfo{Slug: slug}
+		if agentID, ok := acp.AgentFromModelRef(p.ModelRef); ok {
+			info.Summary = acpSubagentCapability(agentID)
+			info.Runners = n.acpRunnersFor(ctx, agentID)
+		} else {
+			info.Summary = strings.TrimSpace(p.Description)
+			if info.Summary == "" {
+				info.Summary = strings.TrimSpace(p.DisplayName)
+			}
+		}
+		out = append(out, info)
+	}
+	return out
 }
 
 // subagentRoleSlug maps a profile slug to a built-in role. Custom slugs are not

@@ -108,3 +108,47 @@ func TestSyncACPSubagentProfiles(t *testing.T) {
 		t.Fatalf("native profile removed by ACP sync: %+v", profiles)
 	}
 }
+
+func TestACPAvailabilitySnapshot(t *testing.T) {
+	srv, _, st := newTestServer(t, nil)
+	ctx := context.Background()
+
+	if err := srv.saveACPConfigs(ctx, []acp.Config{
+		{RunnerID: "run_b", AgentID: "grok", Enabled: true},
+		{RunnerID: "run_a", AgentID: "grok", Enabled: true},
+		{RunnerID: "run_a", AgentID: "agy", Enabled: false},
+		{RunnerID: "run_a", AgentID: "codex", Enabled: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	avail := srv.acpAvailability(ctx)
+	if len(avail) != 2 || len(avail["run_a"]) != 2 || avail["run_a"][0] != "codex" || avail["run_a"][1] != "grok" {
+		t.Fatalf("unexpected availability: %+v", avail)
+	}
+	if len(avail["run_b"]) != 1 || avail["run_b"][0] != "grok" {
+		t.Fatalf("unexpected run_b availability: %+v", avail)
+	}
+
+	snap, err := srv.buildConfigSnapshot(ctx, "run_a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.ACPAvailability) != 2 {
+		t.Fatalf("expected availability in snapshot so subagents can be delegated cross-runner: %+v", snap.ACPAvailability)
+	}
+	// The per-runner config list stays scoped to the requesting runner.
+	for _, c := range snap.ACPAgents {
+		if c.RunnerID != "run_a" {
+			t.Fatalf("expected only run_a ACP configs, got %+v", snap.ACPAgents)
+		}
+	}
+
+	// No enabled agents -> nil (field omitted on the wire).
+	if err := srv.saveACPConfigs(ctx, []acp.Config{{RunnerID: "run_a", AgentID: "grok", Enabled: false}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.acpAvailability(ctx); got != nil {
+		t.Fatalf("expected nil availability, got %+v", got)
+	}
+	_ = st
+}

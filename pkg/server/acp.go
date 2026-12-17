@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -89,6 +90,33 @@ func (s *Server) acpConfigs(ctx context.Context, runnerID string) []acp.Config {
 			c.Tools = []string{}
 		}
 		out = append(out, c)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// acpAvailability maps runner_id -> enabled ACP agent ids so every Runner knows which
+// ACP agents can be delegated to, and on which Runner (ACP agents are installed and
+// logged in per machine).
+func (s *Server) acpAvailability(ctx context.Context) map[string][]string {
+	all, err := s.loadACPConfigs(ctx)
+	if err != nil {
+		return nil
+	}
+	out := make(map[string][]string)
+	for _, c := range all {
+		runnerID := strings.TrimSpace(c.RunnerID)
+		if !c.Enabled || runnerID == "" || !acp.ValidAgent(c.AgentID) {
+			continue
+		}
+		if !slices.Contains(out[runnerID], c.AgentID) {
+			out[runnerID] = append(out[runnerID], c.AgentID)
+		}
+	}
+	for runnerID := range out {
+		slices.Sort(out[runnerID])
 	}
 	if len(out) == 0 {
 		return nil

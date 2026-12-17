@@ -714,6 +714,7 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		ConfigRev:            rev,
 		ServerBaseURL:        s.cfg.PublicBaseURL,
 		ACPAgents:            s.acpConfigs(ctx, runnerID),
+		ACPAvailability:      s.acpAvailability(ctx),
 		Providers:            sanitizedProviders,
 		Models:               models,
 		AgentProfiles:        profiles,

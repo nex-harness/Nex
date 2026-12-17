@@ -10,36 +10,9 @@ import (
 
 // ACP agent subagent profiles are derived from the persisted ACP configs, so any enabled
 // ACP agent (grok, agy, claude, codex, or a custom agent id) can be delegated to with the
-// same `subagent` tool call as the built-in roles. The slug is `acp-<agent_id>` and its
-// model_ref addresses the synthetic `acp:<agent_id>` provider, which the Runner routes to
-// the ACP runtime instead of a native provider.
-const acpSubagentSlugPrefix = "acp-"
-
-// acpSubagentSlug returns the agent_type slug used to delegate to an ACP agent.
-func acpSubagentSlug(agentID string) string {
-	return acpSubagentSlugPrefix + strings.TrimSpace(agentID)
-}
-
-func acpSubagentModelRef(agentID string) string {
-	return "acp:" + strings.TrimSpace(agentID) + "::default"
-}
-
-// acpAgentFromModelRef extracts the agent id from an `acp:<agent>::<model>` reference.
-// It reports false for native model refs so derived profiles stay recognizable.
-func acpAgentFromModelRef(ref string) (string, bool) {
-	rest, ok := strings.CutPrefix(strings.TrimSpace(ref), "acp:")
-	if !ok {
-		return "", false
-	}
-	if idx := strings.Index(rest, "::"); idx >= 0 {
-		rest = rest[:idx]
-	}
-	rest = strings.TrimSpace(rest)
-	if rest == "" {
-		return "", false
-	}
-	return rest, true
-}
+// same `subagent` tool call as the built-in roles. The slug comes from acp.SubagentSlug
+// (`acp-<agent_id>`) and its model_ref addresses the synthetic `acp:<agent_id>` provider,
+// which the Runner routes to the ACP runtime instead of a native provider.
 
 func acpSubagentDisplayName(cfg acp.Config) string {
 	if name := strings.TrimSpace(cfg.Name); name != "" {
@@ -75,7 +48,7 @@ func (s *Server) syncACPSubagentProfiles(ctx context.Context, configs []acp.Conf
 	existingSlugs := make(map[string]bool, len(existing))
 	for _, p := range existing {
 		existingSlugs[strings.TrimSpace(p.Slug)] = true
-		agentID, ok := acpAgentFromModelRef(p.ModelRef)
+		agentID, ok := acp.AgentFromModelRef(p.ModelRef)
 		if !ok {
 			continue
 		}
@@ -90,7 +63,7 @@ func (s *Server) syncACPSubagentProfiles(ctx context.Context, configs []acp.Conf
 		if managed[agentID] {
 			continue
 		}
-		slug := acpSubagentSlug(agentID)
+		slug := acp.SubagentSlug(agentID)
 		if existingSlugs[slug] {
 			// A user already owns this slug with a native model ref; never overwrite it.
 			continue
@@ -100,7 +73,7 @@ func (s *Server) syncACPSubagentProfiles(ctx context.Context, configs []acp.Conf
 			Slug:        slug,
 			DisplayName: display + " (ACP)",
 			Description: "Delegates the task to the " + display + " ACP agent, which runs it with its own tools and model.",
-			ModelRef:    acpSubagentModelRef(agentID),
+			ModelRef:    acp.SubagentModelRef(agentID),
 		})
 	}
 }

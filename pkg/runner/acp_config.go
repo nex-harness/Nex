@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"strings"
 	"time"
 
@@ -138,4 +139,34 @@ func (n *Node) handleACPUsage(ctx context.Context, env protocol.Envelope) {
 	reply, _ := protocol.NewEnvelope(protocol.TypeACPUsage, res)
 	reply.ReplyTo = env.ID
 	_ = n.sendEnvelope(ctx, reply)
+}
+
+// acpRunnersFor lists the Runner ids where the given ACP agent is enabled. ACP agents are
+// installed and logged in per machine, so this is what makes cross-Runner delegation
+// discoverable. Older Servers send no availability map, so fall back to local config.
+func (n *Node) acpRunnersFor(ctx context.Context, agentID string) []string {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return nil
+	}
+	n.mu.Lock()
+	avail := n.acpAvailability
+	n.mu.Unlock()
+
+	out := make([]string, 0, len(avail))
+	for runnerID, ids := range avail {
+		for _, id := range ids {
+			if id == agentID {
+				out = append(out, runnerID)
+				break
+			}
+		}
+	}
+	if len(out) == 0 {
+		if _, ok := n.acpAgentConfig(ctx, agentID); ok {
+			out = append(out, n.cfg.RunnerID)
+		}
+	}
+	sort.Strings(out)
+	return out
 }

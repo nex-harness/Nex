@@ -613,6 +613,9 @@ type ConfigSnapshot struct {
 	ConfigRev            int64                                `json:"config_rev"`
 	ServerBaseURL        string                               `json:"server_base_url,omitempty"`
 	ACPAgents            []acp.Config                         `json:"acp_agents"`
+	// ACPAvailability maps runner_id -> enabled ACP agent ids so every Runner knows which
+	// ACP agents can be delegated to and on which Runner (ACP agents are per-machine).
+	ACPAvailability map[string][]string `json:"acp_availability,omitempty"`
 	Providers            []store.ProviderRecord               `json:"providers,omitempty"`
 	Models               []ai.ModelMeta                       `json:"models,omitempty"`
 	AgentProfiles        []store.AgentProfile                 `json:"agent_profiles,omitempty"`

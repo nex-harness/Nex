@@ -453,12 +453,12 @@ func TestCanonicalSectionOrderAndSessionMemorySnapshot(t *testing.T) {
 	}
 
 	// Verify canonical stability order on Turn 1:
-	// core -> instructions -> available_skills -> mcp_namespaces -> deferred_tools -> environment -> memories
+	// core -> instructions -> available_skills -> mcp_namespaces -> deferred_tools -> subagent_roles -> environment -> memories
 	gotOrder := make([]string, 0, len(reqs[0].SystemSections))
 	for _, s := range reqs[0].SystemSections {
 		gotOrder = append(gotOrder, s.Name)
 	}
-	wantOrder := []string{"core", "instructions", "available_skills", "mcp_namespaces", "deferred_tools", "environment", "memories"}
+	wantOrder := []string{"core", "instructions", "available_skills", "mcp_namespaces", "deferred_tools", "subagent_roles", "environment", "memories"}
 	if strings.Join(gotOrder, ",") != strings.Join(wantOrder, ",") {
 		t.Fatalf("unexpected section order: got %v, want %v", gotOrder, wantOrder)
 	}

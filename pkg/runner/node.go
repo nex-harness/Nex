@@ -213,6 +213,8 @@ type Node struct {
 	pendingRPC      map[string]chan protocol.Envelope
 	memoryCfg       protocol.MemoryConfigSync
 	webSearchCfg    protocol.WebSearchConfigSync
+	// acpAvailability is the Server-synced map of runner_id -> enabled ACP agent ids.
+	acpAvailability map[string][]string
 	goalCfg         protocol.GoalConfigSync
 	turnLimitsCfg   *protocol.TurnLimitsConfigSync
 
@@ -1314,6 +1316,11 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 		return
 	}
 	n.syncACPAgents(ctx, snap.ACPAgents)
+	n.mu.Lock()
+	if snap.ACPAvailability != nil {
+		n.acpAvailability = snap.ACPAvailability
+	}
+	n.mu.Unlock()
 	if snap.Providers != nil {
 		keep := make(map[string]bool, len(snap.Providers))
 		for _, p := range snap.Providers {

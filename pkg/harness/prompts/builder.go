@@ -41,6 +41,14 @@ type SkillInfo struct {
 	Path        string // absolute path to the skill's SKILL.md
 }
 
+// SubagentRoleInfo describes one `agent_type` value the subagent tool accepts, so the
+// main agent knows which roles exist and what each can do.
+type SubagentRoleInfo struct {
+	Slug    string
+	Summary string
+	Runners []string // ACP-backed roles only: Runners where the ACP agent is enabled
+}
+
 // SessionOptions bundles every input needed to assemble session sections.
 //
 // Only SubagentType and CustomPrompt influence the cached core "system_prompt"
@@ -59,6 +67,7 @@ type SessionOptions struct {
 	MCPNamespaces     string
 	DeferredTools     string // compact catalog of on-demand built-in tools loadable via tool_search
 	SubagentType      string // "" = main agent; "explore"/"worker"/"browser"/"computer" = subagent role
+	SubagentRoles     []SubagentRoleInfo // delegate-able agent_type values (main agent only)
 	CustomPrompt      string // optional agent-profile instructions appended to the core
 
 	AgentsMDGlobalPath    string // defaults to ~/.nex/AGENTS.md
@@ -148,6 +157,14 @@ func BuildSystemSections(opts SessionOptions) []ai.SystemSection {
 		})
 	}
 
+	if roles := buildSubagentRolesSection(opts.SubagentRoles); roles != "" && strings.TrimSpace(opts.SubagentType) == "" {
+		sections = append(sections, ai.SystemSection{
+			Category: CategoryMetaContext,
+			Name:     "subagent_roles",
+			Content:  roles,
+		})
+	}
+
 	if meta := buildMetaContext(opts); meta != "" {
 		sections = append(sections, ai.SystemSection{
 			Category: CategoryMetaContext,
@@ -165,6 +182,54 @@ func BuildSystemSections(opts SessionOptions) []ai.SystemSection {
 	}
 
 	return sections
+}
+
+// buildSubagentRolesSection renders the delegate-able subagent roles (built-in roles,
+// custom agent profiles, and ACP-backed agents with the Runners they are enabled on).
+func buildSubagentRolesSection(roles []SubagentRoleInfo) string {
+	if len(roles) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("# Subagent roles\n\n")
+	sb.WriteString("`subagent(agent_type=...)` accepts:\n")
+	written := 0
+	for _, role := range roles {
+		slug := strings.TrimSpace(role.Slug)
+		if slug == "" {
+			continue
+		}
+		summary := strings.TrimSpace(strings.ReplaceAll(role.Summary, "\n", " "))
+		summary = truncateRunes(summary, 240)
+		sb.WriteString("- `" + slug + "`")
+		if summary != "" {
+			sb.WriteString(" — " + summary)
+		}
+		if runners := cleanRoleRunners(role.Runners); len(runners) > 0 {
+			sb.WriteString(" [runners: " + strings.Join(runners, ", ") + "]")
+		}
+		sb.WriteByte('\n')
+		written++
+	}
+	if written == 0 {
+		return ""
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+func cleanRoleRunners(runners []string) []string {
+	out := make([]string, 0, len(runners))
+	seen := make(map[string]bool, len(runners))
+	for _, r := range runners {
+		id := strings.TrimSpace(r)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // coreSection returns the cached system_prompt section for the active role.
