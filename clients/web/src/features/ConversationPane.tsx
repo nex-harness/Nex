@@ -25,6 +25,7 @@ import {
   Folder,
   FolderPlus,
   FolderTree,
+  Gauge,
   GitBranch,
   GitPullRequest,
   Globe,
@@ -59,7 +60,7 @@ import {
 } from 'lucide-react';
 import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clampEffortIndex, formatEffortLabel, resolveEffortLevels } from '../core/effort';
-import { acpCatalog, changesRuntime, isACP, resolveACPMode } from '../core/acp';
+import { acpCatalog, acpSupportsUsage, acpUsageKey, changesRuntime, isACP, resolveACPMode, runnerSupportsACP } from '../core/acp';
 import { emptyStreamState } from '../core/reducer';
 import { getRunnerTint } from '../core/runnerColors';
 import {
@@ -74,6 +75,7 @@ import { useNexStore } from '../core/store';
 import { ChatTurnItem, ThinkingEffort, ToolCallCard, WorkflowRecord } from '../core/types';
 import { formatMsg, type LocaleCode, type MessageKey } from '../i18n/messages';
 import { AboutModal } from './AboutModal';
+import { ACPUsagePanel } from './ACPUsagePanel';
 import { ChatLoading } from './ChatLoading';
 import {
   applyConversationFindHighlights,
@@ -1903,6 +1905,8 @@ function Composer({
   const [openMenu, setOpenMenu] = useState<ComposerMenu>(null);
   const [providerMenuOpen, setProviderMenuOpen] = useState(false);
   const [providerSubmenuSide, setProviderSubmenuSide] = useState<'side' | 'inline'>('side');
+  const [usageMenuOpen, setUsageMenuOpen] = useState(false);
+  const [usageSubmenuSide, setUsageSubmenuSide] = useState<'side' | 'inline'>('side');
   const [dirBrowserOpen, setDirBrowserOpen] = useState(false);
   const [projectSearch, setProjectSearch] = useState('');
   const [hoveredStop, setHoveredStop] = useState<string | null>(null);
@@ -2024,6 +2028,9 @@ function Composer({
 
   const nativeProviders = useNexStore((s) => s.providers);
   const agents = useNexStore((s) => s.acpAgents);
+  const acpUsageLoading = useNexStore((s) => s.acpUsageLoading);
+  const acpUsageErrors = useNexStore((s) => s.acpUsageErrors);
+  const refreshACPUsage = useNexStore((s) => s.refreshACPUsage);
   const channels = useMemo(() => acpCatalog(agents, selectedRunnerId), [agents, selectedRunnerId]);
   const providers = useMemo(() => [...nativeProviders, ...channels.providers], [nativeProviders, channels]);
   const models = useMemo(() => [...nativeModels, ...channels.models], [nativeModels, channels]);
@@ -2035,6 +2042,13 @@ function Composer({
   const activeChannelProvider = external
     ? channels.providers.find((p) => p.id === selectedProviderId)
     : undefined;
+  const activeAcpConfig = activeChannelProvider?.config;
+  const acpUsageSupported = Boolean(external && activeAcpConfig && acpSupportsUsage(activeAcpConfig));
+  const activeAcpUsageKey = activeAcpConfig
+    ? acpUsageKey(activeAcpConfig.runner_id, activeAcpConfig.agent_id)
+    : '';
+  const activeAcpUsageLoading = activeAcpUsageKey ? Boolean(acpUsageLoading[activeAcpUsageKey]) : false;
+  const activeAcpUsageError = activeAcpUsageKey ? acpUsageErrors[activeAcpUsageKey] || '' : '';
   const acpModes = activeChannelProvider?.probe?.modes || [];
   const activeSessionRec = activeSessionId
     ? sessions.find((sess) => sess.id === activeSessionId)
@@ -2080,18 +2094,22 @@ function Composer({
   useEffect(() => {
     if (!openMenu) {
       setProviderMenuOpen(false);
+      setUsageMenuOpen(false);
       return;
     }
     const onDown = (event: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
         setOpenMenu(null);
         setProviderMenuOpen(false);
+        setUsageMenuOpen(false);
       }
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         if (providerMenuOpen) {
           setProviderMenuOpen(false);
+        } else if (usageMenuOpen) {
+          setUsageMenuOpen(false);
         } else {
           setOpenMenu(null);
         }
@@ -2103,7 +2121,11 @@ function Composer({
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
     };
-  }, [openMenu, providerMenuOpen]);
+  }, [openMenu, providerMenuOpen, usageMenuOpen]);
+
+  useEffect(() => {
+    setUsageMenuOpen(false);
+  }, [selectedProviderId, selectedRunnerId]);
 
   const permissionMeta = PERMISSION_OPTIONS.find((o) => o.value === permissionMode) || PERMISSION_OPTIONS[0];
   const PermissionIcon = permissionMode === 'full_access' ? ShieldAlert : permissionMeta.icon;
@@ -2237,6 +2259,24 @@ function Composer({
 
   const activeRunner = runners.find((r) => r.id === selectedRunnerId);
   const isRunnerOffline = activeRunner?.status === 'offline';
+  const activeAcpRunnerId = activeAcpConfig?.runner_id || '';
+  const activeAcpAgentId = activeAcpConfig?.agent_id || '';
+  const canQueryAcpUsage = Boolean(
+    acpUsageSupported &&
+      activeAcpRunnerId &&
+      activeAcpAgentId &&
+      !isRunnerOffline &&
+      (!activeRunner || runnerSupportsACP(activeRunner)),
+  );
+  const triggerActiveAcpUsageRefresh = useCallback(() => {
+    if (!canQueryAcpUsage) return;
+    void refreshACPUsage(activeAcpRunnerId, activeAcpAgentId);
+  }, [canQueryAcpUsage, refreshACPUsage, activeAcpRunnerId, activeAcpAgentId]);
+
+  useEffect(() => {
+    if (openMenu !== 'model' || !usageMenuOpen) return;
+    triggerActiveAcpUsageRefresh();
+  }, [openMenu, usageMenuOpen, triggerActiveAcpUsageRefresh]);
   const isRunnerIncompatible = Boolean(
     activeRunner &&
       activeRunner.status === 'online' &&
@@ -2670,12 +2710,12 @@ function Composer({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (acPopoverOpenRef.current) return;
-      if (openMenu || providerMenuOpen || dirBrowserOpen) return;
+      if (openMenu || providerMenuOpen || usageMenuOpen || dirBrowserOpen) return;
       setExpanded(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [expanded, openMenu, providerMenuOpen, dirBrowserOpen]);
+  }, [expanded, openMenu, providerMenuOpen, usageMenuOpen, dirBrowserOpen]);
 
   const selectEffortByIndex = (idx: number) => {
     const opt = effortLevels[idx];
@@ -2706,6 +2746,7 @@ function Composer({
                 onClick={() => {
                   setSelectedProvider(p.id);
                   setProviderMenuOpen(false);
+                  setUsageMenuOpen(false);
                 }}
                 className={`flex min-h-8 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-menu-hover ${
                   isSelected ? 'bg-selected' : ''
@@ -3398,6 +3439,7 @@ function Composer({
             data-testid="model-effort-btn"
             onClick={() => {
               setProviderMenuOpen(false);
+              setUsageMenuOpen(false);
               setOpenMenu((m) => (m === 'model' ? null : 'model'));
             }}
             title={effortSupported ? `${modelLabel} · ${effortDisplayLabel}` : modelLabel}
@@ -3432,6 +3474,7 @@ function Composer({
                   data-testid="composer-provider-trigger"
                   aria-expanded={providerMenuOpen}
                   onClick={() => {
+                    setUsageMenuOpen(false);
                     if (!providerMenuOpen && modelPopoverRef.current) {
                       const rect = modelPopoverRef.current.getBoundingClientRect();
                       const container =
@@ -3491,8 +3534,38 @@ function Composer({
                 </div>
               )}
 
+              {/* Inline Drill-down for ACP Usage when viewport / center column is narrow */}
+              {usageMenuOpen && usageSubmenuSide === 'inline' && acpUsageSupported && (
+                <div data-testid="composer-acp-usage-submenu">
+                  <button
+                    type="button"
+                    data-testid="composer-acp-usage-back-btn"
+                    onClick={() => setUsageMenuOpen(false)}
+                    className="flex h-8 w-full items-center gap-1.5 border-b border-border px-3 text-ui-sm text-foreground-subtle hover:bg-menu-hover"
+                  >
+                    <ChevronLeft className="size-3.5" />
+                    <span>{formatMsg(locale, 'chat.back')}</span>
+                  </button>
+                  <ACPUsagePanel
+                    locale={locale}
+                    usage={activeAcpConfig?.usage}
+                    loading={activeAcpUsageLoading}
+                    error={activeAcpUsageError}
+                    offline={isRunnerOffline}
+                    onRefresh={triggerActiveAcpUsageRefresh}
+                  />
+                </div>
+              )}
+
               {/* Models List (scoped to selected provider) */}
-              <div className={providerMenuOpen && providerSubmenuSide === 'inline' ? 'hidden' : 'block'}>
+              <div
+                className={
+                  (providerMenuOpen && providerSubmenuSide === 'inline') ||
+                  (usageMenuOpen && usageSubmenuSide === 'inline' && acpUsageSupported)
+                    ? 'hidden'
+                    : 'block'
+                }
+              >
                 <div className="px-3 pt-2.5 pb-1 text-ui-xs font-medium text-foreground-subtlest">
                   {formatMsg(locale, 'chat.model.models')}
                 </div>
@@ -3546,6 +3619,58 @@ function Composer({
                     })
                   )}
                 </div>
+
+                {/* ACP Account Usage Trigger + Submenu (only for ACP agents with a usage command) */}
+                {acpUsageSupported && (
+                  <div className="relative border-t border-border">
+                    <button
+                      type="button"
+                      data-testid="composer-acp-usage-trigger"
+                      aria-expanded={usageMenuOpen}
+                      onClick={() => {
+                        setProviderMenuOpen(false);
+                        if (!usageMenuOpen && modelPopoverRef.current) {
+                          const rect = modelPopoverRef.current.getBoundingClientRect();
+                          const container =
+                            modelPopoverRef.current.closest('[data-testid="chat-stream"]') ||
+                            modelPopoverRef.current.closest('section');
+                          const containerLeft = container ? container.getBoundingClientRect().left : 0;
+                          setUsageSubmenuSide(rect.left - containerLeft >= 304 ? 'side' : 'inline');
+                        }
+                        setUsageMenuOpen((v) => !v);
+                      }}
+                      className={`flex w-full items-center justify-between px-3.5 py-2 text-left transition-colors hover:bg-menu-hover ${
+                        usageMenuOpen ? 'bg-menu-hover/70' : ''
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2 text-ui-sm font-medium text-foreground">
+                        <Gauge className="size-4 shrink-0 text-foreground-subtle" />
+                        <span className="truncate">{formatMsg(locale, 'composer.acp.viewUsage')}</span>
+                      </span>
+                      <ChevronRight
+                        className={`size-4 shrink-0 text-foreground-subtlest transition-transform duration-150 ${
+                          usageMenuOpen && usageSubmenuSide === 'inline' ? 'rotate-90' : ''
+                        }`}
+                      />
+                    </button>
+
+                    {usageMenuOpen && usageSubmenuSide === 'side' && (
+                      <div
+                        data-testid="composer-acp-usage-submenu"
+                        className="nex-submenu-left absolute bottom-0 right-full z-50 mr-1.5 w-72 overflow-hidden rounded-xl border border-border bg-popover shadow-xl"
+                      >
+                        <ACPUsagePanel
+                          locale={locale}
+                          usage={activeAcpConfig?.usage}
+                          loading={activeAcpUsageLoading}
+                          error={activeAcpUsageError}
+                          offline={isRunnerOffline}
+                          onRefresh={triggerActiveAcpUsageRefresh}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Nex Effort Slider (strictly ordered per-model levels; hidden/disabled for non-reasoning models) */}
                 {effortSupported ? (

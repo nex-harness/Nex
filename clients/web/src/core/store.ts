@@ -2,7 +2,16 @@ import { applyDocumentLocale, detectBrowserLocale, formatMsg, type LocaleCode } 
 import { create } from 'zustand';
 import { hostBridge, type HostInfo, type TransportStatus } from '../host/bridge';
 import { resolveEffectiveEffort } from './effort';
-import { acpCatalog, changesRuntime, isACP, resolveACPMode, type ACPConfig } from './acp';
+import {
+  acpCatalog,
+  acpUsageKey,
+  changesRuntime,
+  isACP,
+  normalizeACPUsageResult,
+  resolveACPMode,
+  type ACPConfig,
+  type ACPUsageResult,
+} from './acp';
 import {
   apiFetch,
   safeStorageGet,
@@ -840,6 +849,7 @@ function insertConcreteRightTab(
 
 let gitSummaryInFlight: Promise<GitSummary | null> | null = null;
 let gitSummaryInFlightDiffs = false;
+const acpUsageInFlight = new Map<string, Promise<ACPUsageResult | null>>();
 
 export interface AppState {
   hostInfo: HostInfo | null;
@@ -872,6 +882,8 @@ export interface AppState {
   runners: RunnerRecord[];
   providers: ProviderRecord[];
   acpAgents: ACPConfig[];
+  acpUsageLoading: Record<string, boolean>;
+  acpUsageErrors: Record<string, string>;
   models: ModelMeta[];
   preferences: UserPreferences;
   sessions: SessionRecord[];
@@ -982,6 +994,12 @@ export interface AppState {
   setPermissionMode: (mode: 'full_access' | 'interactive' | 'read_only' | 'plan') => void;
   setDefaultPermissionMode: (mode: 'full_access' | 'interactive' | 'read_only' | 'plan') => void;
   setAcpMode: (mode: string) => void;
+  patchACPUsage: (runnerId: string, agentId: string, usage: ACPUsageResult) => void;
+  refreshACPUsage: (
+    runnerId: string,
+    agentId: string,
+    opts?: { command?: string },
+  ) => Promise<ACPUsageResult | null>;
   updateThemeQuick: (theme: UserPreferences['theme']) => Promise<void>;
   pushNotificationToast: (toast: Omit<InAppNotificationToast, 'id' | 'createdAt'>) => void;
   dismissNotificationToast: (id: string) => void;
@@ -1317,6 +1335,8 @@ export const useNexStore = create<AppState>((set, get) => ({
   runners: [],
   providers: [],
   acpAgents: [],
+  acpUsageLoading: {},
+  acpUsageErrors: {},
   models: [],
   preferences: DEFAULT_PREFS,
   sessions: [],
@@ -1847,6 +1867,76 @@ export const useNexStore = create<AppState>((set, get) => ({
         body: JSON.stringify({ acp_mode: clean }),
       }).catch(() => {});
     }
+  },
+  patchACPUsage: (runnerId, agentId, usage) => {
+    const key = acpUsageKey(runnerId, agentId);
+    set((s) => ({
+      acpAgents: s.acpAgents.map((c) =>
+        c.runner_id === runnerId && c.agent_id === agentId ? { ...c, usage } : c,
+      ),
+      acpUsageErrors: {
+        ...s.acpUsageErrors,
+        [key]: usage.error || '',
+      },
+    }));
+  },
+  refreshACPUsage: async (runnerId, agentId, opts) => {
+    const rid = (runnerId || '').trim();
+    const aid = (agentId || '').trim();
+    if (!rid || !aid) return null;
+    const key = acpUsageKey(rid, aid);
+    const existing = acpUsageInFlight.get(key);
+    if (existing) return existing;
+
+    const task = (async (): Promise<ACPUsageResult | null> => {
+      set((s) => ({
+        acpUsageLoading: { ...s.acpUsageLoading, [key]: true },
+      }));
+      try {
+        const cfg = get().acpAgents.find((c) => c.runner_id === rid && c.agent_id === aid);
+        const raw = await apiFetch<unknown>('/api/v1/acp/usage', {
+          method: 'POST',
+          body: JSON.stringify({
+            runner_id: rid,
+            agent_id: aid,
+            command: opts?.command ?? cfg?.usage_command ?? '',
+          }),
+        });
+        const usage = normalizeACPUsageResult(raw);
+        set((s) => {
+          const nextAgents = s.acpAgents.map((c) => {
+            if (c.runner_id !== rid || c.agent_id !== aid) return c;
+            // Keep the last successful cached usage on transient refresh failure.
+            if (!usage.ok && usage.supported && c.usage && c.usage.ok) {
+              return c;
+            }
+            return { ...c, usage };
+          });
+          return {
+            acpAgents: nextAgents,
+            acpUsageErrors: {
+              ...s.acpUsageErrors,
+              [key]: usage.error || '',
+            },
+          };
+        });
+        return usage;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        set((s) => ({
+          acpUsageErrors: { ...s.acpUsageErrors, [key]: msg },
+        }));
+        return null;
+      } finally {
+        acpUsageInFlight.delete(key);
+        set((s) => ({
+          acpUsageLoading: { ...s.acpUsageLoading, [key]: false },
+        }));
+      }
+    })();
+
+    acpUsageInFlight.set(key, task);
+    return task;
   },
 
   updateThemeQuick: async (theme) => {

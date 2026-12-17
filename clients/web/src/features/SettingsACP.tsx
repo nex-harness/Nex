@@ -25,6 +25,7 @@ import {
   acpDefaultUsageCommands,
   acpDisplayName,
   isBuiltinACP,
+  normalizeACPUsageResult,
   runnerSupportsACP,
   sortACPEffortOptions,
   type ACPConfig,
@@ -33,11 +34,11 @@ import {
   type ACPModeOption,
   type ACPOption,
   type ACPProbeResult,
-  type ACPUsageBucket,
-  type ACPUsageGroup,
   type ACPUsageResult,
   type BuiltinACPAgentId,
 } from '../core/acp';
+
+export { normalizeACPUsageResult };
 import { formatMsg, type LocaleCode, type MessageKey } from '../i18n/messages';
 
 /* -------------------------------------------------------------------------- */
@@ -179,68 +180,6 @@ export function normalizeACPProbeResult(raw: unknown): ACPProbeResult {
     efforts: sortACPEffortOptions(normalizeOptions(obj.efforts)),
     modes,
     current_mode: typeof obj.current_mode === 'string' ? obj.current_mode.trim() : '',
-    error: errorStr,
-  };
-}
-
-export function normalizeACPUsageResult(raw: unknown): ACPUsageResult {
-  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-  const rawGroups = Array.isArray(obj.groups) ? obj.groups : [];
-  const groups: ACPUsageGroup[] = [];
-  for (const g of rawGroups) {
-    if (!g || typeof g !== 'object') continue;
-    const gobj = g as Record<string, unknown>;
-    const name = typeof gobj.name === 'string' && gobj.name.trim() ? gobj.name.trim() : 'Usage';
-    const description = typeof gobj.description === 'string' ? gobj.description : '';
-    const rawBuckets = Array.isArray(gobj.buckets) ? gobj.buckets : [];
-    const buckets: ACPUsageBucket[] = [];
-    for (const b of rawBuckets) {
-      if (!b || typeof b !== 'object') continue;
-      const bobj = b as Record<string, unknown>;
-      const fracRaw = typeof bobj.remaining_fraction === 'number' ? bobj.remaining_fraction : null;
-      const pctRaw = typeof bobj.remaining_percent === 'number' ? bobj.remaining_percent : null;
-      let fraction = fracRaw ?? (pctRaw !== null ? pctRaw / 100 : 0);
-      if (!Number.isFinite(fraction)) fraction = 0;
-      fraction = Math.max(0, Math.min(1, fraction));
-      buckets.push({
-        id: typeof bobj.id === 'string' ? bobj.id : undefined,
-        name:
-          (typeof bobj.name === 'string' && bobj.name.trim()) ||
-          (typeof bobj.window === 'string' && bobj.window.trim()) ||
-          (typeof bobj.id === 'string' && bobj.id.trim()) ||
-          'Quota',
-        window: typeof bobj.window === 'string' ? bobj.window : undefined,
-        remaining_fraction: fraction,
-        remaining_percent:
-          typeof bobj.remaining_percent === 'number' ? bobj.remaining_percent : Math.round(fraction * 10000) / 100,
-        reset_at:
-          typeof bobj.reset_at === 'string'
-            ? bobj.reset_at
-            : typeof bobj.reset_time === 'string'
-              ? bobj.reset_time
-              : undefined,
-        reset_after_seconds:
-          typeof bobj.reset_after_seconds === 'number' ? bobj.reset_after_seconds : undefined,
-      });
-    }
-    if (buckets.length > 0) groups.push({ name, description, buckets });
-  }
-  const errorStr = typeof obj.error === 'string' ? obj.error : '';
-  const supported =
-    typeof obj.supported === 'boolean'
-      ? obj.supported
-      : !errorStr.toLowerCase().includes('no usage command');
-  return {
-    agent_id: typeof obj.agent_id === 'string' ? obj.agent_id : undefined,
-    supported,
-    ok: Boolean(obj.ok),
-    command: typeof obj.command === 'string' ? obj.command : undefined,
-    fetched_at: typeof obj.fetched_at === 'string' ? obj.fetched_at : undefined,
-    raw_text: typeof obj.raw_text === 'string' ? obj.raw_text : undefined,
-    groups,
-    min_remaining_fraction:
-      typeof obj.min_remaining_fraction === 'number' ? obj.min_remaining_fraction : undefined,
-    next_reset_at: typeof obj.next_reset_at === 'string' ? obj.next_reset_at : undefined,
     error: errorStr,
   };
 }
@@ -629,6 +568,7 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
         const usage = normalizeACPUsageResult(raw);
         if (!mountedRef.current) return;
         patchLocalConfig(runnerId, cfg.agent_id, { usage });
+        useNexStore.getState().patchACPUsage(runnerId, cfg.agent_id, usage);
         if (usage.supported && usage.error && !opts?.silent) {
           flash(formatMsg(locale, 'settings.acp.usageFailed', { error: usage.error }), true);
         }

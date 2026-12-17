@@ -127,6 +127,82 @@ export const acpDefaultUsageCommands: Record<string, string> = {
   agy: 'agy usage --json',
 };
 
+export function acpUsageKey(runnerId: string, agentId: string): string {
+  return `${runnerId}::${agentId}`;
+}
+
+export function acpSupportsUsage(
+  config?: Pick<ACPConfig, 'agent_id' | 'usage_command' | 'usage'> | null,
+): boolean {
+  if (!config) return false;
+  if ((config.usage_command || '').trim()) return true;
+  if (acpDefaultUsageCommands[config.agent_id]) return true;
+  if (config.usage && config.usage.supported) return true;
+  return false;
+}
+
+export function normalizeACPUsageResult(raw: unknown): ACPUsageResult {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const rawGroups = Array.isArray(obj.groups) ? obj.groups : [];
+  const groups: ACPUsageGroup[] = [];
+  for (const g of rawGroups) {
+    if (!g || typeof g !== 'object') continue;
+    const gobj = g as Record<string, unknown>;
+    const name = typeof gobj.name === 'string' && gobj.name.trim() ? gobj.name.trim() : 'Usage';
+    const description = typeof gobj.description === 'string' ? gobj.description : '';
+    const rawBuckets = Array.isArray(gobj.buckets) ? gobj.buckets : [];
+    const buckets: ACPUsageBucket[] = [];
+    for (const b of rawBuckets) {
+      if (!b || typeof b !== 'object') continue;
+      const bobj = b as Record<string, unknown>;
+      const fracRaw = typeof bobj.remaining_fraction === 'number' ? bobj.remaining_fraction : null;
+      const pctRaw = typeof bobj.remaining_percent === 'number' ? bobj.remaining_percent : null;
+      let fraction = fracRaw ?? (pctRaw !== null ? pctRaw / 100 : 0);
+      if (!Number.isFinite(fraction)) fraction = 0;
+      fraction = Math.max(0, Math.min(1, fraction));
+      buckets.push({
+        id: typeof bobj.id === 'string' ? bobj.id : undefined,
+        name:
+          (typeof bobj.name === 'string' && bobj.name.trim()) ||
+          (typeof bobj.window === 'string' && bobj.window.trim()) ||
+          (typeof bobj.id === 'string' && bobj.id.trim()) ||
+          'Quota',
+        window: typeof bobj.window === 'string' ? bobj.window : undefined,
+        remaining_fraction: fraction,
+        remaining_percent:
+          typeof bobj.remaining_percent === 'number' ? bobj.remaining_percent : Math.round(fraction * 10000) / 100,
+        reset_at:
+          typeof bobj.reset_at === 'string'
+            ? bobj.reset_at
+            : typeof bobj.reset_time === 'string'
+              ? bobj.reset_time
+              : undefined,
+        reset_after_seconds:
+          typeof bobj.reset_after_seconds === 'number' ? bobj.reset_after_seconds : undefined,
+      });
+    }
+    if (buckets.length > 0) groups.push({ name, description, buckets });
+  }
+  const errorStr = typeof obj.error === 'string' ? obj.error : '';
+  const supported =
+    typeof obj.supported === 'boolean'
+      ? obj.supported
+      : !errorStr.toLowerCase().includes('no usage command');
+  return {
+    agent_id: typeof obj.agent_id === 'string' ? obj.agent_id : undefined,
+    supported,
+    ok: Boolean(obj.ok),
+    command: typeof obj.command === 'string' ? obj.command : undefined,
+    fetched_at: typeof obj.fetched_at === 'string' ? obj.fetched_at : undefined,
+    raw_text: typeof obj.raw_text === 'string' ? obj.raw_text : undefined,
+    groups,
+    min_remaining_fraction:
+      typeof obj.min_remaining_fraction === 'number' ? obj.min_remaining_fraction : undefined,
+    next_reset_at: typeof obj.next_reset_at === 'string' ? obj.next_reset_at : undefined,
+    error: errorStr,
+  };
+}
+
 export const isBuiltinACP = (id?: string): id is BuiltinACPAgentId =>
   !!id && Object.prototype.hasOwnProperty.call(acpNames, id);
 
@@ -224,6 +300,7 @@ export function acpCatalog(configs: ACPConfig[], runnerId: string) {
       name: acpDisplayName(c),
       allowed_runner_ids: [runnerId],
       probe: c.probe,
+      config: c,
     }));
   const models = providers.flatMap(({ id, name, probe }): ModelMeta[] => {
     const options = probe?.models?.length ? probe.models : [{ value: 'default', name }];
