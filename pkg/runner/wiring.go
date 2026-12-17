@@ -370,6 +370,19 @@ func (w *DefaultRuntimeWiring) resolveSubagentModel(
 		// Default: inherit main conversation's provider and model identically.
 		return providerID, modelID, effort
 	}
+	if pID == "" && strings.HasPrefix(mID, "acp:") {
+		// Bare "acp:<agent>" shorthand for the synthetic ACP provider.
+		pID, mID = mID, ""
+	}
+	if strings.HasPrefix(pID, "acp:") {
+		// ACP agents are addressed as synthetic providers that are not part of the model
+		// registry, so they bypass the model-table validation below. The Runner checks that
+		// the agent is enabled for this Runner when the child session starts.
+		if mID == "" {
+			mID = "default"
+		}
+		return pID, mID, effort
+	}
 
 	providers, _ := w.node.store.ListProviders(ctx)
 	enabledProv := map[string]bool{}

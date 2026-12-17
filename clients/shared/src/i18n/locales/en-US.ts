@@ -786,6 +786,7 @@ export const enUS = {
   "capabilities.subagentModelUnavailable": "Model unavailable (will inherit main)",
   "capabilities.subagentEffort": "Reasoning effort",
   "capabilities.subagentEffortDefault": "Default",
+  "capabilities.acpAgentDefaultModel": "Default model",
   "capabilities.builtIn.explore.name": "Explore",
   "capabilities.builtIn.explore.desc": "Read-only fast codebase search and architecture analysis.",
   "capabilities.builtIn.worker.name": "Worker",

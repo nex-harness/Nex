@@ -652,11 +652,11 @@ func (t *subagentTool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{
 		Name:        "subagent",
 		Category:    "system",
-		Description: "Delegate a self-contained task to a concurrent subagent in its own session (for broad exploration, isolated browser/desktop automation, or parallel work; skip for quick single-file lookups).\n\n- Roles: `explore` (read-only search), `worker` (edits; use `isolation: \"worktree\"` for parallel edits), `browser`, `computer`.\n- Prompt must be self-contained (subagents do not see this conversation). Relay key findings to the user; use `send_message` to steer/continue. Never fabricate pending background results.",
+		Description: "Delegate a self-contained task to a concurrent subagent in its own session (for broad exploration, isolated browser/desktop automation, or parallel work; skip for quick single-file lookups).\n\n- Roles: `explore` (read-only search), `worker` (edits; use `isolation: \"worktree\"` for parallel edits), `browser`, `computer`, or any agent profile slug (ACP agents appear as `acp-<agent>`, e.g. `acp-grok` — they run the task on that external ACP agent with its own tools and model).\n- Prompt must be self-contained (subagents do not see this conversation). Relay key findings to the user; use `send_message` to steer/continue. Never fabricate pending background results.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				"agent_type": {"type": "string", "description": "'explore' (read-only), 'worker' (edits), 'browser', or 'computer'"},
+				"agent_type": {"type": "string", "description": "'explore' (read-only), 'worker' (edits), 'browser', 'computer', or an agent profile slug (e.g. 'acp-grok')"},
 				"prompt": {"type": "string", "description": "Self-contained task instructions"},
 				"isolation": {"type": "string", "enum": ["shared", "worktree"], "description": "'worktree' for conflict-free parallel edits"},
 				"run_in_background": {"type": "boolean", "description": "Run async and return agent_id (default true for remote runners)"},

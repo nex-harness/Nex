@@ -1,0 +1,110 @@
+package server
+
+import (
+	"context"
+	"testing"
+
+	"github.com/nex-harness/nex/pkg/acp"
+	"github.com/nex-harness/nex/pkg/store"
+)
+
+func TestSyncACPSubagentProfiles(t *testing.T) {
+	_, _, st := newTestServer(t, nil)
+	srv := &Server{store: st}
+	ctx := context.Background()
+
+	// 1. Enabling an ACP agent materializes one derived profile addressed via the synthetic
+	// `acp:<agent>` provider.
+	cfgs := []acp.Config{
+		{RunnerID: "run_a", AgentID: "grok", Name: "Grok Build", Enabled: true},
+		{RunnerID: "run_a", AgentID: "agy", Enabled: false},
+	}
+	srv.syncACPSubagentProfiles(ctx, cfgs)
+
+	profiles, err := st.ListAgentProfiles(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(profiles) != 1 {
+		t.Fatalf("expected 1 derived profile, got %+v", profiles)
+	}
+	grok := profiles[0]
+	if grok.Slug != "acp-grok" || grok.ModelRef != "acp:grok::default" ||
+		grok.DisplayName != "Grok Build (ACP)" || grok.MaxTurns != 40 || grok.IsolationMode != "shared" {
+		t.Fatalf("unexpected derived profile: %+v", grok)
+	}
+
+	// 2. Re-running the sync (e.g. another runner enables the same agent) is idempotent and
+	// keeps user edits.
+	grok.MaxTurns = 7
+	grok.ThinkingEffort = "high"
+	if err := st.UpsertAgentProfile(ctx, grok); err != nil {
+		t.Fatal(err)
+	}
+	cfgs = append(cfgs, acp.Config{RunnerID: "run_b", AgentID: "grok", Enabled: true})
+	srv.syncACPSubagentProfiles(ctx, cfgs)
+	profiles, _ = st.ListAgentProfiles(ctx)
+	if len(profiles) != 1 || profiles[0].MaxTurns != 7 || profiles[0].ThinkingEffort != "high" {
+		t.Fatalf("expected user edits to survive re-sync, got %+v", profiles)
+	}
+
+	// 3. Enabling another ACP agent adds a parallel profile (no per-agent special casing).
+	cfgs = append(cfgs, acp.Config{RunnerID: "run_a", AgentID: "agy", Name: "Antigravity", Enabled: true})
+	srv.syncACPSubagentProfiles(ctx, cfgs)
+	profiles, _ = st.ListAgentProfiles(ctx)
+	if len(profiles) != 2 {
+		t.Fatalf("expected 2 derived profiles, got %+v", profiles)
+	}
+	var agy *store.AgentProfile
+	for i := range profiles {
+		if profiles[i].Slug == "acp-agy" {
+			agy = &profiles[i]
+		}
+	}
+	if agy == nil || agy.ModelRef != "acp:agy::default" || agy.DisplayName != "Antigravity (ACP)" {
+		t.Fatalf("expected acp-agy profile, got %+v", profiles)
+	}
+
+	// 4. Disabling an agent removes only its derived profile.
+	srv.syncACPSubagentProfiles(ctx, []acp.Config{
+		{RunnerID: "run_a", AgentID: "grok", Name: "Grok Build", Enabled: true},
+		{RunnerID: "run_a", AgentID: "agy", Name: "Antigravity", Enabled: false},
+	})
+	profiles, _ = st.ListAgentProfiles(ctx)
+	if len(profiles) != 1 || profiles[0].Slug != "acp-grok" {
+		t.Fatalf("expected acp-agy to be removed, got %+v", profiles)
+	}
+
+	// 5. A user-owned profile that happens to use the slug is never overwritten.
+	if err := st.UpsertAgentProfile(ctx, store.AgentProfile{
+		Slug: "acp-codex", DisplayName: "My Codex profile", ModelRef: "openai::gpt-5",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv.syncACPSubagentProfiles(ctx, []acp.Config{
+		{RunnerID: "run_a", AgentID: "grok", Name: "Grok Build", Enabled: true},
+		{RunnerID: "run_a", AgentID: "codex", Name: "Codex", Enabled: true},
+	})
+	profiles, _ = st.ListAgentProfiles(ctx)
+	for _, p := range profiles {
+		if p.Slug == "acp-codex" && (p.ModelRef != "openai::gpt-5" || p.DisplayName != "My Codex profile") {
+			t.Fatalf("user-owned profile was overwritten: %+v", p)
+		}
+	}
+
+	// 6. Native profiles are never touched by the sync.
+	if err := st.UpsertAgentProfile(ctx, store.AgentProfile{Slug: "reviewer", DisplayName: "Reviewer"}); err != nil {
+		t.Fatal(err)
+	}
+	srv.syncACPSubagentProfiles(ctx, nil)
+	profiles, _ = st.ListAgentProfiles(ctx)
+	kept := false
+	for _, p := range profiles {
+		if p.Slug == "reviewer" {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Fatalf("native profile removed by ACP sync: %+v", profiles)
+	}
+}

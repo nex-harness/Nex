@@ -156,3 +156,71 @@ func TestSubagentModelInheritsParentThinkingEffort(t *testing.T) {
 		t.Fatalf("profile effort override mismatch: got %q, want low", effort)
 	}
 }
+
+// ACP agents are addressed as synthetic providers (`acp:<agent>`), which do not exist in the
+// store's provider/model registry. A profile bound to one must not silently fall back to the
+// parent's native model.
+func TestSubagentModelResolvesACPProfile(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	if err := st.UpsertProvider(ctx, store.ProviderRecord{ID: "prov_main", Name: "Main", Driver: ai.DriverOpenAIChat, Enabled: true}); err != nil {
+		t.Fatalf("upsert provider: %v", err)
+	}
+	if err := st.UpsertModelsBatch(ctx, []ai.ModelMeta{
+		{ID: "main-pro", ProviderID: "prov_main", DisplayName: "Main Pro", Source: "custom"},
+	}, true); err != nil {
+		t.Fatalf("upsert models: %v", err)
+	}
+	parentSess, err := st.CreateOrUpdateSession(ctx, store.SessionRecord{
+		ID:            "sess_parent_acp",
+		RunnerID:      "run_1",
+		Title:         "Parent",
+		WorkspacePath: "/tmp/ws",
+		ProviderID:    "prov_main",
+		ModelID:       "main-pro",
+		Status:        "idle",
+	})
+	if err != nil {
+		t.Fatalf("create parent session: %v", err)
+	}
+
+	// Mirrors the Server-derived profile for an enabled ACP agent ("acp-<agent>").
+	for _, agentID := range []string{"grok", "agy", "codex"} {
+		if err := st.UpsertAgentProfile(ctx, store.AgentProfile{
+			Slug:        "acp-" + agentID,
+			DisplayName: agentID + " (ACP)",
+			ModelRef:    "acp:" + agentID + "::default",
+		}); err != nil {
+			t.Fatalf("upsert acp profile %s: %v", agentID, err)
+		}
+	}
+
+	w := &DefaultRuntimeWiring{node: &Node{store: st}}
+	for _, agentID := range []string{"grok", "agy", "codex"} {
+		prov, mod, _ := w.resolveSubagentModel(ctx, &parentSess, "acp-"+agentID, "")
+		if prov != "acp:"+agentID || mod != "default" {
+			t.Fatalf("acp profile %s mismatch: got (%q, %q)", agentID, prov, mod)
+		}
+	}
+
+	// An explicit ACP model ref works without a profile, and an empty model defaults to "default".
+	prov, mod, _ := w.resolveSubagentModel(ctx, &parentSess, "worker", "acp:grok::grok-4.6")
+	if prov != "acp:grok" || mod != "grok-4.6" {
+		t.Fatalf("explicit acp ref mismatch: got (%q, %q)", prov, mod)
+	}
+	prov, mod, _ = w.resolveSubagentModel(ctx, &parentSess, "worker", "acp:grok")
+	if prov != "acp:grok" || mod != "default" {
+		t.Fatalf("bare acp ref mismatch: got (%q, %q)", prov, mod)
+	}
+
+	// Native model refs keep validating against the registry.
+	prov, mod, _ = w.resolveSubagentModel(ctx, &parentSess, "worker", "prov_main::main-pro")
+	if prov != "prov_main" || mod != "main-pro" {
+		t.Fatalf("native ref regressed: got (%q, %q)", prov, mod)
+	}
+}

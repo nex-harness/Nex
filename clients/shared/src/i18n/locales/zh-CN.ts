@@ -788,6 +788,7 @@ export const zhCN = {
   "capabilities.subagentModelUnavailable": "原模型已不可用（将继承主模型）",
   "capabilities.subagentEffort": "推理强度",
   "capabilities.subagentEffortDefault": "默认",
+  "capabilities.acpAgentDefaultModel": "默认模型",
   "capabilities.builtIn.explore.name": "探索 (Explore)",
   "capabilities.builtIn.explore.desc": "只读快速代码库搜索与架构分析。",
   "capabilities.builtIn.worker.name": "执行 (Worker)",

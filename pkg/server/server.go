@@ -410,6 +410,9 @@ func New(cfg Config) (*Server, error) {
 	prefs, _ := s.store.GetUserPreferences(ctx)
 	_ = s.appPluginHost.SeedBuiltins(ctx, appplugin.DefaultBuiltins(prefs))
 	_, _ = s.appPluginHost.MigrateLegacyPlugins(ctx)
+	if acpCfgs, err := s.loadACPConfigs(ctx); err == nil {
+		s.syncACPSubagentProfiles(ctx, acpCfgs)
+	}
 
 	s.registerRoutes()
 

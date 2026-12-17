@@ -714,6 +714,8 @@ func (s *Server) mutateACPConfigs(ctx context.Context, fn func([]acp.Config) ([]
 	if err := s.saveACPConfigs(ctx, next); err != nil {
 		return err
 	}
+	// Keep the derived subagent profiles (`acp-<agent>`) in step with what is enabled.
+	s.syncACPSubagentProfiles(ctx, next)
 	_, _ = s.store.BumpConfigRev(ctx)
 	s.BroadcastConfigSync(ctx)
 	return nil

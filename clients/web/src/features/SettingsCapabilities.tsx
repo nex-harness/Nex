@@ -1,4 +1,5 @@
 import { formatEffortLabel, resolveEffortLevels } from '../core/effort';
+import { acpCatalog } from '../core/acp';
 import { formatMsg, type LocaleCode } from '../i18n/messages';
 import type { MessageKey } from '../i18n/locales/en-US';
 import { ChevronRight, LoaderCircle, MessageSquarePlus, Pencil, Play, Search, Sparkles, Trash2, X } from 'lucide-react';
@@ -256,12 +257,61 @@ export function AgentsSettingsSection({ onFlash }: { onFlash: (msg: string) => v
     agentProfiles,
     providers,
     models,
+    acpAgents,
+    selectedRunnerId,
     refreshRegistries,
     defaultPermissionMode,
     setDefaultPermissionMode,
     preferences,
     refreshInitialData,
   } = useNexStore();
+
+  // ACP agents are synthetic providers (`acp:<agent>`) that live outside the model registry.
+  // Merge them in so ACP-backed subagent profiles (e.g. `acp-grok` → `acp:grok::default`)
+  // render as selectable models instead of "unavailable".
+  const acpCatalogForRunner = useMemo(
+    () => acpCatalog(acpAgents, selectedRunnerId),
+    [acpAgents, selectedRunnerId],
+  );
+  const allProviders = useMemo<ProviderRecord[]>(
+    () => [
+      ...providers,
+      ...acpCatalogForRunner.providers.map((p) => ({
+        id: p.id,
+        name: p.name,
+        driver: 'openai_chat' as const,
+        base_url: '',
+        api_key: '',
+        proxy_mode: 'direct' as const,
+        enabled: true,
+      })),
+    ],
+    [providers, acpCatalogForRunner],
+  );
+  const allModels = useMemo<ModelMeta[]>(() => {
+    const acpModels = acpCatalogForRunner.models;
+    const withDefault: ModelMeta[] = [];
+    for (const p of acpCatalogForRunner.providers) {
+      if (!acpModels.some((m) => m.provider_id === p.id && m.id === 'default')) {
+        withDefault.push({
+          provider_id: p.id,
+          id: 'default',
+          display_name: formatMsg(locale, 'capabilities.acpAgentDefaultModel'),
+          source: 'acp',
+          context_window: 0,
+          max_output_tokens: 0,
+          supports_vision: false,
+          supports_pdf: false,
+          supports_tools: true,
+          supports_caching: false,
+          supports_reasoning: false,
+          reasoning_levels: [],
+          pricing: { input_per_1m: 0, output_per_1m: 0, cache_read_per_1m: 0, cache_write_per_1m: 0 },
+        });
+      }
+    }
+    return [...models, ...acpModels, ...withDefault];
+  }, [models, acpCatalogForRunner, locale]);
 
   const [globalInstr, setGlobalInstr] = useState('');
   const [globalInstrPath, setGlobalInstrPath] = useState('~/.nex/AGENTS.md');
@@ -687,7 +737,7 @@ export function AgentsSettingsSection({ onFlash }: { onFlash: (msg: string) => v
             const override = profileBySlug.get(b.slug);
             const currentModelRef = override?.model_ref || '';
             const currentEffort = (override?.thinking_effort as ThinkingEffort | undefined) || '';
-            const matched = matchSubagentModel(models, currentModelRef);
+            const matched = matchSubagentModel(allModels, currentModelRef);
             return (
               <div
                 key={b.slug}
@@ -711,8 +761,8 @@ export function AgentsSettingsSection({ onFlash }: { onFlash: (msg: string) => v
                 <div className="shrink-0">
                   <SubagentModelControl
                     locale={locale}
-                    providers={providers}
-                    models={models}
+                    providers={allProviders}
+                    models={allModels}
                     modelRef={currentModelRef}
                     thinkingEffort={currentEffort}
                     disabled={savingSlug === b.slug}
@@ -787,8 +837,8 @@ export function AgentsSettingsSection({ onFlash }: { onFlash: (msg: string) => v
           <Field label={formatMsg(locale, 'capabilities.subagentModel')}>
             <SubagentModelControl
               locale={locale}
-              providers={providers}
-              models={models}
+              providers={allProviders}
+              models={allModels}
               modelRef={newModelRef}
               thinkingEffort={newEffort}
               testIdPrefix="new-subagent"
@@ -837,7 +887,7 @@ export function AgentsSettingsSection({ onFlash }: { onFlash: (msg: string) => v
           </EmptyRow>
         ) : (
           customProfiles.map((ap) => {
-            const matched = matchSubagentModel(models, ap.model_ref || '');
+            const matched = matchSubagentModel(allModels, ap.model_ref || '');
             return (
               <div
                 key={ap.slug}
@@ -864,8 +914,8 @@ export function AgentsSettingsSection({ onFlash }: { onFlash: (msg: string) => v
                 <div className="flex shrink-0 items-center gap-2">
                   <SubagentModelControl
                     locale={locale}
-                    providers={providers}
-                    models={models}
+                    providers={allProviders}
+                    models={allModels}
                     modelRef={ap.model_ref || ''}
                     thinkingEffort={(ap.thinking_effort as ThinkingEffort | undefined) || ''}
                     disabled={savingSlug === ap.slug}
