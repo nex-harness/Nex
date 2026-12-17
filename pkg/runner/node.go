@@ -1491,6 +1491,18 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 				_ = n.sendEnvelope(ctx, errEnv)
 				return
 			}
+			// Confirm receipt before execution so the Server can distinguish a slow
+			// model from a dead/half-open Runner connection.
+			go func(promptEnvID, sessionID string) {
+				if promptEnvID == "" {
+					return
+				}
+				ack, _ := protocol.NewEnvelope(protocol.TypeSessionPromptAck, protocol.PromptAckPayload{SessionID: sessionID})
+				ack.ReplyTo = promptEnvID
+				ack.SessionID = sessionID
+				ack.RunnerID = n.cfg.RunnerID
+				_ = n.sendEnvelope(context.Background(), ack)
+			}(env.ID, p.SessionID)
 			go func() {
 				_, _ = n.ExecutePrompt(context.Background(), p, "chat", true)
 			}()

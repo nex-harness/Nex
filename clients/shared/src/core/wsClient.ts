@@ -12,6 +12,9 @@ import {
 type FrameListener = (env: Envelope) => void;
 type BinaryDataListener = (data: Uint8Array) => void;
 
+const HEARTBEAT_INTERVAL_MS = 15000;
+const HEARTBEAT_TIMEOUT_MS = 45000;
+
 function makeEnvelopeId(): string {
   try {
     if (typeof globalThis.crypto?.randomUUID === 'function') {
@@ -50,12 +53,17 @@ class NexWSClient {
   private computerListeners = new Map<string, Set<BinaryDataListener>>();
   private statusListeners = new Set<(connected: boolean) => void>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private lastPongAt = 0;
+  private heartbeatSupported = false;
+  private livenessHooked = false;
   private shouldReconnect = false;
   public connected = false;
 
   connect(): void {
     if (typeof WebSocket === 'undefined') return;
     this.shouldReconnect = true;
+    this.hookLiveness();
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
@@ -63,9 +71,14 @@ class NexWSClient {
     const ws = new WebSocket(resolveWsUrl());
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
+    this.heartbeatSupported = false;
 
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       this.connected = true;
+      this.lastPongAt = Date.now();
+      this.startHeartbeat(ws);
+      this.sendPing(ws);
       if (this.pendingOutbox.length > 0) {
         const queued = this.pendingOutbox.splice(0, this.pendingOutbox.length);
         for (const msg of queued) {
@@ -82,6 +95,9 @@ class NexWSClient {
     };
 
     ws.onclose = () => {
+      // Ignore a stale socket closing after a newer connection replaced it.
+      if (this.ws !== ws) return;
+      this.stopHeartbeat();
       this.connected = false;
       this.statusListeners.forEach((fn) => fn(false));
       for (const [, p] of this.rpcPending) {
@@ -89,11 +105,15 @@ class NexWSClient {
       }
       this.rpcPending.clear();
       if (this.shouldReconnect) {
+        if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
         this.reconnectTimer = setTimeout(() => this.connect(), 1000);
       }
     };
 
     ws.onmessage = (ev) => {
+      if (this.ws !== ws) return;
+      // Any inbound frame proves the socket is alive.
+      this.lastPongAt = Date.now();
       if (ev.data instanceof ArrayBuffer || ev.data instanceof Uint8Array) {
         const parsed = decodePTYBinaryFrame(ev.data);
         if (!parsed) return;
@@ -113,6 +133,11 @@ class NexWSClient {
       if (typeof ev.data === 'string') {
         try {
           const env = JSON.parse(ev.data) as Envelope;
+          if (env.type === 'client.pong') {
+            this.heartbeatSupported = true;
+            this.lastPongAt = Date.now();
+            return;
+          }
           if (env.reply_to && this.rpcPending.has(env.reply_to)) {
             const waiter = this.rpcPending.get(env.reply_to)!;
             this.rpcPending.delete(env.reply_to);
@@ -132,11 +157,77 @@ class NexWSClient {
     };
   }
 
+  private hookLiveness(): void {
+    if (this.livenessHooked || typeof window === 'undefined') return;
+    this.livenessHooked = true;
+    const check = () => {
+      if (!this.shouldReconnect) return;
+      if (
+        !this.ws ||
+        this.ws.readyState !== WebSocket.OPEN ||
+        (this.heartbeatSupported && Date.now() - this.lastPongAt > HEARTBEAT_TIMEOUT_MS)
+      ) {
+        this.reconnectNow();
+        return;
+      }
+      this.sendPing(this.ws);
+    };
+    window.addEventListener('online', check);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') check();
+      });
+    }
+  }
+
+  private sendPing(ws: WebSocket | null): void {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      ws.send(JSON.stringify({ v: 1, id: makeEnvelopeId(), type: 'client.ping', ts: Date.now(), payload: {} }));
+    } catch {
+      this.reconnectNow();
+    }
+  }
+
+  private startHeartbeat(ws: WebSocket): void {
+    this.stopHeartbeat();
+    this.heartbeatTimer = setInterval(() => {
+      if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+      if (this.heartbeatSupported && Date.now() - this.lastPongAt > HEARTBEAT_TIMEOUT_MS) {
+        // Half-open socket (sleep / NAT timeout): force a clean reconnect so the
+        // next message is queued and flushed instead of vanishing silently.
+        this.reconnectNow();
+        return;
+      }
+      this.sendPing(ws);
+    }, HEARTBEAT_INTERVAL_MS);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  private queueOutbox(encoded: string): void {
+    if (this.pendingOutbox.length < 32) {
+      this.pendingOutbox.push(encoded);
+    }
+  }
+
   disconnect(): void {
     this.shouldReconnect = false;
+    this.stopHeartbeat();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    this.ws?.close();
+    const prev = this.ws;
     this.ws = null;
+    this.connected = false;
+    try {
+      prev?.close();
+    } catch {
+      // ignore close errors
+    }
   }
 
   reconnectNow(): void {
@@ -144,6 +235,7 @@ class NexWSClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    this.stopHeartbeat();
     const prev = this.ws;
     this.ws = null;
     this.connected = false;
@@ -214,12 +306,15 @@ class NexWSClient {
     };
     const encoded = JSON.stringify(env);
     if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(encoded);
+      try {
+        this.ws.send(encoded);
+      } catch {
+        this.queueOutbox(encoded);
+        this.reconnectNow();
+      }
     } else if (this.shouldReconnect) {
       // Queue control/prompt frames sent while reconnecting and flush on open
-      if (this.pendingOutbox.length < 32) {
-        this.pendingOutbox.push(encoded);
-      }
+      this.queueOutbox(encoded);
     }
     return id;
   }

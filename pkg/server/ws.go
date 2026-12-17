@@ -199,6 +199,8 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 				case waitCh <- env:
 				default:
 				}
+			} else if s.resolvePromptAck(env.ReplyTo, env) {
+				continue
 			}
 			// If it was a pty.opened reply, record pty_id -> runner_id mapping
 			if env.Type == protocol.TypePTYOpened {
@@ -1035,6 +1037,11 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 				cc.subMu.Unlock()
 			}
 
+		case protocol.TypeClientPing:
+			pong, _ := protocol.NewEnvelope(protocol.TypeClientPong, map[string]any{})
+			pong.ReplyTo = env.ID
+			_ = cc.sendJSON(ctx, pong)
+
 		case protocol.TypeSessionPrompt:
 			s.routeClientPrompt(ctx, cc, env)
 
@@ -1079,6 +1086,10 @@ func (s *Server) routeClientPrompt(ctx context.Context, cc *clientConn, env prot
 	}
 	if p.SessionID == "" {
 		p.SessionID = "sess_" + uuid.NewString()
+	}
+	// Client retries after a reconnect reuse prompt_id; accept each prompt once.
+	if s.promptAlreadyAccepted(p.SessionID, p.PromptID) {
+		return
 	}
 	title := p.Text
 	if runes := []rune(title); len(runes) > 48 {
@@ -1138,6 +1149,9 @@ func (s *Server) routeClientPrompt(ctx context.Context, cc *clientConn, env prot
 
 	failPromptDispatch := func(dctx context.Context, errMsg string) {
 		s.persistUserMessageEvent(dctx, p.SessionID, p.RunnerID, p.Text, p.Images)
+		// The Runner never executed this prompt, so its local history lacks the user
+		// message persisted above; resync the authoritative Server history next time.
+		s.markHistorySyncNeeded(p.SessionID)
 
 		if sess, gErr := s.store.GetSession(dctx, p.SessionID); gErr == nil && sess != nil {
 			sess.Status = "idle"
@@ -1178,13 +1192,35 @@ func (s *Server) routeClientPrompt(ctx context.Context, cc *clientConn, env prot
 			failPromptDispatch(dctx, err.Error())
 			return
 		}
+		if s.takeHistorySyncNeeded(p.SessionID) {
+			if syncErr := s.syncSessionHistoryToRunner(dctx, p.RunnerID, p.SessionID); syncErr != nil {
+				s.markHistorySyncNeeded(p.SessionID)
+				failPromptDispatch(dctx, "failed to sync session history to runner: "+syncErr.Error())
+				return
+			}
+		}
+		promptEnvID := env.ID
+		if promptEnvID == "" {
+			promptEnvID = "prompt_" + uuid.NewString()
+		}
+		preSeq := s.sessionLatestEventSeq(dctx, p.SessionID)
 		fwdEnv, _ := protocol.NewEnvelope(protocol.TypeSessionPrompt, p)
-		fwdEnv.ID = env.ID
+		fwdEnv.ID = promptEnvID
 		fwdEnv.SessionID = p.SessionID
 		fwdEnv.RunnerID = p.RunnerID
-		if sendErr := rc.sendJSON(dctx, fwdEnv); sendErr != nil {
-			failPromptDispatch(dctx, "failed to deliver prompt to runner: "+sendErr.Error())
+		waiter := &promptAckWaiter{done: make(chan struct{})}
+		s.mu.Lock()
+		if s.promptAcks == nil {
+			s.promptAcks = make(map[string]*promptAckWaiter)
 		}
+		s.promptAcks[promptEnvID] = waiter
+		s.mu.Unlock()
+		if sendErr := rc.sendJSON(dctx, fwdEnv); sendErr != nil {
+			s.dropPromptAck(promptEnvID)
+			failPromptDispatch(dctx, "failed to deliver prompt to runner: "+sendErr.Error())
+			return
+		}
+		go s.awaitPromptDelivery(p.SessionID, p.RunnerID, rc, promptEnvID, preSeq, waiter, failPromptDispatch)
 	}
 
 	s.mu.RLock()
@@ -1235,6 +1271,98 @@ func (s *Server) routeClientPrompt(ctx context.Context, cc *clientConn, env prot
 		}
 		dispatch(bgCtx, rc)
 	}()
+}
+
+func (s *Server) sessionLatestEventSeq(ctx context.Context, sessionID string) uint64 {
+	evs, _, err := s.store.ListSessionEventsPage(ctx, sessionID, 0, 1)
+	if err != nil || len(evs) == 0 {
+		return 0
+	}
+	return evs[len(evs)-1].Seq
+}
+
+// syncSessionHistoryToRunner pushes the Server's authoritative event log to a Runner so a
+// prompt that previously failed to dispatch is still present in the Runner's restored history.
+func (s *Server) syncSessionHistoryToRunner(ctx context.Context, runnerID, sessionID string) error {
+	sess, err := s.store.GetSession(ctx, sessionID)
+	if err != nil || sess == nil {
+		return fmt.Errorf("session %s not found", sessionID)
+	}
+	evs, err := s.store.ListSessionEventsAfter(ctx, sessionID, 0)
+	if err != nil {
+		return err
+	}
+	env, err := protocol.NewEnvelope(protocol.TypeSessionForkSync, protocol.SessionForkSyncPayload{
+		Session: *sess,
+		Events:  evs,
+	})
+	if err != nil {
+		return err
+	}
+	env.RunnerID = runnerID
+	env.SessionID = sessionID
+	reply, err := s.callRunnerRPC(ctx, runnerID, env, 8*time.Second)
+	if err != nil {
+		return err
+	}
+	if reply.Type == protocol.TypeError {
+		var payload struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(reply.Payload, &payload)
+		if strings.TrimSpace(payload.Error) != "" {
+			return fmt.Errorf("%s", payload.Error)
+		}
+		return fmt.Errorf("runner rejected session history sync")
+	}
+	return nil
+}
+
+// awaitPromptDelivery confirms the Runner received the prompt. A Runner that does not
+// acknowledge in time (half-open connection, sleeping host) is evicted and the prompt is
+// failed explicitly (persisting the user message) instead of vanishing silently.
+func (s *Server) awaitPromptDelivery(
+	sessionID, runnerID string,
+	rc *runnerConn,
+	promptEnvID string,
+	preSeq uint64,
+	waiter *promptAckWaiter,
+	fail func(context.Context, string),
+) {
+	timer := time.NewTimer(s.effectivePromptAckTimeout())
+	defer timer.Stop()
+	select {
+	case <-waiter.done:
+		if waiter.err != "" {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			fail(bgCtx, waiter.err)
+		}
+		return
+	case <-timer.C:
+	}
+	if !s.dropPromptAck(promptEnvID) {
+		<-waiter.done
+		if waiter.err != "" {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			fail(bgCtx, waiter.err)
+		}
+		return
+	}
+	// A lost ack on a live Runner is harmless when the session already produced events.
+	if s.sessionLatestEventSeq(context.Background(), sessionID) > preSeq {
+		return
+	}
+	s.mu.Lock()
+	current := s.runners[runnerID] == rc
+	s.mu.Unlock()
+	if current && rc.ws != nil {
+		_ = rc.ws.CloseNow()
+	}
+	bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	fail(bgCtx, "runner did not acknowledge prompt")
 }
 
 func (s *Server) finalizeSessionInterrupted(ctx context.Context, sessionID, runnerID, reason string) bool {

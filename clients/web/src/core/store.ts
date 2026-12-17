@@ -434,6 +434,33 @@ interface PendingUserPromptEntry {
   createdAt: number;
 }
 
+interface PendingPromptPayload {
+  payload: Record<string, unknown>;
+  runnerId: string;
+  createdAt: number;
+}
+
+// Full prompt frames awaiting confirmation, kept in memory (base64 images would overflow
+// localStorage). On WebSocket reconnect an unconfirmed prompt is re-sent with the same
+// prompt_id; the Server dedupes by prompt_id so a retry can never double-execute.
+const pendingPromptPayloads = new Map<string, PendingPromptPayload>();
+
+function setPendingPromptPayload(sessionId: string, payload: Record<string, unknown>, runnerId: string): void {
+  if (!sessionId) return;
+  pendingPromptPayloads.set(sessionId, { payload, runnerId, createdAt: Date.now() });
+}
+
+function makePromptId(): string {
+  try {
+    if (typeof globalThis.crypto?.randomUUID === 'function') {
+      return `prm_${globalThis.crypto.randomUUID()}`;
+    }
+  } catch {
+    // fall through to timestamp-based id
+  }
+  return `prm_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function readPendingUserPrompts(): Record<string, PendingUserPromptEntry> {
   try {
     const raw = safeStorageGet(PENDING_PROMPTS_STORAGE_KEY);
@@ -469,6 +496,7 @@ function setPendingUserPrompt(sessionId: string, text: string): void {
 
 function clearPendingUserPrompt(sessionId: string): void {
   if (!sessionId) return;
+  pendingPromptPayloads.delete(sessionId);
   const current = readPendingUserPrompts();
   if (!(sessionId in current)) return;
   delete current[sessionId];
@@ -2429,6 +2457,25 @@ export const useNexStore = create<AppState>((set, get) => ({
             wsClient.sendEnvelope('client.subscribe', { session_id: sid, last_seen_seq: stream.lastSeq });
           }
           void get().refreshGitSummary(false);
+          // Re-send prompts that were optimistically shown but never confirmed (e.g. a
+          // message written into a half-open socket before the reconnect). The Server
+          // dedupes by prompt_id, so retries are safe if the original did arrive.
+          setTimeout(() => {
+            if (!wsClient.connected) return;
+            const now = Date.now();
+            for (const [sid, pending] of Array.from(pendingPromptPayloads.entries())) {
+              if (now - pending.createdAt > PENDING_PROMPT_TTL_MS) {
+                pendingPromptPayloads.delete(sid);
+                continue;
+              }
+              const stream = get().streams[sid];
+              if (!stream) continue;
+              wsClient.sendEnvelope('session.prompt', pending.payload, {
+                session_id: sid,
+                runner_id: pending.runnerId,
+              });
+            }
+          }, 1500);
         }
       });
 
@@ -2617,24 +2664,23 @@ export const useNexStore = create<AppState>((set, get) => ({
             const targetEffort = resolveSessionEffort(sid, stNow.sessionEfforts, sessMeta, stNow.thinkingEffort);
             const effectiveThinkingEffort = resolveEffectiveEffort(activeModel, targetEffort);
             const targetRunnerId = sessMeta?.runner_id || stNow.selectedRunnerId;
-            wsClient.sendEnvelope(
-              'session.prompt',
-              {
-                session_id: sid,
-                runner_id: targetRunnerId,
-                workspace_path: sessMeta?.workspace_path || stNow.selectedWorkspacePath || undefined,
-                provider_id: targetProviderId,
-                model_id: targetModelId,
-                thinking_effort: effectiveThinkingEffort,
-                permission_mode: isACP(targetProviderId) ? 'interactive' : resolveSessionPermissionMode(sessMeta, sid === stNow.activeSessionId ? stNow.permissionMode : 'interactive'),
-                acp_mode: isACP(targetProviderId)
-                  ? resolveCurrentAcpMode(stNow, targetProviderId, sid, sessMeta?.runner_id) || undefined
-                  : undefined,
-                text: nextItem.text,
-                images: nextImages,
-              },
-              { session_id: sid, runner_id: targetRunnerId },
-            );
+            const followUpPayload = {
+              session_id: sid,
+              runner_id: targetRunnerId,
+              prompt_id: makePromptId(),
+              workspace_path: sessMeta?.workspace_path || stNow.selectedWorkspacePath || undefined,
+              provider_id: targetProviderId,
+              model_id: targetModelId,
+              thinking_effort: effectiveThinkingEffort,
+              permission_mode: isACP(targetProviderId) ? 'interactive' : resolveSessionPermissionMode(sessMeta, sid === stNow.activeSessionId ? stNow.permissionMode : 'interactive'),
+              acp_mode: isACP(targetProviderId)
+                ? resolveCurrentAcpMode(stNow, targetProviderId, sid, sessMeta?.runner_id) || undefined
+                : undefined,
+              text: nextItem.text,
+              images: nextImages,
+            };
+            setPendingPromptPayload(sid, followUpPayload, targetRunnerId);
+            wsClient.sendEnvelope('session.prompt', followUpPayload, { session_id: sid, runner_id: targetRunnerId });
           }
         }
 
@@ -2658,7 +2704,15 @@ export const useNexStore = create<AppState>((set, get) => ({
 
       wsClient.onFrame((env) => {
         if (env.type === 'runner.status') {
-          void get().refreshInitialData();
+          // Latency probes broadcast runner.status on jitter; only a real online/offline
+          // transition warrants a full refreshInitialData sweep.
+          const payload = (env.payload || {}) as { runner_id?: string; status?: string };
+          const rid = payload.runner_id || env.runner_id || '';
+          const nextStatus = payload.status || '';
+          const cur = get().runners.find((r) => r.id === rid);
+          if (!cur || (nextStatus && cur.status !== nextStatus)) {
+            void get().refreshInitialData();
+          }
           return;
         }
         if (env.type === 'memory.sync') {
@@ -2851,6 +2905,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         if (env.type === 'error' && env.session_id) {
           const sid = env.session_id;
           const errText = String((env.payload as { error?: string } | undefined)?.error || '').trim();
+          clearPendingUserPrompt(sid);
           set((state) => {
             const cur = state.streams[sid];
             if (!cur || !cur.running) return {};
@@ -3820,7 +3875,22 @@ export const useNexStore = create<AppState>((set, get) => ({
           }))
         : undefined;
 
+    const promptId = makePromptId();
+    const promptPayload = {
+      session_id: sessionId,
+      runner_id: s.selectedRunnerId,
+      prompt_id: promptId,
+      workspace_path: s.selectedWorkspacePath || undefined,
+      provider_id: s.selectedProviderId,
+      model_id: s.selectedModelId,
+      thinking_effort: effectiveThinkingEffort,
+      permission_mode: effectivePermMode,
+      acp_mode: effectiveAcpMode || undefined,
+      text: promptText,
+      images,
+    };
     setPendingUserPrompt(sessionId, promptText);
+    setPendingPromptPayload(sessionId, promptPayload, s.selectedRunnerId);
     set((prev) => ({
       streams: {
         ...prev.streams,
@@ -3829,22 +3899,10 @@ export const useNexStore = create<AppState>((set, get) => ({
     }));
 
     hostBridge.haptic('light');
-    wsClient.sendEnvelope(
-      'session.prompt',
-      {
-        session_id: sessionId,
-        runner_id: s.selectedRunnerId,
-        workspace_path: s.selectedWorkspacePath || undefined,
-        provider_id: s.selectedProviderId,
-        model_id: s.selectedModelId,
-        thinking_effort: effectiveThinkingEffort,
-        permission_mode: effectivePermMode,
-        acp_mode: effectiveAcpMode || undefined,
-        text: promptText,
-        images,
-      },
-      { session_id: sessionId, runner_id: s.selectedRunnerId },
-    );
+    wsClient.sendEnvelope('session.prompt', promptPayload, {
+      session_id: sessionId,
+      runner_id: s.selectedRunnerId,
+    });
     if (overrideText === undefined) {
       if (wasDraft) persistComposerDraft('', '');
       persistComposerDraft(sessionId, '');
@@ -3989,6 +4047,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   abortActiveSession: () => {
     const { activeSessionId, selectedRunnerId, sessions } = get();
     if (!activeSessionId) return;
+    clearPendingUserPrompt(activeSessionId);
     const sess = sessions.find((s) => s.id === activeSessionId);
     const targetRunnerId = sess?.runner_id || selectedRunnerId;
     wsClient.sendEnvelope('session.abort', {}, { session_id: activeSessionId, runner_id: targetRunnerId });

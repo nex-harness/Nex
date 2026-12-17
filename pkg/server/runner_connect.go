@@ -267,5 +267,6 @@ func (s *Server) finalizeCanceledPendingPrompt(ctx context.Context, sessionID st
 		}
 	}
 	s.persistUserMessageEvent(ctx, sessionID, runnerID, pp.text, pp.images)
+	s.markHistorySyncNeeded(sessionID)
 	s.finalizeSessionInterrupted(ctx, sessionID, runnerID, "aborted")
 }

@@ -55,8 +55,11 @@ const (
 	// Client Subscription & Session Control
 	TypeClientSubscribe   = "client.subscribe"
 	TypeClientUnsubscribe = "client.unsubscribe"
+	TypeClientPing        = "client.ping"
+	TypeClientPong        = "client.pong"
 	TypeClientNotify      = "client.notify"
 	TypeSessionPrompt     = "session.prompt"
+	TypeSessionPromptAck  = "session.prompt_ack"
 	TypeSessionSteer      = "session.steer"
 	TypeSessionFollowUp   = "session.follow_up"
 	TypeSessionAbort      = "session.abort"
@@ -682,6 +685,7 @@ type BgTaskStopPayload struct {
 type PromptPayload struct {
 	SessionID         string            `json:"session_id"`
 	RunnerID          string            `json:"runner_id"`
+	PromptID          string            `json:"prompt_id,omitempty"`
 	WorkspacePath     string            `json:"workspace_path,omitempty"`
 	AgentProfileSlug  string            `json:"agent_profile_slug,omitempty"`
 	ProviderID        string            `json:"provider_id,omitempty"`
@@ -695,6 +699,11 @@ type PromptPayload struct {
 	ResumeGoalID      string            `json:"resume_goal_id,omitempty"`
 	ResumeObjective   string            `json:"resume_objective,omitempty"`
 	ResetGoalRounds   bool              `json:"reset_goal_rounds,omitempty"`
+}
+
+// PromptAckPayload confirms that a Runner received a session.prompt frame (sent before execution).
+type PromptAckPayload struct {
+	SessionID string `json:"session_id"`
 }
 
 // CredentialLocalSetPayload writes or clears a runner-local encrypted credential value directly on a target Runner.

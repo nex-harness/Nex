@@ -178,6 +178,9 @@ type Server struct {
 	runnerConnectTimeout time.Duration
 	runnerOnlineWaiters  map[string][]chan struct{}
 	pendingPrompts       map[string]*pendingPromptDispatch
+	promptAcks           map[string]*promptAckWaiter
+	pendingHistorySync   map[string]bool
+	seenPrompts          map[string]int64
 	teamStore          *teamStorage
 	teamSweepStop      chan struct{}
 	appPluginHost      *appplugin.Host
@@ -197,6 +200,118 @@ type Server struct {
 
 	reconcileDelay       time.Duration
 	abortFallbackTimeout time.Duration
+	promptAckTimeout     time.Duration
+}
+
+const (
+	defaultPromptAckTimeout = 8 * time.Second
+	promptDedupeTTL         = 10 * time.Minute
+)
+
+// promptAckWaiter resolves a pending session.prompt delivery confirmation.
+type promptAckWaiter struct {
+	done chan struct{}
+	err  string
+}
+
+func (s *Server) effectivePromptAckTimeout() time.Duration {
+	if s.promptAckTimeout > 0 {
+		return s.promptAckTimeout
+	}
+	return defaultPromptAckTimeout
+}
+
+// promptAlreadyAccepted deduplicates client prompt retries (same prompt_id) so a
+// reconnect replay can never execute the same prompt twice.
+func (s *Server) promptAlreadyAccepted(sessionID, promptID string) bool {
+	if strings.TrimSpace(promptID) == "" {
+		return false
+	}
+	key := sessionID + "\x00" + promptID
+	now := time.Now().UnixMilli()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seenPrompts == nil {
+		s.seenPrompts = make(map[string]int64)
+	}
+	if ts, ok := s.seenPrompts[key]; ok && now-ts < promptDedupeTTL.Milliseconds() {
+		return true
+	}
+	if len(s.seenPrompts) > 512 {
+		for k, ts := range s.seenPrompts {
+			if now-ts >= promptDedupeTTL.Milliseconds() {
+				delete(s.seenPrompts, k)
+			}
+		}
+	}
+	s.seenPrompts[key] = now
+	return false
+}
+
+// markHistorySyncNeeded records that the Server persisted a user message the Runner
+// never executed, so the next prompt syncs the authoritative history down first.
+func (s *Server) markHistorySyncNeeded(sessionID string) {
+	if strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.pendingHistorySync == nil {
+		s.pendingHistorySync = make(map[string]bool)
+	}
+	s.pendingHistorySync[sessionID] = true
+	s.mu.Unlock()
+}
+
+func (s *Server) takeHistorySyncNeeded(sessionID string) bool {
+	if strings.TrimSpace(sessionID) == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.pendingHistorySync[sessionID] {
+		return false
+	}
+	delete(s.pendingHistorySync, sessionID)
+	return true
+}
+
+// resolvePromptAck resolves a pending prompt delivery waiter from a Runner reply
+// (session.prompt_ack or a runner error frame). Returns true when consumed.
+func (s *Server) resolvePromptAck(replyTo string, env protocol.Envelope) bool {
+	if strings.TrimSpace(replyTo) == "" {
+		return false
+	}
+	s.mu.Lock()
+	waiter := s.promptAcks[replyTo]
+	if waiter != nil {
+		delete(s.promptAcks, replyTo)
+	}
+	s.mu.Unlock()
+	if waiter == nil {
+		return false
+	}
+	if env.Type == protocol.TypeError {
+		var payload struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(env.Payload, &payload)
+		waiter.err = strings.TrimSpace(payload.Error)
+		if waiter.err == "" {
+			waiter.err = "runner rejected prompt"
+		}
+	}
+	close(waiter.done)
+	return true
+}
+
+func (s *Server) dropPromptAck(promptEnvID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.promptAcks[promptEnvID]; !ok {
+		return false
+	}
+	delete(s.promptAcks, promptEnvID)
+	return true
 }
 
 func (s *Server) effectiveReconcileDelay() time.Duration {
@@ -261,6 +376,9 @@ func New(cfg Config) (*Server, error) {
 		uiPromptRoutes:   make(map[string]interactionRoute),
 		runnerOnlineWaiters: make(map[string][]chan struct{}),
 		pendingPrompts:      make(map[string]*pendingPromptDispatch),
+		promptAcks:          make(map[string]*promptAckWaiter),
+		pendingHistorySync:  make(map[string]bool),
+		seenPrompts:         make(map[string]int64),
 		teamStore:          newTeamStorage(cfg.Store.DataDir()),
 		teamSweepStop:      make(chan struct{}),
 		appPluginHost:      appplugin.NewHost(cfg.Store, hc),

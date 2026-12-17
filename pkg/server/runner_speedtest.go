@@ -29,6 +29,12 @@ func (s *Server) runRunnerLatencyProbe(ctx context.Context, runnerID string, rc 
 		defer cancel()
 		start := time.Now()
 		if err := rc.ws.Ping(pCtx); err != nil {
+			// A failed ping means the connection is dead or half-open (sleep, NAT
+			// timeout, network switch). Evict it so prompts are never written into
+			// a black hole and the Runner reconnects cleanly.
+			if ctx.Err() == nil {
+				_ = rc.ws.CloseNow()
+			}
 			return
 		}
 		rttMS := time.Since(start).Milliseconds()

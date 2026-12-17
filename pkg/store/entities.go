@@ -681,9 +681,11 @@ func (s *Store) AppendSessionEvent(ctx context.Context, ev SessionEvent, enqueue
 	return s.appendSessionEvent(ctx, ev, enqueueOutbox, "", 0)
 }
 
-// AppendRunnerEvent returns seq zero for an already committed delivery. An
-// older runner without a delivery ID retains normal sequence assignment.
+// AppendRunnerEvent returns seq zero for an already committed delivery. The
+// Server owns per-session ordering: Runner-local sequence numbers are ignored so
+// a Runner snapshot re-import or truncation can never leave gaps in the Server log.
 func (s *Store) AppendRunnerEvent(ctx context.Context, ev SessionEvent, runnerID string, outboxID int64) (SessionEvent, error) {
+	ev.Seq = 0
 	return s.appendSessionEvent(ctx, ev, false, runnerID, outboxID)
 }
 
@@ -1195,21 +1197,109 @@ func (s *Store) ForkSession(ctx context.Context, sourceSessionID string, upToSeq
 	return forked, copied, nil
 }
 
-// ImportSessionSnapshot mirrors a forked session and its historical events into local SQLite (used by Runner sync).
+// ImportSessionSnapshot replaces a session's local event log with the authoritative
+// Server snapshot (used by Runner sync for fork/truncate/history recovery). Events are
+// replaced rather than appended so repeated syncs never duplicate history or leave the
+// Runner's local sequence counter ahead of the Server.
 func (s *Store) ImportSessionSnapshot(ctx context.Context, sess SessionRecord, events []SessionEvent) error {
 	if _, err := s.CreateOrUpdateSession(ctx, sess); err != nil {
 		return err
 	}
-	if len(events) == 0 {
-		return nil
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.mainDB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	batch := make([]SessionEvent, len(events))
-	for i, ev := range events {
-		ev.SessionID = sess.ID
-		batch[i] = ev
+	defer func() { _ = tx.Rollback() }()
+
+	var oldHashes []string
+	if hashRows, hErr := tx.QueryContext(ctx, `SELECT blob_hashes_json FROM session_events WHERE session_id = ?`, sess.ID); hErr == nil {
+		for hashRows.Next() {
+			var raw string
+			if hashRows.Scan(&raw) == nil && raw != "" && raw != "[]" {
+				var hs []string
+				if json.Unmarshal([]byte(raw), &hs) == nil {
+					oldHashes = append(oldHashes, hs...)
+				}
+			}
+		}
+		hashRows.Close()
 	}
-	_, err := s.AppendSessionEventsBatch(ctx, batch, false)
-	return err
+	if _, err := tx.ExecContext(ctx, `DELETE FROM session_events WHERE session_id = ?`, sess.ID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM outbox_events WHERE session_id = ?`, sess.ID); err != nil {
+		return err
+	}
+
+	var newHashes []string
+	var lastSeq uint64
+	var latestTs int64
+	if len(events) > 0 {
+		insertStmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO session_events (session_id, seq, turn_idx, event_type, payload_json, blob_hashes_json, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(session_id, seq) DO NOTHING
+		`)
+		if err != nil {
+			return err
+		}
+		defer insertStmt.Close()
+		nowMs := time.Now().UnixMilli()
+		for _, ev := range events {
+			seq := ev.Seq
+			if seq == 0 || seq <= lastSeq {
+				seq = lastSeq + 1
+			}
+			lastSeq = seq
+			if ev.CreatedAt == 0 {
+				ev.CreatedAt = nowMs
+			}
+			if ev.CreatedAt > latestTs {
+				latestTs = ev.CreatedAt
+			}
+			if len(ev.Payload) == 0 {
+				ev.Payload = json.RawMessage(`{}`)
+			}
+			hashesStr := "[]"
+			if len(ev.BlobHashes) > 0 {
+				if hashesJSON, mErr := json.Marshal(ev.BlobHashes); mErr == nil && len(hashesJSON) > 0 && string(hashesJSON) != "null" {
+					hashesStr = string(hashesJSON)
+				}
+				newHashes = append(newHashes, ev.BlobHashes...)
+			}
+			if _, err := insertStmt.ExecContext(ctx, sess.ID, seq, ev.TurnIdx, ev.EventType, string(ev.Payload), hashesStr, ev.CreatedAt); err != nil {
+				return err
+			}
+		}
+	}
+	if len(newHashes) > 0 {
+		if err := IncrefBlobs(ctx, tx, newHashes); err != nil {
+			return err
+		}
+	}
+	if latestTs > 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET updated_at = ?, last_active_at = ? WHERE id = ?`, latestTs, latestTs, sess.ID); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if s.sessionMaxSeq != nil {
+		if lastSeq > 0 {
+			s.sessionMaxSeq[sess.ID] = lastSeq
+		} else {
+			delete(s.sessionMaxSeq, sess.ID)
+		}
+	}
+	if len(oldHashes) > 0 {
+		_ = s.DecrefBlobs(ctx, oldHashes)
+	}
+	return nil
 }
 
 func queryEventsFromDB(ctx context.Context, db *sql.DB, sessionID string, afterSeq uint64) ([]SessionEvent, error) {
