@@ -312,3 +312,63 @@ func TestSubagentToolPropagatesParentToolCallIDFromContext(t *testing.T) {
 		t.Fatalf("unexpected spawn request: %+v", got)
 	}
 }
+
+type autoRouteExecutor struct {
+	stubSubExecutor
+	resolvedRunner string
+	gotAgentType   string
+	gotModel       string
+}
+
+func (e *autoRouteExecutor) ResolveSubagentRunner(_ context.Context, agentType, modelRef string) string {
+	e.gotAgentType = agentType
+	e.gotModel = modelRef
+	return e.resolvedRunner
+}
+
+type captureRemoteExecutor struct {
+	localID string
+	gotReq  SpawnRequest
+}
+
+func (r *captureRemoteExecutor) LocalRunnerID() string { return r.localID }
+func (r *captureRemoteExecutor) ListRunners(context.Context, string) (string, error) {
+	return "[]", nil
+}
+func (r *captureRemoteExecutor) SpawnRemote(
+	_ context.Context,
+	req SpawnRequest,
+	_ func(string),
+	onDone func(string, error),
+) (string, func(string) error, func(), error) {
+	r.gotReq = req
+	go onDone("remote-ok:"+req.TargetRunnerID, nil)
+	return "sess_rsub_1", func(string) error { return nil }, func() {}, nil
+}
+
+func TestManagerSpawnPropagatesAutoResolvedTargetRunnerID(t *testing.T) {
+	exec := &autoRouteExecutor{resolvedRunner: "run_remote"}
+	rem := &captureRemoteExecutor{localID: "run_local"}
+	mgr := NewManager(exec, 1, 2)
+	mgr.SetRemoteExecutor(rem)
+
+	out, err := mgr.Spawn(context.Background(), SpawnRequest{
+		ParentSessionID: "sess_root",
+		ParentDepth:     0,
+		AgentType:       "acp-grok",
+		Model:           "acp:grok::default",
+		Prompt:          "search X for release notes",
+	})
+	if err != nil {
+		t.Fatalf("auto-routed spawn failed: %v", err)
+	}
+	if exec.gotAgentType != "acp-grok" || exec.gotModel != "acp:grok::default" {
+		t.Fatalf("unexpected resolver args: agentType=%q model=%q", exec.gotAgentType, exec.gotModel)
+	}
+	if rem.gotReq.TargetRunnerID != "run_remote" {
+		t.Fatalf("expected SpawnRemote to receive resolved TargetRunnerID=%q, got %q", "run_remote", rem.gotReq.TargetRunnerID)
+	}
+	if !strings.Contains(out, "remote-ok:run_remote") {
+		t.Fatalf("unexpected remote output: %q", out)
+	}
+}

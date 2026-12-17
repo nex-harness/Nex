@@ -313,16 +313,16 @@ export function acpDisplayName(config: Pick<ACPConfig, 'agent_id' | 'name' | 'pr
 }
 
 // Keep these channels out of the API provider registry and model pricing.
-export function acpCatalog(configs: ACPConfig[], runnerId: string) {
-  const providers = configs
-    .filter((c) => c.runner_id === runnerId && c.enabled && Boolean((c.agent_id || '').trim()))
-    .map((c) => ({
-      id: `acp:${c.agent_id}`,
-      name: acpDisplayName(c),
-      allowed_runner_ids: [runnerId],
-      probe: c.probe,
-      config: c,
-    }));
+function buildACPCatalogEntries(
+  entries: Array<{ agentId: string; runnerIds: string[]; config: ACPConfig }>,
+) {
+  const providers = entries.map(({ agentId, runnerIds, config }) => ({
+    id: `acp:${agentId}`,
+    name: acpDisplayName(config),
+    allowed_runner_ids: runnerIds,
+    probe: config.probe,
+    config,
+  }));
   const models = providers.flatMap(({ id, name, probe }): ModelMeta[] => {
     const options = probe?.models?.length ? probe.models : [{ value: 'default', name }];
     const efforts = sortACPEffortOptions(probe?.efforts).map((e) => e.value);
@@ -345,4 +345,46 @@ export function acpCatalog(configs: ACPConfig[], runnerId: string) {
       }));
   });
   return { providers, models };
+}
+
+export function acpCatalog(configs: ACPConfig[], runnerId: string) {
+  const entries = configs
+    .filter((c) => c.runner_id === runnerId && c.enabled && Boolean((c.agent_id || '').trim()))
+    .map((c) => ({
+      agentId: c.agent_id.trim(),
+      runnerIds: [runnerId],
+      config: c,
+    }));
+  return buildACPCatalogEntries(entries);
+}
+
+// Merge enabled ACP agents across all Runners (for global settings like subagent profiles),
+// deduplicating by agent_id and preferring the selected Runner's probe metadata when present.
+export function acpCatalogAllRunners(configs: ACPConfig[], preferredRunnerId?: string) {
+  const byAgent = new Map<string, { runnerIds: string[]; config: ACPConfig }>();
+  for (const c of configs) {
+    const agentId = (c.agent_id || '').trim();
+    if (!c.enabled || !agentId) continue;
+    const existing = byAgent.get(agentId);
+    if (!existing) {
+      byAgent.set(agentId, { runnerIds: c.runner_id ? [c.runner_id] : [], config: c });
+      continue;
+    }
+    if (c.runner_id && !existing.runnerIds.includes(c.runner_id)) {
+      existing.runnerIds.push(c.runner_id);
+    }
+    const existingPreferred = Boolean(preferredRunnerId) && existing.config.runner_id === preferredRunnerId;
+    const nextPreferred = Boolean(preferredRunnerId) && c.runner_id === preferredRunnerId;
+    if (nextPreferred && !existingPreferred) {
+      existing.config = c;
+    } else if (!existingPreferred && !existing.config.probe?.models?.length && c.probe?.models?.length) {
+      existing.config = c;
+    }
+  }
+  const entries = Array.from(byAgent.entries()).map(([agentId, value]) => ({
+    agentId,
+    runnerIds: value.runnerIds,
+    config: value.config,
+  }));
+  return buildACPCatalogEntries(entries);
 }

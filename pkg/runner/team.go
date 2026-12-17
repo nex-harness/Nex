@@ -130,11 +130,11 @@ func (w *DefaultRuntimeWiring) ListRunners(ctx context.Context, workDir string) 
 // role like `acp-grok` may only exist on some Runners: stay local when this Runner has
 // it, otherwise use the first online Runner where it is enabled and cross-runner
 // delegation is allowed. Returns "" to stay on this Runner.
-func (w *DefaultRuntimeWiring) ResolveSubagentRunner(ctx context.Context, agentType string) string {
+func (w *DefaultRuntimeWiring) ResolveSubagentRunner(ctx context.Context, agentType, modelRef string) string {
 	if w == nil || w.node == nil {
 		return ""
 	}
-	agentID, ok := acp.AgentFromSubagentSlug(agentType)
+	agentID, ok := w.resolveACPAgentForSubagent(ctx, agentType, modelRef)
 	if !ok {
 		return ""
 	}
@@ -152,6 +152,31 @@ func (w *DefaultRuntimeWiring) ResolveSubagentRunner(ctx context.Context, agentT
 		return ""
 	}
 	return pickSubagentRunner(candidates, infos)
+}
+
+// resolveACPAgentForSubagent determines whether a subagent spawn is backed by an ACP agent.
+// Explicit model overrides win; otherwise a matching AgentProfile's ModelRef is authoritative
+// (so custom-named ACP profiles route properly and a user-owned native profile whose slug
+// happens to start with "acp-" is never hijacked). Fall back to the derived "acp-<agent>"
+// slug convention only when neither an explicit model nor a profile exists.
+func (w *DefaultRuntimeWiring) resolveACPAgentForSubagent(ctx context.Context, agentType, modelRef string) (string, bool) {
+	if trimmedModel := strings.TrimSpace(modelRef); trimmedModel != "" {
+		return acp.AgentFromModelRef(trimmedModel)
+	}
+	trimmed := strings.TrimSpace(agentType)
+	if trimmed == "" {
+		return "", false
+	}
+	if w.node != nil && w.node.store != nil {
+		if profiles, err := w.node.store.ListAgentProfiles(ctx); err == nil {
+			for i := range profiles {
+				if strings.EqualFold(strings.TrimSpace(profiles[i].Slug), trimmed) {
+					return acp.AgentFromModelRef(profiles[i].ModelRef)
+				}
+			}
+		}
+	}
+	return acp.AgentFromSubagentSlug(trimmed)
 }
 
 // pickSubagentRunner returns the first candidate that is online and allows delegation
@@ -557,6 +582,20 @@ func (w *DefaultRuntimeWiring) resolveRemoteSubagentModel(
 		effort = strings.TrimSpace(matchedProfile.ThinkingEffort)
 	}
 
+	pID, mID := parseModelRef(rawRef)
+	if pID == "" && strings.HasPrefix(mID, "acp:") {
+		// Bare "acp:<agent>" shorthand for the synthetic ACP provider.
+		pID, mID = mID, ""
+	}
+	if strings.HasPrefix(pID, "acp:") {
+		// ACP agents are addressed as synthetic providers outside the model registry,
+		// so bypass native provider/model lookup; executeACPPrompt verifies local enablement.
+		if mID == "" {
+			mID = "default"
+		}
+		return pID, mID, effort
+	}
+
 	providers, _ := w.node.store.ListProviders(ctx)
 	allowedProvs := make([]store.ProviderRecord, 0, len(providers))
 	allowedProvMap := make(map[string]bool, len(providers))
@@ -568,7 +607,6 @@ func (w *DefaultRuntimeWiring) resolveRemoteSubagentModel(
 	}
 
 	models, _ := w.node.store.ListModels(ctx, "")
-	pID, mID := parseModelRef(rawRef)
 	if pID != "" || mID != "" {
 		for _, m := range models {
 			if len(allowedProvs) > 0 && !allowedProvMap[m.ProviderID] {

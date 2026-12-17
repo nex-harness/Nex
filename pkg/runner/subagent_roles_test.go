@@ -148,3 +148,169 @@ func TestAgentFromSubagentSlug(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveRemoteSubagentModelACP(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	// Seed a native provider/model so a buggy fallback would silently pick it instead of ACP.
+	if err := st.UpsertProvider(ctx, store.ProviderRecord{ID: "native", Name: "Native", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertAgentProfile(ctx, store.AgentProfile{
+		Slug:           "acp-grok",
+		DisplayName:    "Grok Build (ACP)",
+		ModelRef:       "acp:grok::default",
+		ThinkingEffort: "high",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := &DefaultRuntimeWiring{node: &Node{store: st, cfg: Config{RunnerID: "run_b"}}}
+
+	pID, mID, eff := w.resolveRemoteSubagentModel(ctx, "acp-grok", "")
+	if pID != "acp:grok" || mID != "default" || eff != "high" {
+		t.Fatalf("expected ACP model resolution from profile, got (%q, %q, %q)", pID, mID, eff)
+	}
+
+	pID, mID, _ = w.resolveRemoteSubagentModel(ctx, "worker", "acp:codex")
+	if pID != "acp:codex" || mID != "default" {
+		t.Fatalf("expected bare acp:<agent> shorthand to resolve to default, got (%q, %q)", pID, mID)
+	}
+}
+
+func TestResolveACPAgentForSubagent(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	for _, p := range []store.AgentProfile{
+		{Slug: "x-research", DisplayName: "X Research", ModelRef: "acp:grok::default"},
+		{Slug: "acp-codex", DisplayName: "User Native Codex", ModelRef: "openai::gpt-5"},
+	} {
+		if err := st.UpsertAgentProfile(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := &DefaultRuntimeWiring{node: &Node{store: st, cfg: Config{RunnerID: "run_a"}}}
+
+	// Custom-named profile pointing at an ACP model routes as ACP.
+	if id, ok := w.resolveACPAgentForSubagent(ctx, "x-research", ""); !ok || id != "grok" {
+		t.Fatalf("expected custom ACP profile to resolve to grok, got (%q, %v)", id, ok)
+	}
+	// User-owned profile named `acp-codex` with a native model must NOT be treated as ACP.
+	if id, ok := w.resolveACPAgentForSubagent(ctx, "acp-codex", ""); ok {
+		t.Fatalf("expected native profile with acp- prefix not to route as ACP, got %q", id)
+	}
+	// Explicit model override takes precedence over profile/slug.
+	if id, ok := w.resolveACPAgentForSubagent(ctx, "worker", "acp:agy::default"); !ok || id != "agy" {
+		t.Fatalf("expected explicit ACP model override to resolve to agy, got (%q, %v)", id, ok)
+	}
+	if id, ok := w.resolveACPAgentForSubagent(ctx, "acp-grok", "openai::gpt-5"); ok {
+		t.Fatalf("expected explicit native model override not to route as ACP, got %q", id)
+	}
+	// Unregistered derived slug falls back to slug convention.
+	if id, ok := w.resolveACPAgentForSubagent(ctx, "acp-grok", ""); !ok || id != "grok" {
+		t.Fatalf("expected fallback acp-grok slug to resolve to grok, got (%q, %v)", id, ok)
+	}
+}
+
+func TestApplyConfigSnapshotClearsACPAvailabilityAndPrunesProfiles(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	n := &Node{store: st, cfg: Config{RunnerID: "run_a", DataDir: t.TempDir()}}
+	n.ApplyConfigSnapshot(ctx, &protocol.ConfigSnapshot{
+		ACPAgents:             []acp.Config{{RunnerID: "run_a", AgentID: "grok", Enabled: true}},
+		ACPAvailability:       map[string][]string{"run_a": {"grok"}, "run_b": {"grok"}},
+		ACPAvailabilitySynced: true,
+		AgentProfiles: []store.AgentProfile{
+			{Slug: "acp-grok", DisplayName: "Grok Build (ACP)", ModelRef: "acp:grok::default"},
+			{Slug: "reviewer", DisplayName: "Reviewer", Description: "review code"},
+		},
+		AgentProfilesSynced: true,
+	})
+	if got := n.acpRunnersFor(ctx, "grok"); len(got) != 2 {
+		t.Fatalf("expected 2 runners initially, got %v", got)
+	}
+
+	// Disabling the last ACP agent sends nil ACPAvailability with ACPAvailabilitySynced=true
+	// and drops acp-grok from AgentProfiles.
+	n.ApplyConfigSnapshot(ctx, &protocol.ConfigSnapshot{
+		ACPAgents:             nil,
+		ACPAvailability:       nil,
+		ACPAvailabilitySynced: true,
+		AgentProfiles: []store.AgentProfile{
+			{Slug: "reviewer", DisplayName: "Reviewer", Description: "review code"},
+		},
+		AgentProfilesSynced: true,
+	})
+	if got := n.acpRunnersFor(ctx, "grok"); len(got) != 0 {
+		t.Fatalf("expected stale ACP availability to be cleared, got %v", got)
+	}
+	profiles, err := st.ListAgentProfiles(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(profiles) != 1 || profiles[0].Slug != "reviewer" {
+		t.Fatalf("expected removed acp-grok profile to be pruned, got %+v", profiles)
+	}
+}
+
+func TestSubagentRoleInfosRespectsCustomACPDescription(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	for _, p := range []store.AgentProfile{
+		{
+			Slug:        "acp-grok",
+			DisplayName: "Grok Build (ACP)",
+			Description: "Delegates the task to the Grok Build ACP agent, which runs it with its own tools and model.",
+			ModelRef:    "acp:grok::default",
+		},
+		{
+			Slug:        "acp-codex",
+			DisplayName: "Codex (ACP)",
+			Description: "Custom team Codex reviewer for backend Go services",
+			ModelRef:    "acp:codex::default",
+		},
+	} {
+		if err := st.UpsertAgentProfile(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n := &Node{store: st, cfg: Config{RunnerID: "run_b"}, acpAvailability: map[string][]string{
+		"run_a": {"grok", "codex"},
+		"run_b": {"grok"},
+	}}
+	roles := subagentRoleInfos(ctx, n)
+	bySlug := map[string]string{}
+	runnersBySlug := map[string][]string{}
+	for _, r := range roles {
+		bySlug[r.Slug] = r.Summary
+		runnersBySlug[r.Slug] = r.Runners
+	}
+	if !strings.Contains(bySlug["acp-grok"], "X/Twitter") {
+		t.Fatalf("expected default boilerplate to fall back to rich capability, got %q", bySlug["acp-grok"])
+	}
+	if bySlug["acp-codex"] != "Custom team Codex reviewer for backend Go services" {
+		t.Fatalf("expected user-edited description to be preserved, got %q", bySlug["acp-codex"])
+	}
+	if got := runnersBySlug["acp-grok"]; len(got) != 2 || got[0] != "run_b" || got[1] != "run_a" {
+		t.Fatalf("expected local runner run_b first, got %v", got)
+	}
+}

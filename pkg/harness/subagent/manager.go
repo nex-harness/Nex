@@ -177,15 +177,16 @@ func (m *Manager) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 		// installed and logged in. When the caller did not name a Runner, let the Runner
 		// pick: local first, otherwise the first online Runner that has it.
 		if resolver, ok := m.exec.(interface {
-			ResolveSubagentRunner(context.Context, string) string
+			ResolveSubagentRunner(context.Context, string, string) string
 		}); ok {
-			targetID = resolver.ResolveSubagentRunner(ctx, req.AgentType)
+			targetID = strings.TrimSpace(resolver.ResolveSubagentRunner(ctx, req.AgentType, req.Model))
 		}
 	}
 	if targetID != "" && (rem == nil || targetID != rem.LocalRunnerID()) {
 		if rem == nil {
 			return "", fmt.Errorf("cross-runner delegation to %q is not available on this runner", targetID)
 		}
+		req.TargetRunnerID = targetID
 		return m.spawnRemote(ctx, rem, req)
 	}
 

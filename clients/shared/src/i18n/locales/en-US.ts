@@ -422,6 +422,8 @@ export const enUS = {
   "settings.webSearch.effectiveDuckDuckGo": "DuckDuckGo",
   "settings.webSearch.deepseekProviderNone": "No enabled provider points at api.deepseek.com. Add a DeepSeek official provider first.",
   "settings.webSearch.deepseekProviderInvalid": "{provider} ({base_url}) is not a DeepSeek official endpoint and is ignored; another official provider is used automatically when available.",
+  "settings.webSearch.deepseekProviderMissing": "Bound provider ({provider}) no longer exists and is ignored; another official provider is used automatically when available.",
+  "settings.webSearch.deepseekProviderUnavailable": "{provider} is currently unavailable for DeepSeek search (disabled, missing API key, or Anthropic driver) and is ignored; another official provider is used automatically when available.",
   "settings.webSearch.deepseekNote": "DeepSeek search runs against the official Search API and is billed per successful request (about $0.75 per 1,000). It is only available on api.deepseek.com — third-party providers serving DeepSeek models do not offer it.",
   "settings.webSearch.saved": "Web Search settings saved and synced to Runners.",
   "settings.automations.title": "Automations",

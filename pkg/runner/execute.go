@@ -1348,7 +1348,14 @@ func subagentRoleInfos(ctx context.Context, n *Node) []prompts.SubagentRoleInfo 
 		}
 		info := prompts.SubagentRoleInfo{Slug: slug}
 		if agentID, ok := acp.AgentFromModelRef(p.ModelRef); ok {
-			info.Summary = acpSubagentCapability(agentID)
+			desc := strings.TrimSpace(p.Description)
+			// Respect user-edited descriptions; fall back to the richer capability summary
+			// when empty or still set to the auto-seeded generic boilerplate.
+			if desc == "" || (strings.HasPrefix(desc, "Delegates the task to the ") && strings.HasSuffix(desc, " ACP agent, which runs it with its own tools and model.")) {
+				info.Summary = acpSubagentCapability(agentID)
+			} else {
+				info.Summary = desc
+			}
 			info.Runners = localFirstRunnerIDs(n.cfg.RunnerID, n.acpRunnersFor(ctx, agentID))
 		} else {
 			info.Summary = strings.TrimSpace(p.Description)

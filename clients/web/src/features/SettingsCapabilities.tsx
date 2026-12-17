@@ -1,5 +1,5 @@
 import { formatEffortLabel, resolveEffortLevels } from '../core/effort';
-import { acpCatalog } from '../core/acp';
+import { acpCatalogAllRunners } from '../core/acp';
 import { formatMsg, type LocaleCode } from '../i18n/messages';
 import type { MessageKey } from '../i18n/locales/en-US';
 import { ChevronRight, LoaderCircle, MessageSquarePlus, Pencil, Play, Search, Sparkles, Trash2, X } from 'lucide-react';
@@ -267,10 +267,10 @@ export function AgentsSettingsSection({ onFlash }: { onFlash: (msg: string) => v
   } = useNexStore();
 
   // ACP agents are synthetic providers (`acp:<agent>`) that live outside the model registry.
-  // Merge them in so ACP-backed subagent profiles (e.g. `acp-grok` → `acp:grok::default`)
-  // render as selectable models instead of "unavailable".
+  // Agent profiles are global across Runners (cross-runner delegation routes ACP roles to any
+  // Runner where that agent is enabled), so merge enabled ACP agents across all Runners here.
   const acpCatalogForRunner = useMemo(
-    () => acpCatalog(acpAgents, selectedRunnerId),
+    () => acpCatalogAllRunners(acpAgents, selectedRunnerId),
     [acpAgents, selectedRunnerId],
   );
   const allProviders = useMemo<ProviderRecord[]>(

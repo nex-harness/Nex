@@ -564,7 +564,7 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 			models = append(models, m)
 		}
 	}
-	profiles, _ := s.store.ListAgentProfiles(ctx)
+	profiles, profilesErr := s.store.ListAgentProfiles(ctx)
 	allSkills, skillsErr := s.store.ListSkills(ctx)
 	allPlugins, _ := s.store.ListPlugins(ctx)
 	allWorkflows, _ := s.store.ListWorkflows(ctx)
@@ -713,11 +713,13 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 	return &protocol.ConfigSnapshot{
 		ConfigRev:            rev,
 		ServerBaseURL:        s.cfg.PublicBaseURL,
-		ACPAgents:            s.acpConfigs(ctx, runnerID),
-		ACPAvailability:      s.acpAvailability(ctx),
-		Providers:            sanitizedProviders,
-		Models:               models,
-		AgentProfiles:        profiles,
+		ACPAgents:             s.acpConfigs(ctx, runnerID),
+		ACPAvailability:       s.acpAvailability(ctx),
+		ACPAvailabilitySynced: true,
+		Providers:             sanitizedProviders,
+		Models:                models,
+		AgentProfiles:         profiles,
+		AgentProfilesSynced:   profilesErr == nil,
 		Skills:               skills,
 		SkillsSynced:         skillsErr == nil,
 		SkillVisibilityRules: skillVisRules,

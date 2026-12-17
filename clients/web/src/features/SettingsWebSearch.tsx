@@ -23,33 +23,59 @@ interface WebSearchStatus {
   provider_name?: string;
 }
 
-// DeepSeek's web search capabilities only exist on the official API host; relays such as
-// OpenRouter serve DeepSeek models but have no /v1/tools/search endpoint.
+// DeepSeek's Search API only exists on the official OpenAI-compatible API endpoint
+// (https://api.deepseek.com or https://api.deepseek.com/v1). Third-party relays, non-API
+// hosts (e.g. chat.deepseek.com), and sub-paths such as /anthropic do not serve it.
 export function isDeepSeekOfficialBaseURL(baseURL?: string): boolean {
   const raw = (baseURL || '').trim();
   if (!raw) return false;
   try {
-    const host = new URL(raw).hostname.toLowerCase();
-    return host === 'api.deepseek.com' || host.endsWith('.deepseek.com');
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.hostname.toLowerCase() !== 'api.deepseek.com') return false;
+    const path = parsed.pathname.replace(/\/+$/, '').toLowerCase();
+    return path === '' || path === '/v1';
   } catch {
     return false;
   }
 }
 
+export function isDeepSeekSearchProviderUsable(p: ProviderRecord): boolean {
+  if (!p.enabled || p.driver === 'anthropic') return false;
+  if (!isDeepSeekOfficialBaseURL(p.base_url)) return false;
+  if (p.proxy_mode === 'server_proxy') return true;
+  return Boolean((p.api_key || '').trim());
+}
+
 export function WebSearchSettingsSection({ onFlash }: { onFlash: (msg: string) => void }) {
   const { locale, preferences, providers, refreshInitialData } = useNexStore();
   const [status, setStatus] = useState<WebSearchStatus | null>(null);
+  const [searxDraft, setSearxDraft] = useState(preferences.web_search_searx_url || '');
+
+  useEffect(() => {
+    setSearxDraft(preferences.web_search_searx_url || '');
+  }, [preferences.web_search_searx_url]);
 
   const backend = (preferences.web_search_backend || 'auto') as WebSearchBackend;
   const deepSeekProviders = useMemo(
-    () => providers.filter((p) => p.enabled && isDeepSeekOfficialBaseURL(p.base_url)),
+    () => providers.filter(isDeepSeekSearchProviderUsable),
     [providers],
   );
   const boundProviderId = preferences.web_search_provider_id || '';
   const boundProvider = providers.find((p) => p.id === boundProviderId);
-  const boundProviderUsable = Boolean(boundProvider && boundProvider.enabled && isDeepSeekOfficialBaseURL(boundProvider.base_url));
+  const boundProviderUsable = Boolean(boundProvider && isDeepSeekSearchProviderUsable(boundProvider));
 
-  const statusKey = `${preferences.web_search_backend || ''}|${boundProviderId}|${preferences.web_search_searx_url || ''}|${providers.length}`;
+  const providersSig = useMemo(
+    () =>
+      providers
+        .map(
+          (p) =>
+            `${p.id}:${p.enabled ? 1 : 0}:${p.driver}:${p.base_url}:${p.proxy_mode}:${(p.api_key || '').trim() ? 1 : 0}`,
+        )
+        .join(';'),
+    [providers],
+  );
+  const statusKey = `${preferences.web_search_backend || ''}|${boundProviderId}|${preferences.web_search_searx_url || ''}|${providersSig}`;
   useEffect(() => {
     let cancelled = false;
     apiFetch<WebSearchStatus>('/api/v1/websearch/status')
@@ -88,6 +114,13 @@ export function WebSearchSettingsSection({ onFlash }: { onFlash: (msg: string) =
     onFlash(formatMsg(locale, flashKey));
   };
 
+  const commitSearxURL = () => {
+    const saved = preferences.web_search_searx_url || '';
+    if (searxDraft !== saved) {
+      void savePrefs({ web_search_searx_url: searxDraft }, 'settings.webSearch.saved');
+    }
+  };
+
   const renderProviderOption = (p: ProviderRecord) => (
     <option key={p.id} value={p.id}>
       {p.name || p.id} ({p.base_url})
@@ -121,9 +154,14 @@ export function WebSearchSettingsSection({ onFlash }: { onFlash: (msg: string) =
           >
             <input
               data-testid="websearch-searx-url-input"
-              value={preferences.web_search_searx_url || ''}
-              onChange={(e) => useNexStore.setState({ preferences: { ...preferences, web_search_searx_url: e.target.value } })}
-              onBlur={(e) => void savePrefs({ web_search_searx_url: e.target.value }, 'settings.webSearch.saved')}
+              value={searxDraft}
+              onChange={(e) => setSearxDraft(e.target.value)}
+              onBlur={commitSearxURL}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  commitSearxURL();
+                }
+              }}
               placeholder="http://127.0.0.1:8080/search"
               className={settingsInputClass}
             />
@@ -162,12 +200,24 @@ export function WebSearchSettingsSection({ onFlash }: { onFlash: (msg: string) =
           </div>
         ) : null}
 
-        {backend === 'deepseek' && boundProvider && !boundProviderUsable ? (
-          <InfoRow>
-            {formatMsg(locale, 'settings.webSearch.deepseekProviderInvalid', {
-              provider: boundProvider.name || boundProvider.id,
-              base_url: boundProvider.base_url || '',
+        {backend === 'deepseek' && boundProviderId && !boundProvider ? (
+          <InfoRow testId="websearch-provider-warning">
+            {formatMsg(locale, 'settings.webSearch.deepseekProviderMissing', {
+              provider: boundProviderId,
             })}
+          </InfoRow>
+        ) : null}
+
+        {backend === 'deepseek' && boundProvider && !boundProviderUsable ? (
+          <InfoRow testId="websearch-provider-warning">
+            {!isDeepSeekOfficialBaseURL(boundProvider.base_url)
+              ? formatMsg(locale, 'settings.webSearch.deepseekProviderInvalid', {
+                  provider: boundProvider.name || boundProvider.id,
+                  base_url: boundProvider.base_url || '',
+                })
+              : formatMsg(locale, 'settings.webSearch.deepseekProviderUnavailable', {
+                  provider: boundProvider.name || boundProvider.id,
+                })}
           </InfoRow>
         ) : null}
       </SettingsGroupCard>
@@ -181,9 +231,12 @@ export function WebSearchSettingsSection({ onFlash }: { onFlash: (msg: string) =
   );
 }
 
-function InfoRow({ children }: { children: ReactNode }) {
+function InfoRow({ children, testId }: { children: ReactNode; testId?: string }) {
   return (
-    <div className="flex items-start gap-2 border-t border-border px-5 py-3 text-ui-xs leading-relaxed text-foreground-subtle">
+    <div
+      data-testid={testId}
+      className="flex items-start gap-2 border-t border-border px-5 py-3 text-ui-xs leading-relaxed text-foreground-subtle"
+    >
       <Globe className="mt-0.5 size-3.5 shrink-0" />
       <span>{children}</span>
     </div>

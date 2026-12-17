@@ -107,6 +107,45 @@ func TestSyncACPSubagentProfiles(t *testing.T) {
 	if !kept {
 		t.Fatalf("native profile removed by ACP sync: %+v", profiles)
 	}
+
+	// 7. User-owned custom or built-in profiles referencing an ACP model must never be
+	// deleted when that ACP agent is disabled, and must not block creating `acp-<agent>`.
+	if err := st.UpsertAgentProfile(ctx, store.AgentProfile{
+		Slug: "worker", DisplayName: "Worker", ModelRef: "acp:grok::default", MaxTurns: 25,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertAgentProfile(ctx, store.AgentProfile{
+		Slug: "my-grok", DisplayName: "My Grok", ModelRef: "acp:grok::default",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv.syncACPSubagentProfiles(ctx, []acp.Config{
+		{RunnerID: "run_a", AgentID: "grok", Name: "Grok Build", Enabled: true},
+	})
+	profiles, _ = st.ListAgentProfiles(ctx)
+	slugs := map[string]bool{}
+	for _, p := range profiles {
+		slugs[p.Slug] = true
+	}
+	if !slugs["acp-grok"] || !slugs["worker"] || !slugs["my-grok"] {
+		t.Fatalf("expected derived acp-grok alongside user ACP profiles, got %+v", profiles)
+	}
+	// Disabling grok deletes only derived `acp-grok`, preserving `worker` and `my-grok`.
+	srv.syncACPSubagentProfiles(ctx, []acp.Config{
+		{RunnerID: "run_a", AgentID: "grok", Name: "Grok Build", Enabled: false},
+	})
+	profiles, _ = st.ListAgentProfiles(ctx)
+	slugs = map[string]bool{}
+	for _, p := range profiles {
+		slugs[p.Slug] = true
+	}
+	if slugs["acp-grok"] {
+		t.Fatalf("expected derived acp-grok to be removed, got %+v", profiles)
+	}
+	if !slugs["worker"] || !slugs["my-grok"] {
+		t.Fatalf("user-owned ACP-backed profiles were deleted on disable: %+v", profiles)
+	}
 }
 
 func TestACPAvailabilitySnapshot(t *testing.T) {

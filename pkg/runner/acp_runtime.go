@@ -228,7 +228,20 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 		return nil, errors.New("ACP: invalid session binding, start a new conversation")
 	}
 	if old != nil && binding.SessionID == "" {
-		return nil, errors.New("ACP: missing session binding for existing conversation, start a new session")
+		// Subagent launchers (local RunChildSession and remote handleIncomingTeamSpawn)
+		// pre-register the child session record (Depth > 0) before the first turn runs,
+		// so a brand-new child with zero recorded events is allowed to start a new ACP session.
+		// Any existing root session or session that already has transcript events must still
+		// fail closed if its external ACP binding was lost.
+		allowFreshChild := false
+		if old.Depth > 0 {
+			if evs, evErr := n.store.ListSessionEventsAfter(ctx, p.SessionID, 0); evErr == nil && len(evs) == 0 {
+				allowFreshChild = true
+			}
+		}
+		if !allowFreshChild {
+			return nil, errors.New("ACP: missing session binding for existing conversation, start a new session")
+		}
 	}
 	if p.ModelID == "" {
 		p.ModelID = "default"

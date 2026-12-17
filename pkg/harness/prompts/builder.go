@@ -222,6 +222,8 @@ func buildSubagentRolesSection(roles []SubagentRoleInfo) string {
 	return strings.TrimSpace(sb.String())
 }
 
+// cleanRoleRunners trims and deduplicates runner IDs while preserving caller order
+// (e.g. local Runner first, followed by deterministic remote order).
 func cleanRoleRunners(runners []string) []string {
 	out := make([]string, 0, len(runners))
 	seen := make(map[string]bool, len(runners))
@@ -233,7 +235,6 @@ func cleanRoleRunners(runners []string) []string {
 		seen[id] = true
 		out = append(out, id)
 	}
-	sort.Strings(out)
 	return out
 }
 

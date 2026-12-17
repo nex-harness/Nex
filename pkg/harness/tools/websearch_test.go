@@ -117,3 +117,79 @@ func TestWebSearchBackendFallsBackWhenEndpointMissing(t *testing.T) {
 		t.Fatalf("unexpected searxng target %+v", got)
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestWebSearchDeepSeekCacheURLOverfetchHeadersAndCustomClient(t *testing.T) {
+	var counts []int
+	var customHeader string
+	var usedCustomTransport bool
+
+	makeSrv := func(tag string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			customHeader = r.Header.Get("X-Custom-Header")
+			var payload struct {
+				Count int `json:"count"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			counts = append(counts, payload.Count)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"results":[
+				{"title":"` + tag + ` go","url":"https://pkg.go.dev/net/http","snippet":"std"},
+				{"title":"` + tag + ` other","url":"https://example.org/other","snippet":"other"}
+			]}`))
+		}))
+	}
+	srvA := makeSrv("A")
+	defer srvA.Close()
+	srvB := makeSrv("B")
+	defer srvB.Close()
+
+	baseRT := http.DefaultTransport
+	customHC := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			usedCustomTransport = true
+			return baseRT.RoundTrip(r)
+		}),
+	}
+
+	ws := NewWebSearchTool()
+	ws.Configure(WebSearchConfig{
+		Backend:              "deepseek",
+		DeepSeekURL:          srvA.URL + "/v1/tools/search",
+		DeepSeekAPIKey:       "sk-a",
+		DeepSeekHTTPClient:   customHC,
+		DeepSeekExtraHeaders: map[string]string{"X-Custom-Header": "hdr-ok"},
+	})
+
+	// Domain filter should over-fetch (3x max_results) and use custom HTTPClient + ExtraHeaders.
+	resA, err := ws.Execute(context.Background(), "", json.RawMessage(`{"query":"golang","max_results":4,"allowed_domains":["pkg.go.dev"]}`), nil)
+	if err != nil || resA.IsError {
+		t.Fatalf("search A failed: %+v err=%v", resA, err)
+	}
+	if !usedCustomTransport || customHeader != "hdr-ok" {
+		t.Fatalf("expected custom transport=%v and header=%q", usedCustomTransport, customHeader)
+	}
+	if len(counts) != 1 || counts[0] != 12 {
+		t.Fatalf("expected over-fetch count=12 when domain filters set, got %v", counts)
+	}
+	if !strings.Contains(resA.Output, "A go") || strings.Contains(resA.Output, "example.org") {
+		t.Fatalf("unexpected filtered output A:\n%s", resA.Output)
+	}
+
+	// Switching endpoint URL on the same tool instance must NOT return stale cached results from srvA.
+	ws.Configure(WebSearchConfig{
+		Backend:        "deepseek",
+		DeepSeekURL:    srvB.URL + "/v1/tools/search",
+		DeepSeekAPIKey: "sk-b",
+	})
+	resB, err := ws.Execute(context.Background(), "", json.RawMessage(`{"query":"golang","max_results":4,"allowed_domains":["pkg.go.dev"]}`), nil)
+	if err != nil || resB.IsError {
+		t.Fatalf("search B failed: %+v err=%v", resB, err)
+	}
+	if resB.Metadata["cached"] != false || !strings.Contains(resB.Output, "B go") {
+		t.Fatalf("expected uncached result from srvB after URL change, got meta=%+v output=%s", resB.Metadata, resB.Output)
+	}
+}

@@ -615,10 +615,12 @@ type ConfigSnapshot struct {
 	ACPAgents            []acp.Config                         `json:"acp_agents"`
 	// ACPAvailability maps runner_id -> enabled ACP agent ids so every Runner knows which
 	// ACP agents can be delegated to and on which Runner (ACP agents are per-machine).
-	ACPAvailability map[string][]string `json:"acp_availability,omitempty"`
-	Providers            []store.ProviderRecord               `json:"providers,omitempty"`
-	Models               []ai.ModelMeta                       `json:"models,omitempty"`
-	AgentProfiles        []store.AgentProfile                 `json:"agent_profiles,omitempty"`
+	ACPAvailability       map[string][]string    `json:"acp_availability,omitempty"`
+	ACPAvailabilitySynced bool                   `json:"acp_availability_synced,omitempty"`
+	Providers             []store.ProviderRecord `json:"providers,omitempty"`
+	Models                []ai.ModelMeta         `json:"models,omitempty"`
+	AgentProfiles         []store.AgentProfile   `json:"agent_profiles,omitempty"`
+	AgentProfilesSynced   bool                   `json:"agent_profiles_synced,omitempty"`
 	Skills               []store.SkillRecord                  `json:"skills,omitempty"`
 	SkillsSynced         bool                                 `json:"skills_synced,omitempty"`
 	SkillVisibilityRules map[string]store.SkillVisibilityRule `json:"skill_visibility_rules"`

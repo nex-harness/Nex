@@ -47,9 +47,15 @@ func (s *Server) syncACPSubagentProfiles(ctx context.Context, configs []acp.Conf
 	managed := make(map[string]bool, len(existing))
 	existingSlugs := make(map[string]bool, len(existing))
 	for _, p := range existing {
-		existingSlugs[strings.TrimSpace(p.Slug)] = true
+		slug := strings.TrimSpace(p.Slug)
+		existingSlugs[slug] = true
 		agentID, ok := acp.AgentFromModelRef(p.ModelRef)
 		if !ok {
+			continue
+		}
+		// Only manage derived `acp-<agent>` profiles; leave user-owned custom or
+		// built-in profiles (e.g. `worker` or `my-analyst` bound to an ACP model) untouched.
+		if !strings.EqualFold(slug, acp.SubagentSlug(agentID)) {
 			continue
 		}
 		if _, stillEnabled := enabled[agentID]; !stillEnabled {

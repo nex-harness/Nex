@@ -11,7 +11,9 @@ import (
 
 	"github.com/nex-harness/nex/pkg/acp"
 	"github.com/nex-harness/nex/pkg/agent"
+	"github.com/nex-harness/nex/pkg/harness/subagent"
 	"github.com/nex-harness/nex/pkg/protocol"
+	"github.com/nex-harness/nex/pkg/store"
 )
 
 const (
@@ -420,5 +422,75 @@ func TestACPRuntimeFakeGrokEndToEnd(t *testing.T) {
 	}
 	if startsAfter := acpFakeLogCount(t, logPath, "start"); startsAfter != startsBefore {
 		t.Fatalf("disabled agent started %d CLI process(es)", startsAfter-startsBefore)
+	}
+}
+
+// TestACPSubagentChildSessionEndToEnd verifies that pre-registered child sessions created by
+// RunChildSession for an ACP role (`acp-grok`) start cleanly instead of tripping the
+// existing-session missing-binding guard, while still failing closed if a binding is lost
+// after events have been recorded.
+func TestACPSubagentChildSessionEndToEnd(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	binDir := t.TempDir()
+	writeACPFakeCLI(t, binDir)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+filepath.Dir(py))
+
+	ws := t.TempDir()
+	n, err := NewNode(Config{RunnerID: "run_test", DataDir: t.TempDir(), WorkspaceDefault: ws})
+	if err != nil {
+		t.Fatalf("NewNode: %v", err)
+	}
+	defer n.store.Close()
+
+	ctx := context.Background()
+	n.syncACPAgents(ctx, []acp.Config{{RunnerID: "run_test", AgentID: "grok", Enabled: true}})
+	if err := n.store.UpsertAgentProfile(ctx, store.AgentProfile{
+		Slug:        "acp-grok",
+		DisplayName: "Grok Build (ACP)",
+		ModelRef:    "acp:grok::default",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.store.CreateOrUpdateSession(ctx, store.SessionRecord{
+		ID:             "sess_parent",
+		RunnerID:       "run_test",
+		WorkspacePath:  ws,
+		PermissionMode: string(agent.PermissionInteractive),
+		Status:         "running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	wiring := &DefaultRuntimeWiring{node: n}
+	summary, _, err := wiring.RunChildSession(ctx, "sess_sub_acp_1", subagent.SpawnRequest{
+		ParentSessionID: "sess_parent",
+		ParentDepth:     0,
+		AgentType:       "acp-grok",
+		Prompt:          "hello from parent",
+		PermissionMode:  string(agent.PermissionInteractive),
+	}, false, ws)
+	if err != nil {
+		t.Fatalf("ACP child session failed: %v", err)
+	}
+	if summary != acpFakeReply {
+		t.Fatalf("unexpected child reply %q, want %q", summary, acpFakeReply)
+	}
+
+	// Clearing the ACP binding after turn 1 has recorded events must still fail closed.
+	if err := n.store.SetKVSetting(ctx, "acp.session.sess_sub_acp_1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID:     "sess_sub_acp_1",
+		RunnerID:      "run_test",
+		WorkspacePath: ws,
+		ProviderID:    "acp:grok",
+		ModelID:       "default",
+		Text:          "follow-up after lost binding",
+	}, "subagent", false); err == nil || !strings.Contains(err.Error(), "missing session binding") {
+		t.Fatalf("expected missing binding failure on child with prior events, got %v", err)
 	}
 }

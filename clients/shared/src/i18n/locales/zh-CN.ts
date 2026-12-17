@@ -424,6 +424,8 @@ export const zhCN = {
   "settings.webSearch.effectiveDuckDuckGo": "DuckDuckGo",
   "settings.webSearch.deepseekProviderNone": "没有已启用且指向 api.deepseek.com 的渠道，请先添加 DeepSeek 官方渠道。",
   "settings.webSearch.deepseekProviderInvalid": "{provider}（{base_url}）不是 DeepSeek 官方端点，已忽略；若存在其他官方渠道会自动改用。",
+  "settings.webSearch.deepseekProviderMissing": "已绑定的渠道（{provider}）已不存在，已忽略；若存在其他官方渠道会自动改用。",
+  "settings.webSearch.deepseekProviderUnavailable": "{provider} 当前无法用于 DeepSeek 搜索（未启用、缺少 API Key 或使用了 Anthropic 协议），已忽略；若存在其他官方渠道会自动改用。",
   "settings.webSearch.deepseekNote": "DeepSeek 搜索调用官方 Search API，按成功请求计费（约 $0.75 / 1000 次）。仅 api.deepseek.com 提供该能力，第三方中转的 DeepSeek 模型没有此接口。",
   "settings.webSearch.saved": "联网搜索设置已保存并同步至节点。",
   "settings.automations.title": "自动化",

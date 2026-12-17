@@ -21,7 +21,8 @@ func TestBuildSubagentRolesSection(t *testing.T) {
 	for _, want := range []string{
 		"# Subagent roles",
 		"- `explore` — read-only code search",
-		"- `acp-grok` — Grok Build searches X [runners: run_a, run_b]",
+		// Preserves caller order (local Runner first) while trimming and deduplicating.
+		"- `acp-grok` — Grok Build searches X [runners: run_b, run_a]",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in section:\n%s", want, got)

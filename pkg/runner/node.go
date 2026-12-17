@@ -1319,6 +1319,8 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 	n.mu.Lock()
 	if snap.ACPAvailability != nil {
 		n.acpAvailability = snap.ACPAvailability
+	} else if snap.ACPAvailabilitySynced {
+		n.acpAvailability = map[string][]string{}
 	}
 	n.mu.Unlock()
 	if snap.Providers != nil {
@@ -1338,8 +1340,23 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 	if len(snap.Models) > 0 {
 		_ = n.store.UpsertModelsBatch(ctx, snap.Models, true)
 	}
-	for _, ap := range snap.AgentProfiles {
-		_ = n.store.UpsertAgentProfile(ctx, ap)
+	if snap.AgentProfilesSynced {
+		keep := make(map[string]bool, len(snap.AgentProfiles))
+		for _, ap := range snap.AgentProfiles {
+			keep[strings.TrimSpace(ap.Slug)] = true
+			_ = n.store.UpsertAgentProfile(ctx, ap)
+		}
+		if existing, err := n.store.ListAgentProfiles(ctx); err == nil {
+			for _, ep := range existing {
+				if !keep[strings.TrimSpace(ep.Slug)] {
+					_ = n.store.DeleteResourceByName(ctx, "agent_profiles", "slug", ep.Slug)
+				}
+			}
+		}
+	} else {
+		for _, ap := range snap.AgentProfiles {
+			_ = n.store.UpsertAgentProfile(ctx, ap)
+		}
 	}
 	// Cache Skills & compiled Plugins to local disk (~/.nex-runner/skills & plugins) for offline execution!
 	if snap.SkillsSynced || snap.Skills != nil {
@@ -1445,6 +1462,9 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 		n.mu.Lock()
 		n.webSearchCfg = *snap.WebSearchSettings
 		n.mu.Unlock()
+		if b, err := json.Marshal(snap.WebSearchSettings); err == nil {
+			_ = n.store.SetKVSetting(ctx, localWebSearchKey, string(b))
+		}
 	}
 	if snap.BrowserSettings != nil && n.cfg.Browser != nil {
 		cfg := browser.DefaultConfig()

@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/store"
 )
@@ -16,17 +17,23 @@ const (
 	WebSearchBackendDeepSeek   = "deepseek"
 )
 
-// IsDeepSeekOfficialBaseURL reports whether baseURL points at DeepSeek's own API host.
-// DeepSeek's web search capabilities (the server-side web tools and the Search/Fetch
-// raw APIs) only exist on the official endpoint — third-party OpenAI-compatible relays
-// that serve DeepSeek models do not implement them.
+// IsDeepSeekOfficialBaseURL reports whether baseURL points at DeepSeek's official OpenAI-
+// compatible API endpoint (https://api.deepseek.com or https://api.deepseek.com/v1).
+// DeepSeek's Search API only exists there — third-party relays, non-API hosts (e.g.
+// chat.deepseek.com), and sub-paths such as the Anthropic shim (/anthropic) do not serve it.
 func IsDeepSeekOfficialBaseURL(baseURL string) bool {
 	u, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil || u.Host == "" {
 		return false
 	}
-	host := strings.ToLower(u.Hostname())
-	return host == "api.deepseek.com" || strings.HasSuffix(host, ".deepseek.com")
+	if !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	if strings.ToLower(u.Hostname()) != "api.deepseek.com" {
+		return false
+	}
+	path := strings.TrimRight(strings.ToLower(u.Path), "/")
+	return path == "" || path == "/v1"
 }
 
 // DeepSeekSearchPath returns the path, relative to the provider base URL, that reaches
@@ -56,6 +63,11 @@ func normalizeWebSearchBackend(raw string) string {
 // are materialized into regular records, so they carry their key the same way).
 func webSearchProviderUsable(p store.ProviderRecord) bool {
 	if !p.Enabled {
+		return false
+	}
+	// Anthropic-driver providers inject x-api-key on /llm-proxy and target the Anthropic
+	// shim rather than DeepSeek's Bearer-authenticated OpenAI/Search API.
+	if p.Driver == ai.DriverAnthropic {
 		return false
 	}
 	if p.ProxyMode == "server_proxy" {

@@ -3,15 +3,22 @@ package server
 import (
 	"testing"
 
+	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/store"
 )
 
 func TestIsDeepSeekOfficialBaseURL(t *testing.T) {
 	cases := map[string]bool{
 		"https://api.deepseek.com":              true,
+		"https://api.deepseek.com/":             true,
 		"https://api.deepseek.com/v1":           true,
 		"https://api.deepseek.com/v1/":          true,
 		"https://API.DeepSeek.com/v1":           true,
+		"http://api.deepseek.com/v1":            false,
+		"https://chat.deepseek.com":             false,
+		"https://api.deepseek.com/anthropic":    false,
+		"https://api.deepseek.com/anthropic/v1": false,
+		"https://api.deepseek.com/beta":         false,
 		"https://openrouter.ai/api/v1":          false,
 		"https://api.openai.com/v1":             false,
 		"https://deepseek-proxy.example.com/v1": false,
@@ -134,5 +141,29 @@ func TestBuildWebSearchConfigSync(t *testing.T) {
 	got = buildWebSearchConfigSync(store.UserPreferences{WebSearchBackend: "bogus"}, noOfficial)
 	if got.Backend != WebSearchBackendAuto {
 		t.Fatalf("expected unknown backend to normalize, got %+v", got)
+	}
+
+	// Anthropic-driver or /anthropic endpoint providers on api.deepseek.com are never picked
+	// (Anthropic proxy injects x-api-key instead of Bearer and /anthropic has no tools/search).
+	anthropicDriver := store.ProviderRecord{
+		ID:        "ds_anthropic_drv",
+		Name:      "DeepSeek Anthropic Driver",
+		Driver:    ai.DriverAnthropic,
+		BaseURL:   "https://api.deepseek.com/v1",
+		APIKey:    "sk-ds",
+		ProxyMode: "server_proxy",
+		Enabled:   true,
+	}
+	anthropicURL := store.ProviderRecord{
+		ID:      "ds_anthropic_url",
+		Name:    "DeepSeek Anthropic URL",
+		Driver:  ai.DriverAnthropic,
+		BaseURL: "https://api.deepseek.com/anthropic",
+		APIKey:  "sk-ds",
+		Enabled: true,
+	}
+	got = buildWebSearchConfigSync(store.UserPreferences{}, []store.ProviderRecord{anthropicDriver, anthropicURL})
+	if got.Backend != WebSearchBackendAuto || got.DeepSeekProviderID != "" {
+		t.Fatalf("expected Anthropic DeepSeek providers to be ignored, got %+v", got)
 	}
 }

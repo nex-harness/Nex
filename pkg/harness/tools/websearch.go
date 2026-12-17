@@ -35,10 +35,12 @@ type webSearchCacheEntry struct {
 // ConfigSnapshot; zero values keep the legacy behavior (NEX_SEARCH_API_URL override,
 // otherwise DuckDuckGo HTML).
 type WebSearchConfig struct {
-	Backend        string // "auto" | "duckduckgo" | "searxng" | "deepseek"
-	SearxURL       string // SearXNG endpoint for the "searxng" backend
-	DeepSeekURL    string // Absolute Search API URL (already routed through /llm-proxy when needed)
-	DeepSeekAPIKey string
+	Backend              string            // "auto" | "duckduckgo" | "searxng" | "deepseek"
+	SearxURL             string            // SearXNG endpoint for the "searxng" backend
+	DeepSeekURL          string            // Absolute Search API URL (already routed through /llm-proxy when needed)
+	DeepSeekAPIKey       string
+	DeepSeekHTTPClient   *http.Client      // Optional client (e.g. Runner tunnel transport or provider ProxyURL)
+	DeepSeekExtraHeaders map[string]string // Optional provider ExtraHeaders for direct requests
 }
 
 // WebSearchTool searches the public web (DuckDuckGo HTML, a SearXNG endpoint, or DeepSeek's
@@ -49,10 +51,12 @@ type WebSearchTool struct {
 	mu        sync.Mutex
 	cache     map[string]webSearchCacheEntry
 
-	backend        string
-	searxURL       string
-	deepSeekURL    string
-	deepSeekAPIKey string
+	backend         string
+	searxURL        string
+	deepSeekURL     string
+	deepSeekAPIKey  string
+	deepSeekClient  *http.Client
+	deepSeekHeaders map[string]string
 }
 
 func NewWebSearchTool() *WebSearchTool {
@@ -71,6 +75,15 @@ func (t *WebSearchTool) Configure(cfg WebSearchConfig) {
 	t.searxURL = strings.TrimSpace(cfg.SearxURL)
 	t.deepSeekURL = strings.TrimSpace(cfg.DeepSeekURL)
 	t.deepSeekAPIKey = strings.TrimSpace(cfg.DeepSeekAPIKey)
+	t.deepSeekClient = cfg.DeepSeekHTTPClient
+	if len(cfg.DeepSeekExtraHeaders) > 0 {
+		t.deepSeekHeaders = make(map[string]string, len(cfg.DeepSeekExtraHeaders))
+		for k, v := range cfg.DeepSeekExtraHeaders {
+			t.deepSeekHeaders[k] = v
+		}
+	} else {
+		t.deepSeekHeaders = nil
+	}
 }
 
 func (t *WebSearchTool) Name() string                  { return "websearch" }
@@ -140,7 +153,7 @@ func (t *WebSearchTool) Execute(ctx context.Context, _ string, rawArgs json.RawM
 
 	cacheKey := fmt.Sprintf("%s|%d|%s|%s", q, maxRes, strings.Join(args.AllowedDomains, ","), strings.Join(args.BlockedDomains, ","))
 	target := t.resolveBackend()
-	cacheKey = target.mode + "|" + cacheKey
+	cacheKey = target.mode + "|" + target.url + "|" + cacheKey
 	t.mu.Lock()
 	if ent, ok := t.cache[cacheKey]; ok && time.Now().Before(ent.expiresAt) {
 		t.mu.Unlock()
@@ -155,7 +168,15 @@ func (t *WebSearchTool) Execute(ctx context.Context, _ string, rawArgs json.RawM
 	var err error
 	switch target.mode {
 	case "deepseek":
-		hits, err = t.searchDeepSeek(ctx, target.url, target.apiKey, q, maxRes)
+		fetchCount := maxRes
+		if len(args.AllowedDomains) > 0 || len(args.BlockedDomains) > 0 {
+			// Over-fetch when client-side domain filtering is active so results are not starved.
+			fetchCount = maxRes * 3
+			if fetchCount > 30 {
+				fetchCount = 30
+			}
+		}
+		hits, err = t.searchDeepSeek(ctx, target, q, fetchCount)
 	case "searx":
 		hits, err = t.searchCustomEndpoint(ctx, target.url, q)
 	default:
@@ -200,9 +221,11 @@ func (t *WebSearchTool) Execute(ctx context.Context, _ string, rawArgs json.RawM
 }
 
 type webSearchTarget struct {
-	mode   string // "deepseek" | "searx" | "ddg"
-	url    string
-	apiKey string
+	mode    string // "deepseek" | "searx" | "ddg"
+	url     string
+	apiKey  string
+	client  *http.Client
+	headers map[string]string
 }
 
 // resolveBackend picks where searches go. Configured backends that are missing their
@@ -210,12 +233,26 @@ type webSearchTarget struct {
 func (t *WebSearchTool) resolveBackend() webSearchTarget {
 	t.mu.Lock()
 	backend, searxURL, dsURL, dsKey := t.backend, t.searxURL, t.deepSeekURL, t.deepSeekAPIKey
+	dsClient := t.deepSeekClient
+	var dsHeaders map[string]string
+	if len(t.deepSeekHeaders) > 0 {
+		dsHeaders = make(map[string]string, len(t.deepSeekHeaders))
+		for k, v := range t.deepSeekHeaders {
+			dsHeaders[k] = v
+		}
+	}
 	t.mu.Unlock()
 
 	switch backend {
 	case "deepseek":
 		if dsURL != "" {
-			return webSearchTarget{mode: "deepseek", url: dsURL, apiKey: dsKey}
+			return webSearchTarget{
+				mode:    "deepseek",
+				url:     dsURL,
+				apiKey:  dsKey,
+				client:  dsClient,
+				headers: dsHeaders,
+			}
 		}
 	case "searxng":
 		if u := firstNonEmpty(searxURL, t.customURL); u != "" {
@@ -240,7 +277,7 @@ func firstNonEmpty(values ...string) string {
 }
 
 // searchDeepSeek calls DeepSeek's hosted Search API (POST /v1/tools/search).
-func (t *WebSearchTool) searchDeepSeek(ctx context.Context, endpoint, apiKey, query string, count int) ([]searchHit, error) {
+func (t *WebSearchTool) searchDeepSeek(ctx context.Context, target webSearchTarget, query string, count int) ([]searchHit, error) {
 	if count <= 0 {
 		count = 10
 	}
@@ -251,17 +288,28 @@ func (t *WebSearchTool) searchDeepSeek(ctx context.Context, endpoint, apiKey, qu
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.url, bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", ai.DefaultUserAgent)
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
+	if target.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+target.apiKey)
 	}
-	resp, err := t.client.Do(req)
+	for k, v := range target.headers {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "" || lk == "host" || lk == "content-length" {
+			continue
+		}
+		req.Header.Set(k, v)
+	}
+	hc := target.client
+	if hc == nil {
+		hc = t.client
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, err
 	}

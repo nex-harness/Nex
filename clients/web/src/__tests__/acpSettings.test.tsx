@@ -2,7 +2,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useNexStore, type AppState } from '../core/store';
-import { acpCatalog, acpModeTone, resolveACPMode, sortACPEffortOptions } from '../core/acp';
+import { acpCatalog, acpCatalogAllRunners, acpModeTone, resolveACPMode, sortACPEffortOptions } from '../core/acp';
 import { resolveEffortLevels } from '../core/effort';
 import type { RunnerRecord } from '../core/types';
 import {
@@ -564,6 +564,26 @@ describe('SettingsACP agents card', () => {
     expect(acpCatalog(configs, 'run_a').models.map((m) => m.id)).toEqual(['default']);
     expect(acpCatalog(configs, 'run_b').providers[0].name).toBe('My Custom');
     expect(acpCatalog(configs, 'run_b').models.map((m) => m.id)).toEqual(['custom-v1']);
+
+    // acpCatalogAllRunners merges enabled ACP agents across all Runners for global settings
+    // (e.g. Settings → Agents) so profiles enabled on another Runner stay selectable.
+    const merged = acpCatalogAllRunners(
+      [
+        ...configs,
+        {
+          runner_id: 'run_b',
+          agent_id: 'grok',
+          enabled: true,
+          tools: [],
+          probe: { ...OK_PROBE, models: [{ value: 'grok-fast', name: 'Grok Fast' }] },
+        },
+      ],
+      'run_b',
+    );
+    expect(merged.providers.map((p) => p.id)).toEqual(['acp:grok', 'acp:my-custom']);
+    expect(merged.providers.find((p) => p.id === 'acp:grok')?.allowed_runner_ids).toEqual(['run_a', 'run_b']);
+    expect(merged.models.filter((m) => m.provider_id === 'acp:grok').map((m) => m.id)).toEqual(['grok-fast']);
+    expect(merged.models.filter((m) => m.provider_id === 'acp:my-custom').map((m) => m.id)).toEqual(['custom-v1']);
 
     useNexStore.setState({
       runners: [makeRunner('run_a', 'online'), makeRunner('run_b', 'online')],

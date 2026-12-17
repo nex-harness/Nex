@@ -154,17 +154,20 @@ func (n *Node) acpRunnersFor(ctx context.Context, agentID string) []string {
 	n.mu.Unlock()
 
 	out := make([]string, 0, len(avail))
+	if avail == nil {
+		if n.cfg.RunnerID != "" {
+			if _, ok := n.acpAgentConfig(ctx, agentID); ok {
+				out = append(out, n.cfg.RunnerID)
+			}
+		}
+		return out
+	}
 	for runnerID, ids := range avail {
 		for _, id := range ids {
 			if id == agentID {
 				out = append(out, runnerID)
 				break
 			}
-		}
-	}
-	if len(out) == 0 {
-		if _, ok := n.acpAgentConfig(ctx, agentID); ok {
-			out = append(out, n.cfg.RunnerID)
 		}
 	}
 	sort.Strings(out)
