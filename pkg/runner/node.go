@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -182,8 +183,15 @@ type Node struct {
 	updater      *Updater
 
 	outboxMu sync.Mutex // order the reconnect backlog before new persistent events
-	wsMu sync.RWMutex
-	ws   *websocket.Conn
+	wsMu     sync.RWMutex
+	ws       *websocket.Conn
+
+	// Server liveness watchdog. The Server pings every ~25s; once a ping has been
+	// observed, silence beyond serverPingSilenceLimit means the TCP flow was
+	// black-holed (sleep, NAT timeout, network filter) and the connection must be
+	// closed so StartConnectLoop reconnects. Zero values fall back to defaults.
+	serverPingSilenceLimit time.Duration
+	serverLivenessInterval time.Duration
 
 	mu                 sync.Mutex
 	activeSessions     map[string]*activeSession
@@ -933,9 +941,39 @@ func (n *Node) StartConnectLoop(ctx context.Context) {
 	}
 }
 
+const (
+	// The Server's runner latency probe pings every 25s. After the first observed
+	// ping, ~3 missed probes means the socket no longer delivers data.
+	defaultServerPingSilenceLimit = 90 * time.Second
+	defaultServerLivenessInterval = 15 * time.Second
+)
+
+func (n *Node) effectiveServerPingSilenceLimit() time.Duration {
+	if n.serverPingSilenceLimit > 0 {
+		return n.serverPingSilenceLimit
+	}
+	return defaultServerPingSilenceLimit
+}
+
+func (n *Node) effectiveServerLivenessInterval() time.Duration {
+	if n.serverLivenessInterval > 0 {
+		return n.serverLivenessInterval
+	}
+	return defaultServerLivenessInterval
+}
+
 func (n *Node) connectOnce(ctx context.Context) error {
 	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	ws, _, err := websocket.Dial(dialCtx, n.cfg.ServerWSURL, nil)
+	// Pings are consumed inside Read and never surface to the read loop, so record
+	// them via OnPingReceived to detect connections that stopped delivering data
+	// without ever sending EOF/RST (sleep, NAT timeout, corporate network filter).
+	var lastServerPing atomic.Int64
+	ws, _, err := websocket.Dial(dialCtx, n.cfg.ServerWSURL, &websocket.DialOptions{
+		OnPingReceived: func(context.Context, []byte) bool {
+			lastServerPing.Store(time.Now().UnixNano())
+			return true
+		},
+	})
 	cancel()
 	if err != nil {
 		return err
@@ -1018,6 +1056,31 @@ func (n *Node) connectOnce(ctx context.Context) error {
 			n.ws = nil
 		}
 		n.wsMu.Unlock()
+	}()
+
+	// Once the Server has proven it pings (legacy servers never do), treat a long
+	// ping silence as a dead connection and force a reconnect.
+	watchdogCtx, stopWatchdog := context.WithCancel(ctx)
+	defer stopWatchdog()
+	go func() {
+		ticker := time.NewTicker(n.effectiveServerLivenessInterval())
+		defer ticker.Stop()
+		for {
+			select {
+			case <-watchdogCtx.Done():
+				return
+			case <-ticker.C:
+				last := lastServerPing.Load()
+				if last == 0 {
+					continue
+				}
+				if silence := time.Since(time.Unix(0, last)); silence > n.effectiveServerPingSilenceLimit() {
+					log.Printf("nex-runner (%s): no server ping for %s; closing half-open connection to reconnect", n.cfg.RunnerID, silence.Round(time.Second))
+					_ = ws.CloseNow()
+					return
+				}
+			}
+		}
 	}()
 
 	for {
