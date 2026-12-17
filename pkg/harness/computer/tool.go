@@ -58,12 +58,10 @@ func (t *ComputerTool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{
 		Name:     "computer",
 		Category: "system",
-		Description: "Control the local desktop via screenshots, mouse, and keyboard (powered by Nex.app companion).\n\n" +
-			"- Observation: `screenshot` (returns scaled JPEG + logical screen mapping), `list_displays`, `active_window`.\n" +
-			"- Mouse: `click`, `double_click`, `right_click`, `move`, `drag` (`from_x/from_y/to_x/to_y`), `scroll` (`direction`: up/down/left/right, `amount`).\n" +
-			"- Keyboard: `type` (Unicode text), `key` (shortcut combos like `cmd+c`, `cmd+space`, `return`, `escape`).\n" +
-			"- Control: `wait` (`duration_ms`), `request_handoff` (pause for human login/2FA/CAPTCHA/payment).\n" +
-			"- Coordinates `(x, y)` are in the pixel space of the most recent `screenshot`; Nex automatically maps them to physical/logical screen coordinates.",
+		Description: "Control the local desktop via screenshots, mouse, and keyboard.\n\n" +
+			"- Start with `screenshot` (or `active_window`) before clicking; prefer `key` shortcuts when faster.\n" +
+			"- Actions: `screenshot`, `list_displays`, `active_window`, `click`, `double_click`, `right_click`, `move`, `drag`, `scroll`, `type`, `key`, `wait`, `request_handoff`.\n" +
+			"- `(x, y)` are in the latest screenshot pixel space (auto-mapped to screen coordinates). ALWAYS call `request_handoff` for login, 2FA, CAPTCHA, passwords, or payment/destructive confirmations.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {

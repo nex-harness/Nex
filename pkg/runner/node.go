@@ -198,9 +198,11 @@ type Node struct {
 	activeSessions     map[string]*activeSession
 	promptQueues       map[string][]*promptSlot
 	bgWakeSuppressed   map[string]bool
-	sessionBgTasks     map[string]*tools.BackgroundTaskManager
+	sessionBgTasks        map[string]*tools.BackgroundTaskManager
 	sessionFileStates     map[string]*tools.FileStateTracker
 	sessionApprovalGrants map[string]*approvalGrantSet
+	sessionDeferredTools  *deferredToolStore
+	sessionMemorySnap     map[string][]string
 	activeTurns     int
 	activePTYs      map[string]bool
 	draining        bool
@@ -313,9 +315,11 @@ func NewNode(cfg Config) (*Node, error) {
 		binarySHA256:    binHash,
 		isDev:           isDev,
 		activeSessions:    make(map[string]*activeSession),
-		sessionBgTasks:    make(map[string]*tools.BackgroundTaskManager),
-		sessionFileStates: make(map[string]*tools.FileStateTracker),
+		sessionBgTasks:        make(map[string]*tools.BackgroundTaskManager),
+		sessionFileStates:     make(map[string]*tools.FileStateTracker),
 		sessionApprovalGrants: make(map[string]*approvalGrantSet),
+		sessionDeferredTools:  newDeferredToolStore(),
+		sessionMemorySnap:     make(map[string][]string),
 		activePTYs:      make(map[string]bool),
 		pendingApproval: make(map[string]pendingToolApproval),
 		pendingUI:       make(map[string]chan protocol.UIResolvePayload),
@@ -484,6 +488,54 @@ func (n *Node) getOrCreateSessionFileState(sessionID string) *tools.FileStateTra
 	tracker := tools.NewFileStateTracker()
 	n.sessionFileStates[sessionID] = tracker
 	return tracker
+}
+
+func (n *Node) deferredToolStore() *deferredToolStore {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.sessionDeferredTools == nil {
+		n.sessionDeferredTools = newDeferredToolStore()
+	}
+	return n.sessionDeferredTools
+}
+
+// loadSessionMemoryLines returns the long-term memory lines for a session.
+// For a fresh session (hasHistory == false) it queries the store and snapshots
+// the result; for an active multi-turn session it reuses the snapshot so
+// background auto-memory extraction does not mutate the system prompt mid-session
+// and bust prefix caches.
+func (n *Node) loadSessionMemoryLines(ctx context.Context, sessionID, workDir string, hasHistory bool) []string {
+	if hasHistory && sessionID != "" {
+		n.mu.Lock()
+		snap, ok := n.sessionMemorySnap[sessionID]
+		n.mu.Unlock()
+		if ok {
+			cp := make([]string, len(snap))
+			copy(cp, snap)
+			return cp
+		}
+	}
+	lines := loadMemoryLines(ctx, n, workDir)
+	if sessionID != "" {
+		cp := make([]string, len(lines))
+		copy(cp, lines)
+		n.mu.Lock()
+		if n.sessionMemorySnap == nil {
+			n.sessionMemorySnap = make(map[string][]string)
+		}
+		n.sessionMemorySnap[sessionID] = cp
+		n.mu.Unlock()
+	}
+	return lines
+}
+
+func (n *Node) clearSessionMemorySnapshot(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	n.mu.Lock()
+	delete(n.sessionMemorySnap, sessionID)
+	n.mu.Unlock()
 }
 
 // setStoredSessionPermissionMode persists a permission-mode change for the NEXT turn.
@@ -2487,6 +2539,7 @@ func (n *Node) loadPluginBundlesFromDisk() {
 	n.pluginBundles = next
 	n.pluginBundlesSynced = true
 	n.pluginBundlesMu.Unlock()
+	n.syncPluginBundleSkills(list)
 }
 
 func (n *Node) syncPluginBundles(bundles []protocol.PluginBundleSync) {
@@ -2507,6 +2560,7 @@ func (n *Node) syncPluginBundles(bundles []protocol.PluginBundleSync) {
 	n.pluginBundles = next
 	n.pluginBundlesSynced = true
 	n.pluginBundlesMu.Unlock()
+	n.syncPluginBundleSkills(ordered)
 
 	if data, err := json.MarshalIndent(ordered, "", "  "); err == nil {
 		dest := n.pluginBundlesPath()

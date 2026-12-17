@@ -2,11 +2,9 @@ package prompts
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nex-harness/nex/pkg/ai"
 )
@@ -38,20 +36,16 @@ func TestBuildSystemSectionsPromptIsByteStable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Two calls with deliberately different volatile inputs: time, git state,
-	// and even the skills catalog. Only the last may change the system_prompt.
+	// Two calls with deliberately different environment and skill inputs.
+	// Only SubagentType/CustomPrompt may change the cached system_prompt core.
 	first := BuildSystemSections(SessionOptions{
 		RunnerID: "run_1",
 		WorkDir:  workDir,
-		Now:      time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC),
-		Git:      &GitInfo{IsRepo: true, Branch: "main", Status: " M a.go"},
 		Skills:   []SkillInfo{{Name: "beta", Description: "later", Path: "/s/beta"}, {Name: "alpha", Description: "first", Path: "/s/alpha"}},
 	})
 	second := BuildSystemSections(SessionOptions{
 		RunnerID: "run_2",
 		WorkDir:  sessionDir,
-		Now:      time.Date(2026, 11, 19, 23, 59, 59, 0, time.UTC),
-		Git:      &GitInfo{IsRepo: true, Branch: "feature/x", Status: "?? new.txt", Log: "abc123 commit"},
 		Skills:   []SkillInfo{{Name: "gamma", Description: "other", Path: "/s/gamma"}},
 	})
 
@@ -119,28 +113,23 @@ func TestBuildSystemSectionsMetaContextEnvironmentGitAndInstructions(t *testing.
 		Shell:                 "/bin/bash",
 		Platform:              "linux",
 		Arch:                  "amd64",
-		Now:                   time.Date(2026, 11, 19, 8, 30, 0, 0, time.UTC),
 		AgentsMDGlobalPath:    globalAgents,
 		AgentsMDWorkspacePath: filepath.Join(workDir, "AGENTS.md"),
-		Git: &GitInfo{
-			IsRepo: true,
-			Branch: "main",
-			Status: " M pkg/foo.go\n?? bar.go",
-			Log:    "abc1234 initial commit\nfedcba9 second commit",
-		},
 		Skills: []SkillInfo{
 			{Name: "zeta", Description: "Last alphabetically", Path: "/skills/zeta/SKILL.md"},
 			{Name: "alpha", Description: "First alphabetically", Path: "/skills/alpha/SKILL.md"},
 		},
 		MCPNamespaces: "- github (local, 12 tools)",
+		DeferredTools: "# Additional tools (load on demand via `tool_search`)\n- browser: control Chromium",
+		Memories:      []string{"[mem_1] (project/convention) Run go test ./..."},
 	})
 
-	// Verify section ordering: core -> instructions -> skills -> mcp -> environment
+	// Verify section ordering: core -> instructions -> skills -> mcp -> deferred_tools -> environment -> memories
 	order := make([]string, 0, len(sections))
 	for _, s := range sections {
 		order = append(order, s.Name)
 	}
-	wantOrder := []string{"core", "instructions", "available_skills", "mcp_namespaces", "environment"}
+	wantOrder := []string{"core", "instructions", "available_skills", "mcp_namespaces", "deferred_tools", "environment", "memories"}
 	if strings.Join(order, ",") != strings.Join(wantOrder, ",") {
 		t.Fatalf("unexpected section order: got %v, want %v", order, wantOrder)
 	}
@@ -195,22 +184,31 @@ func TestBuildSystemSectionsMetaContextEnvironmentGitAndInstructions(t *testing.
 	if !strings.HasPrefix(skills.Content, "Available skills:") {
 		t.Fatalf("skills section should start with 'Available skills:':\n%s", skills.Content)
 	}
+	if !strings.Contains(skills.Content, "SKILL.md") || !strings.Contains(skills.Content, "call `read`") {
+		t.Fatalf("skills section should instruct the model to read SKILL.md:\n%s", skills.Content)
+	}
 
 	mcp, ok := findSection(sections, CategoryMCPTools)
 	if !ok || !strings.Contains(mcp.Content, "github (local, 12 tools)") {
 		t.Fatalf("missing MCP namespace summary section: %+v", mcp)
+	}
+
+	memSec, ok := findSectionByName(sections, "memories")
+	if !ok || !strings.Contains(memSec.Content, "# Long-term memories") || !strings.Contains(memSec.Content, "Run go test ./...") {
+		t.Fatalf("missing trailing memories section: %+v", memSec)
+	}
+	if strings.Contains(envSec.Content, "# Long-term memories") {
+		t.Fatalf("environment section must stay separate from trailing memories:\n%s", envSec.Content)
 	}
 }
 
 func TestBuildSystemSectionsOmitsEmptyOptionalSections(t *testing.T) {
 	sections := BuildSystemSections(SessionOptions{
 		WorkDir: t.TempDir(),
-		Git:     &GitInfo{},
-		Now:     time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
 	})
 	for _, s := range sections {
-		if s.Category == CategorySkills || s.Category == CategoryMCPTools {
-			t.Fatalf("unexpected optional section %q with no content", s.Category)
+		if s.Category == CategorySkills || s.Category == CategoryMCPTools || s.Name == "memories" || s.Name == "deferred_tools" {
+			t.Fatalf("unexpected optional section %q (%s) with no content", s.Name, s.Category)
 		}
 		if strings.TrimSpace(s.Content) == "" {
 			t.Fatalf("section %q is empty", s.Category)
@@ -218,51 +216,6 @@ func TestBuildSystemSectionsOmitsEmptyOptionalSections(t *testing.T) {
 	}
 	if envSec, _ := findSectionByName(sections, "environment"); strings.Contains(envSec.Content, "# gitStatus") {
 		t.Fatalf("environment section must not emit gitStatus:\n%s", envSec.Content)
-	}
-}
-
-func TestReadGitSnapshotOnRealRepository(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not installed")
-	}
-	dir := t.TempDir()
-	run := func(args ...string) {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
-			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com",
-			"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
-		)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v: %s", args, err, out)
-		}
-	}
-	run("init", "-b", "main")
-	run("commit", "--allow-empty", "-m", "initial commit")
-	if err := os.WriteFile(filepath.Join(dir, "dirty.txt"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	info := ReadGitSnapshot(dir)
-	if !info.IsRepo {
-		t.Fatal("expected a git repository")
-	}
-	if info.Branch != "main" {
-		t.Fatalf("expected branch main, got %q", info.Branch)
-	}
-	if !strings.Contains(info.Status, "dirty.txt") {
-		t.Fatalf("expected dirty file in status, got %q", info.Status)
-	}
-	if !strings.Contains(info.Log, "initial commit") {
-		t.Fatalf("expected recent commit in log, got %q", info.Log)
-	}
-
-	if got := ReadGitSnapshot(t.TempDir()); got.IsRepo {
-		t.Fatalf("plain directory should not be detected as a repo: %+v", got)
-	}
-	if got := ReadGitSnapshot(""); got.IsRepo {
-		t.Fatalf("empty workdir should not be detected as a repo: %+v", got)
 	}
 }
 
@@ -320,8 +273,8 @@ func TestSubagentSystemPromptRules(t *testing.T) {
 	}
 
 	// The subagent core section must be role-stable and cache-controlled.
-	a := BuildSubagentSections(SessionOptions{RunnerID: "r1", WorkDir: t.TempDir(), Now: time.Unix(1, 0), Git: &GitInfo{}})
-	b := BuildSubagentSections(SessionOptions{RunnerID: "r2", WorkDir: t.TempDir(), Now: time.Unix(9_999_999, 0), Git: &GitInfo{}, SubagentType: SubagentExplore})
+	a := BuildSubagentSections(SessionOptions{RunnerID: "r1", WorkDir: t.TempDir()})
+	b := BuildSubagentSections(SessionOptions{RunnerID: "r2", WorkDir: t.TempDir(), SubagentType: SubagentExplore})
 	ca, _ := findSection(a, CategorySystemPrompt)
 	cb, _ := findSection(b, CategorySystemPrompt)
 	if ca.Content != SubagentSystemPrompt(SubagentWorker) || cb.Content != SubagentSystemPrompt(SubagentExplore) {
@@ -444,8 +397,6 @@ func TestBuildSystemSectionsPlanModeAndMultiLevelAgentsCLAUDE(t *testing.T) {
 	sections := BuildSystemSections(SessionOptions{
 		WorkDir:            subDir,
 		AgentsMDGlobalPath: filepath.Join(t.TempDir(), "nonexistent.md"),
-		Git:                &GitInfo{IsRepo: true, Branch: "main"},
-		Now:                time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC),
 	})
 
 	core, ok := findSection(sections, CategorySystemPrompt)

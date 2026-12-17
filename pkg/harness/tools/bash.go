@@ -69,15 +69,15 @@ func (t *BashTool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{
 		Name:        "bash",
 		Category:    "system",
-		Description: "Execute a shell command in the workspace. Streams output, enforces a timeout, and terminates the entire process tree on timeout or cancellation.\n\n- Prefer the dedicated tools when one fits: use `read`/`write`/`edit` for files and `grep`/`glob` for searching, instead of `cat`, `head`, `tail`, `sed`, `awk`, `grep`, or `find`.\n- Prefer absolute paths and set `cwd` rather than relying on the shell's current directory.\n- Always provide a concise `description` of what the command does (5-10 words).\n- Set `run_in_background: true` for long-running servers/watchers, then inspect via `task_output` and terminate via `task_stop`.\n- Reserve `bash` for work the other tools cannot do: builds, tests, package managers, git, and process control.\n\n# Git\n- Never use interactive flags (`-i`, such as `git rebase -i` or `git add -i`); they are unsupported in this environment.\n- Use the `gh` CLI for GitHub operations such as pull requests and issues.\n- Commit or push only when the user asks. If you are on the default branch, create a branch first.",
+		Description: "Execute a shell command (builds, tests, package managers, git, process control). Streams output and terminates the process tree on timeout or cancel.\n\n- Prefer absolute paths or `cwd` over `cd`. Always include a short `description` (5-10 words).\n- Use `run_in_background: true` for long-running servers/watchers, then `task_output` / `task_stop`.\n- Git: never use interactive flags (`-i`); use `gh` for GitHub PRs/issues; commit or push only when asked (branch first if on default branch).",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"command": {"type": "string", "description": "Shell command to execute"},
-				"description": {"type": "string", "description": "Concise human-readable description of what this command does (5-10 words)"},
-				"timeout_ms": {"type": "integer", "description": "Timeout in milliseconds (default 120000, max 600000)"},
-				"cwd": {"type": "string", "description": "Optional working directory relative to workspace"},
-				"run_in_background": {"type": "boolean", "description": "Run command asynchronously in the background and return a task_id for task_output/task_stop"}
+				"description": {"type": "string", "description": "Short description (5-10 words)"},
+				"timeout_ms": {"type": "integer", "description": "Timeout in ms (default 120000, max 600000)"},
+				"cwd": {"type": "string", "description": "Optional absolute or workspace-relative working directory"},
+				"run_in_background": {"type": "boolean", "description": "Run in background and return task_id for task_output/task_stop"}
 			},
 			"required": ["command"]
 		}`),

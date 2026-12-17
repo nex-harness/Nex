@@ -126,13 +126,13 @@ func (t *Tool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{
 		Name:        "codemode",
 		Category:    "mcp",
-		Description: "Run async JavaScript in an isolated, zero-privilege goja sandbox to discover and orchestrate MCP tools concurrently.\n\n- The sandbox has no filesystem, process, or network access of its own. Its only capabilities are `searchTools(query)`, `describeTool(name)`, `tools.<namespace>.<tool>(args)` (async), `callTool(\"<ns>.<tool>\", args)`, `text(value)`, and `store(k,v)` / `load(k)` for values that must survive across calls.\n- Discover first: call `searchTools` to find candidate tools, then `describeTool` for exact argument schemas before invoking them.\n- Run independent calls in parallel with `Promise.all([tools.ns.a(...), tools.ns.b(...)])`, then filter and reduce the noisy JSON inside the script and return only a concise result.\n- Every inner `tools.*` call still passes through plugin hooks and the permission system; a denial surfaces as a rejected promise, so handle it rather than retrying blindly.\n- Optional first line `// @options: {\"timeout_ms\": 30000, \"max_output_bytes\": 16384}` tunes limits for heavier scripts.",
+		Description: "Run async JavaScript in an isolated zero-privilege goja sandbox (no fs/process/network) to discover, batch, and filter MCP, browser, or model calls.\n\n- APIs: `searchTools(query)`, `describeTool(name)`, `tools.<ns>.<tool>(args)` / `callTool(\"<ns>.<tool>\", args)`, `browser.{open,snapshot,click,fill,eval,wait,scroll,getState,call}` (when browser enabled), `models.{classify,generateImages}`, `text(v)`, `store(k,v)` / `load(k)`.\n- Discover MCP tools with `searchTools` + `describeTool` first; batch independent calls with `Promise.all` and return only reduced output. Inner `tools.*` calls go through hooks/permissions.\n- Optional header `// @options: {\"timeout_ms\": 30000, \"max_output_bytes\": 16384}`.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"code": {
 					"type": "string",
-					"description": "Async JavaScript function body (supports top-level await, return, Promise.all, searchTools, describeTool, tools.<ns>.<tool>, text, store, load)."
+					"description": "Async JS body (supports top-level await, return, Promise.all, searchTools, describeTool, tools.<ns>.<tool>, browser.*, models.*, text, store, load)."
 				}
 			},
 			"required": ["code"]

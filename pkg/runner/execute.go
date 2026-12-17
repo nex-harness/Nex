@@ -494,31 +494,28 @@ func (n *Node) ExecutePrompt(
 	// Resolve scoped runtime CLI credentials & environment variables for this session / cron run
 	sessionEnv, configuredEnvKeys := n.store.ResolveEffectiveEnv(parentCtx, n.cfg.RunnerID, workDir, triggerSource, p.CronCredentialIDs)
 
-	// Build System Sections (stable cached core + Skills + MCP + volatile meta context)
-	sections := buildPromptSections(parentCtx, n, sessRec, workDir, triggerSource, configuredEnvKeys)
-
-	sessionLookup := &runnerSessionLookup{node: n}
-	if refReminder := tools.BuildReferencedSessionReminder(parentCtx, sessionLookup, p.Text); refReminder != "" {
-		sections = append(sections, ai.SystemSection{
-			Category: agent.CatMetaContext,
-			Name:     "referenced_sessions",
-			Content:  refReminder,
-		})
+	isSubagent := sessRec.Depth > 0 || triggerSource == "subagent"
+	subagentRole := ""
+	if isSubagent {
+		subagentRole = subagentRoleSlug(sessRec.AgentProfileSlug)
 	}
 
-	var sessionTools []tools.Tool
+	sessionLookup := &runnerSessionLookup{node: n}
+	refReminder := tools.BuildReferencedSessionReminder(parentCtx, sessionLookup, p.Text)
+
+	var candidateTools []tools.Tool
 	if sessRec.Depth == 0 {
 		bgMgr := n.getOrCreateSessionBgTasks(sessRec.ID)
 		fileState := n.getOrCreateSessionFileState(sessRec.ID)
-		sessionTools = tools.DefaultCodingToolsWithSessionState(bgMgr, fileState, func(taskID string) (bool, error) {
+		candidateTools = tools.DefaultCodingToolsWithSessionState(bgMgr, fileState, func(taskID string) (bool, error) {
 			return n.StopBackgroundTask(context.Background(), sessRec.ID, taskID, "model")
 		})
 	} else {
 		var bgCleanup func()
-		sessionTools, bgCleanup = tools.DefaultCodingToolsWithCleanup()
+		candidateTools, bgCleanup = tools.DefaultCodingToolsWithCleanup()
 		defer bgCleanup()
 	}
-	for _, tl := range sessionTools {
+	for _, tl := range candidateTools {
 		switch t := tl.(type) {
 		case *tools.TodoWriteTool:
 			t.Restore(restored.todos)
@@ -527,7 +524,7 @@ func (n *Node) ExecutePrompt(
 		}
 	}
 	memStore := &runnerMemoryStore{node: n}
-	sessionTools = append(sessionTools,
+	candidateTools = append(candidateTools,
 		tools.NewAskUserQuestionTool(&sessionUIBridge{
 			node:      n,
 			sessionID: sessRec.ID,
@@ -542,48 +539,68 @@ func (n *Node) ExecutePrompt(
 		tools.NewMemoryDeleteTool(memStore),
 	)
 	if _, _, imgErr := n.resolveImageProvider(parentCtx, ""); imgErr == nil {
-		sessionTools = append(sessionTools, tools.NewGenerateImageTool(n.resolveImageProvider))
+		candidateTools = append(candidateTools, tools.NewGenerateImageTool(n.resolveImageProvider))
 	}
 	if n.cfg.Browser != nil && n.cfg.Browser.Enabled() && n.IsBuiltinPluginEnabled(appplugin.BuiltinBrowserUseID, true) {
-		sessionTools = append(sessionTools, n.cfg.Browser.SessionTool(sessRec.ID, workDir))
-		sections = append(sections, ai.SystemSection{
-			Category: agent.CatSkills,
-			Name:     "control_browser",
-			Content:  prompts.BrowserSystemGuidance,
-		})
+		candidateTools = append(candidateTools, n.cfg.Browser.SessionTool(sessRec.ID, workDir))
 	}
 	if n.IsBuiltinPluginEnabled(appplugin.BuiltinComputerUseID, true) {
 		if n.cfg.DisplayManager != nil && n.cfg.DisplayManager.Enabled() && n.cfg.DisplayManager.Available() {
-			sessionTools = append(sessionTools, computer.NewDisplayTool(n.cfg.DisplayManager, sessRec.ID, workDir))
-			sections = append(sections, ai.SystemSection{
-				Category: agent.CatSkills,
-				Name:     "control_computer",
-				Content:  prompts.ComputerSystemGuidance,
-			})
+			candidateTools = append(candidateTools, computer.NewDisplayTool(n.cfg.DisplayManager, sessRec.ID, workDir))
 		} else if n.cfg.Computer != nil && n.cfg.Computer.Enabled() {
-			sessionTools = append(sessionTools, n.cfg.Computer.SessionTool(sessRec.ID, workDir))
-			sections = append(sections, ai.SystemSection{
-				Category: agent.CatSkills,
-				Name:     "control_computer",
-				Content:  prompts.ComputerSystemGuidance,
-			})
+			candidateTools = append(candidateTools, n.cfg.Computer.SessionTool(sessRec.ID, workDir))
 		}
 	}
 
 	var hooks agent.Hooks
 	var extCleanup func()
+	var extMCPSummaryParts []string
+	var extExtraSections []ai.SystemSection
 	if n.cfg.Extensions != nil {
 		extCtx := context.WithValue(parentCtx, sessionEnvKey{}, sessionEnv)
 		extraTools, extraSecs, h, cleanupFn, extErr := n.cfg.Extensions.PrepareSession(extCtx, *sessRec, n, hasUI)
 		if extErr == nil {
-			sessionTools = append(sessionTools, extraTools...)
-			sections = append(sections, extraSecs...)
+			candidateTools = append(candidateTools, extraTools...)
+			for _, sec := range extraSecs {
+				if sec.Category == agent.CatMCPTools {
+					if trimmed := strings.TrimSpace(sec.Content); trimmed != "" {
+						extMCPSummaryParts = append(extMCPSummaryParts, trimmed)
+					}
+					continue
+				}
+				extExtraSections = append(extExtraSections, sec)
+			}
 			hooks = h
 			extCleanup = cleanupFn
 		}
 	}
 	if extCleanup != nil {
 		defer extCleanup()
+	}
+
+	hasCodemodeMCP := hasCodemodeExposureServers(parentCtx, n, workDir)
+	sessionTools, toolSearch := partitionSessionTools(
+		sessRec.ID,
+		candidateTools,
+		isSubagent,
+		subagentRole,
+		hasCodemodeMCP,
+		n.deferredToolStore(),
+	)
+
+	// Build System Sections in canonical stability order (most stable -> most dynamic):
+	// core -> instructions -> available_skills -> mcp_namespaces -> deferred_tools -> [extras] -> environment -> memories
+	mcpSummary := strings.Join(extMCPSummaryParts, "\n\n")
+	if mcpSummary == "" {
+		mcpSummary = loadMCPNamespaceSummary(parentCtx, n, workDir)
+	}
+	deferredCatalog := ""
+	if toolSearch != nil {
+		deferredCatalog = toolSearch.CatalogPrompt()
+	}
+	sections := buildPromptSections(parentCtx, n, sessRec, workDir, triggerSource, configuredEnvKeys, mcpSummary, deferredCatalog, len(history) > 0)
+	if len(extExtraSections) > 0 {
+		sections = insertSectionsBeforeVolatile(sections, extExtraSections)
 	}
 
 	runCtx, cancel := context.WithCancel(parentCtx)
@@ -685,6 +702,7 @@ func (n *Node) ExecutePrompt(
 
 		afterTokens := agent.EstimateContextTokens(sections, "", toolDefs, compacted)
 		sessRec.LatestContextTokens = afterTokens
+		n.clearSessionMemorySnapshot(sessRec.ID)
 		var summaryMsg *ai.Message
 		if len(compacted) > 0 {
 			m := compacted[0]
@@ -712,6 +730,7 @@ func (n *Node) ExecutePrompt(
 
 	// Dispatch plugin-registered `/slash` commands (e.g., `/deploy-check`) or Nex Workflows
 	// (built-in `/grill-me`, `/boost`, `/swarm`, or `.nex/workflows/*.{md,js,ts}`, or `/workflow <name> [args]`)
+	expandedWorkflowName := ""
 	if _, isGoalCmd := prompts.ParseGoalCommand(p.Text); !isGoalCmd && strings.TrimSpace(p.ResumeGoalID) == "" {
 		if cmdName, cmdArgs, isSlash := parseSlashCommand(p.Text); isSlash {
 			if cmdExec, ok := hooks.(slashCommandExecutor); ok && cmdExec.HasCommand(cmdName) {
@@ -861,6 +880,7 @@ func (n *Node) ExecutePrompt(
 				}
 
 				// Prompt-based workflow: expand template and optionally override thinking_effort / permission_mode
+				expandedWorkflowName = wfDef.Name
 				modelText = workflow.RenderPrompt(wfDef, wfArgs)
 				displayText = strings.TrimSpace(p.Text)
 				if wfDef.ThinkingEffort != "" && p.ThinkingEffort == "" {
@@ -907,6 +927,34 @@ func (n *Node) ExecutePrompt(
 			// Resetting rounds on manual resume (default true unless caller opts out) starts a fresh round budget.
 			goalCfg.StartRound = 1
 			modelText = prompts.FormatGoalResumePrompt(goalObjective, p.Text)
+		}
+	}
+
+	if refReminder != "" {
+		if strings.TrimSpace(modelText) != "" {
+			modelText = modelText + "\n\n" + refReminder
+		} else {
+			modelText = refReminder
+		}
+		if displayText == "" && strings.TrimSpace(p.Text) != "" {
+			displayText = strings.TrimSpace(p.Text)
+		}
+	}
+
+	// Contextually auto-promote deferred built-in tools when the active mode or
+	// prompt unambiguously calls for them, avoiding an extra tool_search turn.
+	if toolSearch != nil {
+		if permMode == agent.PermissionPlan {
+			toolSearch.Promote("exit_plan_mode")
+		}
+		if refReminder != "" {
+			toolSearch.Promote("read_session_context")
+		}
+		if strings.EqualFold(expandedWorkflowName, "teamwork") {
+			toolSearch.Promote("team_task_board", "team_mailbox", "publish_artifact")
+		}
+		if cmdName, _, isSlash := parseSlashCommand(p.Text); isSlash && strings.EqualFold(cmdName, "schedule") {
+			toolSearch.Promote("schedule_task")
 		}
 	}
 
@@ -1144,13 +1192,24 @@ func buildUserTurnText(raw string) (title, modelText string) {
 
 // buildPromptSections assembles the ordered system sections for a session. Child
 // sessions use the subagent prompt builder; everything else uses the main agent.
-// Skills and MCP namespaces are collected here so the cached core stays stable.
-func buildPromptSections(ctx context.Context, n *Node, sessRec *store.SessionRecord, workDir, triggerSource string, configuredEnvKeys []string) []ai.SystemSection {
+// Skills, MCP namespaces, deferred tool index, environment, and memories are
+// emitted from most stable to most dynamic for maximum prompt-cache hit rates.
+func buildPromptSections(
+	ctx context.Context,
+	n *Node,
+	sessRec *store.SessionRecord,
+	workDir, triggerSource string,
+	configuredEnvKeys []string,
+	mcpSummary string,
+	deferredCatalog string,
+	hasHistory bool,
+) []ai.SystemSection {
 	opts := prompts.SessionOptions{
 		RunnerID:          n.cfg.RunnerID,
 		WorkDir:           workDir,
 		ConfiguredEnvKeys: configuredEnvKeys,
-		Now:               time.Now(),
+		MCPNamespaces:     mcpSummary,
+		DeferredTools:     deferredCatalog,
 	}
 
 	isSubagent := sessRec.Depth > 0 || triggerSource == "subagent"
@@ -1159,11 +1218,55 @@ func buildPromptSections(ctx context.Context, n *Node, sessRec *store.SessionRec
 	}
 	opts.CustomPrompt = agentProfilePrompt(ctx, n, sessRec.AgentProfileSlug)
 
-	opts.Skills = loadSkillInfos(ctx, n, workDir)
-	opts.Memories = loadMemoryLines(ctx, n, workDir)
-	opts.MCPNamespaces = loadMCPNamespaceSummary(ctx, n, workDir)
+	opts.Skills = loadSkillInfosScoped(ctx, n, workDir, isSubagent && isReadOnlySubagentRole(opts.SubagentType))
+	opts.Memories = n.loadSessionMemoryLines(ctx, sessRec.ID, workDir, hasHistory)
 
 	return prompts.BuildSessionSections(opts)
+}
+
+// insertSectionsBeforeVolatile inserts plugin-provided extra sections before
+// the trailing `environment` and `memories` sections so stability order holds.
+func insertSectionsBeforeVolatile(sections, extra []ai.SystemSection) []ai.SystemSection {
+	if len(extra) == 0 {
+		return sections
+	}
+	insertAt := len(sections)
+	for i, s := range sections {
+		if s.Name == "environment" || s.Name == "memories" {
+			insertAt = i
+			break
+		}
+	}
+	out := make([]ai.SystemSection, 0, len(sections)+len(extra))
+	out = append(out, sections[:insertAt]...)
+	out = append(out, extra...)
+	out = append(out, sections[insertAt:]...)
+	return out
+}
+
+func hasCodemodeExposureServers(ctx context.Context, n *Node, workDir string) bool {
+	type codemodeChecker interface {
+		HasCodemodeExposureServers(workspacePath string) bool
+	}
+	if chk, ok := n.cfg.Extensions.(codemodeChecker); ok {
+		return chk.HasCodemodeExposureServers(workDir)
+	}
+	if n.store == nil {
+		return false
+	}
+	servers, err := n.store.ListMCPServers(ctx)
+	if err != nil {
+		return false
+	}
+	for _, srv := range servers {
+		if !srv.Enabled || store.NormalizeMCPExposure(srv.Exposure) != "codemode" {
+			continue
+		}
+		if vis, _ := store.IsMCPVisibleInWorkspace(srv, workDir); vis {
+			return true
+		}
+	}
+	return false
 }
 
 // subagentRoleSlug maps a profile slug to a built-in role. Custom slugs are not
@@ -1193,14 +1296,41 @@ func agentProfilePrompt(ctx context.Context, n *Node, slug string) string {
 }
 
 func loadSkillInfos(ctx context.Context, n *Node, workDir string) []prompts.SkillInfo {
+	return loadSkillInfosScoped(ctx, n, workDir, false)
+}
+
+func loadSkillInfosScoped(ctx context.Context, n *Node, workDir string, workspaceOnly bool) []prompts.SkillInfo {
 	regSkills, _ := n.store.ListSkills(ctx)
 	rules, _ := n.store.GetSkillVisibilityRules(ctx)
-	return skills.VisiblePromptSkills(skills.DiscoverOptions{
+	opts := skills.DiscoverOptions{
 		WorkspacePath:  workDir,
 		DataDir:        n.cfg.DataDir,
 		RegistrySkills: regSkills,
 		Rules:          rules,
-	})
+	}
+	var out []prompts.SkillInfo
+	if workspaceOnly {
+		out = skills.VisibleWorkspacePromptSkills(opts)
+	} else {
+		out = skills.VisiblePromptSkills(opts)
+	}
+	if workspaceOnly {
+		return out
+	}
+	// Merge materialized unified plugin bundle skills (progressive disclosure),
+	// preserving precedence for workspace/user/registry skills of the same name.
+	seen := make(map[string]bool, len(out))
+	for _, sk := range out {
+		seen[sk.Name] = true
+	}
+	for _, psk := range n.pluginBundlePromptSkills() {
+		if seen[psk.Name] {
+			continue
+		}
+		seen[psk.Name] = true
+		out = append(out, psk)
+	}
+	return out
 }
 
 func loadMemoryLines(ctx context.Context, n *Node, workDir string) []string {

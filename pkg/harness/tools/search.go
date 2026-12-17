@@ -197,13 +197,13 @@ func (t *GlobTool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{
 		Name:        "glob",
 		Category:    "system",
-		Description: "Find files by glob pattern (for example `**/*.go` or `pkg/**/*.ts`). Fast, pure-Go traversal that automatically respects `.gitignore` and skips `.git`.\n\n- Use `glob` to locate files; prefer it over shell `find`.\n- Add `path` to scope the search to a subdirectory, and `limit` to cap large result sets.",
+		Description: "Find files by glob pattern (e.g. `**/*.go`), respecting `.gitignore` and skipping `.git`.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				"pattern": {"type": "string", "description": "Glob pattern such as '**/*.go' or '*.md'"},
-				"path": {"type": "string", "description": "Optional subdirectory to search within"},
-				"limit": {"type": "integer", "description": "Maximum matches to return (default 200)"}
+				"pattern": {"type": "string", "description": "Glob pattern (e.g. '**/*.go')"},
+				"path": {"type": "string", "description": "Optional subdirectory"},
+				"limit": {"type": "integer", "description": "Max matches (default 200)"}
 			},
 			"required": ["pattern"]
 		}`),
@@ -315,16 +315,16 @@ func (t *GrepTool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{
 		Name:        "grep",
 		Category:    "system",
-		Description: "Search file contents with a regular expression (automatically accelerated with ripgrep when available, with pure-Go fallback). Automatically skips binary files, large files, `.git`, and `.gitignore` paths.\n\n- Prefer `grep` over shell `grep`/`rg`.\n- Use `output_mode: \"files_with_matches\"` first when locating files so results stay compact; use `output_mode: \"content\"` (default) for matching lines (each truncated at 240 chars) or `\"count\"` for per-file hit counts.\n- Use `include` to filter by filename (for example `*.go`), `path` to scope to a directory or single file, and `case_insensitive` when casing should not matter.",
+		Description: "Regex search across files (skips binaries, `.git`, `.gitignore`). Use `output_mode: \"files_with_matches\"` first when locating files; `\"content\"` (default) returns lines (capped at 240 chars); `\"count\"` returns hit counts.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				"pattern": {"type": "string", "description": "Regular expression pattern to search for"},
-				"path": {"type": "string", "description": "Optional directory or single file path to search"},
-				"include": {"type": "string", "description": "Optional filename filter glob such as '*.go'"},
-				"case_insensitive": {"type": "boolean", "description": "Enable case-insensitive matching"},
-				"output_mode": {"type": "string", "enum": ["content", "files_with_matches", "count"], "description": "Output mode: 'content' (matching lines, default), 'files_with_matches' (file paths only), or 'count' (match count per file)"},
-				"limit": {"type": "integer", "description": "Maximum matching lines/files to return (default 80)"}
+				"pattern": {"type": "string", "description": "Regex pattern"},
+				"path": {"type": "string", "description": "Optional directory or file path"},
+				"include": {"type": "string", "description": "Optional filename glob (e.g. '*.go')"},
+				"case_insensitive": {"type": "boolean"},
+				"output_mode": {"type": "string", "enum": ["content", "files_with_matches", "count"]},
+				"limit": {"type": "integer", "description": "Max matches (default 80)"}
 			},
 			"required": ["pattern"]
 		}`),

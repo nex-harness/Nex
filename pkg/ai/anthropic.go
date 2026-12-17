@@ -157,14 +157,19 @@ func buildAnthropicPayload(req *StreamRequest) (map[string]any, error) {
 	}
 	out["max_tokens"] = maxTokens
 
-	// Build system prompt blocks with ephemeral cache breakpoints
+	const maxCacheBreakpoints = 4
+	ephemeralCache := func() map[string]string { return map[string]string{"type": "ephemeral"} }
+
+	// Build system prompt blocks (cache breakpoints are allocated below so we
+	// stay within Anthropic's 4-breakpoint cap across tools, system, and messages).
 	var sysBlocks []map[string]any
+	var explicitSysCacheIdx []int
 	if req.SystemPrompt != "" && len(req.SystemSections) == 0 {
 		sysBlocks = append(sysBlocks, map[string]any{
-			"type":          "text",
-			"text":          req.SystemPrompt,
-			"cache_control": map[string]string{"type": "ephemeral"},
+			"type": "text",
+			"text": req.SystemPrompt,
 		})
+		explicitSysCacheIdx = append(explicitSysCacheIdx, 0)
 	} else {
 		if req.SystemPrompt != "" {
 			sysBlocks = append(sysBlocks, map[string]any{
@@ -176,39 +181,32 @@ func buildAnthropicPayload(req *StreamRequest) (map[string]any, error) {
 			if sec.Content == "" {
 				continue
 			}
-			b := map[string]any{
+			idx := len(sysBlocks)
+			sysBlocks = append(sysBlocks, map[string]any{
 				"type": "text",
 				"text": sec.Content,
-			}
+			})
 			if sec.CacheControl {
-				b["cache_control"] = map[string]string{"type": "ephemeral"}
+				explicitSysCacheIdx = append(explicitSysCacheIdx, idx)
 			}
-			sysBlocks = append(sysBlocks, b)
 		}
 	}
-	if len(sysBlocks) > 0 {
-		out["system"] = sysBlocks
-	}
 
-	// Build tools list (mark last tool with ephemeral cache control)
+	// Build tools list.
+	var wireTools []map[string]any
 	if len(req.Tools) > 0 {
-		tools := make([]map[string]any, 0, len(req.Tools))
-		for i, t := range req.Tools {
+		wireTools = make([]map[string]any, 0, len(req.Tools))
+		for _, t := range req.Tools {
 			schema := t.InputSchema
 			if len(schema) == 0 {
 				schema = json.RawMessage(`{"type":"object","properties":{}}`)
 			}
-			td := map[string]any{
+			wireTools = append(wireTools, map[string]any{
 				"name":         t.Name,
 				"description":  t.Description,
 				"input_schema": schema,
-			}
-			if i == len(req.Tools)-1 {
-				td["cache_control"] = map[string]string{"type": "ephemeral"}
-			}
-			tools = append(tools, td)
+			})
 		}
-		out["tools"] = tools
 	}
 
 	// Build messages, coalescing consecutive user/tool_result roles as required by Anthropic
@@ -321,6 +319,84 @@ func buildAnthropicPayload(req *StreamRequest) (map[string]any, error) {
 			}
 			appendMsg("user", []any{trBlock})
 		}
+	}
+
+	// Allocate up to 4 ephemeral cache breakpoints in Anthropic's prefix evaluation order
+	// (tools -> system -> messages):
+	//   1. Last tool definition (caches the full tool catalog)
+	//   2. Explicit CacheControl system sections (e.g. byte-stable core identity)
+	//   3. Final system section (caches instructions, skills, MCP, environment, memories)
+	//   4. Last cacheable message content block (rolling multi-turn conversation cache)
+	var lastCacheableMsgBlock map[string]any
+	for mi := len(wireMsgs) - 1; mi >= 0 && lastCacheableMsgBlock == nil; mi-- {
+		for bi := len(wireMsgs[mi].Content) - 1; bi >= 0; bi-- {
+			blk, ok := wireMsgs[mi].Content[bi].(map[string]any)
+			if !ok {
+				continue
+			}
+			bType, _ := blk["type"].(string)
+			if bType == "thinking" || bType == "redacted_thinking" {
+				continue
+			}
+			lastCacheableMsgBlock = blk
+			break
+		}
+	}
+
+	breakpointsUsed := 0
+	msgReserve := 0
+	if lastCacheableMsgBlock != nil {
+		msgReserve = 1
+	}
+
+	if len(wireTools) > 0 && breakpointsUsed < maxCacheBreakpoints-msgReserve {
+		wireTools[len(wireTools)-1]["cache_control"] = ephemeralCache()
+		breakpointsUsed++
+	}
+
+	if len(sysBlocks) > 0 {
+		lastSysIdx := len(sysBlocks) - 1
+		hasExplicitLast := false
+		for _, idx := range explicitSysCacheIdx {
+			if idx == lastSysIdx {
+				hasExplicitLast = true
+				break
+			}
+		}
+		tailReserve := 0
+		if !hasExplicitLast && len(sysBlocks) > 1 {
+			tailReserve = 1
+		}
+		markedSys := make(map[int]bool, len(explicitSysCacheIdx)+1)
+		for _, idx := range explicitSysCacheIdx {
+			if idx < 0 || idx >= len(sysBlocks) || markedSys[idx] {
+				continue
+			}
+			limit := maxCacheBreakpoints - msgReserve
+			if idx != lastSysIdx {
+				limit -= tailReserve
+			}
+			if breakpointsUsed >= limit {
+				break
+			}
+			sysBlocks[idx]["cache_control"] = ephemeralCache()
+			markedSys[idx] = true
+			breakpointsUsed++
+		}
+		if !markedSys[lastSysIdx] && breakpointsUsed < maxCacheBreakpoints-msgReserve {
+			sysBlocks[lastSysIdx]["cache_control"] = ephemeralCache()
+			breakpointsUsed++
+		}
+		out["system"] = sysBlocks
+	}
+
+	if len(wireTools) > 0 {
+		out["tools"] = wireTools
+	}
+
+	if lastCacheableMsgBlock != nil && breakpointsUsed < maxCacheBreakpoints {
+		lastCacheableMsgBlock["cache_control"] = ephemeralCache()
+		breakpointsUsed++
 	}
 
 	out["messages"] = wireMsgs

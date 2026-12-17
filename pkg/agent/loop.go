@@ -60,6 +60,13 @@ type ToolProvider interface {
 	DynamicTools() []tools.Tool
 }
 
+// DeferredToolResolver is optionally implemented by a ToolProvider (such as the
+// unified tool_search tool) to resolve a session-authorized deferred tool by
+// exact name if invoked directly, promoting it into DynamicTools for later turns.
+type DeferredToolResolver interface {
+	ResolveDeferredTool(name string) (tools.Tool, bool)
+}
+
 // Loop implements the pi-agent-style stateful Agent Loop with Steer and FollowUp control queues.
 type Loop struct {
 	cfg           LoopConfig
@@ -167,7 +174,7 @@ func (l *Loop) currentToolDefs() []ai.ToolDefinition {
 }
 
 // findTool resolves a tool by name from the static set first, then from every
-// ToolProvider's dynamic tools.
+// ToolProvider's dynamic tools, and finally via optional DeferredToolResolver.
 func (l *Loop) findTool(name string) (tools.Tool, bool) {
 	if t, ok := l.toolMap[name]; ok {
 		return t, true
@@ -175,6 +182,13 @@ func (l *Loop) findTool(name string) (tools.Tool, bool) {
 	for _, p := range l.toolProviders {
 		for _, t := range p.DynamicTools() {
 			if t != nil && t.Name() == name {
+				return t, true
+			}
+		}
+	}
+	for _, p := range l.toolProviders {
+		if r, ok := p.(DeferredToolResolver); ok {
+			if t, found := r.ResolveDeferredTool(name); found && t != nil {
 				return t, true
 			}
 		}

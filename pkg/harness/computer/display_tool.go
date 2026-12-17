@@ -70,12 +70,10 @@ func (t *DisplayTool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{
 		Name:     "computer",
 		Category: "system",
-		Description: "Control the local desktop via lossless PNG screenshots, mouse, and keyboard (powered by NexDisplay.app / nex-display).\n\n" +
-			"- Observation: `screenshot` (lossless PNG + `logical_width`/`logical_height`/`scale_factor`), `list_displays`, `active_window`, `get_cursor`.\n" +
-			"- Mouse: `click`, `dblclick` (alias `double_click`), `right_click`, `move`, `drag` (`from_x/from_y/to_x/to_y`), `scroll` (`direction`: up/down/left/right, `amount`).\n" +
-			"- Keyboard: `type` (Unicode text), `key` / `hotkey` (shortcut combos like `cmd+c`, `cmd+space`, `return`, `escape`).\n" +
-			"- Control: `wait` (`duration_ms`), `request_handoff` (pause for human login/2FA/CAPTCHA/payment).\n" +
-			"- Coordinates `(x, y)` use unified logical screen points (`logical_width × logical_height`), automatically HiDPI-normalized by `nex-display`.",
+		Description: "Control the local desktop via lossless PNG screenshots, mouse, and keyboard (NexDisplay.app / nex-display).\n\n" +
+			"- Start with `screenshot` (or `active_window`/`get_cursor`) before clicking; prefer `key`/`hotkey` shortcuts when faster.\n" +
+			"- Actions: `screenshot`, `list_displays`, `active_window`, `get_cursor`, `click`, `dblclick`/`double_click`, `right_click`, `move`, `drag` (`from_x/y`, `to_x/y`), `scroll`, `type`, `key`/`hotkey`, `wait`, `request_handoff`.\n" +
+			"- `(x, y)` use unified logical points (`logical_width × logical_height`, HiDPI-normalized). ALWAYS call `request_handoff` for login, 2FA, CAPTCHA, passwords, or payment/destructive confirmations.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {

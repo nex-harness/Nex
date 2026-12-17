@@ -150,3 +150,64 @@ func TestLoopHooksUseAdaptedToolNameAndApplyUpdatedArgs(t *testing.T) {
 		t.Fatalf("tool received args %q, want hook-updated args", gotArgs)
 	}
 }
+
+type fakeDeferredResolver struct {
+	*fakeProvider
+	deferred map[string]tools.Tool
+}
+
+func (f *fakeDeferredResolver) ResolveDeferredTool(name string) (tools.Tool, bool) {
+	t, ok := f.deferred[name]
+	if !ok {
+		return nil, false
+	}
+	f.add(t)
+	return t, true
+}
+
+func TestLoopDeferredToolResolverPromotesOnDirectCall(t *testing.T) {
+	defTool := &funcTool{name: "deferred_demo", readOnly: true, fn: func(context.Context, json.RawMessage) (tools.Result, error) {
+		return tools.Result{Output: "deferred ok"}, nil
+	}}
+	resolver := &fakeDeferredResolver{
+		fakeProvider: &fakeProvider{},
+		deferred:     map[string]tools.Tool{"deferred_demo": defTool},
+	}
+
+	prov := &scriptedProvider{turns: []func(*ai.StreamRequest) []ai.StreamEvent{
+		func(r *ai.StreamRequest) []ai.StreamEvent {
+			for _, td := range r.Tools {
+				if td.Name == "deferred_demo" {
+					t.Errorf("deferred_demo must not be in turn-1 tools before resolution")
+				}
+			}
+			return []ai.StreamEvent{{Type: ai.StreamEventDone, Message: &ai.Message{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.ToolCallBlock("c1", "deferred_demo", json.RawMessage(`{}`))}}, StopReason: ai.StopReasonToolUse}}
+		},
+		func(r *ai.StreamRequest) []ai.StreamEvent {
+			found := false
+			for _, td := range r.Tools {
+				if td.Name == "deferred_demo" {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("deferred_demo should be promoted into turn-2 req.Tools")
+			}
+			last := r.Messages[len(r.Messages)-1]
+			if last.Role != ai.RoleToolResult || last.IsError || last.PlainText() != "deferred ok" {
+				t.Errorf("unexpected deferred tool result: %+v", last)
+			}
+			return []ai.StreamEvent{{Type: ai.StreamEventDone, Message: &ai.Message{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("done")}}}}
+		},
+	}}
+
+	l := NewLoop(LoopConfig{
+		Provider:       prov,
+		PermissionMode: PermissionFullAccess,
+		Tools:          []tools.Tool{resolver},
+	}, nil)
+	msg := ai.NewUserTextMessage("go")
+	if _, err := l.Run(context.Background(), &msg); err != nil {
+		t.Fatal(err)
+	}
+}

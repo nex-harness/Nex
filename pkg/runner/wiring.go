@@ -287,6 +287,15 @@ func (w *DefaultRuntimeWiring) LocalMCPNamespaces() []string {
 	return w.mcpPool.LocalNamespaces()
 }
 
+// HasCodemodeExposureServers reports whether any enabled, workspace-visible MCP
+// server is exposed through the `codemode` JS sandbox.
+func (w *DefaultRuntimeWiring) HasCodemodeExposureServers(workspacePath string) bool {
+	if w == nil || w.mcpPool == nil {
+		return false
+	}
+	return w.mcpPool.HasExposureServers(workspacePath, "codemode")
+}
+
 // ExecuteRelayedMCPCall runs an MCP tool installed on this runner for another runner (Server relay).
 // Only MCPs configured locally (not relay entries themselves) are eligible, which prevents relay loops.
 func (w *DefaultRuntimeWiring) ExecuteRelayedMCPCall(ctx context.Context, namespace, toolName string, args json.RawMessage) (json.RawMessage, error) {
@@ -647,32 +656,9 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 	var extraTools []tools.Tool
 	var extraSections []ai.SystemSection
 
-	if node != nil {
-		for _, b := range node.ListPluginBundles() {
-			if !b.Enabled || len(b.Skills) == 0 {
-				continue
-			}
-			var sb strings.Builder
-			for _, sk := range b.Skills {
-				if sb.Len() > 0 {
-					sb.WriteString("\n\n---\n\n")
-				}
-				sb.WriteString("### Skill: ")
-				sb.WriteString(sk.Name)
-				if sk.Description != "" {
-					sb.WriteString(" — ")
-					sb.WriteString(sk.Description)
-				}
-				sb.WriteString("\n\n")
-				sb.WriteString(strings.TrimSpace(sk.ContentMD))
-			}
-			extraSections = append(extraSections, ai.SystemSection{
-				Category: agent.CatSkills,
-				Name:     "plugin_skills:" + b.ID,
-				Content:  sb.String(),
-			})
-		}
-	}
+	// Plugin bundle skills are materialized into <DataDir>/plugin-skills/ by
+	// syncPluginBundleSkills and advertised in `available_skills` for progressive
+	// disclosure instead of dumping full ContentMD into every turn's prompt.
 
 	// 0. Hot-discover workspace/user .mcp.json servers & inject effective Vault credentials into MCP processes
 	credEnv, ok := ctx.Value(sessionEnvKey{}).(map[string]string)

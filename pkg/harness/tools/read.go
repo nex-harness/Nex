@@ -43,13 +43,13 @@ func (t *ReadTool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{
 		Name:        "read",
 		Category:    "system",
-		Description: "Read a file from the local filesystem. Returns up to 2000 lines by default in `cat -n` format: each line is prefixed with its 1-based line number and a tab, which is clickable when referenced as `file_path:line_number`.\n\n- Use `offset` and `limit` to slice large files; read the region you need instead of the whole file.\n- Supports PNG, JPG, GIF, and WEBP images (returned as multimodal image content) and PDF documents (extracted page-by-page text).\n- Do NOT re-read a file immediately after `edit` or `write` to verify the change; those tools already report the result and a diff.\n- Other binary and oversized files are rejected with an explanation.",
+		Description: "Read a local file (default up to 2000 lines, 1-based line-numbered). Use `offset`/`limit` to slice large files. Also reads PNG/JPG/GIF/WEBP images and PDF text. Do not re-read right after `edit`/`write`.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				"file_path": {"type": "string", "description": "Absolute or workspace-relative path to the file"},
-				"offset": {"type": "integer", "description": "1-based line number to start reading from"},
-				"limit": {"type": "integer", "description": "Maximum number of lines to return (default 2000)"}
+				"file_path": {"type": "string", "description": "Absolute or workspace-relative file path"},
+				"offset": {"type": "integer", "description": "1-based start line"},
+				"limit": {"type": "integer", "description": "Max lines to return (default 2000)"}
 			},
 			"required": ["file_path"]
 		}`),

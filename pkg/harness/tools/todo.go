@@ -72,17 +72,16 @@ func (t *TodoWriteTool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{
 		Name:        "todo_write",
 		Category:    "system",
-		Description: "Maintain the session task list rendered live in the user's Progress panel.\n\n- Send the complete updated todo array on every call; this replaces the previous list rather than appending to it.\n- Keep exactly one item `in_progress` at a time, and mark an item `completed` only once it is genuinely done.\n- Use it to plan multi-step work and to keep the user informed as steps finish. For a single quick task, skip it.",
+		Description: "Replace the session task list shown in the Progress panel (send the full updated array; keep one item `in_progress` and mark `completed` only when done; skip for trivial single-step tasks).",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"todos": {
 					"type": "array",
-					"description": "Complete updated todo list for the current session",
 					"items": {
 						"type": "object",
 						"properties": {
-							"content": {"type": "string", "description": "Concise task description"},
+							"content": {"type": "string"},
 							"status": {"type": "string", "enum": ["pending", "in_progress", "completed"]},
 							"priority": {"type": "string", "enum": ["high", "medium", "low"]}
 						},

@@ -6,14 +6,11 @@
 package prompts
 
 import (
-	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/nex-harness/nex/pkg/ai"
@@ -34,9 +31,7 @@ const (
 	maxSkillDescriptionRunes = 200
 	maxSkillsSectionBytes    = 16 * 1024
 	maxAgentsMDBytes         = 64 * 1024
-	maxGitStatusBytes        = 4 * 1024
-	maxGitStatusLines        = 40
-	gitCommandTimeout        = time.Second
+	maxMemoriesSectionBytes  = 16 * 1024
 )
 
 // SkillInfo is a compact, deterministic description of an available skill.
@@ -46,38 +41,28 @@ type SkillInfo struct {
 	Path        string // absolute path to the skill's SKILL.md
 }
 
-// GitInfo captures the bounded, fast git snapshot shown in meta context.
-type GitInfo struct {
-	IsRepo bool
-	Branch string
-	Status string
-	Log    string
-}
-
 // SessionOptions bundles every input needed to assemble session sections.
 //
-// Only SubagentType influences the cached core "system_prompt" section. All other
-// state is emitted in "meta_context" so the cached prefix remains stable.
+// Only SubagentType and CustomPrompt influence the cached core "system_prompt"
+// section. All other state is emitted in later sections ordered from most stable
+// to most dynamic so the cached prefix stays warm.
 type SessionOptions struct {
 	RunnerID string
 	WorkDir  string
 	Shell    string // resolved shell path; detected when empty
 	Platform string // GOOS; defaults to runtime.GOOS
 	Arch     string // GOARCH; defaults to runtime.GOARCH
-	Now      time.Time
 
 	Skills            []SkillInfo
 	Memories          []string
 	ConfiguredEnvKeys []string
 	MCPNamespaces     string
-	SubagentType   string // "" = main agent; "explore"/"worker" = subagent role
-	CustomPrompt   string // optional agent-profile instructions appended to the core
+	DeferredTools     string // compact catalog of on-demand built-in tools loadable via tool_search
+	SubagentType      string // "" = main agent; "explore"/"worker"/"browser"/"computer" = subagent role
+	CustomPrompt      string // optional agent-profile instructions appended to the core
 
 	AgentsMDGlobalPath    string // defaults to ~/.nex/AGENTS.md
 	AgentsMDWorkspacePath string // defaults to multi-level discovery from <WorkDir> up to git root
-
-	// Git overrides auto-detection when non-nil (used by tests).
-	Git *GitInfo
 }
 
 // coreIdentity is the stable main-agent system prompt. It must never include
@@ -90,15 +75,14 @@ You are an agent working with the user toward their goals, using your own judgme
 Assist with authorized security testing, defensive security, CTF challenges, and educational contexts. Refuse requests to build or improve malware, exploit code intended for real-world attack, destructive or denial-of-service tooling, or to gain unauthorized access to systems or data. When a request is ambiguous, prefer the defensive or educational interpretation and briefly state what you will and will not do.
 
 # Harness
-- Output outside tool use is rendered as GitHub-flavored Markdown.
-- Tools run behind a user-selected permission mode. A denied call means the user declined it — adjust your approach instead of retrying the same call verbatim. Hooks may intercept tool calls; treat hook output as user feedback.
+- Output outside tool use is rendered as GitHub-flavored Markdown. Reference code as ` + "`file_path:line_number`" + ` — it is clickable.
+- Tools run behind a user-selected permission mode. A denied call means the user declined it — adjust your approach instead of retrying verbatim. Hooks may intercept tool calls; treat hook output as user feedback.
 - Prefer dedicated file/search tools (` + "`read`, `edit`, `write`, `grep`, `glob`" + `) over shell commands when one fits. Independent tool calls can run in parallel in a single response.
-- Keep context lean: use ` + "`grep`" + ` with ` + "`output_mode: \"files_with_matches\"`" + ` first when locating files across a repository; prefer ` + "`codemode`" + ` (when available) or filtered/piped ` + "`bash`" + ` output for batch scans and bulky test/CI logs; and delegate broad multi-file exploration to an ` + "`explore`" + ` subagent.
-- When a task requires another connected machine's OS, GPU, toolchain, browser/GUI, or local MCP, call ` + "`list_runners`" + ` to inspect available runners and delegate with ` + "`subagent(target_runner_id=...)`" + `.
-- For multi-step tasks, use ` + "`todo_write`" + ` to maintain a clear working plan rendered live in the user's Progress panel. Keep one item ` + "`in_progress`" + ` at a time and mark items ` + "`completed`" + ` when done.
-- Reference code as ` + "`file_path:line_number`" + ` — it is clickable.
+- Keep context lean: use ` + "`grep`" + ` with ` + "`output_mode: \"files_with_matches\"`" + ` first when locating files; filter/pipe bulky ` + "`bash`" + ` logs; use ` + "`codemode`" + ` (when available) to batch/filter MCP or browser calls; and delegate broad multi-file exploration to an ` + "`explore`" + ` subagent.
+- For tasks requiring another connected machine's OS, GPU, toolchain, browser/GUI, or local MCP, inspect runners via ` + "`list_runners`" + ` and delegate with ` + "`subagent(target_runner_id=...)`" + `.
+- For multi-step tasks, track progress with ` + "`todo_write`" + ` (one item ` + "`in_progress`" + ` at a time).
 
-# Context management
+# Working style
 - Write code that reads like the surrounding code: match its comment density, naming, and idiom.
 - Use neutral ` + "`they/them`" + ` pronouns when a person's pronouns haven't been stated.
 - Confirm before hard-to-reverse or outward-facing actions unless explicitly authorized. Before deleting or overwriting, look at the target. Report outcomes faithfully: never hedge verified results or hide failing test output.
@@ -115,14 +99,16 @@ func BuildSessionSections(opts SessionOptions) []ai.SystemSection {
 
 // BuildSystemSections assembles the full ordered section list from most stable
 // to most dynamic for maximum prompt-cache hit rate (inspired by pi-agent):
-//  1. system_prompt (core identity + subagent/profile, CacheControl: true)
-//  2. instructions (global + workspace AGENTS.md, stable within a session)
-//  3. skills (sorted available skills catalog)
+//  1. core (system_prompt: core identity + subagent/profile, CacheControl: true)
+//  2. instructions (global + workspace AGENTS.md / CLAUDE.md, stable within a session)
+//  3. available_skills (sorted available skills catalog)
 //  4. mcp_namespaces (enabled MCP namespaces)
-//  5. environment & memories (static workspace/OS/shell/permission info + long-term memories)
+//  5. deferred_tools (compact on-demand built-in tool catalog for tool_search)
+//  6. environment (static runner/workspace/OS/shell/env keys)
+//  7. memories (long-term memories, trailing so memory updates never bust earlier sections)
 //
-// Volatile per-turn values such as current date and git status are intentionally
-// omitted; the agent can query them on demand via bash without busting prefix caches.
+// Volatile per-turn values such as current date, git status, and per-turn session
+// references are intentionally omitted from system sections so prefix caches stay warm.
 func BuildSystemSections(opts SessionOptions) []ai.SystemSection {
 	sections := []ai.SystemSection{coreSection(opts)}
 
@@ -143,10 +129,22 @@ func BuildSystemSections(opts SessionOptions) []ai.SystemSection {
 	}
 
 	if mcp := strings.TrimSpace(opts.MCPNamespaces); mcp != "" {
+		content := mcp
+		if !strings.HasPrefix(content, "# ") {
+			content = "# MCP namespaces\n\n" + content
+		}
 		sections = append(sections, ai.SystemSection{
 			Category: CategoryMCPTools,
 			Name:     "mcp_namespaces",
-			Content:  "# MCP namespaces\n\n" + mcp,
+			Content:  content,
+		})
+	}
+
+	if deferred := strings.TrimSpace(opts.DeferredTools); deferred != "" {
+		sections = append(sections, ai.SystemSection{
+			Category: CategoryMetaContext,
+			Name:     "deferred_tools",
+			Content:  deferred,
 		})
 	}
 
@@ -155,6 +153,14 @@ func BuildSystemSections(opts SessionOptions) []ai.SystemSection {
 			Category: CategoryMetaContext,
 			Name:     "environment",
 			Content:  meta,
+		})
+	}
+
+	if mems := buildMemoriesSection(opts.Memories); mems != "" {
+		sections = append(sections, ai.SystemSection{
+			Category: CategoryMetaContext,
+			Name:     "memories",
+			Content:  mems,
 		})
 	}
 
@@ -210,6 +216,7 @@ func buildSkillsSection(skills []SkillInfo) string {
 
 	var sb strings.Builder
 	sb.WriteString("Available skills:\n")
+	sb.WriteString("When a task matches a skill below, call `read` on its `SKILL.md` file before proceeding.\n")
 	shown := 0
 	for _, sk := range cleaned {
 		if shown >= maxSkills || sb.Len() >= maxSkillsSectionBytes {
@@ -228,7 +235,7 @@ func buildSkillsSection(skills []SkillInfo) string {
 	return strings.TrimRight(sb.String(), "\n")
 }
 
-// buildMetaContext renders the session-stable environment and long-term memories.
+// buildMetaContext renders the session-stable environment block.
 // Volatile values (current date, git status/log) are intentionally omitted to
 // preserve prefix prompt-cache stability across turns and days.
 func buildMetaContext(opts SessionOptions) string {
@@ -257,23 +264,37 @@ func buildMetaContext(opts SessionOptions) string {
 		sb.WriteString("\n- Configured runtime CLI env keys: " + strings.Join(opts.ConfiguredEnvKeys, ", ") + " (injected automatically into bash/CLI processes and redacted from output; do not run env/printenv to inspect secret values)")
 	}
 
-	if len(opts.Memories) > 0 {
-		sb.WriteString("\n\n# Long-term memories\n")
-		sb.WriteString("Persistent preferences and project facts recalled from prior sessions.\n")
-		sb.WriteString("- Use `memory_read` (by `ids` or `query`) when only the compact index is shown and you need full details.\n")
-		sb.WriteString("- Use `memory_save` when the user states durable preferences, conventions, or architectural decisions (never save secrets/keys).\n")
-		sb.WriteString("- Use `memory_delete` if an existing memory is confirmed obsolete or wrong.\n")
-		memBudget := 16 * 1024
-		for _, m := range opts.Memories {
-			line := "- " + strings.TrimSpace(m) + "\n"
-			if len(line) > memBudget {
-				break
-			}
-			sb.WriteString(line)
-			memBudget -= len(line)
-		}
-	}
+	return strings.TrimRight(sb.String(), "\n")
+}
 
+// buildMemoriesSection renders the trailing long-term memories block.
+// Kept in its own section after environment so memory additions never bust
+// prompt caches for core, instructions, skills, MCP namespaces, or environment.
+func buildMemoriesSection(memories []string) string {
+	if len(memories) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("# Long-term memories\n")
+	sb.WriteString("Persistent preferences and project facts recalled from prior sessions. Load `memory_read`, `memory_save`, or `memory_delete` via `tool_search` when needed (never save secrets/keys).\n")
+	memBudget := maxMemoriesSectionBytes
+	added := 0
+	for _, m := range memories {
+		trimmed := strings.TrimSpace(m)
+		if trimmed == "" {
+			continue
+		}
+		line := "- " + trimmed + "\n"
+		if len(line) > memBudget {
+			break
+		}
+		sb.WriteString(line)
+		memBudget -= len(line)
+		added++
+	}
+	if added == 0 {
+		return ""
+	}
 	return strings.TrimRight(sb.String(), "\n")
 }
 
@@ -404,41 +425,6 @@ func instructionSearchDirs(workDir string) []string {
 	return rev
 }
 
-// ReadGitSnapshot performs the bounded (<1s per command) git probe used by meta
-// context. It never returns an error: missing git or a non-repo yields IsRepo=false.
-func ReadGitSnapshot(workDir string) GitInfo {
-	workDir = strings.TrimSpace(workDir)
-	if workDir == "" {
-		return GitInfo{}
-	}
-	if findGitRoot(workDir) == "" {
-		return GitInfo{}
-	}
-	info := GitInfo{IsRepo: true}
-	info.Branch = runGit(workDir, "rev-parse", "--abbrev-ref", "HEAD")
-	info.Status = runGit(workDir, "status", "--short")
-	info.Log = runGit(workDir, "log", "-n", "5", "--oneline")
-	if strings.TrimSpace(info.Branch) == "" && info.Status == "" && info.Log == "" {
-		// A .git entry that git refuses to read is not a usable repository.
-		return GitInfo{}
-	}
-	return info
-}
-
-func runGit(workDir string, args ...string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), gitCommandTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = workDir
-	// Keep the probe side-effect free and locale-stable.
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
-	out, err := cmd.Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimRight(string(out), "\n")
-}
-
 func readCapped(path string, maxBytes int) string {
 	if strings.TrimSpace(path) == "" {
 		return ""
@@ -475,16 +461,6 @@ func truncateUTF8(s string, maxBytes int) string {
 		cut--
 	}
 	return s[:cut] + "\n... [truncated]"
-}
-
-// truncateUTF8Lines bounds wrapped command output by bytes and line count.
-func truncateUTF8Lines(s string, maxBytes, maxLines int) string {
-	lines := strings.Split(s, "\n")
-	if maxLines > 0 && len(lines) > maxLines {
-		omitted := len(lines) - maxLines
-		lines = append(lines[:maxLines], "... ["+itoa(omitted)+" more lines omitted]")
-	}
-	return truncateUTF8(strings.Join(lines, "\n"), maxBytes)
 }
 
 // itoa avoids pulling strconv in for a handful of small non-negative integers.

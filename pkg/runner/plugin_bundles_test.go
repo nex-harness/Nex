@@ -3,6 +3,9 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -192,6 +195,9 @@ func TestBuiltinPluginsGateToolsAndGuidanceInExecutePrompt(t *testing.T) {
 	})
 
 	hasTool := func(req *ai.StreamRequest, name string) bool {
+		if req == nil {
+			return false
+		}
 		for _, td := range req.Tools {
 			if td.Name == name {
 				return true
@@ -199,13 +205,19 @@ func TestBuiltinPluginsGateToolsAndGuidanceInExecutePrompt(t *testing.T) {
 		}
 		return false
 	}
-	hasSection := func(req *ai.StreamRequest, name string) bool {
+	sectionContent := func(req *ai.StreamRequest, name string) string {
+		if req == nil {
+			return ""
+		}
 		for _, sec := range req.SystemSections {
 			if sec.Name == name {
-				return true
+				return sec.Content
 			}
 		}
-		return false
+		return ""
+	}
+	hasSection := func(req *ai.StreamRequest, name string) bool {
+		return sectionContent(req, name) != ""
 	}
 
 	// 1. browser-use disabled, computer-use enabled
@@ -220,11 +232,15 @@ func TestBuiltinPluginsGateToolsAndGuidanceInExecutePrompt(t *testing.T) {
 		t.Fatalf("ExecutePrompt 1: %v", err)
 	}
 	req1 := prov.lastReq()
-	if hasTool(req1, "browser") || hasSection(req1, "control_browser") {
-		t.Fatalf("expected browser tool and guidance omitted when browser-use disabled")
+	deferred1 := sectionContent(req1, "deferred_tools")
+	if hasTool(req1, "browser") || strings.Contains(deferred1, "`browser`") || hasSection(req1, "control_browser") {
+		t.Fatalf("expected browser tool omitted when browser-use disabled; deferred=%q", deferred1)
 	}
-	if !hasTool(req1, "computer") || !hasSection(req1, "control_computer") {
-		t.Fatalf("expected computer tool and guidance present when computer-use enabled")
+	if hasTool(req1, "computer") || hasSection(req1, "control_computer") {
+		t.Fatalf("expected computer to be deferred without duplicate control_computer section")
+	}
+	if !strings.Contains(deferred1, "`computer`") || !hasTool(req1, "tool_search") {
+		t.Fatalf("expected computer advertised in deferred_tools with tool_search when computer-use enabled; deferred=%q", deferred1)
 	}
 
 	// 2. Both disabled/excluded via empty synced bundles
@@ -236,8 +252,10 @@ func TestBuiltinPluginsGateToolsAndGuidanceInExecutePrompt(t *testing.T) {
 		t.Fatalf("ExecutePrompt 2: %v", err)
 	}
 	req2 := prov.lastReq()
-	if hasTool(req2, "browser") || hasSection(req2, "control_browser") || hasTool(req2, "computer") || hasSection(req2, "control_computer") {
-		t.Fatalf("expected neither browser nor computer tools/guidance when both excluded")
+	deferred2 := sectionContent(req2, "deferred_tools")
+	if hasTool(req2, "browser") || strings.Contains(deferred2, "`browser`") || hasSection(req2, "control_browser") ||
+		hasTool(req2, "computer") || strings.Contains(deferred2, "`computer`") || hasSection(req2, "control_computer") {
+		t.Fatalf("expected neither browser nor computer available when both excluded; deferred=%q", deferred2)
 	}
 
 	// 3. Both enabled
@@ -252,8 +270,12 @@ func TestBuiltinPluginsGateToolsAndGuidanceInExecutePrompt(t *testing.T) {
 		t.Fatalf("ExecutePrompt 3: %v", err)
 	}
 	req3 := prov.lastReq()
-	if !hasTool(req3, "browser") || !hasSection(req3, "control_browser") || !hasTool(req3, "computer") || !hasSection(req3, "control_computer") {
-		t.Fatalf("expected both browser and computer tools/guidance when both enabled")
+	deferred3 := sectionContent(req3, "deferred_tools")
+	if !strings.Contains(deferred3, "`browser`") || !strings.Contains(deferred3, "`computer`") || !hasTool(req3, "tool_search") {
+		t.Fatalf("expected both browser and computer advertised in deferred_tools when both enabled; deferred=%q", deferred3)
+	}
+	if hasSection(req3, "control_browser") || hasSection(req3, "control_computer") {
+		t.Fatalf("expected redundant control_browser/control_computer guidance sections omitted")
 	}
 }
 
@@ -352,16 +374,22 @@ func TestWorkflowBundlePluginExecutionAndRunnerEntry(t *testing.T) {
 		}
 	}
 	for _, sec := range req.SystemSections {
-		if sec.Name == "plugin_skills:qa-bundle" && sec.Content != "" {
+		if sec.Name == "plugin_skills:qa-bundle" {
+			t.Fatalf("plugin bundle skills must use progressive disclosure, not raw inline section %q", sec.Name)
+		}
+		if sec.Name == "available_skills" && strings.Contains(sec.Content, "- qa-rules: QA guidelines") && !strings.Contains(sec.Content, "Always verify regression tests.") {
 			foundSkill = true
-			break
 		}
 	}
 	if !foundTool || !foundSkill {
-		t.Fatalf("expected bundled tool (%v) and skill section (%v) mounted", foundTool, foundSkill)
+		t.Fatalf("expected bundled tool (%v) and progressive-disclosure skill index (%v) mounted", foundTool, foundSkill)
+	}
+	materializedPath := filepath.Join(node.DataDir(), "plugin-skills", "qa-bundle", "qa-rules", "SKILL.md")
+	if rawSkill, err := os.ReadFile(materializedPath); err != nil || !strings.Contains(string(rawSkill), "Always verify regression tests.") {
+		t.Fatalf("expected materialized plugin SKILL.md at %s, err=%v content=%q", materializedPath, err, string(rawSkill))
 	}
 
-	// Pruning the bundle removes the custom tool, skill section, and workflow expansion.
+	// Pruning the bundle removes the custom tool, skill catalog entry, materialized file, and workflow expansion.
 	node.ApplyConfigSnapshot(ctx, &protocol.ConfigSnapshot{
 		PluginBundlesSynced: true,
 		PluginBundles:       []protocol.PluginBundleSync{},
@@ -386,8 +414,11 @@ func TestWorkflowBundlePluginExecutionAndRunnerEntry(t *testing.T) {
 		}
 	}
 	for _, sec := range req2.SystemSections {
-		if sec.Name == "plugin_skills:qa-bundle" {
-			t.Fatalf("expected bundled skill section removed after prune")
+		if sec.Name == "available_skills" && strings.Contains(sec.Content, "qa-rules") {
+			t.Fatalf("expected bundled skill removed from available_skills after prune:\n%s", sec.Content)
 		}
+	}
+	if _, err := os.Stat(materializedPath); !os.IsNotExist(err) {
+		t.Fatalf("expected materialized plugin SKILL.md pruned from disk, stat err=%v", err)
 	}
 }

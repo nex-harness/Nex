@@ -652,18 +652,18 @@ func (t *subagentTool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{
 		Name:        "subagent",
 		Category:    "system",
-		Description: "Delegate a self-contained task to a concurrent subagent running in its own session.\n\n- Use `subagent` for broad, multi-file exploration, isolated browser automation (`agent_type: \"browser\"`), or parallel independent tasks; it is usually not worth it for a single file or a quick lookup you could do directly.\n- `agent_type: \"explore\"` is read-only and optimized for fast search. `agent_type: \"worker\"` can edit code; add `isolation: \"worktree\"` for parallel edits that must not conflict. `agent_type: \"browser\"` isolates multi-step browser tasks and visual inspection.\n- Give the subagent a self-contained prompt: it cannot see this conversation, so include the goal, relevant paths, and constraints.\n- The subagent's report is NOT shown to the user directly. Relay the key findings in your own final answer.\n- Use `send_message` to steer a running subagent or continue a finished one.\n- Never fabricate a subagent's background result; if it has not reported yet, say so.",
+		Description: "Delegate a self-contained task to a concurrent subagent in its own session (for broad exploration, isolated browser/desktop automation, or parallel work; skip for quick single-file lookups).\n\n- Roles: `explore` (read-only search), `worker` (edits; use `isolation: \"worktree\"` for parallel edits), `browser`, `computer`.\n- Prompt must be self-contained (subagents do not see this conversation). Relay key findings to the user; use `send_message` to steer/continue. Never fabricate pending background results.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				"agent_type": {"type": "string", "description": "'explore' (read-only), 'worker' (read-write), 'browser' (web UI & visual inspection), or 'computer' (desktop automation)"},
-				"prompt": {"type": "string", "description": "Self-contained task instructions for the subagent"},
-				"isolation": {"type": "string", "enum": ["shared", "worktree"], "description": "Use 'worktree' for parallel code edits without file conflicts"},
-				"run_in_background": {"type": "boolean", "description": "Run asynchronously in background and return agent_id immediately (defaults to true for remote runners)"},
-				"target_runner_id": {"type": "string", "description": "Optional remote runner_id from list_runners to execute this subagent on another connected machine"},
-				"sync_mode": {"type": "string", "enum": ["auto", "git_snapshot", "files_cas", "git_branch", "none"], "description": "Workspace sync mode for cross-runner delegation: 'auto' (default), 'git_snapshot', 'files_cas', 'git_branch', or 'none'"},
-				"preserve_cache": {"type": "boolean", "description": "Preserve dependency and build caches in target runner's persistent build slot (default true)"},
-				"target_work_dir": {"type": "string", "description": "Optional explicit workspace path on the target runner (implies sync_mode='none' if sync_mode is omitted)"}
+				"agent_type": {"type": "string", "description": "'explore' (read-only), 'worker' (edits), 'browser', or 'computer'"},
+				"prompt": {"type": "string", "description": "Self-contained task instructions"},
+				"isolation": {"type": "string", "enum": ["shared", "worktree"], "description": "'worktree' for conflict-free parallel edits"},
+				"run_in_background": {"type": "boolean", "description": "Run async and return agent_id (default true for remote runners)"},
+				"target_runner_id": {"type": "string", "description": "Remote runner_id from list_runners"},
+				"sync_mode": {"type": "string", "enum": ["auto", "git_snapshot", "files_cas", "git_branch", "none"], "description": "Cross-runner workspace sync mode (default 'auto')"},
+				"preserve_cache": {"type": "boolean", "description": "Reuse target runner build cache slot (default true)"},
+				"target_work_dir": {"type": "string", "description": "Explicit target runner workspace path (implies sync_mode='none')"}
 			},
 			"required": ["prompt"]
 		}`),
@@ -726,11 +726,11 @@ func (t *sendMessageTool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{
 		Name:        "send_message",
 		Category:    "system",
-		Description: "Send a follow-up or steering message to a subagent by `agent_id`.\n\n- If the subagent is still running, the message is delivered as steering that redirects its current work.\n- If it has finished, the message resumes that subagent's existing session with its full history, instead of spawning a new one.\n- Always relay the resulting findings to the user yourself; the subagent's output is not surfaced to them directly.",
+		Description: "Steer a running subagent or resume a finished one with its full history by `agent_id`. Relay key findings to the user yourself.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				"to": {"type": "string", "description": "Target subagent agent_id (e.g. sub_...)"},
+				"to": {"type": "string", "description": "Subagent agent_id (e.g. sub_...)"},
 				"message": {"type": "string", "description": "Follow-up or steering instruction"}
 			},
 			"required": ["to", "message"]
@@ -765,7 +765,7 @@ func (t *listRunnersTool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{
 		Name:        "list_runners",
 		Category:    "system",
-		Description: "Discover connected Nex Runners, their capabilities (OS, CPU/RAM/GPU, toolchains, browser/GUI, local MCPs), delegation policy, and matched git repo paths so you can delegate cross-machine subagent tasks with `subagent(target_runner_id=...)`.",
+		Description: "List connected Nex Runners (OS, CPU/RAM/GPU, toolchains, browser/GUI, local MCPs, delegation policy, matched git repos) for `subagent(target_runner_id=...)`.",
 		InputSchema: json.RawMessage(`{"type": "object", "properties": {}}`),
 	}
 }

@@ -431,3 +431,157 @@ func TestOpenAIResponsesToolResultImageSerialization(t *testing.T) {
 		t.Fatalf("expected plain string output when no images, got %#v", secondOut["output"])
 	}
 }
+
+func countAnthropicCacheBreakpoints(t *testing.T, payload map[string]any) int {
+	t.Helper()
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	count := 0
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			if _, ok := x["cache_control"]; ok {
+				count++
+			}
+			for _, child := range x {
+				walk(child)
+			}
+		case []any:
+			for _, child := range x {
+				walk(child)
+			}
+		}
+	}
+	walk(decoded)
+	return count
+}
+
+func TestAnthropicPayloadFourCacheBreakpoints(t *testing.T) {
+	req := &StreamRequest{
+		Model: "claude-sonnet-4-5",
+		SystemSections: []SystemSection{
+			{Category: "system_prompt", Name: "core", Content: "Core identity", CacheControl: true},
+			{Category: "meta_context", Name: "instructions", Content: "Workspace rules"},
+			{Category: "skills", Name: "available_skills", Content: "Available skills"},
+			{Category: "meta_context", Name: "environment", Content: "Env"},
+		},
+		Tools: []ToolDefinition{
+			{Name: "read", Description: "Read file", InputSchema: json.RawMessage(`{"type":"object"}`)},
+			{Name: "bash", Description: "Run bash", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		},
+		Messages: []Message{
+			NewUserTextMessage("hello"),
+			{
+				Role: RoleAssistant,
+				Content: []ContentBlock{
+					ThinkingBlock("hmm", "sig_1"),
+					ToolCallBlock("tc1", "read", json.RawMessage(`{"file_path":"a.go"}`)),
+				},
+			},
+			NewToolResultMessage("tc1", "read", "package main", false),
+		},
+	}
+
+	payload, err := buildAnthropicPayload(req)
+	if err != nil {
+		t.Fatalf("buildAnthropicPayload: %v", err)
+	}
+
+	if got := countAnthropicCacheBreakpoints(t, payload); got != 4 {
+		t.Fatalf("expected exactly 4 cache breakpoints, got %d", got)
+	}
+
+	raw, _ := json.Marshal(payload)
+	var decoded map[string]any
+	_ = json.Unmarshal(raw, &decoded)
+
+	// 1. Last tool marked
+	toolsList := decoded["tools"].([]any)
+	if _, ok := toolsList[0].(map[string]any)["cache_control"]; ok {
+		t.Fatalf("first tool should not have cache_control")
+	}
+	if _, ok := toolsList[1].(map[string]any)["cache_control"]; !ok {
+		t.Fatalf("last tool missing cache_control")
+	}
+
+	// 2. Core (index 0) and final system block (index 3) marked; middle blocks unmarked
+	sysList := decoded["system"].([]any)
+	if _, ok := sysList[0].(map[string]any)["cache_control"]; !ok {
+		t.Fatalf("system[0] (core) missing cache_control")
+	}
+	if _, ok := sysList[1].(map[string]any)["cache_control"]; ok {
+		t.Fatalf("system[1] should not have cache_control")
+	}
+	if _, ok := sysList[3].(map[string]any)["cache_control"]; !ok {
+		t.Fatalf("last system block missing cache_control")
+	}
+
+	// 3. Last message block marked
+	msgs := decoded["messages"].([]any)
+	lastMsg := msgs[len(msgs)-1].(map[string]any)
+	lastBlocks := lastMsg["content"].([]any)
+	if _, ok := lastBlocks[len(lastBlocks)-1].(map[string]any)["cache_control"]; !ok {
+		t.Fatalf("last message block missing cache_control")
+	}
+}
+
+func TestAnthropicPayloadCapsBreakpointsAndSkipsThinking(t *testing.T) {
+	req := &StreamRequest{
+		Model: "claude-sonnet-4-5",
+		SystemSections: []SystemSection{
+			{Category: "system_prompt", Content: "s0", CacheControl: true},
+			{Category: "meta_context", Content: "s1", CacheControl: true},
+			{Category: "skills", Content: "s2", CacheControl: true},
+			{Category: "meta_context", Content: "s3", CacheControl: true},
+			{Category: "meta_context", Content: "s4"},
+		},
+		Tools: []ToolDefinition{
+			{Name: "read", Description: "Read", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		},
+		Messages: []Message{
+			NewUserTextMessage("hi"),
+			{
+				Role: RoleAssistant,
+				Content: []ContentBlock{
+					TextBlock("answer"),
+					ThinkingBlock("internal", "sig_x"),
+				},
+			},
+		},
+	}
+
+	payload, err := buildAnthropicPayload(req)
+	if err != nil {
+		t.Fatalf("buildAnthropicPayload: %v", err)
+	}
+	if got := countAnthropicCacheBreakpoints(t, payload); got > 4 {
+		t.Fatalf("exceeded Anthropic 4-breakpoint limit: got %d", got)
+	}
+
+	raw, _ := json.Marshal(payload)
+	var decoded map[string]any
+	_ = json.Unmarshal(raw, &decoded)
+
+	// Verify thinking block was skipped and the preceding text block received cache_control.
+	msgs := decoded["messages"].([]any)
+	lastMsg := msgs[len(msgs)-1].(map[string]any)
+	blocks := lastMsg["content"].([]any)
+	if _, ok := blocks[1].(map[string]any)["cache_control"]; ok {
+		t.Fatalf("thinking block must not receive cache_control")
+	}
+	if _, ok := blocks[0].(map[string]any)["cache_control"]; !ok {
+		t.Fatalf("expected non-thinking text block to receive cache_control")
+	}
+	// Final system section must still be cached despite excessive explicit CacheControl flags.
+	sysList := decoded["system"].([]any)
+	if _, ok := sysList[len(sysList)-1].(map[string]any)["cache_control"]; !ok {
+		t.Fatalf("final system block missing cache_control under cap")
+	}
+}

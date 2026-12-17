@@ -11,6 +11,7 @@ const EXPLORE_TOOL_NAMES = new Set([
   'memory_list',
   'memory_read',
   'todo_read',
+  'tool_search',
   'webfetch',
   'websearch',
 ]);

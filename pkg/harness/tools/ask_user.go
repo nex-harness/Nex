@@ -103,56 +103,33 @@ func (t *AskUserQuestionTool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{
 		Name:        "ask_user_question",
 		Category:    "system",
-		Description: "Ask the user one or more structured clarifying questions in the interactive UI card and wait for their answers. Use when requirements, design trade-offs, or target choices are genuinely ambiguous. Supports `select` (choices with optional descriptions and custom answer input), `confirm` (yes/no), `input` (free text), and multi-question paginated prompts via `questions`.",
+		Description: "Ask the user one or more structured clarifying questions in the interactive UI card and wait for answers. Use when requirements, trade-offs, or target choices are genuinely ambiguous.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
-				"header": {"type": "string", "description": "Optional short category/tag badge shown next to the question (e.g., 'Architecture', 'Testing')"},
-				"question": {"type": "string", "description": "Clear, concise question title shown to the user"},
-				"message": {"type": "string", "description": "Optional additional context or details"},
-				"kind": {"type": "string", "enum": ["select", "confirm", "input"], "description": "Prompt type (defaults to 'select' if options are provided, otherwise 'input')"},
-				"options": {
-					"type": "array",
-					"items": {
-						"oneOf": [
-							{"type": "string"},
-							{
-								"type": "object",
-								"properties": {
-									"label": {"type": "string", "description": "Short bold option label"},
-									"description": {"type": "string", "description": "Concise muted explanation shown beside or under the label"}
-								},
-								"required": ["label"]
-							}
-						]
-					},
-					"description": "List of selectable options when kind='select' (strings or {label, description} objects)"
-				},
-				"multi_select": {"type": "boolean", "description": "Allow selecting multiple options for this question"},
-				"allow_custom": {"type": "boolean", "description": "Whether to show an inline custom answer text input row (defaults to true for select)"},
-				"default_value": {"type": "string", "description": "Optional default answer"},
-				"placeholder": {"type": "string", "description": "Optional input placeholder"},
 				"questions": {
 					"type": "array",
-					"description": "Optional list of multiple paginated questions shown sequentially inside the question card (< 1 / N >)",
+					"minItems": 1,
+					"description": "One or more questions rendered inside the interactive card",
 					"items": {
 						"type": "object",
 						"properties": {
 							"id": {"type": "string"},
-							"header": {"type": "string"},
-							"question": {"type": "string"},
-							"message": {"type": "string"},
-							"kind": {"type": "string", "enum": ["select", "confirm", "input"]},
-							"options": {"type": "array"},
+							"header": {"type": "string", "description": "Short tag badge (e.g. 'Architecture')"},
+							"question": {"type": "string", "description": "Clear, concise question"},
+							"message": {"type": "string", "description": "Optional context"},
+							"kind": {"type": "string", "enum": ["select", "confirm", "input"], "description": "Defaults to 'select' if options provided, else 'input'"},
+							"options": {"type": "array", "description": "Selectable choices (strings or {label, description} objects)"},
 							"multi_select": {"type": "boolean"},
-							"allow_custom": {"type": "boolean"},
-							"placeholder": {"type": "string"},
-							"default_value": {"type": "string"}
+							"allow_custom": {"type": "boolean", "description": "Show custom text input (default true for select)"},
+							"default_value": {"type": "string"},
+							"placeholder": {"type": "string"}
 						},
 						"required": ["question"]
 					}
 				}
-			}
+			},
+			"required": ["questions"]
 		}`),
 	}
 }

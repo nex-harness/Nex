@@ -176,6 +176,17 @@ func ApplyVisibility(sk *DiscoveredSkill, rules map[string]store.SkillVisibility
 
 // VisiblePromptSkills returns the deduplicated, visibility-filtered skills to advertise in the LLM system prompt.
 func VisiblePromptSkills(opts DiscoverOptions) []prompts.SkillInfo {
+	return visiblePromptSkillsFiltered(opts, false)
+}
+
+// VisibleWorkspacePromptSkills returns only workspace-scoped visible skills
+// (used for lightweight read-only subagents like `explore` so unrelated
+// user-global skills do not inflate every search fan-out).
+func VisibleWorkspacePromptSkills(opts DiscoverOptions) []prompts.SkillInfo {
+	return visiblePromptSkillsFiltered(opts, true)
+}
+
+func visiblePromptSkillsFiltered(opts DiscoverOptions, workspaceOnly bool) []prompts.SkillInfo {
 	opts.IncludeContent = false
 	discovered := Discover(opts)
 	out := make([]prompts.SkillInfo, 0, len(discovered))
@@ -184,6 +195,9 @@ func VisiblePromptSkills(opts DiscoverOptions) []prompts.SkillInfo {
 			continue
 		}
 		if !sk.WorkspaceEnabled {
+			continue
+		}
+		if workspaceOnly && sk.Scope != "workspace" {
 			continue
 		}
 		out = append(out, prompts.SkillInfo{
