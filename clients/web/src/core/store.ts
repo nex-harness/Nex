@@ -165,6 +165,13 @@ function isSessionRunnerOffline(
   return runner?.status === 'offline';
 }
 
+/** Fallback run start time for a Server-confirmed active run whose replay lost agent_start. */
+function sessionRunStartedAt(meta: SessionRecord): number {
+  const ts = meta.last_active_at;
+  if (!ts) return Date.now();
+  return ts < 1e12 ? ts * 1000 : ts;
+}
+
 /** Rebuild subscriptions from live UI state. Evicted history has no replay cursor. */
 export function sessionSubscriptionIds(state: Pick<AppState,
   'activeSessionId' | 'streams' | 'rightTabs' | 'childSessionsByParent' | 'followUpQueues'
@@ -3158,6 +3165,11 @@ export const useNexStore = create<AppState>((set, get) => ({
         hasMoreHistory: firstSeq > 1 && (evs || []).length >= INITIAL_SESSION_EVENTS_LIMIT,
         loadingOlderHistory: false,
       };
+      // The events endpoint only returns the newest page, so a long active run's
+      // agent_start can be outside the window. Server metadata is authoritative.
+      if (meta?.status === 'running' && !st.running) {
+        st = { ...st, running: true, runStartedAt: st.runStartedAt ?? sessionRunStartedAt(meta) };
+      }
       if (
         meta &&
         meta.status !== 'running' &&
@@ -3321,6 +3333,11 @@ export const useNexStore = create<AppState>((set, get) => ({
       hasMoreHistory: firstSeq > 1 && (evs || []).length >= INITIAL_SESSION_EVENTS_LIMIT,
       loadingOlderHistory: false,
     };
+    // A tail-only event page can miss the original agent_start, so replay reports
+    // running=false for long active sessions; the Server's session status wins.
+    if (meta?.status === 'running' && !st.running) {
+      st = { ...st, running: true };
+    }
     // If server metadata marks session as idle (e.g., forked or completed historical session),
     // ensure no trailing item or dangling tool call stays stuck in streaming/running state (which also blocks Shiki highlight!).
     if (
@@ -3407,11 +3424,6 @@ export const useNexStore = create<AppState>((set, get) => ({
               selectedModelId: resolvedModel.modelId,
               thinkingEffort: resolvedEffort,
               permissionMode: resolvedPerm,
-            }
-          : {}),
-        ...(latestMeta?.status === 'running' && !st.running && (evs || []).length > 0
-          ? {
-              sessions: s.sessions.map((it) => (it.id === sessionId ? { ...it, status: 'idle' } : it)),
             }
           : {}),
         streams: pruneSessionStreams(

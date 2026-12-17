@@ -521,6 +521,14 @@ export function applySessionEvent(
       }
       break;
 
+    case 'turn_start':
+      // History is replayed from the newest page only, so a long run's original
+      // agent_start may be outside the window. Any turn marker proves the run is
+      // still active until its closing agent_end.
+      running = true;
+      if (!runStartedAt) runStartedAt = eventTimestamp();
+      break;
+
     case 'agent_end': {
       running = false;
       runStartedAt = undefined;
@@ -1643,6 +1651,13 @@ export function applySessionEvents(
           delete uiBadges['hook_continue'];
           delete uiBadges['auto-continue'];
         }
+        break;
+
+      case 'turn_start':
+        // Same as agent_start: a replayed page may start mid-run, and every turn
+        // marker keeps the run active until the closing agent_end.
+        running = true;
+        if (!runStartedAt) runStartedAt = eventTimestamp();
         break;
 
       case 'agent_end': {

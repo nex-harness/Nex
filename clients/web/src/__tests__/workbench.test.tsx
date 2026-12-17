@@ -5,6 +5,7 @@ import { MarkdownRenderer } from '../features/MarkdownRenderer';
 import { BROWSER_BINARY_SCREENCAST, decodePTYBinaryFrame, encodePTYBinaryFrame, PTY_BINARY_STDOUT } from '../core/protocol';
 import { applySessionEvent, applySessionEvents, emptyStreamState } from '../core/reducer';
 import {
+  type AppState,
   sessionSubscriptionIds,
   pruneSessionStreams,
   persistActiveSessionId,
@@ -16,6 +17,7 @@ import {
   useNexStore,
 } from '../core/store';
 import { wsClient } from '../core/wsClient';
+import type { SessionRecord } from '../core/types';
 import { formatEffortValue } from '../core/effort';
 import { resolveSubagentChildSession } from '../core/sessionRefs';
 import { createHostBridge, hostBridge } from '../host/bridge';
@@ -24,9 +26,11 @@ import { computeTurnTickLayout } from '../features/ConversationPane';
 import { ConversationStatusPanel } from '../features/ConversationStatusPanel';
 
 let originalBootstrap: (() => Promise<void>) | null = null;
+let originalEnsureSessionStream: AppState['ensureSessionStream'] | null = null;
 
 beforeAll(() => {
   originalBootstrap = useNexStore.getState().bootstrap;
+  originalEnsureSessionStream = useNexStore.getState().ensureSessionStream;
 });
 
 beforeEach(() => {
@@ -35,6 +39,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  // Some tests swap ensureSessionStream for a spy; never leak it into later tests.
+  if (originalEnsureSessionStream && useNexStore.getState().ensureSessionStream !== originalEnsureSessionStream) {
+    useNexStore.setState({ ensureSessionStream: originalEnsureSessionStream });
+  }
 });
 
 afterAll(() => {
@@ -5131,6 +5139,128 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       wsClient.disconnect();
       sendSpy.mockRestore();
       globalThis.WebSocket = origWS;
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('keeps a long-running session active when the newest event page misses agent_start', async () => {
+    const origFetch = globalThis.fetch;
+    const sendSpy = vi.spyOn(wsClient, 'sendEnvelope').mockImplementation(() => 'cli_mock');
+    const base = 1700000000000;
+    // /events?limit=1000 returns only the newest page, so the original agent_start is gone.
+    const tailEvents = [
+      { session_id: 'sess_long_running', seq: 1401, turn_idx: 200, event_type: 'turn_start', payload: {}, created_at: base + 10 },
+      { session_id: 'sess_long_running', seq: 1402, turn_idx: 200, event_type: 'message_start', payload: {}, created_at: base + 11 },
+      {
+        session_id: 'sess_long_running',
+        seq: 1403,
+        turn_idx: 200,
+        event_type: 'message_end',
+        payload: {
+          message: {
+            role: 'assistant',
+            content: [{ type: 'tool_call', tool_call_id: 'tc_long', tool_name: 'bash', arguments: { command: 'sleep 5' } }],
+          },
+        },
+        created_at: base + 12,
+      },
+      { session_id: 'sess_long_running', seq: 1404, turn_idx: 200, event_type: 'tool_execution_start', payload: { tool_call_id: 'tc_long', tool_name: 'bash' }, created_at: base + 13 },
+    ];
+    // A freshly dispatched prompt only has the user message on the Server until the Runner emits agent_start.
+    const dispatchedEvents = [
+      {
+        session_id: 'sess_dispatch_race',
+        seq: 1,
+        turn_idx: 0,
+        event_type: 'message_end',
+        payload: { message: { role: 'user', content: [{ type: 'text', text: 'first message' }] } },
+        created_at: base + 30,
+      },
+    ];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/sess_long_running/events')) {
+        return new Response(JSON.stringify(tailEvents), { status: 200 });
+      }
+      if (url.includes('/sess_dispatch_race/events')) {
+        return new Response(JSON.stringify(dispatchedEvents), { status: 200 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }) as typeof fetch;
+
+    const sessionRecord = (id: string, title: string, lastActiveAt: number): SessionRecord => ({
+      id,
+      runner_id: 'run_target',
+      depth: 0,
+      title,
+      workspace_path: '/tmp/ws',
+      agent_profile_slug: 'main',
+      model_id: 'm1',
+      provider_id: 'p1',
+      permission_mode: 'interactive',
+      status: 'running',
+      latest_context_tokens: 0,
+      context_window_limit: 128000,
+      created_at: base,
+      updated_at: lastActiveAt,
+      last_active_at: lastActiveAt,
+    });
+
+    try {
+      useNexStore.setState({
+        wsConnected: true,
+        activeSessionId: '',
+        selectedRunnerId: 'run_target',
+        streams: {},
+        sessions: [
+          sessionRecord('sess_long_running', 'Long running session', base + 13),
+          sessionRecord('sess_dispatch_race', 'Just dispatched', base + 30),
+        ],
+      });
+
+      // 1. selectSession: replay alone cannot see agent_start; Server status keeps the run active
+      //    and the session row must not be downgraded to idle.
+      await act(async () => {
+        await useNexStore.getState().selectSession('sess_long_running');
+      });
+      let stream = useNexStore.getState().streams['sess_long_running'];
+      expect(stream.running).toBe(true);
+      expect(stream.runStartedAt).toBe(base + 10);
+      expect(useNexStore.getState().sessions.find((s) => s.id === 'sess_long_running')?.status).toBe('running');
+
+      // 2. ensureSessionStream (fresh client) keeps the same tail-only page running.
+      useNexStore.setState((s) => {
+        const nextStreams = { ...s.streams };
+        delete nextStreams['sess_long_running'];
+        return { streams: nextStreams };
+      });
+      await act(async () => {
+        await useNexStore.getState().ensureSessionStream('sess_long_running');
+      });
+      stream = useNexStore.getState().streams['sess_long_running'];
+      expect(stream.running).toBe(true);
+      expect(stream.runStartedAt).toBe(base + 10);
+
+      // 3. Prompt dispatched but agent_start not persisted yet: Server running status still wins.
+      useNexStore.setState({ activeSessionId: 'sess_dispatch_race' });
+      await act(async () => {
+        await useNexStore.getState().ensureSessionStream('sess_dispatch_race');
+      });
+      stream = useNexStore.getState().streams['sess_dispatch_race'];
+      expect(stream.running).toBe(true);
+      expect(stream.runStartedAt).toBe(base + 30);
+
+      // 4. Reducer replay: turn markers keep a tail page active, the closing agent_end ends it.
+      expect(applySessionEvents(emptyStreamState(), 'run_target', tailEvents).running).toBe(true);
+      expect(
+        applySessionEvents(emptyStreamState(), 'run_target', [
+          ...tailEvents,
+          { session_id: 'sess_long_running', seq: 1405, turn_idx: 200, event_type: 'agent_end', payload: { reason: 'completed' }, created_at: base + 20 },
+        ]).running,
+      ).toBe(false);
+    } finally {
+      wsClient.disconnect();
+      sendSpy.mockRestore();
       globalThis.fetch = origFetch;
     }
   });
