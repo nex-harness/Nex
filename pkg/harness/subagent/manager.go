@@ -172,6 +172,16 @@ func (m *Manager) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 	m.mu.Unlock()
 
 	targetID := strings.TrimSpace(req.TargetRunnerID)
+	if targetID == "" && rem != nil {
+		// ACP-backed roles (acp-<agent>) only exist on the Runners where that agent is
+		// installed and logged in. When the caller did not name a Runner, let the Runner
+		// pick: local first, otherwise the first online Runner that has it.
+		if resolver, ok := m.exec.(interface {
+			ResolveSubagentRunner(context.Context, string) string
+		}); ok {
+			targetID = resolver.ResolveSubagentRunner(ctx, req.AgentType)
+		}
+	}
 	if targetID != "" && (rem == nil || targetID != rem.LocalRunnerID()) {
 		if rem == nil {
 			return "", fmt.Errorf("cross-runner delegation to %q is not available on this runner", targetID)

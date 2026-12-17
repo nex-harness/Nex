@@ -34,3 +34,13 @@ func AgentFromModelRef(ref string) (string, bool) {
 	}
 	return rest, true
 }
+
+// AgentFromSubagentSlug maps an `acp-<agent>` agent_type slug back to the ACP agent id.
+// It reports false for every other subagent role slug.
+func AgentFromSubagentSlug(slug string) (string, bool) {
+	rest, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(slug)), SubagentSlugPrefix)
+	if !ok || rest == "" {
+		return "", false
+	}
+	return rest, true
+}

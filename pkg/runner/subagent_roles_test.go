@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/nex-harness/nex/pkg/acp"
+	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/store"
 )
 
@@ -94,5 +95,56 @@ func TestACPRunnersFor(t *testing.T) {
 	n.syncACPAgents(ctx, []acp.Config{{RunnerID: "run_a", AgentID: "grok", Enabled: true}})
 	if got := n.acpRunnersFor(ctx, "grok"); len(got) != 1 || got[0] != "run_a" {
 		t.Fatalf("expected local fallback run_a, got %v", got)
+	}
+}
+
+func TestLocalFirstRunnerIDs(t *testing.T) {
+	if got := localFirstRunnerIDs("run_b", []string{"run_a", "run_b", "run_c"}); len(got) != 3 || got[0] != "run_b" || got[1] != "run_a" || got[2] != "run_c" {
+		t.Fatalf("expected local runner first, got %v", got)
+	}
+	// Not available locally: order untouched.
+	if got := localFirstRunnerIDs("run_z", []string{"run_a", "run_b"}); got[0] != "run_a" || got[1] != "run_b" {
+		t.Fatalf("expected untouched order, got %v", got)
+	}
+	if got := localFirstRunnerIDs("", []string{"run_a"}); len(got) != 1 || got[0] != "run_a" {
+		t.Fatalf("unexpected result %v", got)
+	}
+}
+
+// With multiple Runners hosting the same ACP agent the choice must be deterministic and
+// respect delegation policy: local first (handled by acpRunnersFor), otherwise the first
+// online Runner that allows delegation.
+func TestPickSubagentRunner(t *testing.T) {
+	candidates := []string{"run_a", "run_b", "run_c", "run_d"}
+	infos := []protocol.TeamRunnerInfo{
+		{RunnerID: "run_a", Status: "offline", DelegationPolicy: "allow"},
+		{RunnerID: "run_b", Status: "online", DelegationPolicy: "read_only"},
+		{RunnerID: "run_c", Status: "online", DelegationPolicy: "allow"},
+		{RunnerID: "run_d", Status: "online", DelegationPolicy: "deny"},
+	}
+	if got := pickSubagentRunner(candidates, infos); got != "run_c" {
+		t.Fatalf("expected first online allow runner (run_c), got %q", got)
+	}
+	// No usable candidate: empty so the caller stays local and surfaces the local error.
+	if got := pickSubagentRunner([]string{"run_a", "run_d"}, infos); got != "" {
+		t.Fatalf("expected no pick, got %q", got)
+	}
+	// Empty policy defaults to allow.
+	if got := pickSubagentRunner([]string{"run_x"}, []protocol.TeamRunnerInfo{{RunnerID: "run_x", Status: "online"}}); got != "run_x" {
+		t.Fatalf("expected default-allow pick, got %q", got)
+	}
+}
+
+func TestAgentFromSubagentSlug(t *testing.T) {
+	if id, ok := acp.AgentFromSubagentSlug("acp-grok"); !ok || id != "grok" {
+		t.Fatalf("expected grok, got %q %v", id, ok)
+	}
+	if id, ok := acp.AgentFromSubagentSlug("ACP-Agy"); !ok || id != "agy" {
+		t.Fatalf("expected agy, got %q %v", id, ok)
+	}
+	for _, slug := range []string{"explore", "worker", "acp-", "code-reviewer", ""} {
+		if _, ok := acp.AgentFromSubagentSlug(slug); ok {
+			t.Fatalf("expected %q not to be an ACP role", slug)
+		}
 	}
 }

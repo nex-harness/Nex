@@ -1300,6 +1300,28 @@ func acpSubagentCapability(agentID string) string {
 	}
 }
 
+// localFirstRunnerIDs puts this Runner at the head of the list so the prompt reads
+// "run here first, then these others" — matching the actual delegation order.
+func localFirstRunnerIDs(localID string, runnerIDs []string) []string {
+	localID = strings.TrimSpace(localID)
+	if localID == "" || len(runnerIDs) < 2 {
+		return runnerIDs
+	}
+	out := make([]string, 0, len(runnerIDs))
+	hasLocal := false
+	for _, id := range runnerIDs {
+		if id == localID {
+			hasLocal = true
+			continue
+		}
+		out = append(out, id)
+	}
+	if !hasLocal {
+		return runnerIDs
+	}
+	return append([]string{localID}, out...)
+}
+
 // isBuiltinSubagentSlug reports whether a profile slug is one of the four canonical
 // built-in roles that are always listed above (legacy aliases like "reviewer" stay
 // custom so their own profile description and prompt are still advertised).
@@ -1327,7 +1349,7 @@ func subagentRoleInfos(ctx context.Context, n *Node) []prompts.SubagentRoleInfo 
 		info := prompts.SubagentRoleInfo{Slug: slug}
 		if agentID, ok := acp.AgentFromModelRef(p.ModelRef); ok {
 			info.Summary = acpSubagentCapability(agentID)
-			info.Runners = n.acpRunnersFor(ctx, agentID)
+			info.Runners = localFirstRunnerIDs(n.cfg.RunnerID, n.acpRunnersFor(ctx, agentID))
 		} else {
 			info.Summary = strings.TrimSpace(p.Description)
 			if info.Summary == "" {

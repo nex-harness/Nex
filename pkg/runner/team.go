@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/nex-harness/nex/pkg/acp"
 	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/harness/subagent"
@@ -78,9 +79,11 @@ func (w *DefaultRuntimeWiring) LocalRunnerID() string {
 	return w.node.cfg.RunnerID
 }
 
-func (w *DefaultRuntimeWiring) ListRunners(ctx context.Context, workDir string) (string, error) {
+// listRunnerInfos fetches every registered Runner with live status, delegation policy and
+// environment hints from the Server.
+func (w *DefaultRuntimeWiring) listRunnerInfos(ctx context.Context, workDir string) ([]protocol.TeamRunnerInfo, error) {
 	if w == nil || w.node == nil || !w.node.IsOnline() {
-		return "", fmt.Errorf("runner is offline; cannot discover remote runners")
+		return nil, fmt.Errorf("runner is offline; cannot discover remote runners")
 	}
 	repoURL := ""
 	if strings.TrimSpace(workDir) != "" && isGitDir(workDir) {
@@ -91,27 +94,90 @@ func (w *DefaultRuntimeWiring) ListRunners(ctx context.Context, workDir string) 
 		RepoRemoteURL: repoURL,
 	})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	resp, err := w.node.CallServerRPC(ctx, env, 10*time.Second)
 	if err != nil {
-		return "", fmt.Errorf("list_runners RPC failed: %w", err)
+		return nil, fmt.Errorf("list_runners RPC failed: %w", err)
 	}
 	var out protocol.TeamRunnersResultPayload
 	if err := json.Unmarshal(resp.Payload, &out); err != nil {
-		return "", fmt.Errorf("invalid list_runners response: %w", err)
+		return nil, fmt.Errorf("invalid list_runners response: %w", err)
 	}
 	if out.Error != "" {
-		return "", fmt.Errorf("%s", out.Error)
+		return nil, fmt.Errorf("%s", out.Error)
+	}
+	return out.Runners, nil
+}
+
+func (w *DefaultRuntimeWiring) ListRunners(ctx context.Context, workDir string) (string, error) {
+	infos, err := w.listRunnerInfos(ctx, workDir)
+	if err != nil {
+		return "", err
 	}
 	b, err := json.MarshalIndent(map[string]any{
 		"self_runner_id": w.node.cfg.RunnerID,
-		"runners":        out.Runners,
+		"runners":        infos,
 	}, "", "  ")
 	if err != nil {
 		return "", err
 	}
 	return string(b), nil
+}
+
+// ResolveSubagentRunner picks the Runner an ACP-backed subagent should run on when the
+// caller did not name one. ACP agents are installed and logged in per machine, so a
+// role like `acp-grok` may only exist on some Runners: stay local when this Runner has
+// it, otherwise use the first online Runner where it is enabled and cross-runner
+// delegation is allowed. Returns "" to stay on this Runner.
+func (w *DefaultRuntimeWiring) ResolveSubagentRunner(ctx context.Context, agentType string) string {
+	if w == nil || w.node == nil {
+		return ""
+	}
+	agentID, ok := acp.AgentFromSubagentSlug(agentType)
+	if !ok {
+		return ""
+	}
+	candidates := w.node.acpRunnersFor(ctx, agentID)
+	if len(candidates) == 0 {
+		return ""
+	}
+	for _, runnerID := range candidates {
+		if runnerID == w.node.cfg.RunnerID {
+			return ""
+		}
+	}
+	infos, err := w.listRunnerInfos(ctx, "")
+	if err != nil {
+		return ""
+	}
+	return pickSubagentRunner(candidates, infos)
+}
+
+// pickSubagentRunner returns the first candidate that is online and allows delegation
+// ("allow" policy only: "read_only" would reject a worker-shaped ACP child, "deny" is
+// explicit). Candidates keep their deterministic order, so the choice is reproducible.
+func pickSubagentRunner(candidates []string, infos []protocol.TeamRunnerInfo) string {
+	usable := make(map[string]bool, len(infos))
+	for _, info := range infos {
+		if info.Status != "online" {
+			continue
+		}
+		policy := strings.ToLower(strings.TrimSpace(info.DelegationPolicy))
+		if policy == "" {
+			policy = "allow"
+		}
+		if policy != "allow" {
+			continue
+		}
+		usable[info.RunnerID] = true
+	}
+	for _, runnerID := range candidates {
+		if usable[runnerID] {
+			return runnerID
+		}
+	}
+	return ""
 }
 
 func sanitizeRefSegment(s string) string {

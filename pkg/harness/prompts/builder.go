@@ -194,6 +194,7 @@ func buildSubagentRolesSection(roles []SubagentRoleInfo) string {
 	sb.WriteString("# Subagent roles\n\n")
 	sb.WriteString("`subagent(agent_type=...)` accepts:\n")
 	written := 0
+	hasRunnerScoped := false
 	for _, role := range roles {
 		slug := strings.TrimSpace(role.Slug)
 		if slug == "" {
@@ -207,12 +208,16 @@ func buildSubagentRolesSection(roles []SubagentRoleInfo) string {
 		}
 		if runners := cleanRoleRunners(role.Runners); len(runners) > 0 {
 			sb.WriteString(" [runners: " + strings.Join(runners, ", ") + "]")
+			hasRunnerScoped = true
 		}
 		sb.WriteByte('\n')
 		written++
 	}
 	if written == 0 {
 		return ""
+	}
+	if hasRunnerScoped {
+		sb.WriteString("\n`[runners: …]` lists the Runners where that external agent is installed and enabled (listed local first). Omit `target_runner_id` to use this Runner when listed, otherwise the first online Runner that allows delegation is chosen automatically.")
 	}
 	return strings.TrimSpace(sb.String())
 }

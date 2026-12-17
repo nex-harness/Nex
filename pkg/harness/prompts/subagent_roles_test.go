@@ -27,8 +27,17 @@ func TestBuildSubagentRolesSection(t *testing.T) {
 			t.Fatalf("missing %q in section:\n%s", want, got)
 		}
 	}
-	if !strings.HasSuffix(got, "- `reviewer`") {
-		t.Fatalf("expected trailing role without summary, got:\n%s", got)
+	if !strings.Contains(got, "- `reviewer`\n") {
+		t.Fatalf("expected role without summary, got:\n%s", got)
+	}
+	// Runner-scoped roles get the delegation hint.
+	if !strings.Contains(got, "target_runner_id") || !strings.Contains(got, "chosen automatically") {
+		t.Fatalf("expected runner hint, got:\n%s", got)
+	}
+	// Roles without runners do not emit the hint at all.
+	plain := buildSubagentRolesSection([]SubagentRoleInfo{{Slug: "explore", Summary: "search"}})
+	if strings.Contains(plain, "target_runner_id") {
+		t.Fatalf("unexpected runner hint without ACP roles:\n%s", plain)
 	}
 }
 
