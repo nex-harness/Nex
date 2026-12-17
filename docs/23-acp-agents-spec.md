@@ -8,7 +8,7 @@
 
 - 每台 Runner 单独配置。固定预设 `grok` → `grok agent stdio`，`agy` → `agy acp --process-per-session`。优先查 PATH，也查用户的 `.local/bin`、`.grok/bin`。使用直接 argv 启动，不接受浏览器传来的命令、任意参数、环境变量或二进制路径。继承 CLI 登录所需的最小环境，隔离 Runner 机密。已有官方 CLI 登录直接复用，登录缺失时明确提示在相应 Runner 使用官方 CLI 登录。Nex 不提取、不跨机同步第三方登录令牌，不做裸模型代理或账号轮询。
 - 沿用 `provider_id` 的持久化和网络字段，以 `acp:grok`、`acp:agy` 标识独立执行后端。保留 `model_id`，无公开模型时用 `default` 表示由 Agent 选择。`acp:` 保留给 ACP，禁止走原生模型解析、模型组、LLM Proxy 及原生侧的隐式计费请求。原生会话不需要迁移。禁止已建立的会话静默跨后端、跨 Runner 或丢失历史，切换到另一引擎时需开新会话。未启用、离线、登录过期或版本不匹配时明确报错。
-- 设置按 Runner 展示版本、协商结果、认证方式、模型和可用能力。启用后自动探测，支持手动刷新。探测可建空会话获得 `configOptions` 与 `modes`，不得发测试提示词。按 `category` 识别 `model`、`thought_level` 和 `mode`，使用实际 `id` 写入配置，兼容旧 `models.availableModels` 与 `modes.availableModes`。工具授权和协议探测分离，默认所有 Nex 工具组关闭。权限模式通过 ACP `session/set_config_option`（`mode`）或旧版 `session/set_mode` 控制，按会话持久化 `acp_mode`；Agent 未声明模式时沿用 CLI 默认规则并显示 CLI 权限，Agent 声明的模式不在列表中时 fail-closed，不能静默降级。没有等价保证时拒绝 Nex 只读和计划模式，不能把 CLI 已自行放行的操作描述成 Nex 可以全程拦截。
+- 设置按 Runner 展示版本、协商结果、认证方式、模型和可用能力。启用后自动探测，支持手动刷新。探测可建空会话获得 `configOptions` 与 `modes`，不得发测试提示词。按 `category` 识别 `model`、`thought_level` 和 `mode`，使用实际 `id` 写入配置，兼容旧 `models.availableModels` 与 `modes.availableModes`。工具授权和协议探测分离，默认所有 Nex 工具组关闭。权限模式通过 ACP `session/set_config_option`（`mode`）或旧版 `session/set_mode` 控制，按会话持久化 `acp_mode`；Agent 未声明模式时沿用 CLI 默认规则并显示 CLI 权限，Agent 声明的模式不在列表中时 fail-closed，不能静默降级。对未通过 ACP 暴露完整权限模式的 CLI，补充启动参数级模式（agy 的 full-access/turbo 使用 `--dangerously-skip-permissions`，grok 使用 `--permission-mode`），切换模式时自动剥离旧参数，避免界面模式与实际权限不一致。没有等价保证时拒绝 Nex 只读和计划模式，不能把 CLI 已自行放行的操作描述成 Nex 可以全程拦截。
 
 ## 接口约定
 

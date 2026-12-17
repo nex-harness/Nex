@@ -296,6 +296,7 @@ func ProbeWithCommand(ctx context.Context, agentID, customCmd, cwd string) (Prob
 			}
 		}
 	}
+	augmentProbeModes(agentID, customCmd, &res)
 	return res, nil
 }
 
