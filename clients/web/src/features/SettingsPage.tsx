@@ -66,6 +66,7 @@ import { SettingsWorkflows } from './SettingsWorkflows';
 import { ClassifierSettingsCard, ImageGenerationSettingsCard, VoiceInputSettingsCard } from './SettingsMultimodal';
 import { SettingsRemoteAccessSection } from './SettingsRemoteAccess';
 import { SettingsStorageBackupSection } from './SettingsStorageBackup';
+import { WebSearchSettingsSection } from './SettingsWebSearch';
 import { RunnersSettingsSection } from './SettingsRunners';
 
 /* -------------------------------------------------------------------------- */
@@ -184,6 +185,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'plugins', icon: Blocks, titleKey: 'settings.plugins.title', descKey: 'settings.plugins.desc', groupKey: 'settings.group.agentCapabilities' },
   { id: 'mcp', icon: Cable, titleKey: 'settings.mcp.title', descKey: 'settings.mcp.desc', groupKey: 'settings.group.agentCapabilities' },
   { id: 'skills', icon: WandSparkles, titleKey: 'settings.skills.title', descKey: 'settings.skills.desc', groupKey: 'settings.group.agentCapabilities' },
+  { id: 'websearch', icon: Globe, titleKey: 'settings.webSearch.title', descKey: 'settings.webSearch.desc', groupKey: 'settings.group.agentCapabilities' },
   { id: 'workflows', icon: Workflow, titleKey: 'settings.workflows.title', descKey: 'settings.workflows.desc', groupKey: 'settings.group.agentCapabilities' },
   { id: 'automations', icon: AlarmClock, titleKey: 'settings.automations.title', descKey: 'settings.automations.desc', groupKey: 'settings.group.agentCapabilities' },
 
@@ -388,6 +390,7 @@ export function SettingsPage() {
           {activeMeta.id === 'skills' && (
             <SkillsAndPluginsSection mode="skills" onFlash={showFlash} />
           )}
+          {activeMeta.id === 'websearch' && <WebSearchSettingsSection onFlash={showFlash} />}
           {activeMeta.id === 'workflows' && <SettingsWorkflows onFlash={showFlash} />}
           {activeMeta.id === 'automations' && <AutomationsSection onFlash={showFlash} />}
           {activeMeta.id === 'usage' && <UsageAnalyticsSection />}

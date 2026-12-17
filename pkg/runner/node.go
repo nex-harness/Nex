@@ -212,6 +212,7 @@ type Node struct {
 	pendingUI       map[string]chan protocol.UIResolvePayload
 	pendingRPC      map[string]chan protocol.Envelope
 	memoryCfg       protocol.MemoryConfigSync
+	webSearchCfg    protocol.WebSearchConfigSync
 	goalCfg         protocol.GoalConfigSync
 	turnLimitsCfg   *protocol.TurnLimitsConfigSync
 
@@ -1431,6 +1432,11 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 	if snap.MemorySettings != nil {
 		n.mu.Lock()
 		n.memoryCfg = *snap.MemorySettings
+		n.mu.Unlock()
+	}
+	if snap.WebSearchSettings != nil {
+		n.mu.Lock()
+		n.webSearchCfg = *snap.WebSearchSettings
 		n.mu.Unlock()
 	}
 	if snap.BrowserSettings != nil && n.cfg.Browser != nil {

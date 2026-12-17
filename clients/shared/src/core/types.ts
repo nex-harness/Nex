@@ -216,6 +216,9 @@ export interface UserPreferences {
   stt_model?: string;
   stt_language?: string;
   stt_auto_send?: boolean;
+  web_search_backend?: 'auto' | 'duckduckgo' | 'searxng' | 'deepseek' | string;
+  web_search_searx_url?: string;
+  web_search_provider_id?: string;
   models_dev_url?: string;
 }
 
@@ -1035,6 +1038,7 @@ export type SettingsSectionId =
   | 'plugins'
   | 'mcp'
   | 'skills'
+  | 'websearch'
   | 'workflows'
   | 'automations'
   | 'usage'

@@ -258,8 +258,11 @@ type UserPreferences struct {
 	STTAPIKey                    string                      `json:"stt_api_key,omitempty"`    // API key (server-side only)
 	STTModel                     string                      `json:"stt_model,omitempty"`      // e.g. gpt-4o-mini-transcribe, whisper-1, whisper-large-v3-turbo
 	STTLanguage                  string                      `json:"stt_language,omitempty"`   // "" (auto) | "zh" | "en" | etc.
-	STTAutoSend                  bool                        `json:"stt_auto_send"`            // Auto-send transcribed text immediately
-	ModelsDevURL                 string                      `json:"models_dev_url,omitempty"` // Custom models.dev JSON URL (empty => https://models.dev/api.json)
+	STTAutoSend                  bool                        `json:"stt_auto_send"`               // Auto-send transcribed text immediately
+	WebSearchBackend             string                      `json:"web_search_backend"`          // "auto" (env SearXNG or DuckDuckGo) | "duckduckgo" | "searxng" | "deepseek"
+	WebSearchSearxURL            string                      `json:"web_search_searx_url"`        // SearXNG endpoint used by the "searxng" backend
+	WebSearchProviderID          string                      `json:"web_search_provider_id"`      // Provider used by the "deepseek" backend (must point at api.deepseek.com)
+	ModelsDevURL                 string                      `json:"models_dev_url,omitempty"`    // Custom models.dev JSON URL (empty => https://models.dev/api.json)
 }
 
 func DefaultUserPreferences() UserPreferences {
@@ -318,6 +321,9 @@ func DefaultUserPreferences() UserPreferences {
 		STTModel:                     "gpt-4o-mini-transcribe",
 		STTLanguage:                  "",
 		STTAutoSend:                  false,
+		WebSearchBackend:             "auto",
+		WebSearchSearxURL:            "",
+		WebSearchProviderID:          "",
 	}
 }
 

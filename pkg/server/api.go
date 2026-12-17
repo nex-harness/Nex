@@ -337,6 +337,14 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 		}
 		prefs.GoalVerifierProviderID = strings.TrimSpace(prefs.GoalVerifierProviderID)
 		prefs.GoalVerifierModelID = strings.TrimSpace(prefs.GoalVerifierModelID)
+		prefs.WebSearchBackend = strings.ToLower(strings.TrimSpace(prefs.WebSearchBackend))
+		switch prefs.WebSearchBackend {
+		case WebSearchBackendDuckDuckGo, WebSearchBackendSearxNG, WebSearchBackendDeepSeek:
+		default:
+			prefs.WebSearchBackend = WebSearchBackendAuto
+		}
+		prefs.WebSearchSearxURL = strings.TrimSpace(prefs.WebSearchSearxURL)
+		prefs.WebSearchProviderID = strings.TrimSpace(prefs.WebSearchProviderID)
 		if err := s.store.SaveUserPreferences(r.Context(), prefs); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return

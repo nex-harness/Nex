@@ -552,6 +552,7 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionId>([
   'plugins',
   'mcp',
   'skills',
+  'websearch',
   'workflows',
   'automations',
   'usage',

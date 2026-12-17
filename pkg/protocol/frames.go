@@ -546,6 +546,16 @@ type MultimodalConfigSync struct {
 	JevAutoRouterEnabled       bool                              `json:"jev_auto_router_enabled,omitempty"`
 }
 
+// WebSearchConfigSync distributes web search backend preferences from Server to Runners.
+// Backend "deepseek" resolves the bound provider on the Runner (see DeepSeekSearchPath),
+// so no plaintext key is carried here beyond what the provider snapshot already holds.
+type WebSearchConfigSync struct {
+	Backend            string `json:"backend,omitempty"`              // "auto" | "duckduckgo" | "searxng" | "deepseek"
+	SearxURL           string `json:"searx_url,omitempty"`            // SearXNG endpoint for the "searxng" backend
+	DeepSeekProviderID string `json:"deepseek_provider_id,omitempty"` // Provider bound to the "deepseek" backend
+	DeepSeekSearchPath string `json:"deepseek_search_path,omitempty"` // Path appended to the provider base URL (e.g. "v1/tools/search")
+}
+
 // GoalConfigSync carries Goal Mode runtime settings from Server to Runner.
 type GoalConfigSync struct {
 	MaxRounds                int    `json:"max_rounds,omitempty"`
@@ -626,6 +636,7 @@ type ConfigSnapshot struct {
 	DisplaySettings      *DisplayConfigSync                   `json:"display_settings,omitempty"`
 	ComputerSettings     *ComputerConfigSync                  `json:"computer_settings,omitempty"`
 	MultimodalSettings   *MultimodalConfigSync                `json:"multimodal_settings,omitempty"`
+	WebSearchSettings    *WebSearchConfigSync                 `json:"web_search_settings,omitempty"`
 	GoalSettings         *GoalConfigSync                      `json:"goal_settings,omitempty"`
 	TurnLimits           *TurnLimitsConfigSync                `json:"turn_limits,omitempty"`
 	GlobalInstructions   *string                              `json:"global_instructions,omitempty"`

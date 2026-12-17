@@ -521,6 +521,8 @@ func (n *Node) ExecutePrompt(
 			t.Restore(restored.todos)
 		case *tools.BashTool:
 			t.SetExtraEnv(sessionEnv)
+		case *tools.WebSearchTool:
+			t.Configure(n.webSearchToolConfig(parentCtx))
 		}
 	}
 	memStore := &runnerMemoryStore{node: n}

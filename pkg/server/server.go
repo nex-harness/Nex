@@ -525,6 +525,14 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		}
 		return false
 	}
+	// Raw (pre-sanitization) records for providers this runner can see; config sync helpers
+	// need the upstream base URLs that server_proxy rewriting hides.
+	allowedProviders := make([]store.ProviderRecord, 0, len(providers))
+	for _, p := range providers {
+		if providerAllowed(p) {
+			allowedProviders = append(allowedProviders, p)
+		}
+	}
 	// Strip plaintext API keys for providers configured in server_proxy mode and exclude
 	// providers that are restricted to other runners!
 	sanitizedProviders := make([]store.ProviderRecord, 0, len(providers))
@@ -776,6 +784,7 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 			JevAutoApproveEnabled:      prefs.JevAutoApproveEnabled,
 			JevAutoRouterEnabled:       prefs.JevAutoRouterEnabled,
 		},
+		WebSearchSettings: buildWebSearchConfigSync(prefs, allowedProviders),
 		GoalSettings: &protocol.GoalConfigSync{
 			MaxRounds:                prefs.GoalMaxRounds,
 			MaxTurnsPerRound:         prefs.GoalMaxTurnsPerRound,
