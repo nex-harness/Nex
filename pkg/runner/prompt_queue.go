@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"errors"
 )
 
 // Register before loading history and hold the slot until the final idle write.
@@ -15,9 +14,9 @@ type promptSlot struct {
 
 func (n *Node) acquirePrompt(ctx context.Context, id string) (context.Context, func(), error) {
 	n.mu.Lock()
-	if n.draining {
+	if err := n.promptRejectErrorLocked(); err != nil {
 		n.mu.Unlock()
-		return nil, nil, errors.New("runner is draining for update")
+		return nil, nil, err
 	}
 	if n.promptQueues == nil {
 		n.promptQueues = make(map[string][]*promptSlot)

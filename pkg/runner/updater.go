@@ -284,10 +284,11 @@ drainForceCh:
 		}
 	}()
 
-	// Manual upgrades (Force: true) only drain active AI turns/sessions so lingering idle
+	// Manual upgrades (Force: true) only wait on active AI turns/sessions so lingering idle
 	// PTYs or browser tabs never stall user-triggered upgrades for 10 minutes.
 	includeAux := !payload.Force
-	if count, desc := u.blockingWorkload(includeAux); mode == "when_idle" && count > 0 {
+	forceImmediate := mode == "immediate"
+	if count, desc := u.blockingWorkload(includeAux); !forceImmediate && count > 0 {
 		msg := "waiting for active tasks to become idle"
 		if desc != "" {
 			msg = "waiting for " + desc
@@ -298,7 +299,8 @@ drainForceCh:
 			TargetVersion: payload.TargetVersion,
 			Message:       msg,
 		})
-		if err := u.waitForIdle(ctx, includeAux); err != nil {
+		escalated, err := u.waitForIdle(ctx, includeAux)
+		if err != nil {
 			u.emitStatus(ctx, protocol.RunnerUpdateStatusPayload{
 				RequestID:     payload.RequestID,
 				Phase:         "failed",
@@ -306,6 +308,9 @@ drainForceCh:
 				Error:         err.Error(),
 			})
 			return
+		}
+		if escalated {
+			forceImmediate = true
 		}
 	}
 
@@ -366,6 +371,53 @@ drainForceCh:
 		return
 	}
 
+	select {
+	case <-u.forceImmediateCh:
+		forceImmediate = true
+	default:
+	}
+
+	// Atomically guard the brief binary swap/restart window once workload is idle.
+	// If a new task started while waiting or downloading, keep waiting for idle
+	// instead of blocking or interrupting it.
+	for {
+		ok, w := u.node.TryBeginRestart(includeAux, forceImmediate)
+		if ok {
+			break
+		}
+		desc := w.Describe(includeAux)
+		msg := "waiting for active tasks to become idle"
+		if desc != "" {
+			msg = "waiting for " + desc
+		}
+		u.emitStatus(ctx, protocol.RunnerUpdateStatusPayload{
+			RequestID:     payload.RequestID,
+			Phase:         "draining",
+			TargetVersion: payload.TargetVersion,
+			Message:       msg,
+		})
+		escalated, err := u.waitForIdle(ctx, includeAux)
+		if err != nil {
+			_ = os.Remove(stagedPath)
+			u.emitStatus(ctx, protocol.RunnerUpdateStatusPayload{
+				RequestID:     payload.RequestID,
+				Phase:         "failed",
+				TargetVersion: payload.TargetVersion,
+				Error:         err.Error(),
+			})
+			return
+		}
+		if escalated {
+			forceImmediate = true
+		}
+	}
+	restartClearedOnErr := true
+	defer func() {
+		if restartClearedOnErr {
+			u.node.CancelRestart()
+		}
+	}()
+
 	u.emitStatus(ctx, protocol.RunnerUpdateStatusPayload{
 		RequestID:     payload.RequestID,
 		Phase:         "installing",
@@ -397,8 +449,10 @@ drainForceCh:
 	})
 
 	drainingClearedOnErr = false
+	restartClearedOnErr = false
 	if err := u.swapAndRestartFn(ctx, currentExe, stagedPath, backupPath, &nextState); err != nil {
 		drainingClearedOnErr = true
+		restartClearedOnErr = true
 		_ = u.saveState(prevState)
 		u.emitStatus(ctx, protocol.RunnerUpdateStatusPayload{
 			RequestID:     payload.RequestID,
@@ -410,7 +464,7 @@ drainForceCh:
 	}
 }
 
-func (u *Updater) waitForIdle(ctx context.Context, includeAux bool) error {
+func (u *Updater) waitForIdle(ctx context.Context, includeAux bool) (bool, error) {
 	deadline := time.NewTimer(u.drainTimeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(u.drainPollInterval)
@@ -419,18 +473,18 @@ func (u *Updater) waitForIdle(ctx context.Context, includeAux bool) error {
 	for {
 		count, desc := u.blockingWorkload(includeAux)
 		if count == 0 {
-			return nil
+			return false, nil
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		case <-u.forceImmediateCh:
-			return nil
+			return true, nil
 		case <-deadline.C:
 			if desc != "" {
-				return fmt.Errorf("timed out waiting for runner workload to become idle (still active: %s)", desc)
+				return false, fmt.Errorf("timed out waiting for runner workload to become idle (still active: %s)", desc)
 			}
-			return errors.New("timed out waiting for runner workload to become idle")
+			return false, errors.New("timed out waiting for runner workload to become idle")
 		case <-ticker.C:
 		}
 	}

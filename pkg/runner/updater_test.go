@@ -148,7 +148,7 @@ func TestUpdaterSHA256MismatchRejected(t *testing.T) {
 	}
 }
 
-func TestUpdaterWhenIdleDrainsAndRejectsNewPrompts(t *testing.T) {
+func TestUpdaterWhenIdleDrainsWithoutBlockingNewPrompts(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -201,27 +201,106 @@ func TestUpdaterWhenIdleDrainsAndRejectsNewPrompts(t *testing.T) {
 		t.Fatal("expected runner to enter draining mode")
 	}
 
-	// New prompts should be rejected while draining
-	if _, err := node.ExecutePrompt(ctx, protocol.PromptPayload{Text: "hello"}, "chat", false); err == nil || !strings.Contains(err.Error(), "draining") {
-		t.Fatalf("expected draining error for new ExecutePrompt, got %v", err)
+	// Waiting for idle must NOT block creating/starting new tasks
+	if err := node.PromptRejectError(); err != nil {
+		t.Fatalf("expected new prompts to be allowed while waiting for idle, got %v", err)
+	}
+	_, releaseNewPrompt, err := node.acquirePrompt(ctx, "sess_new_during_drain")
+	if err != nil {
+		t.Fatalf("expected acquirePrompt to succeed while waiting for idle, got %v", err)
 	}
 
-	// Swap must not proceed while activeTurns == 1
-	select {
-	case <-swapped:
-		t.Fatal("swap proceeded before workload drained to 0")
-	case <-time.After(40 * time.Millisecond):
-	}
-
-	// Finish active turn -> update proceeds immediately
+	// Even after the original turn finishes, the update must keep waiting for the new task
 	node.mu.Lock()
-	node.activeTurns = 0
+	node.activeTurns--
 	node.mu.Unlock()
 
 	select {
 	case <-swapped:
+		t.Fatal("swap proceeded while newly created prompt was still active")
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	// Finish the newly created task -> workload reaches 0 -> update proceeds immediately
+	releaseNewPrompt()
+
+	select {
+	case <-swapped:
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for swap after workload drained")
+		t.Fatal("timed out waiting for swap after all tasks completed")
+	}
+}
+
+func TestUpdaterWhenIdleRewaitsIfNewPromptStartsDuringDownload(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	bin := []byte("valid-binary")
+	sum := sha256.Sum256(bin)
+	wantSHA := hex.EncodeToString(sum[:])
+
+	dlStarted := make(chan struct{})
+	dlContinue := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(dlStarted)
+		<-dlContinue
+		_, _ = w.Write(bin)
+	}))
+	defer srv.Close()
+
+	node, err := NewNode(Config{
+		RunnerID:    "run_dl_new_prompt",
+		ServerWSURL: "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/runner",
+		DataDir:     t.TempDir(),
+		Version:     "0.1.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+
+	swapped := make(chan struct{}, 1)
+	node.updater.drainPollInterval = 10 * time.Millisecond
+	node.updater.smokeCheckFn = func(ctx context.Context, binPath string) error { return nil }
+	node.updater.swapAndRestartFn = func(ctx context.Context, currentExe, stagedPath, backupPath string, state *UpdateState) error {
+		close(swapped)
+		return nil
+	}
+
+	node.updater.TriggerAsync(ctx, protocol.RunnerUpdatePayload{
+		RequestID:      "req_dl_new_prompt",
+		TargetVersion:  "0.2.0",
+		ExpectedSHA256: wantSHA,
+		DownloadURLs:   []string{"/api/v1/runners/binary/linux/amd64"},
+		Mode:           "when_idle",
+	})
+
+	select {
+	case <-dlStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for download to start")
+	}
+
+	// Start a new task while the update binary is downloading
+	_, releaseNewPrompt, err := node.acquirePrompt(ctx, "sess_during_download")
+	if err != nil {
+		t.Fatalf("expected acquirePrompt to succeed during download, got %v", err)
+	}
+	close(dlContinue)
+
+	// Swap must wait until the newly started task finishes
+	select {
+	case <-swapped:
+		t.Fatal("swap interrupted task that started during download")
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	releaseNewPrompt()
+
+	select {
+	case <-swapped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for swap after task finished")
 	}
 }
 

@@ -204,6 +204,8 @@ type Node struct {
 	activeTurns     int
 	activePTYs      map[string]bool
 	draining        bool
+	restarting      bool
+	closed          bool
 	pendingApproval map[string]pendingToolApproval
 	pendingUI       map[string]chan protocol.UIResolvePayload
 	pendingRPC      map[string]chan protocol.Envelope
@@ -755,17 +757,92 @@ func (n *Node) AbortSession(ctx context.Context, sessionID string) {
 	}
 }
 
-// IsDraining reports whether the runner is draining workload prior to an update restart.
+// IsDraining reports whether the runner is waiting for idle / draining workload prior to an update restart.
 func (n *Node) IsDraining() bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.draining
 }
 
-// SetDraining toggles draining mode (new prompts are rejected while draining).
+// SetDraining toggles update draining status (observational; waiting for idle does not block new prompts).
 func (n *Node) SetDraining(v bool) {
 	n.mu.Lock()
 	n.draining = v
+	n.mu.Unlock()
+}
+
+func (n *Node) promptRejectErrorLocked() error {
+	if n.closed {
+		return errors.New("runner is shutting down")
+	}
+	if n.restarting {
+		return errors.New("runner is restarting for update")
+	}
+	return nil
+}
+
+// PromptRejectError returns a non-nil error only when the node is actively
+// restarting for an update swap or shutting down. Waiting for idle during a
+// when_idle update does not block new tasks.
+func (n *Node) PromptRejectError() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.promptRejectErrorLocked()
+}
+
+// TryBeginRestart atomically marks the node as restarting when blocking workload
+// is zero (or unconditionally when forceImmediate is true), preventing new
+// prompts from starting during the brief binary swap and restart window.
+func (n *Node) TryBeginRestart(includeAux bool, forceImmediate bool) (bool, WorkloadSummary) {
+	if forceImmediate {
+		n.mu.Lock()
+		n.restarting = true
+		n.mu.Unlock()
+		return true, WorkloadSummary{}
+	}
+
+	extPTYs := 0
+	browsers := 0
+	if includeAux {
+		if c, ok := n.cfg.PTY.(activeWorkCounter); ok {
+			extPTYs = c.ActiveCount()
+		}
+		if c, ok := n.cfg.Browser.(activeWorkCounter); ok {
+			browsers = c.ActiveCount()
+		}
+	}
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	turns := n.activeTurns
+	if len(n.activeSessions) > turns {
+		turns = len(n.activeSessions)
+	}
+	ptys := len(n.activePTYs)
+	if extPTYs > ptys {
+		ptys = extPTYs
+	}
+	w := WorkloadSummary{
+		Turns:    turns,
+		PTYs:     ptys,
+		Browsers: browsers,
+	}
+	blocking := w.Turns
+	if includeAux {
+		blocking = w.Total()
+	}
+	if blocking > 0 {
+		return false, w
+	}
+	n.restarting = true
+	return true, w
+}
+
+// CancelRestart clears the restarting guard if the binary swap fails so the
+// runner can keep accepting prompts.
+func (n *Node) CancelRestart() {
+	n.mu.Lock()
+	n.restarting = false
 	n.mu.Unlock()
 }
 
@@ -833,6 +910,7 @@ func (n *Node) ActiveWorkCount() int {
 func (n *Node) Close() error {
 	n.mu.Lock()
 	n.draining = true
+	n.closed = true
 	for _, queue := range n.promptQueues {
 		for _, slot := range queue {
 			slot.cancel()
@@ -1549,8 +1627,8 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 			if p.PermissionMode != "" && !agent.PermissionMode(p.PermissionMode).ClientSelectable() {
 				return
 			}
-			if n.IsDraining() {
-				errEnv, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "runner is draining for update"})
+			if rejectErr := n.PromptRejectError(); rejectErr != nil {
+				errEnv, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": rejectErr.Error()})
 				errEnv.SessionID = p.SessionID
 				errEnv.ReplyTo = env.ID
 				_ = n.sendEnvelope(ctx, errEnv)

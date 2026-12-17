@@ -209,7 +209,7 @@ flowchart TD
    - 若 `AutoUpdateAllowed == true && UpdateStatus == "update_available"`：触发 `when_idle` 模式升级。
 2. **忙碌检测与 Drain**：
    - `Node` 统计当前活跃执行数：`activeTurns + activePTYs + activeBrowserSessions`。
-   - 当 `Mode == "when_idle"` 且活跃数 > 0：Runner 进入 `draining` 状态，拒绝新的 `session.prompt`（或通知 Server 暂缓），等待活跃任务自然结束后立即开始下载与替换；同时上报 `phase = "draining"`。
+   - 当 `Mode == "when_idle"` 且活跃数 > 0：Runner 进入 `draining` 状态并上报 `phase = "draining"`，**不阻塞新的 `session.prompt` 任务创建**，待所有活跃任务（含等待或下载期间新建的任务）自然结束后再进入原子替换与重启阶段。
    - 当 `Mode == "immediate"`（`update_required` 或用户在 UI 强制点击立即升级）：立刻中止等待并开始下载替换。
 3. **单飞锁 & 冷却期**：同一时刻只允许一个更新 goroutine 运行；若最近同一 `ExpectedSHA256` 已回滚失败，设置退避冷却（5min -> 15min -> 60min），避免无限重启风暴。
 
