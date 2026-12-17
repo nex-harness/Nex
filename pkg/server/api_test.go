@@ -921,36 +921,67 @@ func TestWebSearchPreferencesRoundTripAndSnapshot(t *testing.T) {
 	srv, ts, _ := newTestServer(t, http.DefaultClient)
 
 	_ = postJSON(t, ts.URL+"/api/v1/providers", store.ProviderRecord{
-		ID: "ds", Name: "DeepSeek", Driver: ai.DriverOpenAIChat, BaseURL: "https://api.deepseek.com/v1", Enabled: true,
+		ID: "ds", Name: "DeepSeek", Driver: ai.DriverOpenAIChat, BaseURL: "https://api.deepseek.com/v1", APIKey: "sk-ds", Enabled: true,
 	})
 	_ = postJSON(t, ts.URL+"/api/v1/providers", store.ProviderRecord{
-		ID: "or", Name: "OpenRouter", Driver: ai.DriverOpenAIChat, BaseURL: "https://openrouter.ai/api/v1", Enabled: true,
+		ID: "or", Name: "OpenRouter", Driver: ai.DriverOpenAIChat, BaseURL: "https://openrouter.ai/api/v1", APIKey: "sk-or", Enabled: true,
 	})
 
-	// The backend is normalized and the bound provider survives.
-	req, err := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/preferences",
-		strings.NewReader(`{"web_search_backend":" DeepSeek ","web_search_provider_id":" ds ","web_search_searx_url":" http://searx.local/search "}`))
+	// 1. Default preferences (auto) reuse the configured DeepSeek official credentials.
+	snap, err := srv.buildConfigSnapshot(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	if snap.WebSearchSettings == nil || snap.WebSearchSettings.Backend != "deepseek" ||
+		snap.WebSearchSettings.DeepSeekProviderID != "ds" || snap.WebSearchSettings.DeepSeekSearchPath != "tools/search" {
+		t.Fatalf("expected automatic DeepSeek reuse in snapshot, got %+v", snap.WebSearchSettings)
+	}
+
+	statusResp, err := http.Get(ts.URL + "/api/v1/websearch/status")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("PUT /api/v1/preferences status=%d", resp.StatusCode)
+	defer statusResp.Body.Close()
+	var status struct {
+		ConfiguredBackend string `json:"configured_backend"`
+		Backend           string `json:"backend"`
+		ProviderID        string `json:"provider_id"`
+		ProviderName      string `json:"provider_name"`
 	}
-	var saved store.UserPreferences
-	if err := json.NewDecoder(resp.Body).Decode(&saved); err != nil {
+	if err := json.NewDecoder(statusResp.Body).Decode(&status); err != nil {
 		t.Fatal(err)
 	}
+	if status.ConfiguredBackend != "auto" || status.Backend != "deepseek" || status.ProviderID != "ds" || status.ProviderName != "DeepSeek" {
+		t.Fatalf("unexpected websearch status: %+v", status)
+	}
+
+	// 2. The backend is normalized and the bound provider survives.
+	putPrefs := func(body string) store.UserPreferences {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/preferences", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PUT /api/v1/preferences status=%d", resp.StatusCode)
+		}
+		var saved store.UserPreferences
+		if err := json.NewDecoder(resp.Body).Decode(&saved); err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	}
+	saved := putPrefs(`{"web_search_backend":" DeepSeek ","web_search_provider_id":" ds ","web_search_searx_url":" http://searx.local/search "}`)
 	if saved.WebSearchBackend != "deepseek" || saved.WebSearchProviderID != "ds" || saved.WebSearchSearxURL != "http://searx.local/search" {
 		t.Fatalf("unexpected web search prefs: %+v", saved)
 	}
-
-	snap, err := srv.buildConfigSnapshot(context.Background(), "")
+	snap, err = srv.buildConfigSnapshot(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -959,36 +990,41 @@ func TestWebSearchPreferencesRoundTripAndSnapshot(t *testing.T) {
 		t.Fatalf("unexpected ConfigSnapshot.WebSearchSettings: %+v", snap.WebSearchSettings)
 	}
 
-	// Binding a third-party provider falls back to the default backend in the snapshot.
-	req2, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/preferences",
-		strings.NewReader(`{"web_search_backend":"deepseek","web_search_provider_id":"or"}`))
-	req2.Header.Set("Content-Type", "application/json")
-	resp2, err := http.DefaultClient.Do(req2)
+	// 3. A stale binding (third-party provider) falls back to auto-discovery, not to DuckDuckGo.
+	_ = putPrefs(`{"web_search_backend":"deepseek","web_search_provider_id":"or","web_search_searx_url":""}`)
+	snap, err = srv.buildConfigSnapshot(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = resp2.Body.Close()
-	snap2, err := srv.buildConfigSnapshot(context.Background(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if snap2.WebSearchSettings == nil || snap2.WebSearchSettings.Backend != "auto" || snap2.WebSearchSettings.DeepSeekProviderID != "" {
-		t.Fatalf("expected fallback snapshot for non-official provider: %+v", snap2.WebSearchSettings)
+	if snap.WebSearchSettings == nil || snap.WebSearchSettings.Backend != "deepseek" || snap.WebSearchSettings.DeepSeekProviderID != "ds" {
+		t.Fatalf("expected auto-discovery fallback for non-official binding: %+v", snap.WebSearchSettings)
 	}
 
-	// An unknown backend normalizes to auto on save.
-	req3, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/preferences", strings.NewReader(`{"web_search_backend":"bogus"}`))
-	req3.Header.Set("Content-Type", "application/json")
-	resp3, err := http.DefaultClient.Do(req3)
+	// 4. An explicit DuckDuckGo choice is respected even with DeepSeek configured.
+	_ = putPrefs(`{"web_search_backend":"duckduckgo"}`)
+	snap, err = srv.buildConfigSnapshot(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp3.Body.Close()
-	var saved3 store.UserPreferences
-	if err := json.NewDecoder(resp3.Body).Decode(&saved3); err != nil {
+	if snap.WebSearchSettings == nil || snap.WebSearchSettings.Backend != "duckduckgo" || snap.WebSearchSettings.DeepSeekProviderID != "" {
+		t.Fatalf("expected duckduckgo snapshot, got %+v", snap.WebSearchSettings)
+	}
+
+	// 5. An unknown backend normalizes to auto on save.
+	saved = putPrefs(`{"web_search_backend":"bogus"}`)
+	if saved.WebSearchBackend != "auto" {
+		t.Fatalf("expected unknown backend to normalize to auto, got %q", saved.WebSearchBackend)
+	}
+
+	// 6. Disabling the official provider drops back to the default backend.
+	_ = postJSON(t, ts.URL+"/api/v1/providers", store.ProviderRecord{
+		ID: "ds", Name: "DeepSeek", Driver: ai.DriverOpenAIChat, BaseURL: "https://api.deepseek.com/v1", Enabled: false,
+	})
+	snap, err = srv.buildConfigSnapshot(context.Background(), "")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if saved3.WebSearchBackend != "auto" {
-		t.Fatalf("expected unknown backend to normalize to auto, got %q", saved3.WebSearchBackend)
+	if snap.WebSearchSettings == nil || snap.WebSearchSettings.Backend != "auto" || snap.WebSearchSettings.DeepSeekProviderID != "" {
+		t.Fatalf("expected default backend once DeepSeek is disabled: %+v", snap.WebSearchSettings)
 	}
 }

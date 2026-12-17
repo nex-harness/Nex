@@ -1,5 +1,5 @@
 import { Globe } from 'lucide-react';
-import { type ReactNode, useMemo } from 'react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '../core/protocol';
 import { useNexStore } from '../core/store';
 import type { ProviderRecord, UserPreferences } from '../core/types';
@@ -12,6 +12,16 @@ import {
 } from './SettingsPage';
 
 type WebSearchBackend = 'auto' | 'duckduckgo' | 'searxng' | 'deepseek';
+
+// Mirrors GET /api/v1/websearch/status: the backend the Server will actually deliver to
+// Runners after applying auto-discovery and fallbacks.
+interface WebSearchStatus {
+  configured_backend: string;
+  backend: string;
+  searx_url?: string;
+  provider_id?: string;
+  provider_name?: string;
+}
 
 // DeepSeek's web search capabilities only exist on the official API host; relays such as
 // OpenRouter serve DeepSeek models but have no /v1/tools/search endpoint.
@@ -28,6 +38,7 @@ export function isDeepSeekOfficialBaseURL(baseURL?: string): boolean {
 
 export function WebSearchSettingsSection({ onFlash }: { onFlash: (msg: string) => void }) {
   const { locale, preferences, providers, refreshInitialData } = useNexStore();
+  const [status, setStatus] = useState<WebSearchStatus | null>(null);
 
   const backend = (preferences.web_search_backend || 'auto') as WebSearchBackend;
   const deepSeekProviders = useMemo(
@@ -37,6 +48,34 @@ export function WebSearchSettingsSection({ onFlash }: { onFlash: (msg: string) =
   const boundProviderId = preferences.web_search_provider_id || '';
   const boundProvider = providers.find((p) => p.id === boundProviderId);
   const boundProviderUsable = Boolean(boundProvider && boundProvider.enabled && isDeepSeekOfficialBaseURL(boundProvider.base_url));
+
+  const statusKey = `${preferences.web_search_backend || ''}|${boundProviderId}|${preferences.web_search_searx_url || ''}|${providers.length}`;
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<WebSearchStatus>('/api/v1/websearch/status')
+      .then((res) => {
+        if (!cancelled && res && typeof res === 'object') setStatus(res);
+      })
+      .catch(() => {
+        if (!cancelled) setStatus(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [statusKey]);
+
+  const effectiveLabel = (s: WebSearchStatus): string => {
+    switch (s.backend) {
+      case 'deepseek':
+        return formatMsg(locale, 'settings.webSearch.effectiveDeepSeek', {
+          provider: s.provider_name || s.provider_id || '',
+        });
+      case 'searxng':
+        return formatMsg(locale, 'settings.webSearch.effectiveSearx', { url: s.searx_url || '' });
+      default:
+        return formatMsg(locale, 'settings.webSearch.effectiveDuckDuckGo');
+    }
+  };
 
   const savePrefs = async (patch: Partial<UserPreferences>, flashKey: MessageKey) => {
     const next = { ...preferences, ...patch };
@@ -107,10 +146,20 @@ export function WebSearchSettingsSection({ onFlash }: { onFlash: (msg: string) =
               onChange={(e) => void savePrefs({ web_search_provider_id: e.target.value }, 'settings.webSearch.saved')}
               className={settingsSelectClass}
             >
-              <option value="">{formatMsg(locale, 'settings.webSearch.deepseekProviderPlaceholder')}</option>
+              <option value="">{formatMsg(locale, 'settings.webSearch.deepseekProviderAuto')}</option>
               {deepSeekProviders.map(renderProviderOption)}
             </select>
           </SettingsRow>
+        ) : null}
+
+        {status ? (
+          <div
+            data-testid="websearch-effective"
+            className="flex items-start gap-2 border-t border-border px-5 py-3 text-ui-xs leading-relaxed text-foreground-subtle"
+          >
+            <Globe className="mt-0.5 size-3.5 shrink-0" />
+            <span>{formatMsg(locale, 'settings.webSearch.effectiveNow', { backend: effectiveLabel(status) })}</span>
+          </div>
         ) : null}
 
         {backend === 'deepseek' && boundProvider && !boundProviderUsable ? (
@@ -123,7 +172,7 @@ export function WebSearchSettingsSection({ onFlash }: { onFlash: (msg: string) =
         ) : null}
       </SettingsGroupCard>
 
-      {backend === 'deepseek' ? (
+      {status?.backend === 'deepseek' ? (
         <div className="rounded-xl border border-border bg-surface px-4 py-3 text-ui-xs leading-relaxed text-foreground-subtle">
           {formatMsg(locale, 'settings.webSearch.deepseekNote')}
         </div>

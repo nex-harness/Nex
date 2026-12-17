@@ -112,6 +112,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/auth/password", s.handleAuthPassword)
 	s.mux.HandleFunc("/api/v1/lan-access", s.handleLANAccess)
 	s.mux.HandleFunc("/api/v1/preferences", s.handlePreferences)
+	s.mux.HandleFunc("/api/v1/websearch/status", s.handleWebSearchStatus)
 	s.mux.HandleFunc("/api/v1/instructions/global", s.handleGlobalInstructions)
 	s.mux.HandleFunc("/api/v1/providers", s.handleProviders)
 	s.mux.HandleFunc("/api/v1/providers/", s.handleProviderDelete)
@@ -337,12 +338,7 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 		}
 		prefs.GoalVerifierProviderID = strings.TrimSpace(prefs.GoalVerifierProviderID)
 		prefs.GoalVerifierModelID = strings.TrimSpace(prefs.GoalVerifierModelID)
-		prefs.WebSearchBackend = strings.ToLower(strings.TrimSpace(prefs.WebSearchBackend))
-		switch prefs.WebSearchBackend {
-		case WebSearchBackendDuckDuckGo, WebSearchBackendSearxNG, WebSearchBackendDeepSeek:
-		default:
-			prefs.WebSearchBackend = WebSearchBackendAuto
-		}
+		prefs.WebSearchBackend = normalizeWebSearchBackend(prefs.WebSearchBackend)
 		prefs.WebSearchSearxURL = strings.TrimSpace(prefs.WebSearchSearxURL)
 		prefs.WebSearchProviderID = strings.TrimSpace(prefs.WebSearchProviderID)
 		if err := s.store.SaveUserPreferences(r.Context(), prefs); err != nil {
@@ -366,6 +362,37 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 // handleGlobalInstructions serves the user-global AGENTS.md (~/.nex/AGENTS.md).
 // The content is persisted in SQLite and mirrored to disk so that local sessions
 // and Runners pick it up through prompts.BuildSystemSections.
+// handleWebSearchStatus reports which backend the websearch tool will actually use,
+// so the settings UI mirrors exactly what the ConfigSnapshot delivers to Runners.
+func (s *Server) handleWebSearchStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	prefs, err := s.store.GetUserPreferences(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	providers, _ := s.store.ListProviders(r.Context())
+	cfg := buildWebSearchConfigSync(prefs, providers)
+	out := map[string]any{
+		"configured_backend": normalizeWebSearchBackend(prefs.WebSearchBackend),
+		"backend":            cfg.Backend,
+		"searx_url":          cfg.SearxURL,
+		"provider_id":        cfg.DeepSeekProviderID,
+	}
+	if cfg.DeepSeekProviderID != "" {
+		for _, p := range providers {
+			if p.ID == cfg.DeepSeekProviderID {
+				out["provider_name"] = p.Name
+				break
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 func (s *Server) handleGlobalInstructions(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:

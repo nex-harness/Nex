@@ -40,33 +40,92 @@ func DeepSeekSearchPath(baseURL string) string {
 	return "v1/tools/search"
 }
 
-// buildWebSearchConfigSync resolves the web search preferences into the Runner-facing
-// config. DeepSeek is only enabled when the bound provider is enabled and points at
-// DeepSeek's official API; otherwise the snapshot falls back to the default backend so
-// search keeps working instead of silently failing on every call.
-func buildWebSearchConfigSync(prefs store.UserPreferences, providers []store.ProviderRecord) *protocol.WebSearchConfigSync {
-	backend := strings.ToLower(strings.TrimSpace(prefs.WebSearchBackend))
-	switch backend {
+// normalizeWebSearchBackend maps unknown or empty values onto "auto".
+func normalizeWebSearchBackend(raw string) string {
+	switch b := strings.ToLower(strings.TrimSpace(raw)); b {
 	case WebSearchBackendDuckDuckGo, WebSearchBackendSearxNG, WebSearchBackendDeepSeek:
+		return b
 	default:
-		backend = WebSearchBackendAuto
+		return WebSearchBackendAuto
 	}
-	cfg := &protocol.WebSearchConfigSync{
-		Backend:  backend,
-		SearxURL: strings.TrimSpace(prefs.WebSearchSearxURL),
+}
+
+// webSearchProviderUsable reports whether a Runner can actually authenticate against this
+// provider for web search: server_proxy providers get their key injected by /llm-proxy,
+// direct ones need the key to be present in the snapshot record (plugin-provided providers
+// are materialized into regular records, so they carry their key the same way).
+func webSearchProviderUsable(p store.ProviderRecord) bool {
+	if !p.Enabled {
+		return false
 	}
-	if backend != WebSearchBackendDeepSeek {
-		return cfg
+	if p.ProxyMode == "server_proxy" {
+		return true
 	}
-	provID := strings.TrimSpace(prefs.WebSearchProviderID)
-	for _, p := range providers {
-		if p.ID != provID || !p.Enabled || !IsDeepSeekOfficialBaseURL(p.BaseURL) {
+	return strings.TrimSpace(p.APIKey) != ""
+}
+
+// pickDeepSeekProvider returns the provider that should serve DeepSeek web search.
+// The explicitly bound provider wins; otherwise the first usable official provider is
+// reused automatically, preferring user-configured providers over plugin-provided ones.
+func pickDeepSeekProvider(providers []store.ProviderRecord, boundID string) (store.ProviderRecord, bool) {
+	if bound := strings.TrimSpace(boundID); bound != "" {
+		for _, p := range providers {
+			if p.ID == bound && webSearchProviderUsable(p) && IsDeepSeekOfficialBaseURL(p.BaseURL) {
+				return p, true
+			}
+		}
+	}
+	var pluginPick *store.ProviderRecord
+	for i := range providers {
+		p := providers[i]
+		if !webSearchProviderUsable(p) || !IsDeepSeekOfficialBaseURL(p.BaseURL) {
 			continue
 		}
-		cfg.DeepSeekProviderID = p.ID
-		cfg.DeepSeekSearchPath = DeepSeekSearchPath(p.BaseURL)
-		return cfg
+		if p.PluginID == "" {
+			return p, true
+		}
+		if pluginPick == nil {
+			cp := p
+			pluginPick = &cp
+		}
 	}
-	cfg.Backend = WebSearchBackendAuto
-	return cfg
+	if pluginPick != nil {
+		return *pluginPick, true
+	}
+	return store.ProviderRecord{}, false
+}
+
+func deepSeekWebSearchConfig(p store.ProviderRecord) *protocol.WebSearchConfigSync {
+	return &protocol.WebSearchConfigSync{
+		Backend:            WebSearchBackendDeepSeek,
+		DeepSeekProviderID: p.ID,
+		DeepSeekSearchPath: DeepSeekSearchPath(p.BaseURL),
+	}
+}
+
+// buildWebSearchConfigSync resolves the web search preferences into the Runner-facing
+// config. DeepSeek credentials are reused automatically when an official provider is
+// configured, so users do not have to bind it by hand; explicit choices still win, and
+// anything that cannot be served falls back to the next option instead of failing.
+func buildWebSearchConfigSync(prefs store.UserPreferences, providers []store.ProviderRecord) *protocol.WebSearchConfigSync {
+	backend := normalizeWebSearchBackend(prefs.WebSearchBackend)
+	searxURL := strings.TrimSpace(prefs.WebSearchSearxURL)
+	if backend == WebSearchBackendSearxNG && searxURL == "" {
+		backend = WebSearchBackendAuto // nothing to point it at
+	}
+
+	if backend == WebSearchBackendDuckDuckGo {
+		return &protocol.WebSearchConfigSync{Backend: WebSearchBackendDuckDuckGo}
+	}
+	if backend == WebSearchBackendSearxNG {
+		return &protocol.WebSearchConfigSync{Backend: WebSearchBackendSearxNG, SearxURL: searxURL}
+	}
+	// DeepSeek (explicit or auto): reuse official credentials when they exist.
+	if p, ok := pickDeepSeekProvider(providers, prefs.WebSearchProviderID); ok {
+		return deepSeekWebSearchConfig(p)
+	}
+	if searxURL != "" {
+		return &protocol.WebSearchConfigSync{Backend: WebSearchBackendSearxNG, SearxURL: searxURL}
+	}
+	return &protocol.WebSearchConfigSync{Backend: WebSearchBackendAuto}
 }

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useNexStore } from '../core/store';
 import { SettingsPage } from '../features/SettingsPage';
@@ -34,6 +34,9 @@ describe('web search settings', () => {
       if (url.includes('/api/v1/preferences')) {
         return okJson(basePrefs);
       }
+      if (url.includes('/api/v1/websearch/status')) {
+        return okJson({ configured_backend: 'auto', backend: 'deepseek', provider_id: 'ds', provider_name: 'DeepSeek' });
+      }
       return okJson([]);
     });
 
@@ -65,6 +68,10 @@ describe('web search settings', () => {
     });
 
     render(<SettingsPage />);
+
+    // The effective-backend row comes from the Server, so auto-discovery is visible.
+    await waitFor(() => expect(screen.getByTestId('websearch-effective')).toBeTruthy());
+    expect(screen.getByTestId('websearch-effective').textContent).toContain('DeepSeek official search (DeepSeek)');
 
     // Only the DeepSeek official provider is selectable once the deepseek backend is active.
     fireEvent.change(screen.getByTestId('websearch-backend-select'), { target: { value: 'deepseek' } });
