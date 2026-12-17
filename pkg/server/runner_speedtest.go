@@ -13,10 +13,43 @@ import (
 )
 
 const (
-	runnerLatencyProbeInterval = 25 * time.Second
+	// Keepalive cadence for runner connections. Keep this well below tunnel,
+	// NAT and VPN idle timeouts (often 20-30s): a 25s cadence let idle paired
+	// tunnel connections silently black-hole between pings and drop every cycle.
+	runnerLatencyProbeInterval = 10 * time.Second
 	runnerLatencyProbeTimeout  = 5 * time.Second
-	runnerSpeedtestBytes       = 256 * 1024 // 256 KiB per direction
+	// One short retry after a missed pong, so a transient stall or packet loss
+	// does not evict a healthy runner connection.
+	runnerLatencyProbeRetryTimeout = 3 * time.Second
+	runnerSpeedtestBytes           = 256 * 1024 // 256 KiB per direction
 )
+
+func (s *Server) effectiveLatencyProbeInterval() time.Duration {
+	if s.latencyProbeInterval > 0 {
+		return s.latencyProbeInterval
+	}
+	return runnerLatencyProbeInterval
+}
+
+func (s *Server) effectiveLatencyProbeTimeout() time.Duration {
+	if s.latencyProbeTimeout > 0 {
+		return s.latencyProbeTimeout
+	}
+	return runnerLatencyProbeTimeout
+}
+
+func (s *Server) effectiveLatencyProbeRetryTimeout() time.Duration {
+	if s.latencyProbeRetryTimeout > 0 {
+		return s.latencyProbeRetryTimeout
+	}
+	return runnerLatencyProbeRetryTimeout
+}
+
+func pingRunnerConn(ctx context.Context, rc *runnerConn, timeout time.Duration) error {
+	pCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return rc.ws.Ping(pCtx)
+}
 
 // runRunnerLatencyProbe periodically sends WebSocket Ping frames to a connected runner
 // and records the round-trip time (RTT) in runnerRuntimeMeta.
@@ -25,13 +58,17 @@ func (s *Server) runRunnerLatencyProbe(ctx context.Context, runnerID string, rc 
 		return
 	}
 	probe := func() {
-		pCtx, cancel := context.WithTimeout(ctx, runnerLatencyProbeTimeout)
-		defer cancel()
 		start := time.Now()
-		if err := rc.ws.Ping(pCtx); err != nil {
-			// A failed ping means the connection is dead or half-open (sleep, NAT
-			// timeout, network switch). Evict it so prompts are never written into
-			// a black hole and the Runner reconnects cleanly.
+		err := pingRunnerConn(ctx, rc, s.effectiveLatencyProbeTimeout())
+		if err != nil {
+			// Retry once before evicting: only two consecutive missed pongs mean the
+			// connection is dead or half-open (sleep, NAT timeout, network switch).
+			start = time.Now()
+			err = pingRunnerConn(ctx, rc, s.effectiveLatencyProbeRetryTimeout())
+		}
+		if err != nil {
+			// Evict it so prompts are never written into a black hole and the Runner
+			// reconnects cleanly.
 			if ctx.Err() == nil {
 				_ = rc.ws.CloseNow()
 			}
@@ -78,7 +115,7 @@ func (s *Server) runRunnerLatencyProbe(ctx context.Context, runnerID string, rc 
 		probe()
 	}
 
-	ticker := time.NewTicker(runnerLatencyProbeInterval)
+	ticker := time.NewTicker(s.effectiveLatencyProbeInterval())
 	defer ticker.Stop()
 	for {
 		select {

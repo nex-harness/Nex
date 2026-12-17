@@ -137,3 +137,48 @@ func TestRunnerLatencyAndSpeedtestEndpoint(t *testing.T) {
 	cancel()
 	<-done
 }
+
+func TestRunnerLatencyProbeEvictsAfterMissedPongs(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	srv, ts, _ := newTestServer(t, nil)
+	t.Cleanup(func() { _ = srv.Close() })
+	srv.latencyProbeInterval = 40 * time.Millisecond
+	srv.latencyProbeTimeout = 60 * time.Millisecond
+	srv.latencyProbeRetryTimeout = 40 * time.Millisecond
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/runner"
+	ws, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial runner ws: %v", err)
+	}
+	defer ws.CloseNow()
+	hello, _ := protocol.NewEnvelope(protocol.TypeRunnerHello, protocol.RunnerHelloPayload{
+		RunnerID: "run_probe_evict",
+		Name:     "HalfOpenNode",
+		OS:       "linux",
+		Arch:     "amd64",
+		Version:  "v1.0.0",
+	})
+	b, _ := json.Marshal(hello)
+	if err := ws.Write(ctx, websocket.MessageText, b); err != nil {
+		t.Fatalf("write hello: %v", err)
+	}
+
+	waitUntil(t, 2*time.Second, func() bool {
+		srv.mu.RLock()
+		defer srv.mu.RUnlock()
+		return srv.runners["run_probe_evict"] != nil
+	}, "runner registered")
+
+	// Deliberately never read from ws: a WebSocket Ping is only answered by a
+	// reader, so every keepalive probe times out like a black-holed tunnel socket.
+	// Two consecutive missed pongs must evict the connection instead of leaving a
+	// zombie runner marked online.
+	waitUntil(t, 3*time.Second, func() bool {
+		srv.mu.RLock()
+		defer srv.mu.RUnlock()
+		return srv.runners["run_probe_evict"] == nil
+	}, "runner evicted after missed pongs")
+}

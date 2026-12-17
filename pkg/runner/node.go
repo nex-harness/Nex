@@ -186,7 +186,8 @@ type Node struct {
 	wsMu     sync.RWMutex
 	ws       *websocket.Conn
 
-	// Server liveness watchdog. The Server pings every ~25s; once a ping has been
+	// Server liveness watchdog. The Server's latency probe is the keepalive ping
+	// (every ~10s on current servers, 25s on legacy ones); once a ping has been
 	// observed, silence beyond serverPingSilenceLimit means the TCP flow was
 	// black-holed (sleep, NAT timeout, network filter) and the connection must be
 	// closed so StartConnectLoop reconnects. Zero values fall back to defaults.
@@ -942,8 +943,9 @@ func (n *Node) StartConnectLoop(ctx context.Context) {
 }
 
 const (
-	// The Server's runner latency probe pings every 25s. After the first observed
-	// ping, ~3 missed probes means the socket no longer delivers data.
+	// The Server's runner latency probe is the keepalive: current servers ping
+	// every ~10s (legacy servers every 25s). 90s of silence misses several
+	// probes on either cadence and means the socket no longer delivers data.
 	defaultServerPingSilenceLimit = 90 * time.Second
 	defaultServerLivenessInterval = 15 * time.Second
 )

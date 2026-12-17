@@ -198,9 +198,12 @@ type Server struct {
 
 	backupMu sync.Mutex
 
-	reconcileDelay       time.Duration
-	abortFallbackTimeout time.Duration
-	promptAckTimeout     time.Duration
+	reconcileDelay           time.Duration
+	abortFallbackTimeout     time.Duration
+	promptAckTimeout         time.Duration
+	latencyProbeInterval     time.Duration
+	latencyProbeTimeout      time.Duration
+	latencyProbeRetryTimeout time.Duration
 }
 
 const (
