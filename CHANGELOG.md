@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-17
+
+### Added
+- **ACP CLI Permission Modes**: `agy` and `grok` ACP agents now expose full-access / turbo permission modes, driven by probe-detected CLI capabilities (`pkg/acp/modes.go`, `docs/23-acp-agents-spec.md`).
+
+### Changed
+- **MCP Direct Tool Exposure**: direct-exposure MCP tools are mounted as native top-level tools with per-session wiring, and the codemode sandbox now provides a `console` shim that surfaces JS rejection messages instead of failing silently.
+
+### Fixed
+- **First Prompt Delivery (Half-Open Runner Connections)**: the Server now evicts Runner connections whose latency ping fails instead of leaving them "online" and writing prompts into a dead socket; every `session.prompt` must be acknowledged by the Runner (`session.prompt_ack`) and fails explicitly — persisting the user message plus an error — when no ack arrives, then re-syncs the authoritative Server history to the Runner (`session.fork_sync`) so "continue" keeps the earlier turns.
+- **Runner Reconnect on Black-Holed Sockets**: the Runner records Server pings and closes the connection when they stay silent for 90s, so it reconnects cleanly after sleep, NAT timeouts, or corporate network-filter reloads even when the socket never delivers EOF/RST (`pkg/runner/node.go`).
+- **WebSocket Client Resilience**: added `client.ping`/`client.pong` heartbeat with visibility/online reconnect, stale-socket handler guards, and `prompt_id` dedupe so a reconnected client retries an unconfirmed prompt without executing it twice; latency jitter no longer triggers a full `refreshInitialData` storm.
+- **Session Snapshot Imports**: `ImportSessionSnapshot` now replaces the local event log instead of appending, fixing duplicated fork/truncate history and seq jumps; the Server assigns contiguous seqs for Runner events.
+- **Long-Running Session Status**: sessions that stay busy for a long time are no longer dropped from the running list or shown with a stale status in the sidebar and status panel.
+- **Agent Tool Loop Breaker**: identical failing tool loops are broken, the computer tool is hidden when no NexDisplay backend is available, and ACP MCP tool wiring follows the shared exposure mode.
+
 ## [0.13.0] - 2026-12-16
 
 ### Added
