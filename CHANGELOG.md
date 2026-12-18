@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-18
+
+### Added
+- **Web Search Backend Settings**: Deep Web Search settings section (`auto` / DuckDuckGo / SearXNG / DeepSeek) synced to Runners through `ConfigSnapshot.WebSearchSettings`. DeepSeek official Search API support resolves the bound `api.deepseek.com` provider (including plugin-provided ones), reuses its credentials automatically, and routes `server_proxy` providers through `/llm-proxy/{id}` so keys are never exposed; `GET /api/v1/websearch/status` reports the backend the Server will actually deliver.
+- **Derived ACP Agent Profiles**: every enabled ACP agent (`grok`, `agy`, `claude`, `codex`, or a custom id) now gets an `acp-<agent>` agent profile bound to the synthetic `acp:<agent>::default` provider, so the main agent can delegate to it with the same `subagent` call as built-in roles. Profiles are synced on ACP config changes and startup, keep user edits, and are removed once the agent is disabled; the agents settings model picker offers ACP models plus a default entry.
+- **Subagent Role Discovery**: the main agent now receives a `subagent_roles` system section listing the built-in roles, custom agent profiles, and ACP agents (with capability summary and the Runners where each is enabled). `ConfigSnapshot.ACPAvailability` reports cross-Runner ACP availability while the per-Runner `ACPAgents` list stays scoped to the requesting Runner; subagent sessions do not receive the section.
+- **ACP Model Usage Panel**: the composer model popover now shows ACP model usage/quota for the active ACP agent, and the ACP settings section no longer duplicates it.
+
+### Changed
+- **Deterministic ACP Runner Selection**: an unqualified `subagent(agent_type=acp-<agent>)` resolves to this Runner when the agent is enabled locally, otherwise to the first online Runner where it is enabled and the delegation policy is `allow` (`read_only`/`deny` are skipped); an explicit `target_runner_id` still wins. The `subagent_roles` prompt lists the local Runner first and explains the fallback.
+- **Prompt & Tooling Efficiency**: low-frequency built-in tools are deferred and materialized on demand, subagent prompt scope is narrowed, and Anthropic prompt caching is fixed.
+
+### Fixed
+- **ACP Subagent Delegation**: the auto-resolved target runner ID is propagated into `SpawnRequest` before remote spawn, `acp:<agent>` model refs pass through remote subagent model resolution instead of silently falling back to the parent model, and freshly pre-registered child sessions (depth > 0, zero events) can start a new ACP session. Profile sync is limited to derived `acp-<agent>` profiles so user-owned ACP-backed profiles are never deleted or shadowed, and new `ACPAvailabilitySynced` / `AgentProfilesSynced` snapshot fields let Runners clear stale availability and prune deleted profiles.
+- **ACP Config Sync & Settings**: enabled ACP agents are merged across all Runners in Settings → Agents, local-first Runner ordering in `cleanRoleRunners` is preserved, custom ACP profile descriptions are respected, and ACP subagent routing prefers the explicit model / `AgentProfile` `ModelRef` before slug fallback.
+- **DeepSeek Websearch Routing**: official-endpoint detection is restricted to `https://api.deepseek.com(/v1)` and Anthropic-driver providers are excluded on both Server and Web UI; settings no longer refetch `/api/v1/websearch/status` on every keystroke, invalidate the response cache by target URL, over-fetch when domain filters are active, and warn when a bound provider is missing or unavailable. `WebSearchSettings` is persisted to Runner KV for offline fallback.
+- **ACP Permission Mode UI**: ACP permission mode control now shares tone/icon helpers with the built-in permission mode button and maps `bypassPermissions`/`full-access`, `plan`, and `read-only` onto the matching permission tone, so colors, icons, and label width stay consistent.
+- **Tunneled Runner Keepalive**: paired-tunnel Runners (connected through corporate LAN/VPN) no longer flap offline. The Server probes every 10s instead of 25s, retries a missed pong once before closing, and only evicts after two consecutive failures.
+- **Runner Self-Update**: new tasks can be created while the Runner is waiting for an idle window to apply an update.
+
 ## [0.13.1] - 2026-12-17
 
 ### Added
