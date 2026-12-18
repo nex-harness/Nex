@@ -391,4 +391,47 @@ describe('Composer model popover ACP Usage panel', () => {
     const permissionBtn = screen.getByTestId('permission-mode-btn');
     expect(permissionBtn.className).toBe(acpBtn.className);
   });
+
+  it('localizes ACP permission mode labels/descriptions in zh-CN and uses ellipsis truncation', () => {
+    useNexStore.setState({
+      locale: 'zh-CN',
+      acpMode: '',
+      activeSessionId: '',
+      acpAgents: [
+        makeAgyAgent({
+          probe: {
+            ...makeAgyAgent().probe!,
+            modes: [
+              { id: 'default', name: 'Default', description: 'Ask before edits' },
+              { id: 'accept-edits', name: 'Accept edits', description: 'Auto accept edits' },
+              { id: 'plan', name: 'Plan', description: 'Plan only' },
+              {
+                id: 'full-access',
+                name: 'Full access (Turbo)',
+                description: 'Auto-approve all tool permission requests without prompting (--dangerously-skip-permissions).',
+              },
+              { id: 'custom-mode', name: 'Custom Mode', description: 'Agent specific mode' },
+            ],
+            current_mode: 'full-access',
+          },
+        }),
+      ],
+    });
+
+    render(<ConversationPane />);
+    const acpBtn = screen.getByTestId('acp-mode-btn');
+    expect(acpBtn).toHaveTextContent('完全访问 (Turbo)');
+    expect(acpBtn.getAttribute('title')).toContain('完全访问 (Turbo)');
+
+    const rollingInner = acpBtn.querySelector('.nex-label-roll');
+    expect(rollingInner?.className).toContain('truncate');
+    expect(rollingInner?.parentElement?.className).not.toContain('max-w-[92px]');
+
+    fireEvent.click(acpBtn);
+    expect(screen.getByTestId('acp-mode-option-default')).toHaveTextContent('默认');
+    expect(screen.getByTestId('acp-mode-option-accept-edits')).toHaveTextContent('自动接受编辑');
+    expect(screen.getByTestId('acp-mode-option-plan')).toHaveTextContent('计划模式');
+    expect(screen.getByTestId('acp-mode-option-full-access')).toHaveTextContent('完全访问 (Turbo)');
+    expect(screen.getByTestId('acp-mode-option-custom-mode')).toHaveTextContent('Custom Mode');
+  });
 });

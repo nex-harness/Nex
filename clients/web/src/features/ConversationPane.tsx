@@ -60,7 +60,7 @@ import {
 } from 'lucide-react';
 import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clampEffortIndex, formatEffortLabel, resolveEffortLevels } from '../core/effort';
-import { acpCatalog, acpModeTone, acpSupportsUsage, acpUsageKey, changesRuntime, isACP, resolveACPMode, runnerSupportsACP } from '../core/acp';
+import { acpCatalog, acpModeTone, acpSupportsUsage, acpUsageKey, changesRuntime, isACP, localizeACPMode, resolveACPMode, runnerSupportsACP } from '../core/acp';
 import { emptyStreamState } from '../core/reducer';
 import { getRunnerTint } from '../core/runnerColors';
 import {
@@ -1730,7 +1730,7 @@ const HIGHSPEED_BUBBLES = Array.from({ length: 32 }, (_, index) => ({
 function RollingLabel({ text, className = '' }: { text: string; className?: string }) {
   return (
     <span className={`relative inline-flex h-[1.3em] items-center overflow-hidden ${className}`}>
-      <span key={text} className="nex-label-roll inline-flex whitespace-nowrap leading-[1.25]">
+      <span key={text} className="nex-label-roll block min-w-0 max-w-full truncate leading-[1.25]">
         {text}
       </span>
     </span>
@@ -2084,6 +2084,11 @@ function Composer({
       )
     : '';
   const currentAcpModeMeta = acpModes.find((m) => m.id === currentAcpModeId);
+  const currentAcpModeDisplay = localizeACPMode(
+    locale,
+    currentAcpModeMeta || (currentAcpModeId ? { id: currentAcpModeId, name: currentAcpModeId } : null),
+  );
+  const currentAcpModeLabel = currentAcpModeDisplay.label || formatMsg(locale, 'composer.acp.cli');
   const currentAcpModeTone = acpModeTone(currentAcpModeMeta || { id: currentAcpModeId, name: '' });
   const AcpModeIcon = permissionTriggerIcon(currentAcpModeTone);
   const composerSessionRefs = useNexStore((s) => s.composerSessionRefs);
@@ -3342,17 +3347,13 @@ function Composer({
               type="button"
               data-testid="acp-mode-btn"
               onClick={() => setOpenMenu((m) => (m === 'perm' ? null : 'perm'))}
-              title={formatMsg(locale, 'composer.acp.modeHint')}
+              title={`${currentAcpModeLabel} · ${formatMsg(locale, 'composer.acp.modeHint')}`}
               className={`flex h-7 min-w-0 shrink items-center gap-1 rounded-lg px-2 text-ui-sm transition-colors hover:bg-hover ${permissionTriggerToneClass(currentAcpModeTone)}`}
             >
               <AcpModeIcon className="size-3.5 shrink-0" />
               <RollingLabel
-                text={
-                  currentAcpModeMeta?.name ||
-                  currentAcpModeId ||
-                  formatMsg(locale, 'composer.acp.cli')
-                }
-                className="min-w-0 max-w-[92px] font-medium"
+                text={currentAcpModeLabel}
+                className="min-w-0 max-w-[160px] sm:max-w-[200px] font-medium"
               />
               <ChevronDown className="size-3.5 shrink-0 opacity-70" />
             </button>
@@ -3369,12 +3370,12 @@ function Composer({
           className={`flex h-7 min-w-0 shrink items-center gap-1 rounded-lg px-2 text-ui-sm transition-colors hover:bg-hover ${permissionTriggerToneClass(permissionMode)}`}
         >
           <PermissionIcon className="size-3.5 shrink-0" />
-          <RollingLabel text={formatMsg(locale, permissionMeta.labelKey)} className="min-w-0 max-w-[92px] font-medium" />
+          <RollingLabel text={formatMsg(locale, permissionMeta.labelKey)} className="min-w-0 max-w-[160px] sm:max-w-[200px] font-medium" />
           <ChevronDown className="size-3.5 shrink-0 opacity-70" />
         </button>}
 
         {!external && openMenu === 'perm' && (
-          <div className="nex-popover-up absolute bottom-9 left-0 z-40 w-72 rounded-xl border border-border bg-popover p-1.5 shadow-md">
+          <div className="nex-popover-up absolute bottom-9 left-0 z-40 max-h-[min(20rem,calc(100vh-9rem))] w-72 overflow-y-auto rounded-xl border border-border bg-popover p-1.5 shadow-md">
             {PERMISSION_OPTIONS.map((opt) => {
               const Icon = opt.icon;
               const active = opt.value === permissionMode;
@@ -3409,11 +3410,12 @@ function Composer({
         {external && acpModes.length > 0 && openMenu === 'perm' && (
           <div
             data-testid="acp-mode-menu"
-            className="nex-popover-up absolute bottom-9 left-0 z-40 w-72 rounded-xl border border-border bg-popover p-1.5 shadow-md"
+            className="nex-popover-up absolute bottom-9 left-0 z-40 max-h-[min(20rem,calc(100vh-9rem))] w-72 overflow-y-auto rounded-xl border border-border bg-popover p-1.5 shadow-md"
           >
             {acpModes.map((mode) => {
               const active = mode.id === currentAcpModeId;
               const ModeIcon = permissionOptionForTone(acpModeTone(mode)).icon;
+              const localized = localizeACPMode(locale, mode);
               return (
                 <button
                   key={mode.id}
@@ -3430,11 +3432,11 @@ function Composer({
                   <ModeIcon className="mt-0.5 size-4 shrink-0 text-foreground-subtle" />
                   <span className="min-w-0">
                     <span className="block text-ui-sm font-medium text-foreground">
-                      {mode.name || mode.id}
+                      {localized.label || mode.name || mode.id}
                     </span>
-                    {mode.description && (
+                    {localized.description && (
                       <span className="mt-0.5 block text-ui-xs text-foreground-subtlest">
-                        {mode.description}
+                        {localized.description}
                       </span>
                     )}
                   </span>

@@ -2,7 +2,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useNexStore, type AppState } from '../core/store';
-import { acpCatalog, acpCatalogAllRunners, acpModeTone, resolveACPMode, sortACPEffortOptions } from '../core/acp';
+import { acpCatalog, acpCatalogAllRunners, acpModeTone, localizeACPMode, resolveACPMode, sortACPEffortOptions } from '../core/acp';
 import { resolveEffortLevels } from '../core/effort';
 import type { RunnerRecord } from '../core/types';
 import {
@@ -699,6 +699,36 @@ describe('SettingsACP agents card', () => {
     expect(acpModeTone({ id: 'bypassPermissions', name: 'Bypass permissions' })).toBe('full_access');
     expect(acpModeTone({ id: 'read-only', name: 'Read only' })).toBe('read_only');
     expect(acpModeTone(null)).toBe('interactive');
+  });
+
+  it('localizes known ACP permission modes for zh-CN/en-US and preserves unknown custom modes', () => {
+    expect(
+      localizeACPMode('zh-CN', {
+        id: 'full-access',
+        name: 'Full access (Turbo)',
+        description: 'Auto-approve all tool permission requests without prompting (--dangerously-skip-permissions).',
+      }),
+    ).toEqual({
+      label: '完全访问 (Turbo)',
+      description: '自动批准所有工具权限请求，无需确认（--dangerously-skip-permissions）。',
+    });
+
+    expect(localizeACPMode('zh-CN', { id: 'full-access', name: 'Full access' }).label).toBe('完全访问');
+    expect(localizeACPMode('zh-CN', { id: 'default', name: 'Default' }).label).toBe('默认');
+    expect(localizeACPMode('zh-CN', { id: 'accept-edits', name: 'Accept edits' }).label).toBe('自动接受编辑');
+    expect(localizeACPMode('zh-CN', { id: 'auto', name: 'Auto' }).label).toBe('自动');
+    expect(localizeACPMode('zh-CN', { id: 'plan', name: 'Plan' }).label).toBe('计划模式');
+    expect(localizeACPMode('zh-CN', { id: 'bypassPermissions', name: 'Bypass permissions' }).label).toBe('完全访问');
+    expect(localizeACPMode('zh-CN', { id: 'read-only', name: 'Read only' }).label).toBe('只读浏览');
+    expect(localizeACPMode('zh-CN', { id: 'dontAsk', name: "Don't ask" }).label).toBe('免确认');
+
+    expect(localizeACPMode('en-US', { id: 'accept-edits', name: 'Accept edits' }).label).toBe('Accept edits');
+    expect(
+      localizeACPMode('zh-CN', { id: 'custom-architect', name: 'Architect', description: 'Custom design mode' }),
+    ).toEqual({
+      label: 'Architect',
+      description: 'Custom design mode',
+    });
   });
 
   it('stores ACP mode draft and patches active ACP session acp_mode', async () => {

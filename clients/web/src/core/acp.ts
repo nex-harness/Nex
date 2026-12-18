@@ -1,3 +1,4 @@
+import { formatMsg, type LocaleCode, type MessageKey } from '../i18n';
 import type { ModelMeta, RunnerRecord } from './types';
 
 export interface ACPOption {
@@ -254,6 +255,64 @@ export function acpModeTone(mode?: Pick<ACPModeOption, 'id' | 'name'> | null): A
     if (pattern.test(key)) return tone;
   }
   return 'interactive';
+}
+
+const ACP_MODE_I18N_MAP: Record<string, { labelKey: MessageKey; descKey: MessageKey }> = {
+  default: { labelKey: 'composer.acp.mode.default', descKey: 'composer.acp.mode.default.desc' },
+  interactive: { labelKey: 'composer.acp.mode.default', descKey: 'composer.acp.mode.default.desc' },
+  acceptedits: { labelKey: 'composer.acp.mode.acceptEdits', descKey: 'composer.acp.mode.acceptEdits.desc' },
+  autoedit: { labelKey: 'composer.acp.mode.acceptEdits', descKey: 'composer.acp.mode.acceptEdits.desc' },
+  auto: { labelKey: 'composer.acp.mode.auto', descKey: 'composer.acp.mode.auto.desc' },
+  plan: { labelKey: 'composer.acp.mode.plan', descKey: 'composer.acp.mode.plan.desc' },
+  planmode: { labelKey: 'composer.acp.mode.plan', descKey: 'composer.acp.mode.plan.desc' },
+  fullaccess: { labelKey: 'composer.acp.mode.fullAccess', descKey: 'composer.acp.mode.fullAccess.desc' },
+  fullaccessturbo: { labelKey: 'composer.acp.mode.fullAccessTurbo', descKey: 'composer.acp.mode.fullAccessTurbo.desc' },
+  turbo: { labelKey: 'composer.acp.mode.fullAccessTurbo', descKey: 'composer.acp.mode.fullAccessTurbo.desc' },
+  turbomode: { labelKey: 'composer.acp.mode.fullAccessTurbo', descKey: 'composer.acp.mode.fullAccessTurbo.desc' },
+  bypasspermissions: { labelKey: 'composer.acp.mode.fullAccess', descKey: 'composer.acp.mode.fullAccess.desc' },
+  bypass: { labelKey: 'composer.acp.mode.fullAccess', descKey: 'composer.acp.mode.fullAccess.desc' },
+  fullauto: { labelKey: 'composer.acp.mode.fullAccess', descKey: 'composer.acp.mode.fullAccess.desc' },
+  yolo: { labelKey: 'composer.acp.mode.fullAccess', descKey: 'composer.acp.mode.fullAccess.desc' },
+  unrestricted: { labelKey: 'composer.acp.mode.fullAccess', descKey: 'composer.acp.mode.fullAccess.desc' },
+  dontask: { labelKey: 'composer.acp.mode.dontAsk', descKey: 'composer.acp.mode.dontAsk.desc' },
+  readonly: { labelKey: 'composer.acp.mode.readOnly', descKey: 'composer.acp.mode.readOnly.desc' },
+  inspect: { labelKey: 'composer.acp.mode.readOnly', descKey: 'composer.acp.mode.readOnly.desc' },
+  code: { labelKey: 'composer.acp.mode.code', descKey: 'composer.acp.mode.code.desc' },
+  build: { labelKey: 'composer.acp.mode.code', descKey: 'composer.acp.mode.code.desc' },
+  ask: { labelKey: 'composer.acp.mode.ask', descKey: 'composer.acp.mode.ask.desc' },
+};
+
+function normalizeACPModeKey(raw?: string): string {
+  return (raw || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * Localize well-known ACP permission mode names/descriptions while preserving
+ * raw agent-advertised labels for unrecognized custom modes.
+ */
+export function localizeACPMode(
+  locale: LocaleCode,
+  mode?: Pick<ACPModeOption, 'id' | 'name' | 'description'> | null,
+): { label: string; description: string } {
+  if (!mode) return { label: '', description: '' };
+  const idKey = normalizeACPModeKey(mode.id);
+  const nameKey = normalizeACPModeKey(mode.name);
+  const isTurboFullAccess =
+    idKey === 'fullaccess' && /turbo|--dangerously-skip-permissions/i.test(`${mode.name || ''} ${mode.description || ''}`);
+  const entry =
+    (isTurboFullAccess ? ACP_MODE_I18N_MAP.fullaccessturbo : undefined) ||
+    ACP_MODE_I18N_MAP[idKey] ||
+    ACP_MODE_I18N_MAP[nameKey];
+  if (entry) {
+    return {
+      label: formatMsg(locale, entry.labelKey),
+      description: formatMsg(locale, entry.descKey),
+    };
+  }
+  return {
+    label: (mode.name || mode.id || '').trim(),
+    description: (mode.description || '').trim(),
+  };
 }
 
 const EFFORT_RANK: Record<string, number> = {
