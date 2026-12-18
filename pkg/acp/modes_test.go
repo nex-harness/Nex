@@ -133,3 +133,39 @@ func TestQuoteCommandArgRoundTrip(t *testing.T) {
 		t.Fatalf("round trip = %#v, want %#v (joined=%q)", parsed, args, joined)
 	}
 }
+
+func TestResolveModePermission(t *testing.T) {
+	cases := []struct {
+		name      string
+		launchCmd string
+		requested string
+		reported  string
+		want      ModePermissionClass
+	}{
+		{"agy_full_access", "agy acp --process-per-session --dangerously-skip-permissions", ModeFullAccess, "default", ModePermissionFullAccess},
+		{"agy_turbo_alias", "agy acp --process-per-session --dangerously-skip-permissions", "turbo", "", ModePermissionFullAccess},
+		{"grok_bypass", "grok --permission-mode bypassPermissions agent stdio", "bypassPermissions", "", ModePermissionFullAccess},
+		{"claude_dont_ask", "claude-agent-acp", "dontAsk", "", ModePermissionFullAccess},
+		{"launch_flag_agy_default_req", "agy acp --process-per-session --dangerously-skip-permissions", "", "default", ModePermissionFullAccess},
+		{"launch_flag_grok_always_approve", "grok --always-approve agent stdio", "", "", ModePermissionFullAccess},
+		{"launch_flag_codex_bypass", "codex --dangerously-bypass-approvals-and-sandbox", "", "", ModePermissionFullAccess},
+		{"launch_flag_permission_mode_eq", "grok --permission-mode=bypassPermissions agent stdio", "", "", ModePermissionFullAccess},
+		{"explicit_default_overrides_flag", "agy acp --process-per-session --dangerously-skip-permissions", "default", "full-access", ModePermissionInteractive},
+		{"explicit_auto_stays_interactive", "agy acp --process-per-session", "auto", "", ModePermissionInteractive},
+		{"explicit_accept_edits_stays_interactive", "agy acp --process-per-session", "accept-edits", "", ModePermissionInteractive},
+		{"explicit_plan_stays_interactive", "agy acp --process-per-session", "plan", "", ModePermissionInteractive},
+		{"explicit_read_only", "claude-agent-acp", "read-only", "", ModePermissionReadOnly},
+		{"reported_full_access_when_req_empty", "claude-agent-acp", "", "bypassPermissions", ModePermissionFullAccess},
+		{"reported_read_only_when_req_empty", "claude-agent-acp", "", "read_only", ModePermissionReadOnly},
+		{"unknown_fails_closed", "custom-acp", "super-mode", "", ModePermissionInteractive},
+		{"empty_fails_closed", "agy acp --process-per-session", "", "", ModePermissionInteractive},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ResolveModePermission(tc.launchCmd, tc.requested, tc.reported); got != tc.want {
+				t.Fatalf("ResolveModePermission(%q, %q, %q) = %q, want %q", tc.launchCmd, tc.requested, tc.reported, got, tc.want)
+			}
+		})
+	}
+}

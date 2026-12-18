@@ -127,9 +127,13 @@ func (n *Node) startACPMCP(ctx context.Context, sess store.SessionRecord, cfg ac
 	}
 	// ExecuteTool is the same validator, plugin hook and approval path used by
 	// native turns. Agent notifications already carry the tool transcript.
+	launchCmd, _ := acp.CommandForMode(cfg.AgentID, cfg.Command, sess.AcpMode)
+	permMode := acpToolPermissionMode(launchCmd, sess.AcpMode, "")
 	executor := agent.NewLoop(agent.LoopConfig{
 		SessionID: sess.ID, RunnerID: n.cfg.RunnerID, WorkDir: ws, Tools: allowed, Hooks: hooks,
-		PermissionMode: agent.PermissionInteractive, Approver: &runnerApprover{node: n, sessionID: sess.ID, hasUI: hasUI},
+		PermissionMode: permMode,
+		ApprovalGrants: n.getOrCreateApprovalGrants(sess.ID, ws),
+		Approver:       &runnerApprover{node: n, sessionID: sess.ID, hasUI: hasUI},
 		OnEvent: func(ev agent.Event) {
 			if ev.Type != agent.EventApprovalRequested && ev.Type != agent.EventApprovalResolved && !(ev.Type == agent.EventToolExecutionEnd && ev.ToolName == "todo_write") {
 				return
@@ -138,6 +142,9 @@ func (n *Node) startACPMCP(ctx context.Context, sess store.SessionRecord, cfg ac
 			n.recordAndEmitSessionEvent(context.Background(), sess.ID, 0, string(ev.Type), b, nil)
 		},
 	}, nil)
+	if run, _ := ctx.Value(acpRunKey{}).(*acpRun); run != nil {
+		run.attachMCPLoop(executor)
+	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "nex", Version: "1"}, nil)
 	for _, t := range allowed {
 		def := t.Definition()

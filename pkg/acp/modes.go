@@ -11,6 +11,113 @@ const (
 	ModeFullAccess = "full-access"
 )
 
+// ModePermissionClass classifies an ACP mode or launch command onto Nex's
+// tool-execution permission tier so Nex MCP tools exposed to an ACP agent
+// (e.g. browser, computer, codemode) honor the user's chosen ACP permission mode.
+type ModePermissionClass string
+
+const (
+	ModePermissionInteractive ModePermissionClass = "interactive"
+	ModePermissionFullAccess  ModePermissionClass = "full_access"
+	ModePermissionReadOnly    ModePermissionClass = "read_only"
+)
+
+func normalizeModeToken(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// IsFullAccessMode reports whether mode explicitly authorizes unattended tool execution.
+func IsFullAccessMode(mode string) bool {
+	switch normalizeModeToken(mode) {
+	case "fullaccess", "fullaccessturbo", "turbo", "turbomode",
+		"bypass", "bypasspermissions", "dangerouslyskippermissions",
+		"fullauto", "yolo", "unrestricted", "autoapprove", "dontask":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsReadOnlyMode reports whether mode explicitly restricts execution to read-only inspection.
+func IsReadOnlyMode(mode string) bool {
+	switch normalizeModeToken(mode) {
+	case "readonly", "inspect", "nowrite":
+		return true
+	default:
+		return false
+	}
+}
+
+// CommandHasFullAccessFlag reports whether an ACP launch command carries a
+// CLI flag authorizing unattended tool execution.
+func CommandHasFullAccessFlag(cmd string) bool {
+	argv, err := SplitCommand(cmd)
+	if err != nil || len(argv) == 0 {
+		return false
+	}
+	for i := 0; i < len(argv); i++ {
+		tok := argv[i]
+		switch {
+		case tok == "--dangerously-skip-permissions",
+			tok == "--dangerously-bypass-approvals-and-sandbox",
+			tok == "--always-approve",
+			tok == "--yolo":
+			return true
+		case tok == "--permission-mode" && i+1 < len(argv):
+			if IsFullAccessMode(argv[i+1]) {
+				return true
+			}
+			i++
+		case strings.HasPrefix(tok, "--permission-mode="):
+			if IsFullAccessMode(strings.TrimPrefix(tok, "--permission-mode=")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ResolveModePermission determines the Nex MCP tool permission tier for an ACP
+// session given its resolved launch command, the user/session-requested ACP mode,
+// and (optionally) the current mode reported by the agent at session setup.
+//
+// An explicit non-full-access requestedMode fails closed to interactive (or
+// read_only) even if a launch command carried permissive flags.
+func ResolveModePermission(launchCmd, requestedMode, reportedMode string) ModePermissionClass {
+	if req := strings.TrimSpace(requestedMode); req != "" {
+		if IsFullAccessMode(req) {
+			return ModePermissionFullAccess
+		}
+		if IsReadOnlyMode(req) {
+			return ModePermissionReadOnly
+		}
+		return ModePermissionInteractive
+	}
+	if CommandHasFullAccessFlag(launchCmd) {
+		return ModePermissionFullAccess
+	}
+	if rep := strings.TrimSpace(reportedMode); rep != "" {
+		if IsFullAccessMode(rep) {
+			return ModePermissionFullAccess
+		}
+		if IsReadOnlyMode(rep) {
+			return ModePermissionReadOnly
+		}
+	}
+	return ModePermissionInteractive
+}
+
 // augmentProbeModes adds CLI-only permission modes that are controlled through
 // launch flags rather than ACP session modes/config options, and adjusts the
 // current mode when the configured startup command already carries such a flag.

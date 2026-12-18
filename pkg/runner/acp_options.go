@@ -220,6 +220,26 @@ func configureACPSession(ctx context.Context, c acpCaller, id string, init json.
 	return applyACPMode(ctx, c, id, state, mode)
 }
 
+// acpReportedMode extracts the current ACP permission mode reported by the agent
+// in a session/new | session/resume | session/load response.
+func acpReportedMode(init json.RawMessage) string {
+	state, err := parseACPConfig(init)
+	if err != nil {
+		return ""
+	}
+	if opt, ok := acpFindOption(state.ConfigOptions, []string{"mode"}, []string{"mode", "permission_mode"}); ok {
+		if v := strings.TrimSpace(opt.CurrentValue); v != "" {
+			return v
+		}
+	}
+	if state.Modes != nil {
+		if v := strings.TrimSpace(state.Modes.CurrentModeID); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // applyACPMode selects the requested ACP permission mode. It prefers the newer
 // Session Config Options `mode` option (session/set_config_option) and falls
 // back to legacy `modes` + session/set_mode. Failing closed is intentional: a

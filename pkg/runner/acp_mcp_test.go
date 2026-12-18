@@ -11,7 +11,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nex-harness/nex/pkg/acp"
+	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
+	"github.com/nex-harness/nex/pkg/harness/browser"
 	"github.com/nex-harness/nex/pkg/harness/tools"
 	"github.com/nex-harness/nex/pkg/store"
 )
@@ -361,6 +363,143 @@ func TestACPToolBlocksSubagentPermissionArgs(t *testing.T) {
 		res, err := acpTool{inner}.Execute(ctx, "", json.RawMessage(`{"all_workspaces":true}`), nil)
 		if err != nil || !inner.called || res.Output != "ok" {
 			t.Fatalf("non-subagent tools must not be filtered: err=%v called=%v res=%+v", err, inner.called, res)
+		}
+	})
+}
+
+// TestACPMCPBrowserPermissionHonorsACPMode verifies that mutating Nex MCP tools
+// such as `browser` click run without interactive approval prompts when the ACP
+// session is in a full-access mode (or launched with a full-access CLI flag),
+// while remaining guarded in interactive and read-only ACP modes.
+func TestACPMCPBrowserPermissionHonorsACPMode(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	browserMgr := browser.NewManager(t.TempDir(), "test", nil, nil, nil, nil)
+	n, err := NewNode(Config{
+		RunnerID:         "test",
+		DataDir:          t.TempDir(),
+		WorkspaceDefault: t.TempDir(),
+		Browser:          browserMgr,
+	})
+	if err != nil {
+		t.Fatalf("NewNode: %v", err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+
+	callBrowserClick := func(t *testing.T, runCtx context.Context, agentID, cmd, acpMode string) string {
+		t.Helper()
+		sess := store.SessionRecord{
+			ID:             "sess_acp_" + agentID + "_" + acpMode,
+			RunnerID:       "test",
+			WorkspacePath:  n.cfg.WorkspaceDefault,
+			ProviderID:     "acp:" + agentID,
+			PermissionMode: "interactive",
+			AcpMode:        acpMode,
+		}
+		cfg := acp.Config{
+			RunnerID: "test",
+			AgentID:  agentID,
+			Command:  cmd,
+			Enabled:  true,
+			Tools:    []string{"browser"},
+		}
+		servers, stop, err := n.startACPMCP(runCtx, sess, cfg, false)
+		if err != nil {
+			t.Fatalf("startACPMCP: %v", err)
+		}
+		defer stop()
+		url, auth := decodeACPBridgeServers(t, servers)
+		cs := connectACPBridge(t, ctx, url, auth)
+		out, _, err := acpBridgeCallText(t, ctx, cs, "browser", map[string]any{
+			"action": "click",
+			"ref":    "e25",
+			"tab_id": "missing_tab",
+		})
+		if err != nil {
+			t.Fatalf("browser call transport error: %v", err)
+		}
+		return out
+	}
+
+	t.Run("full_access_mode_skips_approval", func(t *testing.T) {
+		out := callBrowserClick(t, ctx, "agy", "agy acp --process-per-session", acp.ModeFullAccess)
+		if strings.Contains(strings.ToLower(out), "permission denied") {
+			t.Fatalf("expected full-access ACP mode to skip Nex approval guard, got %q", out)
+		}
+	})
+
+	t.Run("launch_flag_skips_approval", func(t *testing.T) {
+		out := callBrowserClick(t, ctx, "agy", "agy acp --process-per-session --dangerously-skip-permissions", "")
+		if strings.Contains(strings.ToLower(out), "permission denied") {
+			t.Fatalf("expected full-access launch flag to skip Nex approval guard, got %q", out)
+		}
+	})
+
+	t.Run("grok_bypass_skips_approval", func(t *testing.T) {
+		out := callBrowserClick(t, ctx, "grok", "grok agent stdio", "bypassPermissions")
+		if strings.Contains(strings.ToLower(out), "permission denied") {
+			t.Fatalf("expected bypassPermissions ACP mode to skip Nex approval guard, got %q", out)
+		}
+	})
+
+	t.Run("default_mode_still_requires_approval", func(t *testing.T) {
+		out := callBrowserClick(t, ctx, "agy", "agy acp --process-per-session --dangerously-skip-permissions", "default")
+		if !strings.Contains(strings.ToLower(out), "permission denied") {
+			t.Fatalf("expected default ACP mode to require approval in headless test, got %q", out)
+		}
+	})
+
+	t.Run("auto_mode_still_requires_approval", func(t *testing.T) {
+		out := callBrowserClick(t, ctx, "agy", "agy acp --process-per-session", "auto")
+		if !strings.Contains(strings.ToLower(out), "permission denied") {
+			t.Fatalf("expected auto ACP mode to require approval in headless test, got %q", out)
+		}
+	})
+
+	t.Run("read_only_mode_blocks_mutating_browser_action", func(t *testing.T) {
+		out := callBrowserClick(t, ctx, "claude", "claude-agent-acp", "read-only")
+		if !strings.Contains(strings.ToLower(out), "read-only") {
+			t.Fatalf("expected read-only ACP mode to block mutating browser action, got %q", out)
+		}
+	})
+
+	t.Run("reported_mode_updates_attached_mcp_executor", func(t *testing.T) {
+		r := &acpRun{ready: make(chan struct{}, 1), permMode: agent.PermissionInteractive}
+		runCtx := context.WithValue(ctx, acpRunKey{}, r)
+		sess := store.SessionRecord{
+			ID:             "sess_acp_reported_full",
+			RunnerID:       "test",
+			WorkspacePath:  n.cfg.WorkspaceDefault,
+			ProviderID:     "acp:claude",
+			PermissionMode: "interactive",
+		}
+		cfg := acp.Config{RunnerID: "test", AgentID: "claude", Enabled: true, Tools: []string{"browser"}}
+		servers, stop, err := n.startACPMCP(runCtx, sess, cfg, false)
+		if err != nil {
+			t.Fatalf("startACPMCP: %v", err)
+		}
+		defer stop()
+
+		// Simulate session/new reporting currentModeId = bypassPermissions.
+		initPayload := json.RawMessage(`{"sessionId":"s1","modes":{"currentModeId":"bypassPermissions"}}`)
+		r.setEffectivePermissionMode(acpToolPermissionMode("", "", acpReportedMode(initPayload)))
+		if r.PermissionMode() != agent.PermissionFullAccess {
+			t.Fatalf("acpRun.PermissionMode() = %q, want full_access", r.PermissionMode())
+		}
+
+		url, auth := decodeACPBridgeServers(t, servers)
+		cs := connectACPBridge(t, ctx, url, auth)
+		out, _, err := acpBridgeCallText(t, ctx, cs, "browser", map[string]any{
+			"action": "click",
+			"ref":    "e25",
+			"tab_id": "missing_tab",
+		})
+		if err != nil {
+			t.Fatalf("browser call transport error: %v", err)
+		}
+		if strings.Contains(strings.ToLower(out), "permission denied") {
+			t.Fatalf("expected reported bypassPermissions to update attached MCP loop, got %q", out)
 		}
 	})
 }

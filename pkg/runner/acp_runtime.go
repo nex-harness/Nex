@@ -40,15 +40,64 @@ type acpRun struct {
 	ready    chan struct{}
 	events   *acpEvents
 	id       string
+	permMode agent.PermissionMode
+	mcpLoop  *agent.Loop
 	approver runnerApprover
 	reports  interface {
 		TakeReports() ([]ai.Message, <-chan struct{})
 	}
 }
 
-// ACP owns its permission prompts. All Nex tools exposed to it remain interactive.
-func (*acpRun) PermissionMode() agent.PermissionMode   { return agent.PermissionInteractive }
+func acpToolPermissionMode(launchCmd, requestedMode, reportedMode string) agent.PermissionMode {
+	switch acp.ResolveModePermission(launchCmd, requestedMode, reportedMode) {
+	case acp.ModePermissionFullAccess:
+		return agent.PermissionFullAccess
+	case acp.ModePermissionReadOnly:
+		return agent.PermissionReadOnly
+	default:
+		return agent.PermissionInteractive
+	}
+}
+
+// ACP owns its permission mode via session.acp_mode / launch flags; exposed Nex
+// MCP tools and delegated children inherit the effective permission tier.
+func (r *acpRun) PermissionMode() agent.PermissionMode {
+	r.mu.Lock()
+	mode := r.permMode
+	r.mu.Unlock()
+	if mode == "" {
+		return agent.PermissionInteractive
+	}
+	return mode
+}
+
 func (*acpRun) SetPermissionMode(agent.PermissionMode) {}
+
+func (r *acpRun) setEffectivePermissionMode(mode agent.PermissionMode) {
+	if mode == "" {
+		mode = agent.PermissionInteractive
+	}
+	r.mu.Lock()
+	r.permMode = mode
+	loop := r.mcpLoop
+	r.mu.Unlock()
+	if loop != nil {
+		loop.SetPermissionMode(mode)
+	}
+}
+
+func (r *acpRun) attachMCPLoop(loop *agent.Loop) {
+	if loop == nil {
+		return
+	}
+	r.mu.Lock()
+	r.mcpLoop = loop
+	mode := r.permMode
+	r.mu.Unlock()
+	if mode != "" {
+		loop.SetPermissionMode(mode)
+	}
+}
 
 func (r *acpRun) Steer(msg ai.Message)    { r.FollowUp(msg) }
 func (r *acpRun) FollowUp(msg ai.Message) { r.EnqueueBackgroundNotification("", msg) }
@@ -259,7 +308,12 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	r := &acpRun{ready: make(chan struct{}, 1), approver: runnerApprover{node: n, sessionID: p.SessionID, hasUI: hasUI}}
+	launchCmd, effectiveACPMode := acp.CommandForMode(agentID, cfg.Command, wantACPMode)
+	r := &acpRun{
+		ready:    make(chan struct{}, 1),
+		permMode: acpToolPermissionMode(launchCmd, wantACPMode, ""),
+		approver: runnerApprover{node: n, sessionID: p.SessionID, hasUI: hasUI},
+	}
 	n.mu.Lock()
 	n.activeSessions[p.SessionID] = &activeSession{record: sess, loop: r, cancel: cancel}
 	n.mu.Unlock()
@@ -269,7 +323,6 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 	msg := ai.NewUserTextMessage(p.Text)
 	msg.Content = append(msg.Content, p.Images...)
 	emit(agent.Event{Type: agent.EventMessageEnd, Message: &msg})
-	launchCmd, effectiveACPMode := acp.CommandForMode(agentID, cfg.Command, wantACPMode)
 	client, err := acp.StartWithCommand(ctx, agentID, launchCmd, cwd, r.handle)
 	if err != nil {
 		return nil, err
@@ -322,6 +375,7 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 	if err = configureACPSession(setupCtx, client, binding.SessionID, result, p.ModelID, string(p.ThinkingEffort), effectiveACPMode); err != nil {
 		return nil, err
 	}
+	r.setEffectivePermissionMode(acpToolPermissionMode(launchCmd, wantACPMode, acpReportedMode(result)))
 	done()
 	for {
 		blocks, err := acpContent(msg, caps.Image)
