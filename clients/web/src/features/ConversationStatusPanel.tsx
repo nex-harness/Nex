@@ -241,7 +241,7 @@ export function ConversationStatusPanel({
   const bgAgentTasks = useMemo(() => bgTasks.filter((t) => t.kind === 'local_agent'), [bgTasks]);
 
   const subagents = useMemo(() => {
-    const list: Array<{ tc: ToolCallCard; summary: string }> = [];
+    const list: Array<{ tc: ToolCallCard; summary: string; bgTaskId: string }> = [];
     for (const item of items) {
       for (const tc of item.toolCalls) {
         if (tc.name !== 'subagent') continue;
@@ -249,14 +249,23 @@ export function ConversationStatusPanel({
         const summary = String(args.description || args.prompt || args.title || '')
           .replace(/\s+/g, ' ')
           .trim();
-        list.push({ tc, summary });
+        // Background spawns return immediately with {"agent_id":"sub_...","status":"running"},
+        // so the tool call is finished while the detached agent keeps running.
+        const bgTaskId =
+          /"agent_id"\s*:\s*"([^"]+)"/.exec(tc.finalOutput || tc.streamOutput || '')?.[1] || '';
+        list.push({ tc, summary, bgTaskId });
       }
     }
     return list;
   }, [items]);
 
+  const runningBgAgentIds = useMemo(() => new Set(bgAgentTasks.map((t) => t.task_id)), [bgAgentTasks]);
   const runningSubagents = subagents.filter((a) => a.tc.status === 'running');
-  const endedSubagents = subagents.filter((a) => a.tc.status !== 'running');
+  // A background subagent's tool call completes right away; keep it out of "Ended" while its
+  // detached task is still listed as running above.
+  const endedSubagents = subagents.filter(
+    (a) => a.tc.status !== 'running' && !(a.bgTaskId && runningBgAgentIds.has(a.bgTaskId)),
+  );
 
   const resolveSubagentEntry = (tc: ToolCallCard, summary: string) => {
     const args = parseToolArgs(tc);

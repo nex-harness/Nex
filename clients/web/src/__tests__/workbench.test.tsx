@@ -5447,6 +5447,73 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     }
   });
 
+  it('keeps a running background subagent out of the Ended list', () => {
+    const sid = 'sess_bg_sub_ended_1';
+    useNexStore.setState({
+      activeSessionId: sid,
+      selectedRunnerId: 'run_mac',
+      sessions: [
+        {
+          id: sid,
+          runner_id: 'run_mac',
+          title: 'Background subagent test',
+          workspace_path: '/tmp/ws',
+          status: 'idle',
+          created_at: 1000,
+          updated_at: 2000,
+        } as never,
+      ],
+      streams: {
+        [sid]: {
+          ...emptyStreamState(),
+          running: false,
+          backgroundTasks: [
+            {
+              task_id: 'sub_bg_1',
+              kind: 'local_agent',
+              title: 'Search X for MiniMax M Plan usage',
+              status: 'running',
+              started_at: Date.now() - 120000,
+            },
+          ],
+          items: [
+            {
+              id: 'turn_bg_1',
+              seq: 1,
+              role: 'assistant',
+              text: '',
+              thinking: '',
+              toolCalls: [
+                {
+                  id: 'tc_bg_sub_1',
+                  name: 'subagent',
+                  argsText: JSON.stringify({
+                    agent_type: 'acp-grok',
+                    prompt: '在 X 上搜索 MiniMax M Plan 用量实测',
+                  }),
+                  status: 'completed',
+                  streamOutput: '',
+                  finalOutput: JSON.stringify({
+                    agent_id: 'sub_bg_1',
+                    session_id: 'sess_sub_child_bg_1',
+                    status: 'running',
+                    isolation: '',
+                  }),
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+
+    render(<ConversationStatusPanel mode="panel" />);
+
+    expect(screen.getByText('Search X for MiniMax M Plan usage')).toBeTruthy();
+    expect(screen.queryByText('Ended')).toBeNull();
+    expect(screen.queryByText('在 X 上搜索 MiniMax M Plan 用量实测')).toBeNull();
+  });
+
   it('displays stream error banner on turn_end error and clears it when next turn starts', () => {
     const sid = 'sess_stream_err_1';
     let stream = applySessionEvent(emptyStreamState(), 'run_mac', {
