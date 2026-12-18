@@ -950,7 +950,7 @@ func (s *Server) handleRunnerSubroutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action == "restart" && r.Method == http.MethodPost {
-		if runnerID == "run_desktop_embedded" {
+		if runnerID == embeddedRunnerID {
 			if s.cfg.OnRestartLocalRunner == nil {
 				writeErr(w, http.StatusNotImplemented, fmt.Errorf("embedded runner restart hook is not registered"))
 				return
@@ -998,7 +998,7 @@ func (s *Server) handleRunnerSubroutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action == "" && r.Method == http.MethodDelete {
-		if runnerID == "run_desktop_embedded" {
+		if runnerID == embeddedRunnerID {
 			writeErr(w, http.StatusForbidden, fmt.Errorf("cannot delete embedded local runner"))
 			return
 		}

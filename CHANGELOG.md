@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Workspace Upload on Older Runners**: composer file uploads now surface an actionable "Runner version does not support workspace uploads" message (en-US / zh-CN) instead of the raw `unknown workspace action "fs_upload"` RPC error when the session runs on a Runner predating the `fs_upload` action.
+- **Outdated Runner Detection Without Staged Binaries**: a Runner whose platform has no staged/bundled binary on the Server (and no reachable release manifest) is no longer reported `up_to_date` — the Server now compares version strings and reports `update_available` with the missing-platform reason. Failed release-manifest fetches are negatively cached so an unreachable manifest host never stalls runner listings. The Desktop all-in-one Server now points `ReleaseManifestURL` at the official GitHub Release manifest so remote Runners (e.g. Linux IDE Runners) can self-update, and the Desktop embedded Runner (`run_desktop_embedded`) is excluded from standalone runner-binary updates so the Desktop app executable is never swapped for a bare `nex-runner`.
 
 ## [0.13.2] - 2026-12-18
 

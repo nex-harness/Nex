@@ -159,6 +159,9 @@ func StartAllInOne(ctx context.Context, baseDataDir, workspaceDir, listenAddr st
 		ListenPort:           listenPort,
 		StaticFS:             webui.DistFS(),
 		Version:              appVer,
+		// The embedded Server ships no runner binaries for other platforms, so point it at the
+		// official release manifest to keep remote runners (e.g. Linux IDE runners) updatable.
+		ReleaseManifestURL:   server.DefaultRunnerReleaseManifestURL,
 		OnRestartLocalRunner: inst.RestartEmbeddedRunner,
 		LANAccessSupported:   true,
 	})

@@ -25,9 +25,17 @@ import (
 )
 
 const (
-	releaseManifestCacheTTL   = 5 * time.Minute
-	runnerDownloadTokenTTL    = 30 * time.Minute
-	runnerSucceededBadgeTTL   = 45 * time.Second
+	releaseManifestCacheTTL = 5 * time.Minute
+	runnerDownloadTokenTTL  = 30 * time.Minute
+	runnerSucceededBadgeTTL = 45 * time.Second
+
+	// DefaultRunnerReleaseManifestURL is the official GitHub Release runner manifest. Servers without
+	// locally staged runner binaries (e.g. the Desktop all-in-one Server) point at it so runners on
+	// other platforms can still be offered updates.
+	DefaultRunnerReleaseManifestURL = "https://github.com/nex-harness/Nex/releases/latest/download/runner-manifest.json"
+
+	// embeddedRunnerID is the Runner hosted in-process by the Desktop all-in-one Server.
+	embeddedRunnerID = "run_desktop_embedded"
 )
 
 // issueRunnerDownloadToken mints a short-lived opaque token so connected runners
@@ -247,9 +255,13 @@ func (s *Server) fetchReleaseManifest(ctx context.Context) *RunnerManifest {
 	}
 	s.releaseCache.mu.Lock()
 	defer s.releaseCache.mu.Unlock()
-	if s.releaseCache.url == url && s.releaseCache.manifest != nil && time.Since(s.releaseCache.fetchedAt) < releaseManifestCacheTTL {
+	// Cache failed attempts too (manifest stays nil) so an unreachable manifest host never blocks
+	// every runner listing / handshake for the request timeout.
+	if s.releaseCache.url == url && !s.releaseCache.fetchedAt.IsZero() && time.Since(s.releaseCache.fetchedAt) < releaseManifestCacheTTL {
 		return s.releaseCache.manifest
 	}
+	s.releaseCache.url = url
+	s.releaseCache.fetchedAt = time.Now()
 	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
@@ -352,6 +364,17 @@ func (s *Server) evaluateRunnerUpdate(ctx context.Context, meta *runnerRuntimeMe
 	if meta == nil {
 		return
 	}
+	// The Desktop embedded runner ships inside the Desktop app and is upgraded by the app's own
+	// updater. Never offer it a standalone runner binary: swapping it would overwrite the Desktop
+	// executable with a bare nex-runner.
+	if meta.RunnerID == embeddedRunnerID {
+		meta.UpdateStatus = "up_to_date"
+		meta.UpdateReason = ""
+		meta.Incompatible = false
+		meta.DownloadURLs = nil
+		meta.TargetSHA256 = ""
+		return
+	}
 	targetVer, targetSHA, entry, urls, minProto, reqCaps := s.resolveTargetForPlatform(ctx, meta.OS, meta.Arch)
 	meta.TargetVersion = targetVer
 	meta.TargetBuildSHA = targetSHA
@@ -431,6 +454,17 @@ func (s *Server) evaluateRunnerUpdate(ctx context.Context, meta *runnerRuntimeMe
 	} else if meta.IsDev && targetVer != "" && !protocol.IsDevVersion(targetVer) && len(urls) > 0 {
 		meta.UpdateStatus = "update_available"
 		meta.UpdateReason = fmt.Sprintf("Release %s is available for dev runner", targetVer)
+		return
+	} else if !meta.IsDev && versionHasUpdate(meta.Version, targetVer) {
+		// The Server has no runner binary for this platform (no staged/bundled artifact and no
+		// reachable release manifest), yet the runner still lags the target version. Report the gap
+		// instead of pretending the runner is up to date.
+		meta.UpdateStatus = "update_available"
+		if entry == nil {
+			meta.UpdateReason = fmt.Sprintf("New runner version %s is available, but this Server has no %s/%s runner binary to deliver — reinstall the runner manually or configure a release manifest", targetVer, meta.OS, meta.Arch)
+		} else {
+			meta.UpdateReason = fmt.Sprintf("New runner version %s is available", targetVer)
+		}
 		return
 	}
 

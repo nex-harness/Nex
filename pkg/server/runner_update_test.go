@@ -1015,3 +1015,168 @@ func TestRunnerAutoUpdateAllowedWithScpUpdateModeAndMatchingSSHTarget(t *testing
 		t.Fatalf("expected AutoUpdateAllowed=true for scp update_mode + matching SSH target when auto_update is enabled, got %+v", w3)
 	}
 }
+
+// A runner on a platform without any staged/bundled binary (and with no release manifest) must still
+// be flagged when it lags the Server version — otherwise stale runners are reported up_to_date and
+// users never see an update prompt.
+func TestOutdatedRunnerDetectedWithoutPlatformBinary(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	srv, err := New(Config{
+		Store:      st,
+		Version:    "0.13.2",
+		RunnersDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("New server: %v", err)
+	}
+	defer srv.Close()
+
+	// Outdated runner on another platform (linux/amd64) with no binary available on the Server.
+	meta := &runnerRuntimeMeta{
+		RunnerID:        "run_yxb-be_ide",
+		OS:              "linux",
+		Arch:            "amd64",
+		Version:         "0.6.0",
+		BinarySHA256:    strings.Repeat("a", 64),
+		ProtocolVersion: protocol.ProtocolVersion,
+		Capabilities:    []string{"self_update_v1"},
+		Online:          true,
+	}
+	srv.evaluateRunnerUpdate(context.Background(), meta)
+	if meta.UpdateStatus != "update_available" {
+		t.Fatalf("expected update_available for outdated runner with no platform binary, got status=%q reason=%q", meta.UpdateStatus, meta.UpdateReason)
+	}
+	if meta.TargetVersion != "0.13.2" {
+		t.Fatalf("expected target version 0.13.2, got %q", meta.TargetVersion)
+	}
+	if !strings.Contains(meta.UpdateReason, "linux/amd64") {
+		t.Fatalf("expected reason to mention the missing platform binary, got %q", meta.UpdateReason)
+	}
+
+	// A runner already on the Server version stays up_to_date.
+	current := &runnerRuntimeMeta{
+		RunnerID:        "run_current",
+		OS:              "linux",
+		Arch:            "amd64",
+		Version:         "v0.13.2",
+		BinarySHA256:    strings.Repeat("b", 64),
+		ProtocolVersion: protocol.ProtocolVersion,
+		Capabilities:    []string{"self_update_v1"},
+		Online:          true,
+	}
+	srv.evaluateRunnerUpdate(context.Background(), current)
+	if current.UpdateStatus != "up_to_date" {
+		t.Fatalf("expected up_to_date for current runner, got %q (%s)", current.UpdateStatus, current.UpdateReason)
+	}
+
+	// A runner newer than the Server is not downgraded.
+	newer := &runnerRuntimeMeta{
+		RunnerID:        "run_newer",
+		OS:              "linux",
+		Arch:            "amd64",
+		Version:         "0.14.0",
+		BinarySHA256:    strings.Repeat("c", 64),
+		ProtocolVersion: protocol.ProtocolVersion,
+		Capabilities:    []string{"self_update_v1"},
+		Online:          true,
+	}
+	srv.evaluateRunnerUpdate(context.Background(), newer)
+	if newer.UpdateStatus != "up_to_date" {
+		t.Fatalf("expected up_to_date for newer runner, got %q (%s)", newer.UpdateStatus, newer.UpdateReason)
+	}
+}
+
+// An unreachable release manifest host must be negatively cached instead of blocking every runner
+// listing / hello handshake for the full request timeout.
+func TestReleaseManifestFailureIsNegativeCached(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	hits := 0
+	releaseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer releaseSrv.Close()
+
+	srv, err := New(Config{
+		Store:              st,
+		Version:            "0.13.2",
+		RunnersDir:         t.TempDir(),
+		ReleaseManifestURL: releaseSrv.URL,
+	})
+	if err != nil {
+		t.Fatalf("New server: %v", err)
+	}
+	defer srv.Close()
+
+	if mf := srv.fetchReleaseManifest(context.Background()); mf != nil {
+		t.Fatalf("expected nil manifest from failing host, got %+v", mf)
+	}
+	if mf := srv.fetchReleaseManifest(context.Background()); mf != nil {
+		t.Fatalf("expected cached nil manifest on second call, got %+v", mf)
+	}
+	if hits != 1 {
+		t.Fatalf("expected the manifest host to be hit once within the cache TTL, got %d", hits)
+	}
+}
+
+// The Desktop embedded runner must never be pointed at a standalone runner binary (that would swap
+// the Desktop app executable for a bare nex-runner); it is upgraded with the Desktop app itself.
+func TestEmbeddedRunnerNeverOfferedRunnerBinary(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	releaseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		relManifest := RunnerManifest{
+			Version:        "0.13.2",
+			ReleaseBaseURL: "https://releases.example.com/v0.13.2",
+			Binaries: map[string]RunnerBinaryEntry{
+				"darwin/arm64": {
+					Filename: "nex-runner-v0.13.2-darwin-arm64",
+					SHA256:   strings.Repeat("f", 64),
+				},
+			},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(relManifest)
+	}))
+	defer releaseSrv.Close()
+
+	srv, err := New(Config{
+		Store:              st,
+		Version:            "0.13.2",
+		RunnersDir:         t.TempDir(),
+		ReleaseManifestURL: releaseSrv.URL,
+	})
+	if err != nil {
+		t.Fatalf("New server: %v", err)
+	}
+	defer srv.Close()
+
+	meta := &runnerRuntimeMeta{
+		RunnerID:        embeddedRunnerID,
+		OS:              "darwin",
+		Arch:            "arm64",
+		Version:         "0.13.2",
+		BinarySHA256:    strings.Repeat("0", 64),
+		ProtocolVersion: protocol.ProtocolVersion,
+		Capabilities:    []string{"self_update_v1"},
+		Online:          true,
+	}
+	srv.evaluateRunnerUpdate(context.Background(), meta)
+	if meta.UpdateStatus != "up_to_date" || len(meta.DownloadURLs) != 0 {
+		t.Fatalf("expected embedded runner to stay up_to_date without download URLs, got status=%q urls=%v", meta.UpdateStatus, meta.DownloadURLs)
+	}
+}
