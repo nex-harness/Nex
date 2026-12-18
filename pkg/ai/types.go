@@ -185,6 +185,8 @@ type StreamRequest struct {
 	ReasoningLevels []string          `json:"reasoning_levels,omitempty"`
 	ReasoningMap    map[string]string `json:"reasoning_map,omitempty"`
 	PromptCacheKey  string            `json:"prompt_cache_key,omitempty"`
+	SessionID       string            `json:"session_id,omitempty"`
+	RequestID       string            `json:"request_id,omitempty"`
 }
 
 // FullSystemPrompt returns the combined system instructions from SystemSections and SystemPrompt.

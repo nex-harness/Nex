@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/harness/tools"
 	"github.com/nex-harness/nex/pkg/protocol"
@@ -123,7 +124,14 @@ func (s *Server) resolveMemoryModel(ctx context.Context, reqProvID, reqModelID s
 		}
 	}
 
-	prov, err := ai.NewProvider(chosen.Driver, chosen.BaseURL, apiKey, s.client)
+	prov, err := ai.NewProviderWithOptions(ai.ProviderOptions{
+		Driver:       chosen.Driver,
+		BaseURL:      chosen.BaseURL,
+		APIKey:       apiKey,
+		HTTPClient:   s.client,
+		ExtraHeaders: chosen.ExtraHeaders,
+		ProxyURL:     chosen.ProxyURL,
+	})
 	if err != nil {
 		return nil, "", err
 	}
@@ -147,6 +155,7 @@ func (s *Server) runMemoryConsolidation(ctx context.Context, prov ai.Provider, m
 		Messages:        []ai.Message{ai.NewUserTextMessage("Consolidate these memories:\n" + string(inputJSON))},
 		MaxOutputTokens: 2048,
 		ThinkingEffort:  "",
+		SessionID:       "memory-consolidate-" + uuid.NewString(),
 	})
 	if err != nil {
 		return memoryConsolidateResponse{}, err

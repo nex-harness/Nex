@@ -85,6 +85,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req *StreamRequest) (<-c
 	if len(p.cfg.BetaHeaders) > 0 {
 		httpReq.Header.Set("anthropic-beta", strings.Join(p.cfg.BetaHeaders, ","))
 	}
+	applyAttributionHeaders(httpReq.Header, req)
 	for k, v := range p.cfg.ExtraHeaders {
 		httpReq.Header.Set(k, v)
 	}

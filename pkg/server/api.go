@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/appplugin"
@@ -785,6 +786,7 @@ func (s *Server) handleModelTest(w http.ResponseWriter, r *http.Request) {
 			{Role: ai.RoleUser, Content: []ai.ContentBlock{{Type: ai.BlockText, Text: "ping"}}},
 		},
 		MaxOutputTokens: 16,
+		SessionID:       "model-test-" + uuid.NewString(),
 	})
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error(), "latency_ms": time.Since(start).Milliseconds()})

@@ -116,7 +116,7 @@ type extractedMemoryCandidate struct {
 	Content  string `json:"content"`
 }
 
-func (n *Node) extractMemoriesAsync(workDir, userText, assistantText, fallbackProvID, fallbackModelID string) {
+func (n *Node) extractMemoriesAsync(sessionID, workDir, userText, assistantText, fallbackProvID, fallbackModelID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 
@@ -176,6 +176,7 @@ func (n *Node) extractMemoriesAsync(workDir, userText, assistantText, fallbackPr
 		SystemPrompt:    sysPrompt,
 		Messages:        []ai.Message{ai.NewUserTextMessage(promptBuf.String())},
 		MaxOutputTokens: 600,
+		SessionID:       sessionID,
 	})
 	if err != nil {
 		return

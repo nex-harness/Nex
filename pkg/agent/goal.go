@@ -254,7 +254,7 @@ func RunGoal(
 			},
 		})
 
-		verdict, parseOK, vErr := VerifyGoalRound(ctx, vProv, vModel, cleanObjective, round, cfg.MaxRounds, allMsgs, beforeCount)
+		verdict, parseOK, vErr := VerifyGoalRound(ctx, vProv, vModel, cleanObjective, round, cfg.MaxRounds, allMsgs, beforeCount, loop.cfg.SessionID)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			endReason = "aborted"
 			loop.emit(Event{

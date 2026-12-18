@@ -945,6 +945,14 @@ func (s *Server) handleLLMProxy(w http.ResponseWriter, r *http.Request) {
 	upReq.Header.Set("Content-Type", r.Header.Get("Content-Type"))
 	upReq.Header.Set("Accept", r.Header.Get("Accept"))
 	upReq.Header.Set("User-Agent", ai.DefaultUserAgent)
+	if sid := ai.NormalizeSessionIDHeader(r.Header.Get(ai.HeaderSessionID)); sid != "" {
+		upReq.Header.Set(ai.HeaderSessionID, sid)
+	}
+	if rid := ai.NormalizeRequestIDHeader(r.Header.Get(ai.HeaderRequestID)); rid != "" {
+		upReq.Header.Set(ai.HeaderRequestID, rid)
+	} else {
+		upReq.Header.Set(ai.HeaderRequestID, ai.NewRequestID())
+	}
 
 	if prov.Driver == ai.DriverAnthropic {
 		upReq.Header.Set("anthropic-version", "2023-06-01")

@@ -82,6 +82,7 @@ func (p *OpenAIChatProvider) Stream(ctx context.Context, req *StreamRequest) (<-
 	if p.apiKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 	}
+	applyAttributionHeaders(httpReq.Header, req)
 	for k, v := range p.extraHeaders {
 		httpReq.Header.Set(k, v)
 	}

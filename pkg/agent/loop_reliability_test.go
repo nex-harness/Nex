@@ -24,7 +24,7 @@ func TestLoopReliabilityPartialCompaction(t *testing.T) {
 		return []ai.StreamEvent{{Type: ai.StreamEventTextDelta, TextDelta: "incomplete-fragment"}, {Type: ai.StreamEventError, Err: errors.New("interrupted mock stream")}}
 	}}}
 	history := longGoalHistory()
-	out, summary, err := CompactMessages(context.Background(), p, "mock", history, "")
+	out, summary, err := CompactMessages(context.Background(), p, "mock", history, "", "sess_compact_test")
 	if err == nil && summary == "incomplete-fragment" && len(out) < len(history) {
 		t.Fatalf("partial output accepted as summary %q, history %d -> %d", summary, len(history), len(out))
 	}

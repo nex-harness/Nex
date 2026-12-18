@@ -685,7 +685,7 @@ func (n *Node) ExecutePrompt(
 			},
 		})
 
-		compacted, summary, cErr := agent.CompactMessages(runCtx, prov, modelID, history, focus)
+		compacted, summary, cErr := agent.CompactMessages(runCtx, prov, modelID, history, focus, sessRec.ID)
 		if cErr != nil {
 			emitRaw(agent.Event{
 				Type:   agent.EventCompaction,
@@ -1089,7 +1089,7 @@ func (n *Node) ExecutePrompt(
 		if len(history) == 0 && len([]rune(strings.TrimSpace(p.Text))) > 16 {
 			go n.generateSessionTitleAsync(sessRec.ID, prov, modelID, p.Text, assistantSummary)
 		}
-		go n.extractMemoriesAsync(workDir, p.Text, assistantSummary, provID, modelID)
+		go n.extractMemoriesAsync(sessRec.ID, workDir, p.Text, assistantSummary, provID, modelID)
 	}
 	return reply, runErr
 }
@@ -1118,6 +1118,7 @@ func (n *Node) generateSessionTitleAsync(sessionID string, prov ai.Provider, mod
 		Messages:        []ai.Message{ai.NewUserTextMessage(fmt.Sprintf("User: %s\nAssistant: %s", uClip, aClip))},
 		MaxOutputTokens: 48,
 		ThinkingEffort:  "",
+		SessionID:       sessionID,
 	}
 	ch, err := prov.Stream(ctx, req)
 	if err != nil {

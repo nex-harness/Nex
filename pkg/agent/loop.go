@@ -576,6 +576,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 				ReasoningLevels: l.cfg.ReasoningLevels,
 				ReasoningMap:    l.cfg.ReasoningMap,
 				PromptCacheKey:  l.cfg.SessionID,
+				SessionID:       l.cfg.SessionID,
 			}
 
 			startTS = time.Now()
@@ -1122,7 +1123,7 @@ func (l *Loop) forceCompact(ctx context.Context, turnNo int, reason string, acti
 		},
 	})
 
-	compacted, summary, err := CompactMessages(ctx, l.cfg.Provider, l.cfg.Model, snapshot, "")
+	compacted, summary, err := CompactMessages(ctx, l.cfg.Provider, l.cfg.Model, snapshot, "", l.cfg.SessionID)
 	if err != nil {
 		l.emit(Event{
 			Type:    EventCompaction,

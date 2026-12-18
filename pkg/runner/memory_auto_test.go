@@ -12,11 +12,15 @@ import (
 )
 
 type stubTextProvider struct {
-	text string
+	text          string
+	lastSessionID string
 }
 
 func (p *stubTextProvider) Driver() ai.Driver { return ai.DriverOpenAIChat }
-func (p *stubTextProvider) Stream(_ context.Context, _ *ai.StreamRequest) (<-chan ai.StreamEvent, error) {
+func (p *stubTextProvider) Stream(_ context.Context, req *ai.StreamRequest) (<-chan ai.StreamEvent, error) {
+	if req != nil {
+		p.lastSessionID = req.SessionID
+	}
 	ch := make(chan ai.StreamEvent, 2)
 	ch <- ai.StreamEvent{Type: ai.StreamEventTextDelta, TextDelta: p.text}
 	ch <- ai.StreamEvent{Type: ai.StreamEventDone}
@@ -59,10 +63,11 @@ func TestExtractMemoriesAsyncAndSecretFilter(t *testing.T) {
 		{"scope":"global","category":"fact","title":"Leaked Key","content":"Use key sk-proj-abcdefghijklmnopqrstuvwxyz999999"}
 	]` + "\n```"
 
+	stubProv := &stubTextProvider{text: mockJSON}
 	node, err := NewNode(Config{
 		RunnerID:         "run_mem_test",
 		DataDir:          t.TempDir(),
-		ProviderOverride: &stubTextProvider{text: mockJSON},
+		ProviderOverride: stubProv,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +79,10 @@ func TestExtractMemoriesAsyncAndSecretFilter(t *testing.T) {
 		MemorySettings: &protocol.MemoryConfigSync{AutoExtract: true},
 	})
 
-	node.extractMemoriesAsync("/tmp/ws", "Please remember to commit promptly after every batch of features.", "Understood, I will commit after each batch.", "openai", "gpt-5")
+	node.extractMemoriesAsync("sess_mem_extract_1", "/tmp/ws", "Please remember to commit promptly after every batch of features.", "Understood, I will commit after each batch.", "openai", "gpt-5")
+	if stubProv.lastSessionID != "sess_mem_extract_1" {
+		t.Fatalf("expected extractMemoriesAsync to propagate SessionID, got %q", stubProv.lastSessionID)
+	}
 
 	mems, err := node.store.ListMemories(context.Background(), "/tmp/ws")
 	if err != nil {
@@ -82,5 +90,33 @@ func TestExtractMemoriesAsyncAndSecretFilter(t *testing.T) {
 	}
 	if len(mems) != 1 || mems[0].Title != "Commit Often" {
 		t.Fatalf("expected exactly 1 clean memory (secret filtered out), got %+v", mems)
+	}
+}
+
+func TestGenerateSessionTitleAsyncPropagatesSessionID(t *testing.T) {
+	stubProv := &stubTextProvider{text: "Session Header Fix"}
+	node, err := NewNode(Config{
+		RunnerID: "run_title_test",
+		DataDir:  t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+
+	const sid = "sess_01d7c1e8-8a77-40b3-bbe5-05bf1473def7"
+	_, _ = node.store.CreateOrUpdateSession(context.Background(), store.SessionRecord{
+		ID:       sid,
+		RunnerID: "run_title_test",
+		Title:    "Initial",
+	})
+
+	node.generateSessionTitleAsync(sid, stubProv, "gpt-5", "Fix missing x-session-id header", "Added header support.")
+	if stubProv.lastSessionID != sid {
+		t.Fatalf("generateSessionTitleAsync SessionID = %q, want %q", stubProv.lastSessionID, sid)
+	}
+	rec, err := node.store.GetSession(context.Background(), sid)
+	if err != nil || rec == nil || rec.Title != "Session Header Fix" {
+		t.Fatalf("expected updated session title, got rec=%+v err=%v", rec, err)
 	}
 }

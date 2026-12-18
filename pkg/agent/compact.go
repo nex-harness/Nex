@@ -361,6 +361,7 @@ func CompactMessages(
 	model string,
 	msgs []ai.Message,
 	focusInstructions string,
+	sessionID string,
 ) ([]ai.Message, string, error) {
 	splitIdx := findCompactionSplitIndex(msgs, compactKeepRecentMsgs)
 	if splitIdx == 0 && len(msgs) > 2 {
@@ -394,6 +395,7 @@ func CompactMessages(
 			SystemPrompt:    compactionSystemPrompt,
 			Messages:        []ai.Message{ai.NewUserTextMessage(userPrompt)},
 			MaxOutputTokens: 2048,
+			SessionID:       sessionID,
 		})
 		if err == nil {
 			summary, err = collectCompleteText(sumCtx, ch)

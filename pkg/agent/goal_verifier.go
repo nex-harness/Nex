@@ -46,6 +46,7 @@ func VerifyGoalRound(
 	round, maxRounds int,
 	allMsgs []ai.Message,
 	roundStartIdx int,
+	sessionID string,
 ) (GoalVerdict, bool, error) {
 	if prov == nil {
 		return GoalVerdict{}, false, errors.New("goal verifier: provider is required")
@@ -68,6 +69,7 @@ func VerifyGoalRound(
 		Messages:        []ai.Message{ai.NewUserTextMessage(evidencePrompt)},
 		Tools:           nil,
 		MaxOutputTokens: 1024,
+		SessionID:       sessionID,
 	}
 
 	ch, err := prov.Stream(ctx, req)

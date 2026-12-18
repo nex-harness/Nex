@@ -74,6 +74,7 @@ func (p *OpenAIResponsesProvider) Stream(ctx context.Context, req *StreamRequest
 	if p.cfg.APIKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+p.cfg.APIKey)
 	}
+	applyAttributionHeaders(httpReq.Header, req)
 	for k, v := range p.cfg.ExtraHeaders {
 		httpReq.Header.Set(k, v)
 	}

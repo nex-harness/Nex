@@ -761,7 +761,7 @@ func TestCompactMessagesCompactsShortHistoryOverThreshold(t *testing.T) {
 		ai.NewUserTextMessage("msg 2"),
 		{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("reply 2")}},
 	}
-	compacted, summary, err := CompactMessages(context.Background(), nil, "", msgs, "")
+	compacted, summary, err := CompactMessages(context.Background(), nil, "", msgs, "", "")
 	if err != nil {
 		t.Fatalf("CompactMessages failed: %v", err)
 	}
