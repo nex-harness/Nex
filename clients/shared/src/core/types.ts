@@ -142,6 +142,7 @@ export interface UserPreferences {
   terminal_cursor_blink?: boolean;
   terminal_scrollback?: number;
   terminal_smooth_scroll?: boolean;
+  terminal_shell?: 'auto' | 'bash' | 'zsh' | string;
   font_family: string;
   mono_font_family: string;
   expand_thinking: boolean;

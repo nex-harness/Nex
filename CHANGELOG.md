@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Terminal Shell Selection**: Settings → Appearance now picks the shell used by new terminal tabs (`auto` / `bash` / `zsh`), persisted as `UserPreferences.terminal_shell` on the Server and sent with `pty.open`; the Runner whitelists the requested shell, resolves it on `PATH`, and falls back to its default shell when it is not installed.
+
+### Fixed
+- **Integrated Terminal Layering & Height**: the bottom terminal panel now stacks above floating panels (status/progress card) and can be dragged up to ~88% of the viewport height instead of a fixed 520px cap.
+- **New Terminal Garbled Prompt**: the Runner now holds live PTY output while an attach snapshot is in flight (`history_only`), so the client no longer renders duplicated startup/prompt fragments; the web terminal also replays the ring buffer once layout settles so resizes during the panel open animation cannot leave stale glyphs behind.
+
 ## [0.13.3] - 2026-12-18
 
 ### Fixed

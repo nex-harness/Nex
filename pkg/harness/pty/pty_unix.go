@@ -15,19 +15,27 @@ type unixPTY struct {
 	cmd  *exec.Cmd
 }
 
-func startPlatformPTY(cwd, shell string, cols, rows uint16) (platformPTY, string, error) {
-	if shell == "" {
-		shell = os.Getenv("SHELL")
-	}
-	if shell == "" {
-		if p, err := exec.LookPath("zsh"); err == nil && p != "" {
-			shell = p
-		} else if p, err := exec.LookPath("bash"); err == nil && p != "" {
-			shell = p
-		} else {
-			shell = "/bin/sh"
+// resolveShell turns a requested shell name into an executable path, falling back to the
+// Runner default ($SHELL, then zsh/bash/sh) when the requested shell is not installed.
+func resolveShell(requested string) string {
+	if requested != "" {
+		if p, err := exec.LookPath(requested); err == nil && p != "" {
+			return p
 		}
 	}
+	if shell := os.Getenv("SHELL"); shell != "" {
+		return shell
+	}
+	for _, cand := range []string{"zsh", "bash"} {
+		if p, err := exec.LookPath(cand); err == nil && p != "" {
+			return p
+		}
+	}
+	return "/bin/sh"
+}
+
+func startPlatformPTY(cwd, shell string, cols, rows uint16) (platformPTY, string, error) {
+	shell = resolveShell(shell)
 
 	cmd := exec.Command(shell)
 	if cwd != "" {

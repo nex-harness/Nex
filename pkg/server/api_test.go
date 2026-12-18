@@ -281,8 +281,8 @@ func TestPreferencesTerminalOptionsRoundTrip(t *testing.T) {
 		return saved
 	}
 
-	saved := putPrefs(`{"terminal_font_size":18,"terminal_cursor_style":" UNDERLINE ","terminal_cursor_blink":false,"terminal_scrollback":50000,"terminal_smooth_scroll":false}`)
-	if saved.TerminalFontSize != 18 || saved.TerminalCursorStyle != "underline" || saved.TerminalCursorBlink || saved.TerminalScrollback != 50000 || saved.TerminalSmoothScroll {
+	saved := putPrefs(`{"terminal_font_size":18,"terminal_cursor_style":" UNDERLINE ","terminal_cursor_blink":false,"terminal_scrollback":50000,"terminal_smooth_scroll":false,"terminal_shell":" ZSH "}`)
+	if saved.TerminalFontSize != 18 || saved.TerminalCursorStyle != "underline" || saved.TerminalCursorBlink || saved.TerminalScrollback != 50000 || saved.TerminalSmoothScroll || saved.TerminalShell != "zsh" {
 		t.Fatalf("unexpected normalized terminal prefs: %+v", saved)
 	}
 
@@ -295,12 +295,12 @@ func TestPreferencesTerminalOptionsRoundTrip(t *testing.T) {
 	if err := json.NewDecoder(getResp.Body).Decode(&loaded); err != nil {
 		t.Fatal(err)
 	}
-	if loaded.TerminalFontSize != 18 || loaded.TerminalCursorStyle != "underline" || loaded.TerminalCursorBlink || loaded.TerminalScrollback != 50000 || loaded.TerminalSmoothScroll {
+	if loaded.TerminalFontSize != 18 || loaded.TerminalCursorStyle != "underline" || loaded.TerminalCursorBlink || loaded.TerminalScrollback != 50000 || loaded.TerminalSmoothScroll || loaded.TerminalShell != "zsh" {
 		t.Fatalf("expected persisted terminal prefs, got %+v", loaded)
 	}
 
-	clamped := putPrefs(`{"terminal_font_size":99,"terminal_cursor_style":"bogus","terminal_scrollback":10}`)
-	if clamped.TerminalFontSize != 24 || clamped.TerminalCursorStyle != "block" || clamped.TerminalScrollback != 1000 {
+	clamped := putPrefs(`{"terminal_font_size":99,"terminal_cursor_style":"bogus","terminal_scrollback":10,"terminal_shell":"/bin/sh"}`)
+	if clamped.TerminalFontSize != 24 || clamped.TerminalCursorStyle != "block" || clamped.TerminalScrollback != 1000 || clamped.TerminalShell != "auto" {
 		t.Fatalf("expected clamped terminal prefs, got %+v", clamped)
 	}
 }

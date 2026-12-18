@@ -1,6 +1,7 @@
 import type { UserPreferences } from './types';
 
 export type TerminalCursorStyle = 'block' | 'bar' | 'underline';
+export type TerminalShell = 'auto' | 'bash' | 'zsh';
 
 export interface TerminalRuntimePrefs {
   fontSize: number;
@@ -34,6 +35,18 @@ export function resolveTerminalScrollback(value: unknown): number {
 
 export function resolveTerminalCursorStyle(value: unknown): TerminalCursorStyle {
   return value === 'bar' || value === 'underline' ? value : 'block';
+}
+
+// resolveTerminalShell picks the shell sent with `pty.open`. "auto" (default) leaves shell
+// detection to the Runner ($SHELL, then zsh/bash fallback).
+export function resolveTerminalShell(value: unknown): TerminalShell {
+  return value === 'bash' || value === 'zsh' ? value : 'auto';
+}
+
+// terminalShellOpenParam returns the `shell` field for pty.open payloads (omitted for "auto").
+export function terminalShellOpenParam(value: unknown): { shell?: string } {
+  const shell = resolveTerminalShell(value);
+  return shell === 'auto' ? {} : { shell };
 }
 
 export function resolveTerminalPrefs(prefs: Partial<UserPreferences>): TerminalRuntimePrefs {

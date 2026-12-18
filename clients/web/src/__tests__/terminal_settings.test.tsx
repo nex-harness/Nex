@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useNexStore } from '../core/store';
 import {
   resolveTerminalPrefs,
+  resolveTerminalShell,
+  terminalShellOpenParam,
   TERMINAL_FONT_SIZE_DEFAULT,
   TERMINAL_SCROLLBACK_DEFAULT,
 } from '../core/terminalPrefs';
@@ -92,6 +94,17 @@ describe('terminal preferences', () => {
     expect(resolveTerminalPrefs({ terminal_font_size: 2 }).fontSize).toBe(10);
   });
 
+  it('resolves the terminal shell preference into pty.open payload fields', () => {
+    expect(resolveTerminalShell(undefined)).toBe('auto');
+    expect(resolveTerminalShell('bash')).toBe('bash');
+    expect(resolveTerminalShell('zsh')).toBe('zsh');
+    expect(resolveTerminalShell('/bin/sh')).toBe('auto');
+    expect(terminalShellOpenParam('auto')).toEqual({});
+    expect(terminalShellOpenParam('bash')).toEqual({ shell: 'bash' });
+    expect(terminalShellOpenParam('zsh')).toEqual({ shell: 'zsh' });
+    expect(terminalShellOpenParam('bogus')).toEqual({});
+  });
+
   it('saves terminal appearance options from settings and previews them live', async () => {
     const putBodies: Array<Record<string, unknown>> = [];
     const basePrefs = useNexStore.getState().preferences;
@@ -127,6 +140,7 @@ describe('terminal preferences', () => {
 
     render(<SettingsPage />);
 
+    fireEvent.click(screen.getByTestId('terminal-shell-zsh'));
     fireEvent.change(screen.getByTestId('terminal-font-size-range'), { target: { value: '18' } });
     fireEvent.click(screen.getByTestId('terminal-cursor-style-bar'));
     fireEvent.click(screen.getByTestId('terminal-cursor-blink-toggle'));
@@ -148,12 +162,49 @@ describe('terminal preferences', () => {
     expect(saved.terminal_cursor_blink).toBe(false);
     expect(saved.terminal_scrollback).toBe(2500);
     expect(saved.terminal_smooth_scroll).toBe(false);
+    expect(saved.terminal_shell).toBe('zsh');
 
     // Out-of-range scrollback is clamped before persisting.
     fireEvent.change(screen.getByTestId('terminal-scrollback-input'), { target: { value: '5' } });
     fireEvent.click(screen.getByTestId('appearance-save-btn'));
     await waitFor(() => expect(putBodies.length).toBeGreaterThan(1));
     expect(putBodies[putBodies.length - 1].terminal_scrollback).toBe(1000);
+  });
+
+  it('passes the preferred shell when spawning bottom terminals', async () => {
+    const prevConnected = wsClient.connected;
+    const prevSelectedRunner = useNexStore.getState().selectedRunnerId;
+    const prevPrefs = useNexStore.getState().preferences;
+    const prevTerms = useNexStore.getState().bottomTerminals;
+    const requestSpy = vi.fn(async () => ({ type: 'pty.opened', payload: { pty_id: 'pty-shell-1', title: 'Nex' } }));
+    wsClient.requestRPC = requestSpy as unknown as typeof wsClient.requestRPC;
+    try {
+      wsClient.connected = true;
+      useNexStore.setState({
+        selectedRunnerId: 'run_1',
+        bottomTerminals: [],
+        preferences: { ...prevPrefs, terminal_shell: 'zsh' },
+      });
+      await useNexStore.getState().spawnBottomTerminal();
+      expect(requestSpy).toHaveBeenCalledTimes(1);
+      const [type, payload] = requestSpy.mock.calls[0] as unknown as [string, Record<string, unknown>];
+      expect(type).toBe('pty.open');
+      expect(payload.shell).toBe('zsh');
+
+      useNexStore.setState({ preferences: { ...prevPrefs, terminal_shell: 'auto' } });
+      await useNexStore.getState().spawnBottomTerminal();
+      const [, autoPayload] = requestSpy.mock.calls[1] as unknown as [string, Record<string, unknown>];
+      expect(autoPayload.shell).toBeUndefined();
+    } finally {
+      wsClient.connected = prevConnected;
+      useNexStore.setState({
+        selectedRunnerId: prevSelectedRunner,
+        preferences: prevPrefs,
+        bottomTerminals: prevTerms,
+        showBottomPanel: false,
+        activeBottomTermId: '',
+      });
+    }
   });
 
   it('applies terminal options on open and updates runtime options without reopening', async () => {

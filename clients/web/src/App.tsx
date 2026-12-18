@@ -219,7 +219,8 @@ export function App() {
     const startY = e.clientY;
     const onMove = (ev: PointerEvent) => {
       const delta = startY - ev.clientY;
-      setTerminalHeight(Math.max(140, Math.min(520, Math.round(initialH + delta))));
+      const viewportBasedMax = Math.max(520, Math.round(window.innerHeight * 0.88));
+      setTerminalHeight(Math.max(140, Math.min(viewportBasedMax, Math.round(initialH + delta))));
     };
     const onUp = () => {
       setDraggingPanel(null);
@@ -356,7 +357,7 @@ export function App() {
             data-state={showBottomPanel ? 'open' : 'closed'}
             aria-hidden={!showBottomPanel}
             style={{ height: showBottomPanel ? `${terminalHeight}px` : '0px' }}
-            className={`relative flex shrink-0 flex-col overflow-hidden bg-panel ${
+            className={`relative z-30 flex shrink-0 flex-col overflow-hidden bg-panel ${
               draggingPanel === 'terminal' ? '' : 'transition-[height,opacity] duration-200 ease-out'
             } ${showBottomPanel ? 'border-t border-border opacity-100' : 'pointer-events-none border-t-0 opacity-0'}`}
           >

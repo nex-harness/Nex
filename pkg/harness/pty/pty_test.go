@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +12,14 @@ import (
 
 	"github.com/nex-harness/nex/pkg/protocol"
 )
+
+// respondInto captures the reply envelope a HandleControl call would have sent.
+func respondInto(reply *protocol.Envelope) func(protocol.Envelope) error {
+	return func(env protocol.Envelope) error {
+		*reply = env
+		return nil
+	}
+}
 
 func TestRingBufferWrapAround(t *testing.T) {
 	rb := NewRingBuffer(8)
@@ -37,14 +46,15 @@ func TestPTYManagerOpenIOAndReconnectReplay(t *testing.T) {
 		"cols":  80,
 		"rows":  24,
 	})
-	resp, err := mgr.HandleControl(ctx, openEnv, func(frame []byte) {
+	var resp protocol.Envelope
+	err := mgr.HandleControl(ctx, openEnv, func(frame []byte) {
 		op, _, chunk, decErr := protocol.DecodePTYBinaryFrame(frame)
 		if decErr == nil && op == protocol.PTYBinaryStdout {
 			mu.Lock()
 			outBuf.Write(chunk)
 			mu.Unlock()
 		}
-	}, nil)
+	}, nil, respondInto(&resp))
 	if err != nil {
 		t.Fatalf("PTY open failed: %v", err)
 	}
@@ -83,27 +93,35 @@ func TestPTYManagerOpenIOAndReconnectReplay(t *testing.T) {
 	resizeEnv, _ := protocol.NewEnvelope(protocol.TypePTYResize, map[string]any{
 		"pty_id": opened.PTYID, "cols": 120, "rows": 40,
 	})
-	if _, err := mgr.HandleControl(ctx, resizeEnv, nil, nil); err != nil {
+	var resizeResp protocol.Envelope
+	if err := mgr.HandleControl(ctx, resizeEnv, nil, nil, respondInto(&resizeResp)); err != nil {
 		t.Fatalf("PTY resize failed: %v", err)
 	}
 
 	reattachEnv, _ := protocol.NewEnvelope(protocol.TypePTYOpen, map[string]any{
 		"pty_id": opened.PTYID, "cols": 120, "rows": 40,
 	})
-	reResp, err := mgr.HandleControl(ctx, reattachEnv, nil, nil)
-	if err != nil {
+	var reResp protocol.Envelope
+	if err := mgr.HandleControl(ctx, reattachEnv, nil, nil, respondInto(&reResp)); err != nil {
 		t.Fatalf("PTY reattach failed: %v", err)
 	}
 	var reOpened struct {
-		History []byte `json:"history"`
+		History     []byte `json:"history"`
+		HistoryOnly bool   `json:"history_only"`
 	}
 	_ = json.Unmarshal(reResp.Payload, &reOpened)
 	if !strings.Contains(string(reOpened.History), "GHOSTTY_PTY_OK") {
 		t.Fatalf("expected RingBuffer replay on reattach, got %q", string(reOpened.History))
 	}
+	// Re-attach must advertise that history covers every byte so the client can drop duplicate
+	// in-flight output frames instead of replaying them twice.
+	if !reOpened.HistoryOnly {
+		t.Fatalf("expected history_only=true on reattach, got %s", string(reResp.Payload))
+	}
 
 	closeEnv, _ := protocol.NewEnvelope(protocol.TypePTYClose, map[string]any{"pty_id": opened.PTYID})
-	_, _ = mgr.HandleControl(ctx, closeEnv, nil, nil)
+	var closeResp protocol.Envelope
+	_ = mgr.HandleControl(ctx, closeEnv, nil, nil, respondInto(&closeResp))
 }
 
 func TestPTYManagerShellExitFiresSendClosed(t *testing.T) {
@@ -117,9 +135,10 @@ func TestPTYManagerShellExitFiresSendClosed(t *testing.T) {
 		"cols":  80,
 		"rows":  24,
 	})
-	resp, err := mgr.HandleControl(ctx, openEnv, nil, func(closedID string) {
+	var resp protocol.Envelope
+	err := mgr.HandleControl(ctx, openEnv, nil, func(closedID string) {
 		closedCh <- closedID
-	})
+	}, respondInto(&resp))
 	if err != nil {
 		t.Fatalf("PTY open failed: %v", err)
 	}
@@ -149,5 +168,67 @@ func TestPTYManagerShellExitFiresSendClosed(t *testing.T) {
 	}
 	if err := mgr.WriteStdin(opened.PTYID, []byte("echo still_alive\n")); err == nil {
 		t.Fatalf("expected WriteStdin to fail after PTY exited and was removed")
+	}
+}
+
+func TestRingBufferTail(t *testing.T) {
+	rb := NewRingBuffer(8)
+	_, _ = rb.Write([]byte("abc"))
+	if got := string(rb.Tail(2)); got != "bc" {
+		t.Fatalf("expected bc, got %q", got)
+	}
+	if got := string(rb.Tail(99)); got != "abc" {
+		t.Fatalf("expected abc (clamped to buffered length), got %q", got)
+	}
+	_, _ = rb.Write([]byte("defghij"))
+	// Buffer wrapped: chronological content is "cdefghij".
+	if got := string(rb.Tail(3)); got != "hij" {
+		t.Fatalf("expected hij, got %q", got)
+	}
+	if got := string(rb.Tail(8)); got != "cdefghij" {
+		t.Fatalf("expected full wrapped buffer cdefghij, got %q", got)
+	}
+}
+
+func TestNormalizeRequestedShell(t *testing.T) {
+	cases := map[string]string{
+		"":           "",
+		"bash":       "bash",
+		" ZSH ":      "zsh",
+		"sh":         "sh",
+		"/bin/zsh":   "",
+		"rm -rf /":   "",
+		"powershell": "",
+	}
+	for in, want := range cases {
+		if got := normalizeRequestedShell(in); got != want {
+			t.Fatalf("normalizeRequestedShell(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestPTYManagerShellSelection(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not installed on this host")
+	}
+	ctx := context.Background()
+	mgr := NewManager(t.TempDir())
+	defer mgr.CloseAll()
+
+	openEnv, _ := protocol.NewEnvelope(protocol.TypePTYOpen, map[string]any{
+		"shell": "bash",
+		"cols":  80,
+		"rows":  24,
+	})
+	var resp protocol.Envelope
+	if err := mgr.HandleControl(ctx, openEnv, nil, nil, respondInto(&resp)); err != nil {
+		t.Fatalf("PTY open with bash failed: %v", err)
+	}
+	var opened SessionInfo
+	if err := json.Unmarshal(resp.Payload, &opened); err != nil {
+		t.Fatalf("decode opened: %v", err)
+	}
+	if !strings.HasSuffix(opened.Shell, "bash") {
+		t.Fatalf("expected bash shell, got %q", opened.Shell)
 	}
 }

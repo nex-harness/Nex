@@ -2,6 +2,7 @@ import { applyDocumentLocale, detectBrowserLocale, formatMsg, type LocaleCode } 
 import { create } from 'zustand';
 import { hostBridge, type HostInfo, type TransportStatus } from '../host/bridge';
 import { resolveEffectiveEffort } from './effort';
+import { terminalShellOpenParam } from './terminalPrefs';
 import {
   acpCatalog,
   acpUsageKey,
@@ -1229,6 +1230,7 @@ const DEFAULT_PREFS: UserPreferences = {
   terminal_cursor_blink: true,
   terminal_scrollback: 10000,
   terminal_smooth_scroll: true,
+  terminal_shell: 'auto',
   font_family: 'Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif',
   mono_font_family: 'JetBrains Mono, SFMono-Regular, Menlo, monospace',
   expand_thinking: false,
@@ -4352,9 +4354,9 @@ export const useNexStore = create<AppState>((set, get) => ({
       const rid = get().selectedRunnerId;
       let ptyId = '';
       try {
-        const resp = await wsClient.requestRPC<{ cols: number; rows: number }, { pty_id: string }>(
+        const resp = await wsClient.requestRPC<{ cols: number; rows: number; shell?: string }, { pty_id: string }>(
           'pty.open',
-          { cols: 90, rows: 28 },
+          { cols: 90, rows: 28, ...terminalShellOpenParam(get().preferences.terminal_shell) },
           { runner_id: rid },
         );
         ptyId = resp.payload?.pty_id || '';
@@ -4896,9 +4898,12 @@ export const useNexStore = create<AppState>((set, get) => ({
   spawnBottomTerminal: async () => {
     const rid = get().selectedRunnerId;
     if (!rid || !wsClient.connected) return;
-    const resp = await wsClient.requestRPC<{ cols: number; rows: number; title: string }, { pty_id: string; title: string }>(
+    const resp = await wsClient.requestRPC<
+      { cols: number; rows: number; title: string; shell?: string },
+      { pty_id: string; title: string }
+    >(
       'pty.open',
-      { cols: 100, rows: 18, title: 'Nex' },
+      { cols: 100, rows: 18, title: 'Nex', ...terminalShellOpenParam(get().preferences.terminal_shell) },
       { runner_id: rid },
     );
     const ptyId = resp.payload?.pty_id;

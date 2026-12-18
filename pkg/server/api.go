@@ -336,6 +336,12 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 		} else if prefs.TerminalScrollback > 100000 {
 			prefs.TerminalScrollback = 100000
 		}
+		prefs.TerminalShell = strings.ToLower(strings.TrimSpace(prefs.TerminalShell))
+		switch prefs.TerminalShell {
+		case "bash", "zsh":
+		default:
+			prefs.TerminalShell = "auto"
+		}
 		prefs.GoalVerifierProviderID = strings.TrimSpace(prefs.GoalVerifierProviderID)
 		prefs.GoalVerifierModelID = strings.TrimSpace(prefs.GoalVerifierModelID)
 		prefs.WebSearchBackend = normalizeWebSearchBackend(prefs.WebSearchBackend)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,11 +34,16 @@ type SessionInfo struct {
 }
 
 type ptySession struct {
-	info    SessionInfo
-	handle  platformPTY
-	ring    *RingBuffer
-	closed  chan struct{}
-	closeMu sync.Once
+	info   SessionInfo
+	handle platformPTY
+	ring   *RingBuffer
+	closed chan struct{}
+	// streamMu serializes ring writes + live output forwarding against re-attach snapshots so a
+	// client never receives the same bytes from both the history replay and the live stream.
+	streamMu sync.Mutex
+	hold     bool
+	written  int64
+	closeMu  sync.Once
 }
 
 // Manager manages persistent interactive PTY sessions on a Runner.
@@ -45,6 +51,21 @@ type Manager struct {
 	mu          sync.RWMutex
 	sessions    map[string]*ptySession
 	defaultWork string
+}
+
+// normalizeRequestedShell restricts client-requested shells to known names so a session can only
+// ask for a supported interactive shell. An empty result means "use the Runner default".
+func normalizeRequestedShell(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "bash":
+		return "bash"
+	case "zsh":
+		return "zsh"
+	case "sh":
+		return "sh"
+	default:
+		return ""
+	}
 }
 
 // NewManager creates a remote PTY Manager.
@@ -67,6 +88,9 @@ type openPayload struct {
 type openedPayload struct {
 	SessionInfo
 	History []byte `json:"history,omitempty"`
+	// HistoryOnly tells the client that every byte produced before this reply is contained in
+	// History, so any output frames it buffered while the request was in flight are duplicates.
+	HistoryOnly bool `json:"history_only,omitempty"`
 }
 
 type resizePayload struct {
@@ -79,18 +103,21 @@ type closePayload struct {
 	PTYID string `json:"pty_id"`
 }
 
-// HandleControl processes pty.open, pty.resize, pty.close, and pty.list envelopes.
+// HandleControl processes pty.open, pty.resize, pty.close, and pty.list envelopes. The reply is
+// written through respond (instead of being returned) so re-attach can flush history before live
+// output resumes on the same connection.
 func (m *Manager) HandleControl(
 	_ context.Context,
 	env protocol.Envelope,
 	sendBinary func(frame []byte),
 	sendClosed func(ptyID string),
-) (protocol.Envelope, error) {
+	respond func(protocol.Envelope) error,
+) error {
 	switch env.Type {
 	case protocol.TypePTYOpen:
 		var req openPayload
 		if err := json.Unmarshal(env.Payload, &req); err != nil {
-			return protocol.Envelope{}, err
+			return err
 		}
 		if req.Cols == 0 {
 			req.Cols = 100
@@ -103,21 +130,48 @@ func (m *Manager) HandleControl(
 		if req.PTYID != "" {
 			m.mu.Lock()
 			existing := m.sessions[req.PTYID]
+			m.mu.Unlock()
 			if existing != nil {
+				existing.streamMu.Lock()
 				if req.Cols >= 2 && req.Rows >= 2 {
 					existing.info.Cols = req.Cols
 					existing.info.Rows = req.Rows
 					_ = existing.handle.Resize(req.Cols, req.Rows)
 				}
+				existing.hold = true
 				infoCopy := existing.info
 				hist := existing.ring.Snapshot()
-				m.mu.Unlock()
-				return protocol.NewEnvelope(protocol.TypePTYOpened, openedPayload{
+				mark := existing.written
+				existing.streamMu.Unlock()
+
+				reply, envErr := protocol.NewEnvelope(protocol.TypePTYOpened, openedPayload{
 					SessionInfo: infoCopy,
 					History:     hist,
+					HistoryOnly: true,
 				})
+				var sendErr error
+				if envErr == nil {
+					sendErr = respond(reply)
+				}
+
+				// Release the hold and forward anything produced while the reply was in flight.
+				existing.streamMu.Lock()
+				delta := existing.written - mark
+				var tail []byte
+				if delta > 0 {
+					tail = existing.ring.Tail(int(delta))
+				}
+				existing.hold = false
+				if len(tail) > 0 && sendBinary != nil {
+					sendBinary(protocol.EncodePTYBinaryFrame(protocol.PTYBinaryStdout, req.PTYID, tail))
+				}
+				existing.streamMu.Unlock()
+
+				if envErr != nil {
+					return envErr
+				}
+				return sendErr
 			}
-			m.mu.Unlock()
 		}
 
 		cwd := req.WorkspaceCwd
@@ -125,9 +179,9 @@ func (m *Manager) HandleControl(
 			cwd = m.defaultWork
 		}
 		ptyID := uuid.NewString() // 36-char UUID fits fixed 36-byte binary header cleanly!
-		h, shellUsed, err := startPlatformPTY(cwd, req.Shell, req.Cols, req.Rows)
+		h, shellUsed, err := startPlatformPTY(cwd, normalizeRequestedShell(req.Shell), req.Cols, req.Rows)
 		if err != nil {
-			return protocol.Envelope{}, fmt.Errorf("pty open failed: %w", err)
+			return fmt.Errorf("pty open failed: %w", err)
 		}
 
 		title := req.Title
@@ -178,10 +232,14 @@ func (m *Manager) HandleControl(
 				n, rErr := h.Read(buf)
 				if n > 0 {
 					chunk := buf[:n]
+					// Ring write and live forwarding are serialized with re-attach snapshots.
+					sess.streamMu.Lock()
 					_, _ = sess.ring.Write(chunk)
-					if sendBinary != nil {
+					sess.written += int64(n)
+					if !sess.hold && sendBinary != nil {
 						sendBinary(protocol.EncodePTYBinaryFrame(protocol.PTYBinaryStdout, ptyID, chunk))
 					}
+					sess.streamMu.Unlock()
 				}
 				if rErr != nil {
 					break
@@ -191,14 +249,18 @@ func (m *Manager) HandleControl(
 			notifyClosed()
 		}()
 
-		return protocol.NewEnvelope(protocol.TypePTYOpened, openedPayload{
+		reply, err := protocol.NewEnvelope(protocol.TypePTYOpened, openedPayload{
 			SessionInfo: sess.info,
 		})
+		if err != nil {
+			return err
+		}
+		return respond(reply)
 
 	case protocol.TypePTYResize:
 		var req resizePayload
 		if err := json.Unmarshal(env.Payload, &req); err != nil {
-			return protocol.Envelope{}, err
+			return err
 		}
 		m.mu.Lock()
 		sess := m.sessions[req.PTYID]
@@ -208,15 +270,23 @@ func (m *Manager) HandleControl(
 			_ = sess.handle.Resize(req.Cols, req.Rows)
 		}
 		m.mu.Unlock()
-		return protocol.NewEnvelope(protocol.TypePTYResize, map[string]any{"ok": true})
+		reply, err := protocol.NewEnvelope(protocol.TypePTYResize, map[string]any{"ok": true})
+		if err != nil {
+			return err
+		}
+		return respond(reply)
 
 	case protocol.TypePTYClose:
 		var req closePayload
 		if err := json.Unmarshal(env.Payload, &req); err != nil {
-			return protocol.Envelope{}, err
+			return err
 		}
 		m.removeAndClose(req.PTYID)
-		return protocol.NewEnvelope(protocol.TypePTYClosed, map[string]string{"pty_id": req.PTYID})
+		reply, err := protocol.NewEnvelope(protocol.TypePTYClosed, map[string]string{"pty_id": req.PTYID})
+		if err != nil {
+			return err
+		}
+		return respond(reply)
 
 	case protocol.TypePTYList:
 		m.mu.RLock()
@@ -225,10 +295,14 @@ func (m *Manager) HandleControl(
 			list = append(list, s.info)
 		}
 		m.mu.RUnlock()
-		return protocol.NewEnvelope(protocol.TypePTYListResp, map[string]any{"sessions": list})
+		reply, err := protocol.NewEnvelope(protocol.TypePTYListResp, map[string]any{"sessions": list})
+		if err != nil {
+			return err
+		}
+		return respond(reply)
 
 	default:
-		return protocol.Envelope{}, fmt.Errorf("unsupported PTY control type %q", env.Type)
+		return fmt.Errorf("unsupported PTY control type %q", env.Type)
 	}
 }
 

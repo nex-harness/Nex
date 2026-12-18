@@ -69,3 +69,29 @@ func (r *RingBuffer) Snapshot() []byte {
 	copy(out[n:], r.buf[:r.head])
 	return out
 }
+
+// Tail returns the most recent n buffered bytes in chronological order (clamped to the buffer size).
+func (r *RingBuffer) Tail(n int) []byte {
+	if n <= 0 {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if n > r.cap {
+		n = r.cap
+	}
+	if !r.full && n > r.head {
+		n = r.head
+	}
+	out := make([]byte, n)
+	start := r.head - n
+	if start >= 0 {
+		copy(out, r.buf[start:r.head])
+		return out
+	}
+	// Wrapped: read from the buffer tail then from the head.
+	first := -start
+	copy(out, r.buf[r.cap-first:])
+	copy(out[first:], r.buf[:r.head])
+	return out
+}

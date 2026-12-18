@@ -40,11 +40,13 @@ import {
   resolveTerminalFontSize,
   resolveTerminalPrefs,
   resolveTerminalScrollback,
+  resolveTerminalShell,
   TERMINAL_FONT_SIZE_MAX,
   TERMINAL_FONT_SIZE_MIN,
   TERMINAL_SCROLLBACK_MAX,
   TERMINAL_SCROLLBACK_MIN,
   type TerminalCursorStyle,
+  type TerminalShell,
 } from '../core/terminalPrefs';
 import { resolveTerminalTheme, TERMINAL_THEMES } from '../core/terminalThemes';
 import { ModelMeta, ProviderRecord, SettingsSectionId, UserPreferences } from '../core/types';
@@ -843,6 +845,7 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
   const [terminalCursorBlink, setTerminalCursorBlink] = useState(initialTerminalPrefs.cursorBlink);
   const [terminalScrollback, setTerminalScrollback] = useState(String(initialTerminalPrefs.scrollback));
   const [terminalSmoothScroll, setTerminalSmoothScroll] = useState(initialTerminalPrefs.smoothScroll);
+  const [terminalShell, setTerminalShell] = useState<TerminalShell>(resolveTerminalShell(preferences.terminal_shell));
   const resolvedTerminalTheme = resolveTerminalTheme(preferences.terminal_theme);
   const [saving, setSaving] = useState(false);
 
@@ -859,6 +862,7 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
     setTerminalCursorBlink(termPrefs.cursorBlink);
     setTerminalScrollback(String(termPrefs.scrollback));
     setTerminalSmoothScroll(termPrefs.smoothScroll);
+    setTerminalShell(resolveTerminalShell(preferences.terminal_shell));
   }, [preferences]);
 
   const chooseRunnerBadgeStyle = async (style: 'tinted' | 'neutral') => {
@@ -888,6 +892,7 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
           terminal_cursor_blink: terminalCursorBlink,
           terminal_scrollback: resolveTerminalScrollback(terminalScrollback),
           terminal_smooth_scroll: terminalSmoothScroll,
+          terminal_shell: resolveTerminalShell(terminalShell),
         }),
       }).catch(() => {});
       await refreshInitialData();
@@ -1141,6 +1146,35 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
             </p>
           </div>
           <div className="divide-y divide-border overflow-hidden rounded-xl border border-border">
+            <SettingsRow
+              label={formatMsg(locale, 'settings.terminalShell')}
+              description={formatMsg(locale, 'settings.terminalShellDesc')}
+            >
+              <div className="inline-flex items-center rounded-lg bg-selected/80 p-0.5 text-ui-xs">
+                {(
+                  [
+                    { id: 'auto', labelKey: 'settings.terminalShellAuto' },
+                    { id: 'bash', labelKey: 'settings.terminalShellBash' },
+                    { id: 'zsh', labelKey: 'settings.terminalShellZsh' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`terminal-shell-${opt.id}`}
+                    onClick={() => setTerminalShell(opt.id)}
+                    className={`rounded-md px-2.5 py-1 font-medium transition-all ${
+                      terminalShell === opt.id
+                        ? 'bg-background text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
+                        : 'text-foreground-subtle hover:text-foreground'
+                    }`}
+                  >
+                    {formatMsg(locale, opt.labelKey)}
+                  </button>
+                ))}
+              </div>
+            </SettingsRow>
+
             <SettingsRow
               label={formatMsg(locale, 'settings.terminalFontSize')}
               description={formatMsg(locale, 'settings.terminalFontSizeDesc')}

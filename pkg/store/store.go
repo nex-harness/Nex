@@ -184,6 +184,7 @@ type UserPreferences struct {
 	TerminalCursorBlink          bool                        `json:"terminal_cursor_blink"`                   // Blink the integrated terminal cursor
 	TerminalScrollback           int                         `json:"terminal_scrollback,omitempty"`           // Scrollback buffer lines (1000-100000, default 10000)
 	TerminalSmoothScroll         bool                        `json:"terminal_smooth_scroll"`                  // Smooth scrolling in the integrated terminal
+	TerminalShell                string                      `json:"terminal_shell,omitempty"`                // "auto" | "bash" | "zsh" — shell for new terminal tabs
 	FontFamily                   string                      `json:"font_family"`                             // UI body font
 	MonoFontFamily               string                      `json:"mono_font_family"`                        // Code & terminal font
 	ExpandThinking               bool                        `json:"expand_thinking"`                         // Auto-expand thinking blocks
@@ -275,6 +276,7 @@ func DefaultUserPreferences() UserPreferences {
 		TerminalCursorBlink:          true,
 		TerminalScrollback:           10000,
 		TerminalSmoothScroll:         true,
+		TerminalShell:                "auto",
 		FontFamily:                   "Inter, system-ui, sans-serif",
 		MonoFontFamily:               "JetBrains Mono, Menlo, monospace",
 		ExpandThinking:               false,

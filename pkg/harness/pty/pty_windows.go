@@ -21,6 +21,13 @@ type windowsConPTY struct {
 }
 
 func startPlatformPTY(cwd, shell string, cols, rows uint16) (platformPTY, string, error) {
+	if shell != "" {
+		if p, err := exec.LookPath(shell); err == nil && p != "" {
+			shell = p
+		} else {
+			shell = ""
+		}
+	}
 	if shell == "" {
 		if p, err := exec.LookPath("pwsh.exe"); err == nil && p != "" {
 			shell = p

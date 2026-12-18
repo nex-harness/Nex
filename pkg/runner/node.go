@@ -41,7 +41,7 @@ type WorkspaceRPCHandler interface {
 
 // PTYHandler handles remote interactive pseudo-terminal lifecycle & binary I/O (wired in M3).
 type PTYHandler interface {
-	HandleControl(ctx context.Context, env protocol.Envelope, sendBinary func(frame []byte), sendClosed func(ptyID string)) (protocol.Envelope, error)
+	HandleControl(ctx context.Context, env protocol.Envelope, sendBinary func(frame []byte), sendClosed func(ptyID string), respond func(env protocol.Envelope) error) error
 	WriteStdin(ptyID string, data []byte) error
 	CloseAll()
 }
@@ -2165,41 +2165,41 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 				_ = n.sendEnvelope(ctx, errEnv)
 				return
 			}
-			reply, err := n.cfg.PTY.HandleControl(ctx, env, n.sendBinaryFrame, func(closedID string) {
+			err := n.cfg.PTY.HandleControl(ctx, env, n.sendBinaryFrame, func(closedID string) {
 				n.mu.Lock()
 				delete(n.activePTYs, closedID)
 				n.mu.Unlock()
 				ce, _ := protocol.NewEnvelope(protocol.TypePTYClosed, map[string]string{"pty_id": closedID})
 				_ = n.sendEnvelope(context.Background(), ce)
+			}, func(reply protocol.Envelope) error {
+				switch env.Type {
+				case protocol.TypePTYOpen:
+					var p struct {
+						PTYID string `json:"pty_id"`
+					}
+					if json.Unmarshal(reply.Payload, &p) == nil && p.PTYID != "" {
+						n.mu.Lock()
+						n.activePTYs[p.PTYID] = true
+						n.mu.Unlock()
+					}
+				case protocol.TypePTYClose:
+					var p struct {
+						PTYID string `json:"pty_id"`
+					}
+					if json.Unmarshal(env.Payload, &p) == nil && p.PTYID != "" {
+						n.mu.Lock()
+						delete(n.activePTYs, p.PTYID)
+						n.mu.Unlock()
+					}
+				}
+				reply.ReplyTo = env.ID
+				return n.sendEnvelope(ctx, reply)
 			})
 			if err != nil {
 				errEnv, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": err.Error()})
 				errEnv.ReplyTo = env.ID
 				_ = n.sendEnvelope(ctx, errEnv)
-				return
 			}
-			switch env.Type {
-			case protocol.TypePTYOpen:
-				var p struct {
-					PTYID string `json:"pty_id"`
-				}
-				if json.Unmarshal(reply.Payload, &p) == nil && p.PTYID != "" {
-					n.mu.Lock()
-					n.activePTYs[p.PTYID] = true
-					n.mu.Unlock()
-				}
-			case protocol.TypePTYClose:
-				var p struct {
-					PTYID string `json:"pty_id"`
-				}
-				if json.Unmarshal(env.Payload, &p) == nil && p.PTYID != "" {
-					n.mu.Lock()
-					delete(n.activePTYs, p.PTYID)
-					n.mu.Unlock()
-				}
-			}
-			reply.ReplyTo = env.ID
-			_ = n.sendEnvelope(ctx, reply)
 		}()
 
 	case protocol.TypeBrowserControl:

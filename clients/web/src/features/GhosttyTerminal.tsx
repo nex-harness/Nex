@@ -68,9 +68,12 @@ export function GhosttyTerminal({
     let unsubStatus: (() => void) | null = null;
     let resizeObs: ResizeObserver | null = null;
     let resizeTimer: number | null = null;
+    let settleTimer: number | null = null;
     let termInstance: GhosttyTermInstance | null = null;
     let lastSentCols = 0;
     let lastSentRows = 0;
+    // Set once ghostty is ready; replays the Runner ring buffer after layout settles.
+    let scheduleSettleReplay: (() => void) | null = null;
 
     const sendResizeIfNeeded = (cols: number, rows: number) => {
       if (cols < 2 || rows < 2) return;
@@ -78,6 +81,7 @@ export function GhosttyTerminal({
       lastSentCols = cols;
       lastSentRows = rows;
       wsClient.sendEnvelope('pty.resize', { pty_id: ptyId, cols, rows }, { runner_id: runnerId });
+      scheduleSettleReplay?.();
     };
 
     ensureGhosttyLoaded()
@@ -125,6 +129,7 @@ export function GhosttyTerminal({
         // Buffer incoming live PTY chunks while re-attach RPC is in flight so
         // RingBuffer history replays cleanly before live deltas without losing bytes.
         let attaching = true;
+        let attachSeq = 0;
         let pendingChunks: Uint8Array[] = [];
 
         const flushPendingChunks = () => {
@@ -150,17 +155,21 @@ export function GhosttyTerminal({
             flushPendingChunks();
             return;
           }
+          const seq = ++attachSeq;
           attaching = true;
           const cols = Math.max(2, term.cols || 100);
           const rows = Math.max(2, term.rows || 24);
           wsClient
-            .requestRPC<{ pty_id: string; cols: number; rows: number }, { history?: string }>(
+            .requestRPC<
+              { pty_id: string; cols: number; rows: number },
+              { history?: string; history_only?: boolean }
+            >(
               'pty.open',
               { pty_id: ptyId, cols, rows },
               { runner_id: runnerId },
             )
             .then((resp) => {
-              if (disposed) return;
+              if (disposed || seq !== attachSeq) return;
               if (resp.payload?.history) {
                 try {
                   const raw = Uint8Array.from(atob(resp.payload.history), (c) => c.charCodeAt(0));
@@ -170,14 +179,34 @@ export function GhosttyTerminal({
                   // ignore malformed base64 history
                 }
               }
-              flushPendingChunks();
+              if (resp.payload?.history_only) {
+                // The Runner holds live output while the snapshot is in flight, so every chunk
+                // buffered before this reply is already inside `history` — dropping it avoids
+                // duplicating the start of the prompt/output on screen.
+                pendingChunks = [];
+                attaching = false;
+              } else {
+                flushPendingChunks();
+              }
               safeFit();
               sendResizeIfNeeded(term.cols, term.rows);
             })
             .catch(() => {
-              if (disposed) return;
+              if (disposed || seq !== attachSeq) return;
               flushPendingChunks();
             });
+        };
+
+        // ghostty-web cannot reflow already-drawn glyphs when the terminal is resized, so a
+        // terminal fitted while the bottom panel animates open (or while dragging the panel /
+        // window) keeps stale prompt fragments on screen. Once the size stops changing, re-attach
+        // to replay the Runner ring buffer at the final size — the same thing a remount does.
+        scheduleSettleReplay = () => {
+          if (settleTimer !== null) window.clearTimeout(settleTimer);
+          settleTimer = window.setTimeout(() => {
+            settleTimer = null;
+            if (!disposed && visibleRef.current) attachPTY();
+          }, 320);
         };
 
         attachPTY();
@@ -211,7 +240,9 @@ export function GhosttyTerminal({
 
     return () => {
       disposed = true;
+      scheduleSettleReplay = null;
       if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
       unsubOutput?.();
       unsubStatus?.();
       resizeObs?.disconnect();
