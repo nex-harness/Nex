@@ -630,6 +630,7 @@ export const zhCN = {
   "chat.fileUploading": "正在上传到工作区…",
   "chat.fileUploadedTo": "已上传到 {path}",
   "chat.fileUploadFailed": "上传失败",
+  "chat.fileUploadRunnerUnsupported": "当前 Runner 版本不支持工作区上传，请升级 Runner 后重试",
   "chat.back": "返回",
   "chat.model": "模型",
   "chat.steerImmediatelyAltEnter": "立即打断引导 (Alt+Enter)",

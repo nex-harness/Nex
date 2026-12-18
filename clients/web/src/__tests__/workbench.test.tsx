@@ -1071,13 +1071,25 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       );
       expect(useNexStore.getState().composerText).toBe('@report.pdf ');
 
+      // 2b. Runners predating fs_upload get an actionable message instead of the raw RPC error
+      uploadSpy.mockRejectedValueOnce(new Error('unknown workspace action "fs_upload"'));
+      const md = new File(['# t'], 'doc.md', { type: 'text/markdown' });
+      fireEvent.paste(input, {
+        clipboardData: { items: [{ kind: 'file', type: 'text/markdown', getAsFile: () => md }] },
+      });
+      await waitFor(() => expect(screen.getAllByTestId('composer-file-upload-error').length).toBe(2));
+      const unsupportedChip = screen.getAllByTestId('composer-file-upload-error')[1];
+      expect(unsupportedChip.textContent).toContain('当前 Runner 版本不支持工作区上传');
+      expect(unsupportedChip.textContent).not.toContain('unknown workspace action');
+      expect(useNexStore.getState().composerText).toBe('@report.pdf ');
+
       // 3. Pasted images keep going to the multimodal attachment strip (no workspace upload)
       const png = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' });
       fireEvent.paste(input, {
         clipboardData: { items: [{ kind: 'file', type: 'image/png', getAsFile: () => png }] },
       });
       await waitFor(() => expect(useNexStore.getState().composerAttachments.length).toBe(1));
-      expect(uploadSpy).toHaveBeenCalledTimes(2);
+      expect(uploadSpy).toHaveBeenCalledTimes(3);
     } finally {
       useNexStore.setState({ bootstrap: origBootstrap, composerText: '', composerAttachments: [] });
     }

@@ -2692,7 +2692,12 @@ function Composer({
         insertComposerSnippet(`@${res.relPath} `);
         window.setTimeout(() => dismissFileUpload(uploadId), 4000);
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err || 'Upload failed');
+        // Runners older than the fs_upload action answer with `unknown workspace action "fs_upload"`.
+        const raw = err instanceof Error ? err.message : String(err || 'Upload failed');
+        const message =
+          /unknown workspace action/i.test(raw) && raw.includes('fs_upload')
+            ? formatMsg(locale, 'chat.fileUploadRunnerUnsupported')
+            : raw;
         updateFileUpload(uploadId, { status: 'error', error: message });
       }
     }

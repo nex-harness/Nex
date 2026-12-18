@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Workspace Upload on Older Runners**: composer file uploads now surface an actionable "Runner version does not support workspace uploads" message (en-US / zh-CN) instead of the raw `unknown workspace action "fs_upload"` RPC error when the session runs on a Runner predating the `fs_upload` action.
+
 ## [0.13.2] - 2026-12-18
 
 ### Added

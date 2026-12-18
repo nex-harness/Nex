@@ -628,6 +628,7 @@ export const enUS = {
   "chat.fileUploading": "Uploading to workspace…",
   "chat.fileUploadedTo": "Uploaded to {path}",
   "chat.fileUploadFailed": "Upload failed",
+  "chat.fileUploadRunnerUnsupported": "This Runner version does not support workspace uploads — upgrade the Runner and try again",
   "chat.back": "Back",
   "chat.model": "Model",
   "chat.steerImmediatelyAltEnter": "Steer immediately (Alt+Enter)",
