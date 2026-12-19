@@ -1074,6 +1074,7 @@ export const enUS = {
   "settings.providerEnabled": "Provider enabled",
   "settings.deleteProvider": "Delete provider",
   "settings.apiFormat": "API format",
+  "settings.apiFormatHint": "Responses preserves reasoning state for official OpenAI/Codex. If a local server (e.g. llama.cpp) rejects reasoning items on /v1/responses, use Chat Completions instead.",
   "settings.hideApiKey": "Hide API key",
   "settings.showApiKey": "Show API key",
   "settings.providerId": "Provider ID",
