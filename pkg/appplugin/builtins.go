@@ -53,6 +53,7 @@ func DefaultBuiltins(prefs store.UserPreferences) []BuiltinDefinition {
 						Options: []SettingOption{
 							{Value: "managed_cdp", Label: "Managed Chromium (CDP)"},
 							{Value: "attach_cdp", Label: "Attach External CDP"},
+							{Value: "extension_bridge", Label: "Chrome Extension Bridge"},
 						},
 					},
 					{
@@ -206,6 +207,8 @@ func BuiltinConfigFromPrefs(pluginID string, prefs store.UserPreferences) (enabl
 			"attach_url":      prefs.BrowserAttachURL,
 			"executable_path": prefs.BrowserExecutablePath,
 			"download_mirror": prefs.BrowserDownloadMirror,
+			"allowed_domains": prefs.BrowserAllowedDomains,
+			"blocked_domains": prefs.BrowserBlockedDomains,
 		}, true
 	case BuiltinComputerUseID:
 		mode := strings.TrimSpace(prefs.ComputerMode)
@@ -279,6 +282,12 @@ func ApplyBuiltinPluginToPrefs(pluginID string, enabled bool, cfg map[string]any
 		if v, ok := cfgString(cfg, "download_mirror"); ok {
 			prefs.BrowserDownloadMirror = v
 		}
+		if v, ok := cfgStringSlice(cfg, "allowed_domains"); ok {
+			prefs.BrowserAllowedDomains = v
+		}
+		if v, ok := cfgStringSlice(cfg, "blocked_domains"); ok {
+			prefs.BrowserBlockedDomains = v
+		}
 		return true
 	case BuiltinComputerUseID:
 		prefs.ComputerEnabled = enabled
@@ -331,6 +340,38 @@ func cfgString(cfg map[string]any, key string) (string, bool) {
 		return fmt.Sprint(raw), true
 	}
 	return s, true
+}
+
+func cfgStringSlice(cfg map[string]any, key string) ([]string, bool) {
+	if cfg == nil {
+		return nil, false
+	}
+	raw, exists := cfg[key]
+	if !exists || raw == nil {
+		return nil, false
+	}
+	switch v := raw.(type) {
+	case []string:
+		return append([]string(nil), v...), true
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s := strings.TrimSpace(fmt.Sprint(item)); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out, true
+	case string:
+		var out []string
+		for _, part := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == '\n' || r == ';' }) {
+			if s := strings.TrimSpace(part); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out, true
+	default:
+		return nil, false
+	}
 }
 
 func cfgBool(cfg map[string]any, key string) (bool, bool) {

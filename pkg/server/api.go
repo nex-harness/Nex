@@ -19,6 +19,8 @@ import (
 	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/appplugin"
+	"github.com/nex-harness/nex/pkg/harness/tools"
+	"github.com/nex-harness/nex/pkg/memory"
 	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/store"
 )
@@ -177,7 +179,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/credentials/", s.handleCredentialSubroutes)
 	s.mux.HandleFunc("/api/v1/memories", s.handleMemories)
 	s.mux.HandleFunc("/api/v1/memories/consolidate", s.handleMemoryConsolidate)
-	s.mux.HandleFunc("/api/v1/memories/", s.handleMemoryDelete)
+	s.mux.HandleFunc("/api/v1/memories/consolidations", s.handleMemoryConsolidationLogs)
+	s.mux.HandleFunc("/api/v1/memories/consolidations/", s.handleMemoryConsolidationUndo)
+	s.mux.HandleFunc("/api/v1/memories/sweep", s.handleMemorySweep)
+	s.mux.HandleFunc("/api/v1/memories/", s.handleMemorySubroutes)
 	s.mux.HandleFunc("/api/v1/ssh/config-hosts", s.handleSSHConfigHosts)
 	s.mux.HandleFunc("/api/v1/ssh/targets", s.handleSSHTargets)
 	s.mux.HandleFunc("/api/v1/ssh/targets/", s.handleSSHTargetSubroutes)
@@ -1955,32 +1960,120 @@ func (s *Server) handleMCPDelete(w http.ResponseWriter, r *http.Request) {
 	s.deleteRegistryHandler(w, r, "/api/v1/mcp/", "mcp_servers", "name")
 }
 
+type memoryRecordWithVitality struct {
+	store.MemoryRecord
+	Vitality float64 `json:"vitality"`
+}
+
 func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		ws := r.URL.Query().Get("workspace_path")
-		list, err := s.store.ListMemories(r.Context(), ws)
+		ws := strings.TrimSpace(r.URL.Query().Get("workspace_path"))
+		pk := strings.TrimSpace(r.URL.Query().Get("project_key"))
+		statusParam := strings.TrimSpace(r.URL.Query().Get("status"))
+		query := strings.TrimSpace(r.URL.Query().Get("q"))
+		scope := strings.TrimSpace(r.URL.Query().Get("scope"))
+
+		prefs, _ := s.store.GetUserPreferences(r.Context())
+		vCfg := memory.DefaultVitalityConfig()
+		vCfg.ArchiveRetentionDays = prefs.MemoryArchiveRetentionDays
+		now := time.Now()
+
+		var list []store.MemoryRecord
+		var err error
+		if query != "" {
+			ret := memory.NewFTSRetriever(s.store, vCfg)
+			includeDormant := statusParam == "" || statusParam == "all" || statusParam == store.MemoryStatusDormant
+			includeArchived := statusParam == "all" || statusParam == store.MemoryStatusArchived || statusParam == store.MemoryStatusSuperseded
+			hits, sErr := ret.Search(r.Context(), memory.QueryOptions{
+				WorkspacePath:   ws,
+				ProjectKey:      pk,
+				Query:           query,
+				IncludeDormant:  includeDormant,
+				IncludeArchived: includeArchived,
+				Limit:           100,
+			})
+			err = sErr
+			for _, h := range hits {
+				if scope != "" && h.Record.Scope != scope {
+					continue
+				}
+				if statusParam != "" && statusParam != "all" && h.Record.Status != statusParam {
+					continue
+				}
+				list = append(list, h.Record)
+			}
+		} else {
+			filter := store.MemoryListFilter{
+				WorkspacePath: ws,
+				ProjectKey:    pk,
+				Scope:         scope,
+			}
+			switch statusParam {
+			case "", "all":
+				filter.IncludeAll = true
+			case store.MemoryStatusArchived:
+				filter.Statuses = []string{store.MemoryStatusArchived, store.MemoryStatusSuperseded}
+			default:
+				filter.Statuses = []string{statusParam}
+			}
+			list, err = s.store.ListMemoriesFiltered(r.Context(), filter)
+		}
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, list)
+		out := make([]memoryRecordWithVitality, 0, len(list))
+		for _, m := range list {
+			out = append(out, memoryRecordWithVitality{
+				MemoryRecord: m,
+				Vitality:     memory.ComputeVitality(m, now, vCfg),
+			})
+		}
+		writeJSON(w, http.StatusOK, out)
+
 	case http.MethodPost, http.MethodPut:
-		var rec store.MemoryRecord
-		if err := json.NewDecoder(r.Body).Decode(&rec); err != nil {
+		var req struct {
+			store.MemoryRecord
+			SupersedeID string `json:"supersede_id,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		if strings.TrimSpace(rec.Title) == "" || strings.TrimSpace(rec.Content) == "" {
+		if strings.TrimSpace(req.Title) == "" || strings.TrimSpace(req.Content) == "" {
 			writeErr(w, http.StatusBadRequest, fmt.Errorf("title and content are required"))
 			return
 		}
-		saved, err := s.store.UpsertMemory(r.Context(), rec)
+		if tools.ContainsSecretLikeMaterial(req.Title) || tools.ContainsSecretLikeMaterial(req.Content) {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("refused to save memory: content appears to contain a secret, API key, or private key"))
+			return
+		}
+		var (
+			saved store.MemoryRecord
+			delta []store.MemoryRecord
+			err   error
+		)
+		if strings.TrimSpace(req.SupersedeID) != "" {
+			var oldRec *store.MemoryRecord
+			saved, oldRec, err = s.store.UpsertMemoryAndSupersede(r.Context(), req.MemoryRecord, req.SupersedeID, "contradicted")
+			if err == nil {
+				delta = append(delta, saved)
+				if oldRec != nil {
+					delta = append(delta, *oldRec)
+				}
+			}
+		} else {
+			saved, err = s.store.UpsertMemory(r.Context(), req.MemoryRecord)
+			if err == nil {
+				delta = append(delta, saved)
+			}
+		}
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
-		s.BroadcastConfigSync(r.Context())
+		s.broadcastMemoryDelta(r.Context(), delta)
 		writeJSON(w, http.StatusOK, saved)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -2064,20 +2157,69 @@ func (s *Server) handleWorkflowDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
 }
 
-func (s *Server) handleMemoryDelete(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodDelete {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	id := strings.TrimPrefix(r.URL.Path, "/api/v1/memories/")
-	if id == "" {
+func (s *Server) handleMemorySubroutes(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/api/v1/memories/")
+	rest = strings.Trim(rest, "/")
+	if rest == "" {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	if err := s.store.DeleteMemory(r.Context(), id); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
+	parts := strings.Split(rest, "/")
+	id := parts[0]
+	action := ""
+	if len(parts) > 1 {
+		action = parts[1]
 	}
-	s.BroadcastConfigSync(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
+
+	switch {
+	case action == "restore" && r.Method == http.MethodPost:
+		restored, err := s.store.RestoreMemory(r.Context(), id)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		s.broadcastMemoryDelta(r.Context(), []store.MemoryRecord{*restored})
+		writeJSON(w, http.StatusOK, restored)
+
+	case action == "pin" && r.Method == http.MethodPost:
+		var body struct {
+			Pinned *bool `json:"pinned"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		cur, err := s.store.GetMemory(r.Context(), id)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		nextPinned := !cur.Pinned
+		if body.Pinned != nil {
+			nextPinned = *body.Pinned
+		}
+		updated, err := s.store.SetMemoryPinned(r.Context(), id, nextPinned)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		s.broadcastMemoryDelta(r.Context(), []store.MemoryRecord{*updated})
+		writeJSON(w, http.StatusOK, updated)
+
+	case action == "" && r.Method == http.MethodDelete:
+		hard := r.URL.Query().Get("hard") == "true" || r.URL.Query().Get("hard") == "1"
+		existed, err := s.store.SoftDeleteMemory(r.Context(), id, hard)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		if !existed {
+			writeErr(w, http.StatusNotFound, fmt.Errorf("memory %s not found", id))
+			return
+		}
+		if rec, gErr := s.store.GetMemoryRaw(r.Context(), id); gErr == nil && rec != nil {
+			s.broadcastMemoryDelta(r.Context(), []store.MemoryRecord{*rec})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": id, "hard": hard})
+
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
 }

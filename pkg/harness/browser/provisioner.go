@@ -28,15 +28,23 @@ type browserCandidate struct {
 }
 
 // DiscoverBrowser locates a usable Chromium-based executable on the host or inside <dataDir>/browsers.
+// It assumes headless mode (allowing chrome-headless-shell). For headed mode, use DiscoverBrowserForMode.
 func DiscoverBrowser(dataDir, overridePath string) (string, string) {
+	return DiscoverBrowserForMode(dataDir, overridePath, true)
+}
+
+// DiscoverBrowserForMode locates a usable Chromium-based executable suitable for the requested
+// headless/headed mode. In headed mode (headless == false), chrome-headless-shell is skipped
+// because it has no GUI window.
+func DiscoverBrowserForMode(dataDir, overridePath string, headless bool) (string, string) {
 	if p := strings.TrimSpace(overridePath); p != "" {
 		if info, err := os.Stat(p); err == nil && !info.IsDir() {
 			return p, filepath.Base(p)
 		}
 	}
 
-	// 1. Prefer previously runner-provisioned headless-shell inside <dataDir>/browsers
-	if dataDir != "" {
+	// 1. In headless mode, prefer previously runner-provisioned headless-shell inside <dataDir>/browsers.
+	if headless && dataDir != "" {
 		if bin, ver := findInstalledHeadlessShell(filepath.Join(dataDir, "browsers")); bin != "" {
 			return bin, "Chrome Headless Shell " + ver
 		}
@@ -145,8 +153,16 @@ func Probe(ctx context.Context, dataDir string, cfg Config) ProbeResult {
 		return res
 	}
 
-	execPath, name := DiscoverBrowser(dataDir, cfg.ExecutablePath)
+	execPath, name := DiscoverBrowserForMode(dataDir, cfg.ExecutablePath, cfg.Headless)
 	if execPath == "" {
+		if !cfg.Headless && dataDir != "" {
+			if hsBin, _ := findInstalledHeadlessShell(filepath.Join(dataDir, "browsers")); hsBin != "" {
+				res.Status = "missing_binary"
+				res.SuggestedCommand = suggestedLinuxInstallCmd()
+				res.Error = "only chrome-headless-shell is installed, which cannot run in headed mode; enable Headless Mode or install full Chrome/Chromium"
+				return res
+			}
+		}
 		if runtime.GOOS == "linux" && runtime.GOARCH == "arm64" {
 			res.Status = "unsupported_arch"
 			res.SuggestedCommand = suggestedLinuxInstallCmd()

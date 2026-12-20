@@ -31,6 +31,13 @@ type Tool interface {
 	Execute(ctx context.Context, workDir string, rawArgs json.RawMessage, onUpdate UpdateFunc) (Result, error)
 }
 
+// ArgSanitizer may be implemented by tools that accept sensitive values (e.g. passwords)
+// so persisted assistant messages, approval prompts, and tool_execution_start events
+// redact secret fields while tool execution still receives the original arguments.
+type ArgSanitizer interface {
+	SanitizeArgs(rawArgs json.RawMessage) json.RawMessage
+}
+
 // ResolvePath resolves targetPath relative to workDir when not already absolute.
 func ResolvePath(workDir, targetPath string) string {
 	if filepath.IsAbs(targetPath) {

@@ -397,6 +397,7 @@ func New(cfg Config) (*Server, error) {
 				return
 			case now := <-ticker.C:
 				s.teamStore.sweepExpired(now)
+				go s.runMemoryMaintenanceTick(context.Background(), now)
 			}
 		}
 	}()
@@ -643,7 +644,7 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 	}
 
 	skillVisRules, _ := s.store.GetSkillVisibilityRules(ctx)
-	memories, _ := s.store.ListMemories(ctx, "")
+	memories, _ := s.store.ListMemoriesFiltered(ctx, store.MemoryListFilter{IncludeAll: true})
 	prefs, _ := s.store.GetUserPreferences(ctx)
 	var globalInstructions *string
 	if prefs.GlobalInstructions != "" {
@@ -737,9 +738,11 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		MemoriesSynced:       true,
 		GlobalInstructions:   globalInstructions,
 		MemorySettings: &protocol.MemoryConfigSync{
-			AutoExtract: prefs.MemoryAutoExtract,
-			ProviderID:  prefs.MemoryProviderID,
-			ModelID:     prefs.MemoryModelID,
+			AutoExtract:          prefs.MemoryAutoExtract,
+			AutoDream:            prefs.MemoryAutoDream,
+			ArchiveRetentionDays: prefs.MemoryArchiveRetentionDays,
+			ProviderID:           prefs.MemoryProviderID,
+			ModelID:              prefs.MemoryModelID,
 		},
 		BrowserSettings: &protocol.BrowserConfigSync{
 			Enabled:        prefs.BrowserEnabled,
@@ -749,6 +752,8 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 			AttachURL:      prefs.BrowserAttachURL,
 			ExecutablePath: prefs.BrowserExecutablePath,
 			DownloadMirror: prefs.BrowserDownloadMirror,
+			AllowedDomains: prefs.BrowserAllowedDomains,
+			BlockedDomains: prefs.BrowserBlockedDomains,
 		},
 		DisplaySettings: &protocol.DisplayConfigSync{
 			ComputerEnabled:      prefs.ComputerEnabled,
@@ -825,6 +830,33 @@ func (s *Server) BroadcastConfigSync(ctx context.Context) {
 			env.RunnerID = rc.id
 			_ = rc.sendJSON(ctx, env)
 		}
+	}
+}
+
+// broadcastMemoryDelta pushes only modified/tombstoned MemoryRecords to online Runners
+// and signals connected Web clients to refresh, avoiding full ConfigSnapshot broadcast storms.
+func (s *Server) broadcastMemoryDelta(ctx context.Context, records []store.MemoryRecord) {
+	if len(records) > 0 {
+		s.mu.RLock()
+		conns := make([]*runnerConn, 0, len(s.runners))
+		for _, rc := range s.runners {
+			conns = append(conns, rc)
+		}
+		s.mu.RUnlock()
+
+		for _, rc := range conns {
+			env, err := protocol.NewEnvelope(protocol.TypeMemorySync, protocol.MemorySyncPayload{
+				Action:  "delta",
+				Records: records,
+			})
+			if err == nil {
+				env.RunnerID = rc.id
+				_ = rc.sendJSON(ctx, env)
+			}
+		}
+	}
+	if notifyEnv, err := protocol.NewEnvelope(protocol.TypeMemorySync, protocol.MemorySyncPayload{Action: "refresh"}); err == nil {
+		s.broadcastToAllClients(ctx, notifyEnv)
 	}
 }
 

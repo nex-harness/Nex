@@ -539,7 +539,7 @@ func (n *Node) ExecutePrompt(
 		tools.NewMemorySaveTool(memStore, workDir),
 		tools.NewMemoryListTool(memStore, workDir),
 		tools.NewMemoryReadTool(memStore, workDir),
-		tools.NewMemoryDeleteTool(memStore),
+		tools.NewMemoryDeleteToolScoped(memStore, workDir),
 	)
 	if _, _, imgErr := n.resolveImageProvider(parentCtx, ""); imgErr == nil {
 		candidateTools = append(candidateTools, tools.NewGenerateImageTool(n.resolveImageProvider))
@@ -601,7 +601,13 @@ func (n *Node) ExecutePrompt(
 	if toolSearch != nil {
 		deferredCatalog = toolSearch.CatalogPrompt()
 	}
-	sections := buildPromptSections(parentCtx, n, sessRec, workDir, triggerSource, configuredEnvKeys, mcpSummary, deferredCatalog, len(history) > 0)
+	sections, needsMemoryRecall := buildPromptSections(parentCtx, n, sessRec, workDir, triggerSource, configuredEnvKeys, mcpSummary, deferredCatalog, len(history) > 0)
+	if needsMemoryRecall && toolSearch != nil {
+		toolSearch.Promote("memory_read")
+	}
+	if workDir != "" && !isSubagent {
+		n.checkWorkspaceAnchorsAsync(workDir)
+	}
 	if len(extExtraSections) > 0 {
 		sections = insertSectionsBeforeVolatile(sections, extExtraSections)
 	}
@@ -1207,7 +1213,7 @@ func buildPromptSections(
 	mcpSummary string,
 	deferredCatalog string,
 	hasHistory bool,
-) []ai.SystemSection {
+) ([]ai.SystemSection, bool) {
 	opts := prompts.SessionOptions{
 		RunnerID:          n.cfg.RunnerID,
 		WorkDir:           workDir,
@@ -1226,9 +1232,10 @@ func buildPromptSections(
 	}
 
 	opts.Skills = loadSkillInfosScoped(ctx, n, workDir, isSubagent && isReadOnlySubagentRole(opts.SubagentType))
-	opts.Memories = n.loadSessionMemoryLines(ctx, sessRec.ID, workDir, hasHistory)
+	var needsMemoryRecall bool
+	opts.Memories, needsMemoryRecall = n.loadSessionMemoryLines(ctx, sessRec.ID, workDir, hasHistory)
 
-	return prompts.BuildSessionSections(opts)
+	return prompts.BuildSessionSections(opts), needsMemoryRecall
 }
 
 // insertSectionsBeforeVolatile inserts plugin-provided extra sections before
@@ -1433,12 +1440,16 @@ func loadSkillInfosScoped(ctx context.Context, n *Node, workDir string, workspac
 	return out
 }
 
-func loadMemoryLines(ctx context.Context, n *Node, workDir string) []string {
-	mems, err := n.store.ListMemories(ctx, workDir)
-	if err != nil || len(mems) == 0 {
-		return nil
+func loadMemoryLinesTiered(ctx context.Context, n *Node, workDir string) ([]string, []string, bool) {
+	active, err := n.store.ListMemories(ctx, workDir)
+	if err != nil {
+		return nil, nil, false
 	}
-	return formatMemoryPromptLines(mems)
+	dormant, _ := n.store.ListMemoriesFiltered(ctx, store.MemoryListFilter{
+		WorkspacePath: workDir,
+		Statuses:      []string{store.MemoryStatusDormant},
+	})
+	return formatMemoryPromptLinesTiered(active, len(dormant), time.Now(), n.vitalityConfig(ctx))
 }
 
 // loadMCPNamespaceSummary asks the extension builder for its live MCP namespace

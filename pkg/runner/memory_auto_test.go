@@ -120,3 +120,68 @@ func TestGenerateSessionTitleAsyncPropagatesSessionID(t *testing.T) {
 		t.Fatalf("expected updated session title, got rec=%+v err=%v", rec, err)
 	}
 }
+
+func TestMemoryV2UTF8TruncateOfflineOutboxAndConfigPersist(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. UTF-8 truncation must never split a multi-byte Chinese rune.
+	zh := strings.Repeat("中文记忆测试", 50) // 300 runes = 900 bytes
+	cut := truncateUTF8Safe(zh, 10)
+	if !strings.HasSuffix(cut, "…") {
+		t.Fatalf("expected ellipsis suffix, got %q", cut)
+	}
+	if strings.ContainsRune(cut, '\uFFFD') {
+		t.Fatalf("truncateUTF8Safe produced invalid UTF-8: %q", cut)
+	}
+
+	// 2. Disabling AutoExtract via ConfigSnapshot persists and does NOT fall back to old local prefs.
+	node, err := NewNode(Config{
+		RunnerID: "run_mem_v2_cfg",
+		DataDir:  t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer node.Close()
+
+	// Simulate stale local UserPreferences with AutoExtract=true.
+	prefs := store.DefaultUserPreferences()
+	prefs.MemoryAutoExtract = true
+	_ = node.store.SaveUserPreferences(ctx, prefs)
+
+	// Server syncs AutoExtract=false with empty provider/model.
+	node.ApplyConfigSnapshot(ctx, &protocol.ConfigSnapshot{
+		MemorySettings: &protocol.MemoryConfigSync{AutoExtract: false},
+	})
+	resolved := node.resolveMemoryConfig(ctx)
+	if resolved.AutoExtract {
+		t.Fatalf("expected AutoExtract=false after Server sync, got true")
+	}
+
+	// 3. Offline write queues into outbox and is NOT wiped by ApplyConfigSnapshot(MemoriesSynced: true).
+	ms := &runnerMemoryStore{node: node}
+	saved, err := ms.UpsertMemory(ctx, store.MemoryRecord{
+		ID:       "mem_offline_1",
+		Scope:    "global",
+		Category: "preference",
+		Title:    "Offline note",
+		Content:  "Saved while runner was offline",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outbox, err := node.store.ListMemoryOutbox(ctx, 10)
+	if err != nil || len(outbox) != 1 || outbox[0].MemoryID != saved.ID {
+		t.Fatalf("expected 1 queued outbox item while offline, got %+v err=%v", outbox, err)
+	}
+	// Server snapshot without mem_offline_1 must NOT wipe mem_offline_1 while outbox is pending.
+	node.ApplyConfigSnapshot(ctx, &protocol.ConfigSnapshot{
+		MemoriesSynced: true,
+		Memories: []store.MemoryRecord{
+			{ID: "mem_server_1", Scope: "global", Category: "fact", Title: "Server fact", Content: "From server", Revision: 2},
+		},
+	})
+	if got, err := node.store.GetMemory(ctx, "mem_offline_1"); err != nil || got == nil {
+		t.Fatalf("offline memory was wiped by ConfigSnapshot: err=%v", err)
+	}
+}

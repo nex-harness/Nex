@@ -267,10 +267,22 @@ func TestRealHeadlessChromeE2E(t *testing.T) {
 		t.Fatalf("expected same-host open to reuse 1 tab, got %d", len(tabs))
 	}
 
-	// 3. Snapshot reveals DOM + input ref + button ref
-	snapRes, err := tool.Execute(ctx, "", json.RawMessage(`{"action":"snapshot"}`), nil)
+	// 3. Default compact snapshot is concise, includes SPA div text, and exposes [eN] refs
+	compactRes, err := tool.Execute(ctx, "", json.RawMessage(`{"action":"snapshot"}`), nil)
+	if err != nil || compactRes.IsError {
+		t.Fatalf("compact snapshot failed: err=%v out=%s", err, compactRes.Output)
+	}
+	if !strings.Contains(compactRes.Output, "[e1]") || !strings.Contains(compactRes.Output, "IDLE") || !strings.Contains(compactRes.Output, "Sign In") {
+		t.Fatalf("compact snapshot missing expected refs/text: %s", compactRes.Output)
+	}
+
+	// 3b. Verbose snapshot returns full JSON Snapshot (and compact is smaller)
+	snapRes, err := tool.Execute(ctx, "", json.RawMessage(`{"action":"snapshot","verbose":true}`), nil)
 	if err != nil || snapRes.IsError {
-		t.Fatalf("snapshot failed: err=%v out=%s", err, snapRes.Output)
+		t.Fatalf("verbose snapshot failed: err=%v out=%s", err, snapRes.Output)
+	}
+	if len(compactRes.Output) >= len(snapRes.Output) {
+		t.Fatalf("expected compact snapshot (%dB) to be smaller than verbose JSON (%dB)", len(compactRes.Output), len(snapRes.Output))
 	}
 	rawSnap := snapRes.Output
 	start := strings.Index(rawSnap, "{")
@@ -292,14 +304,14 @@ func TestRealHeadlessChromeE2E(t *testing.T) {
 		t.Fatalf("expected input and button refs in snapshot, got %+v", snap.Elements)
 	}
 
-	// 4. Fill input via ref + Click button via ref
+	// 4. Fill input via ref + Click button via semantic {role, name} locator
 	fillArgs, _ := json.Marshal(map[string]any{"action": "fill", "ref": emailRef, "text": "alice@nex.dev"})
 	if res, err := tool.Execute(ctx, "", fillArgs, nil); err != nil || res.IsError {
 		t.Fatalf("fill failed: err=%v out=%s", err, res.Output)
 	}
-	clickArgs, _ := json.Marshal(map[string]any{"action": "click", "ref": btnRef})
+	clickArgs, _ := json.Marshal(map[string]any{"action": "click", "role": "button", "name": "Submit"})
 	if res, err := tool.Execute(ctx, "", clickArgs, nil); err != nil || res.IsError {
-		t.Fatalf("click failed: err=%v out=%s", err, res.Output)
+		t.Fatalf("click by role+name failed: err=%v out=%s", err, res.Output)
 	}
 
 	// 5. Verify DOM mutation & console log
@@ -312,10 +324,24 @@ func TestRealHeadlessChromeE2E(t *testing.T) {
 		t.Fatalf("expected console entry submitted:alice@nex.dev, got err=%v out=%s", err, conRes.Output)
 	}
 
-	// 6. Screenshot returns ExtraBlocks image block
-	shotRes, err := tool.Execute(ctx, "", json.RawMessage(`{"action":"screenshot"}`), nil)
+	// 6. Set-of-Mark annotated screenshot returns ExtraBlocks image block & removes overlay
+	shotRes, err := tool.Execute(ctx, "", json.RawMessage(`{"action":"screenshot","annotate":true}`), nil)
 	if err != nil || shotRes.IsError || len(shotRes.ExtraBlocks) != 1 || shotRes.ExtraBlocks[0].Type != ai.BlockImage {
 		t.Fatalf("expected 1 BlockImage ExtraBlock, got err=%v res=%+v", err, shotRes)
+	}
+	overlayCheck, _ := tool.Execute(ctx, "", json.RawMessage(`{"action":"eval","expression":"document.getElementById('__nex_som_overlay') === null"}`), nil)
+	if !strings.Contains(overlayCheck.Output, "true") {
+		t.Fatalf("expected Set-of-Mark overlay to be cleaned up after screenshot, got: %s", overlayCheck.Output)
+	}
+
+	// 6b. Raw CDP escape hatch works and blocks Browser.close
+	cdpRes, err := tool.Execute(ctx, "", json.RawMessage(`{"action":"cdp","method":"Page.getLayoutMetrics"}`), nil)
+	if err != nil || cdpRes.IsError || !strings.Contains(cdpRes.Output, "layoutViewport") {
+		t.Fatalf("raw cdp Page.getLayoutMetrics failed: err=%v out=%s", err, cdpRes.Output)
+	}
+	blockedCDP, _ := tool.Execute(ctx, "", json.RawMessage(`{"action":"cdp","method":"Browser.close"}`), nil)
+	if !blockedCDP.IsError || !strings.Contains(blockedCDP.Output, "permission_denied") {
+		t.Fatalf("expected Browser.close via raw cdp to be denied, got: %s", blockedCDP.Output)
 	}
 
 	// 7. Start Screencast pushes real 0x10 binary JPEG frame

@@ -70,7 +70,7 @@ func (n *Node) startACPMCP(ctx context.Context, sess store.SessionRecord, cfg ac
 	}
 	candidates := []tools.Tool{
 		tools.NewListSessionsTool(lookup, sess.ID, ws), tools.NewSearchSessionsTool(lookup, ws), tools.NewReadSessionContextTool(lookup, sess.ID),
-		tools.NewMemoryListTool(memory, ws), tools.NewMemoryReadTool(memory, ws), tools.NewMemorySaveTool(memory, ws), tools.NewMemoryDeleteTool(memory),
+		tools.NewMemoryListTool(memory, ws), tools.NewMemoryReadTool(memory, ws), tools.NewMemorySaveTool(memory, ws), tools.NewMemoryDeleteToolScoped(memory, ws),
 		writeTodo, tools.NewTodoReadTool(todo), tools.NewAskUserQuestionTool(&sessionUIBridge{node: n, sessionID: sess.ID, hasUI: hasUI}),
 	}
 	if slices.Contains(cfg.Tools, "image") {

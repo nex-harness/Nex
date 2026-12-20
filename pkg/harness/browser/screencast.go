@@ -46,8 +46,8 @@ func (t *TabSession) StopScreencast(ctx context.Context) error {
 	return t.cdp.Call(sCtx, t.CDPSessionID, "Page.stopScreencast", nil, nil)
 }
 
-// HandleScreencastFrame decodes a CDP Page.screencastFrame event, enforces single-frame
-// ack backpressure, and forwards the raw JPEG bytes to emitRawFrame.
+// HandleScreencastFrame schedules decoding and forwarding of a CDP Page.screencastFrame event
+// off the CDP read/event loop, enforcing single-in-flight frame backpressure before acking.
 func (t *TabSession) HandleScreencastFrame(rawParams json.RawMessage, emitRawFrame func(tabID string, jpeg []byte)) {
 	var ev struct {
 		Data      string `json:"data"`
@@ -67,17 +67,38 @@ func (t *TabSession) HandleScreencastFrame(rawParams json.RawMessage, emitRawFra
 
 	t.mu.Lock()
 	active := t.streamActive
+	busy := t.inFlightAck
+	if active && !busy {
+		t.inFlightAck = true
+	}
 	t.mu.Unlock()
-	if !active {
+
+	if !active || busy {
+		// Drop inactive or overlapping frame immediately so slow transports never pile up
+		// goroutines or stall CDP control RPCs.
 		go ack()
 		return
 	}
 
-	jpegBytes, err := base64.StdEncoding.DecodeString(ev.Data)
-	if err == nil && len(jpegBytes) > 0 && emitRawFrame != nil {
+	go func() {
+		defer func() {
+			t.mu.Lock()
+			t.inFlightAck = false
+			t.mu.Unlock()
+			ack()
+		}()
+		jpegBytes, err := base64.StdEncoding.DecodeString(ev.Data)
+		if err != nil || len(jpegBytes) == 0 || emitRawFrame == nil {
+			return
+		}
+		t.mu.Lock()
+		stillActive := t.streamActive
+		t.mu.Unlock()
+		if !stillActive {
+			return
+		}
 		emitRawFrame(t.TabID, jpegBytes)
-	}
-	go ack()
+	}()
 }
 
 // DispatchInput injects remote Web/mygo mouse, wheel, or keyboard events directly via CDP Input.
@@ -101,13 +122,25 @@ func (t *TabSession) DispatchInput(ctx context.Context, ev InputEvent) error {
 		if clicks == 0 && (typ == "mousePressed" || typ == "mouseReleased") {
 			clicks = 1
 		}
-		return t.cdp.Call(ctx, t.CDPSessionID, "Input.dispatchMouseEvent", map[string]any{
+		params := map[string]any{
 			"type":       typ,
 			"x":          ev.X,
 			"y":          ev.Y,
 			"button":     btn,
 			"clickCount": clicks,
 			"modifiers":  ev.Modifiers,
+		}
+		if ev.Buttons > 0 {
+			params["buttons"] = ev.Buttons
+		}
+		return t.cdp.Call(ctx, t.CDPSessionID, "Input.dispatchMouseEvent", params, nil)
+
+	case "text":
+		if ev.Text == "" {
+			return nil
+		}
+		return t.cdp.Call(ctx, t.CDPSessionID, "Input.insertText", map[string]any{
+			"text": ev.Text,
 		}, nil)
 
 	case "wheel":

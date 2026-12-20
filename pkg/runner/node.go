@@ -212,6 +212,8 @@ type Node struct {
 	pendingUI       map[string]chan protocol.UIResolvePayload
 	pendingRPC      map[string]chan protocol.Envelope
 	memoryCfg       protocol.MemoryConfigSync
+	memoryCfgSynced bool
+	anchorCheckAt   map[string]time.Time
 	webSearchCfg    protocol.WebSearchConfigSync
 	// acpAvailability is the Server-synced map of runner_id -> enabled ACP agent ids.
 	acpAvailability map[string][]string
@@ -502,12 +504,12 @@ func (n *Node) deferredToolStore() *deferredToolStore {
 	return n.sessionDeferredTools
 }
 
-// loadSessionMemoryLines returns the long-term memory lines for a session.
-// For a fresh session (hasHistory == false) it queries the store and snapshots
-// the result; for an active multi-turn session it reuses the snapshot so
-// background auto-memory extraction does not mutate the system prompt mid-session
-// and bust prefix caches.
-func (n *Node) loadSessionMemoryLines(ctx context.Context, sessionID, workDir string, hasHistory bool) []string {
+// loadSessionMemoryLines returns the long-term memory lines for a session and whether
+// the session needs `memory_read` auto-promoted (indexed or dormant memories exist).
+// For a fresh session (hasHistory == false) it queries the store, snapshots the result,
+// and records non-refreshing exposure counts; for an active multi-turn session it reuses
+// the snapshot so background auto-memory extraction does not bust prefix caches.
+func (n *Node) loadSessionMemoryLines(ctx context.Context, sessionID, workDir string, hasHistory bool) ([]string, bool) {
 	if hasHistory && sessionID != "" {
 		n.mu.Lock()
 		snap, ok := n.sessionMemorySnap[sessionID]
@@ -515,10 +517,23 @@ func (n *Node) loadSessionMemoryLines(ctx context.Context, sessionID, workDir st
 		if ok {
 			cp := make([]string, len(snap))
 			copy(cp, snap)
-			return cp
+			return cp, false
 		}
 	}
-	lines := loadMemoryLines(ctx, n, workDir)
+	lines, exposedIDs, needsRecall := loadMemoryLinesTiered(ctx, n, workDir)
+	if len(exposedIDs) > 0 {
+		go func(ids []string) {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = n.store.RecordMemoryExposures(bgCtx, ids)
+			memStore := &runnerMemoryStore{node: n}
+			memStore.sendOrQueueSync(bgCtx, "", "feedback", protocol.MemorySyncPayload{
+				Action:       "feedback",
+				FeedbackKind: "exposure",
+				MemoryIDs:    ids,
+			})
+		}(exposedIDs)
+	}
 	if sessionID != "" {
 		cp := make([]string, len(lines))
 		copy(cp, lines)
@@ -526,10 +541,14 @@ func (n *Node) loadSessionMemoryLines(ctx context.Context, sessionID, workDir st
 		if n.sessionMemorySnap == nil {
 			n.sessionMemorySnap = make(map[string][]string)
 		}
+		// Bound in-memory snapshot cache to prevent unbounded growth across long-running Runners.
+		if len(n.sessionMemorySnap) > 256 {
+			n.sessionMemorySnap = make(map[string][]string)
+		}
 		n.sessionMemorySnap[sessionID] = cp
 		n.mu.Unlock()
 	}
-	return lines
+	return lines, needsRecall
 }
 
 func (n *Node) clearSessionMemorySnapshot(sessionID string) {
@@ -1180,6 +1199,7 @@ func (n *Node) connectOnce(ctx context.Context) error {
 	go func() {
 		defer n.outboxMu.Unlock()
 		n.flushOutbox(flushCtx)
+		n.flushMemoryOutbox(flushCtx)
 	}()
 	log.Printf("nex-runner (%s): connected to %s (workspace=%s)", n.cfg.RunnerID, n.cfg.ServerWSURL, n.cfg.WorkspaceDefault)
 	if welcomeDecoded && n.updater != nil {
@@ -1447,16 +1467,25 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 		}
 	}
 	if snap.MemoriesSynced {
-		_, _ = n.store.ReplaceAllMemories(ctx, snap.Memories)
-	} else {
-		for _, mem := range snap.Memories {
-			_, _ = n.store.UpsertMemory(ctx, mem)
+		// Preserve any locally queued offline memory mutations: only merge delta when outbox is non-empty,
+		// otherwise reconcile with Server snapshot via ApplyMemoryDelta or ReplaceAllMemories when empty.
+		pendingOutbox, _ := n.store.ListMemoryOutbox(ctx, 1)
+		if len(pendingOutbox) > 0 {
+			_, _ = n.store.ApplyMemoryDelta(ctx, snap.Memories)
+		} else {
+			_, _ = n.store.ReplaceAllMemories(ctx, snap.Memories)
 		}
+	} else if len(snap.Memories) > 0 {
+		_, _ = n.store.ApplyMemoryDelta(ctx, snap.Memories)
 	}
 	if snap.MemorySettings != nil {
 		n.mu.Lock()
 		n.memoryCfg = *snap.MemorySettings
+		n.memoryCfgSynced = true
 		n.mu.Unlock()
+		if b, err := json.Marshal(snap.MemorySettings); err == nil {
+			_ = n.store.SetKVSetting(ctx, localMemorySettingsKVKey, string(b))
+		}
 	}
 	if snap.WebSearchSettings != nil {
 		n.mu.Lock()
@@ -1479,6 +1508,8 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 		cfg.AttachURL = snap.BrowserSettings.AttachURL
 		cfg.ExecutablePath = snap.BrowserSettings.ExecutablePath
 		cfg.DownloadMirror = snap.BrowserSettings.DownloadMirror
+		cfg.AllowedDomains = snap.BrowserSettings.AllowedDomains
+		cfg.BlockedDomains = snap.BrowserSettings.BlockedDomains
 		n.cfg.Browser.UpdateConfig(cfg)
 	}
 	if snap.ComputerSettings != nil && n.cfg.Computer != nil {
@@ -1656,6 +1687,12 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 		var snap protocol.ConfigSnapshot
 		if json.Unmarshal(env.Payload, &snap) == nil {
 			n.ApplyConfigSnapshot(ctx, &snap)
+		}
+
+	case protocol.TypeMemorySync:
+		var p protocol.MemorySyncPayload
+		if json.Unmarshal(env.Payload, &p) == nil && p.Action == "delta" && len(p.Records) > 0 {
+			_, _ = n.store.ApplyMemoryDelta(ctx, p.Records)
 		}
 
 	case protocol.TypeOutboxAck:

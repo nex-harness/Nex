@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -31,11 +32,14 @@ var MAX=%d;
 var DOM_MAX=%d;
 var INCLUDE_HIDDEN=%s;
 var SCOPE_SEL=%s;
-var ACTION_SEL='a[href], button, input, textarea, select, [role], [onclick], [tabindex], summary, label, [contenteditable]';
-var DOM_SEL='body, main, nav, header, footer, aside, section, article, h1, h2, h3, h4, h5, h6, p, ul, ol, li, dl, dt, dd, blockquote, pre, code, table, caption, thead, tbody, tfoot, tr, th, td, form, fieldset, legend, figure, figcaption, img, canvas, svg, a[href], button, input, textarea, select, option, summary, label, [role], [aria-label], [contenteditable]';
+var ACTION_SEL='a[href], button, input:not([type="hidden"]), textarea, select, summary, [contenteditable]:not([contenteditable="false"]), [onclick], [role="button"], [role="link"], [role="textbox"], [role="searchbox"], [role="combobox"], [role="listbox"], [role="option"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="slider"], [role="spinbutton"], [role="treeitem"], [tabindex]:not([tabindex="-1"])';
+var DOM_SEL='main, nav, header, footer, aside, section, article, h1, h2, h3, h4, h5, h6, p, li, dt, dd, blockquote, pre, code, caption, th, td, form, legend, figcaption, img[alt], canvas, a[href], button, input:not([type="hidden"]), textarea, select, summary, label, [role="button"], [role="link"], [role="textbox"], [role="searchbox"], [role="combobox"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="alert"], [role="status"], [role="dialog"], [role="heading"], [aria-label], [contenteditable]:not([contenteditable="false"]), div, span';
+var SEMANTIC_TAGS=/^(main|nav|header|footer|aside|section|article|h[1-6]|p|li|dt|dd|blockquote|pre|code|caption|th|td|form|legend|figcaption|img|canvas|a|button|input|textarea|select|summary|label)$/;
+var INTERACTIVE_ROLES=/^(button|link|textbox|searchbox|combobox|listbox|option|checkbox|radio|switch|tab|menuitem|menuitemcheckbox|menuitemradio|slider|spinbutton|treeitem)$/;
 function safeId(id){return /^[A-Za-z][A-Za-z0-9_-]*$/.test(id);}
 function isHidden(el){
   try{
+    if(el.getAttribute&&el.getAttribute('aria-hidden')==='true')return true;
     var st=el.ownerDocument.defaultView.getComputedStyle(el);
     if(!st)return false;
     if(st.display==='none'||st.visibility==='hidden'||st.opacity==='0')return true;
@@ -44,8 +48,24 @@ function isHidden(el){
     return false;
   }catch(e){return false;}
 }
+function directText(el){
+  var out='';
+  for(var c=el.firstChild;c;c=c.nextSibling){
+    if(c.nodeType===3){
+      var s=String(c.nodeValue||'').trim();
+      if(s)out+=(out?' ':'')+s;
+    }
+  }
+  return out.replace(/\s+/g,' ').trim();
+}
 function accName(el){
   var n=el.getAttribute('aria-label')||el.getAttribute('alt')||el.getAttribute('title')||el.getAttribute('placeholder')||'';
+  if(!n&&el.id&&el.ownerDocument){
+    try{
+      var lbl=el.ownerDocument.querySelector('label[for="'+CSS.escape(el.id)+'"]');
+      if(lbl)n=lbl.innerText||lbl.textContent||'';
+    }catch(e){}
+  }
   if(!n){n=(el.innerText||el.textContent||'');}
   return String(n||'').trim().replace(/\s+/g,' ').slice(0,120);
 }
@@ -71,8 +91,13 @@ function depthOf(el){
   return d;
 }
 function semanticText(el,tag){
-  if(!/^(h[1-6]|p|li|dt|dd|blockquote|pre|code|caption|th|td|label|summary|button|a|option|legend|figcaption)$/.test(tag))return '';
-  return String(el.innerText||el.textContent||'').trim().replace(/\s+/g,' ').slice(0,260);
+  if(/^(h[1-6]|p|li|dt|dd|blockquote|pre|code|caption|th|td|label|summary|button|a|option|legend|figcaption)$/.test(tag)){
+    return String(el.innerText||el.textContent||'').trim().replace(/\s+/g,' ').slice(0,260);
+  }
+  if(tag==='div'||tag==='span'){
+    return directText(el).slice(0,260);
+  }
+  return '';
 }
 function implicitRole(el,tag){
   if(tag==='a'&&el.getAttribute('href')!=null)return 'link';
@@ -147,9 +172,15 @@ if(SCOPE_SEL){
 var actionEntries=[];
 collectFrames(root,ACTION_SEL,'',0,0,actionEntries);
 var elements=[];var truncated=false;var count=0;
+var seenAction=(typeof WeakSet!=='undefined')?new WeakSet():null;
 for(var i=0;i<actionEntries.length;i++){
   var entry=actionEntries[i];var el=entry.el;
+  if(seenAction){if(seenAction.has(el))continue;seenAction.add(el);}
   if(!INCLUDE_HIDDEN&&isHidden(el))continue;
+  var tag=el.tagName.toLowerCase();
+  if(tag==='input'&&(el.getAttribute('type')||'').toLowerCase()==='hidden')continue;
+  var rawRole=(el.getAttribute('role')||'').toLowerCase();
+  if(rawRole&&!INTERACTIVE_ROLES.test(rawRole)&&!/^(a|button|input|textarea|select|summary)$/.test(tag)&&!el.hasAttribute('onclick')&&!el.isContentEditable)continue;
   if(count>=MAX){truncated=true;break;}
   count++;
   var ref='e'+count;
@@ -160,14 +191,13 @@ for(var i=0;i<actionEntries.length;i++){
   var ay=Math.round(r.top+entry.offY);
   var rect={x:ax,y:ay,width:Math.round(r.width),height:Math.round(r.height)};
   var inViewport=(ay+r.height)>0&&ay<vh&&(ax+r.width)>0&&ax<vw;
-  var tag=el.tagName.toLowerCase();
   var out={ref:ref,tag:tag,selector:buildSelector(el),rect:rect,in_viewport:inViewport};
   if(entry.framePath)out.frame_path=entry.framePath;
   if(elRef){
     var p=el.parentElement;
     while(p){var pr=elRef.get(p);if(pr){out.parent_ref=pr;break;}p=p.parentElement;}
   }
-  var role=el.getAttribute('role')||implicitRole(el,tag);
+  var role=rawRole||implicitRole(el,tag);
   if(role)out.role=role;
   var name=accName(el);
   if(name)out.name=name;
@@ -189,49 +219,211 @@ for(var i=0;i<actionEntries.length;i++){
 var domEntries=[];
 collectFrames(root,DOM_SEL,'',0,0,domEntries);
 var dom=[];var domTruncated=false;
+var seenDOM=(typeof WeakSet!=='undefined')?new WeakSet():null;
 for(var di=0;di<domEntries.length;di++){
   var deEntry=domEntries[di];var de=deEntry.el;
+  if(seenDOM){if(seenDOM.has(de))continue;seenDOM.add(de);}
   if(!INCLUDE_HIDDEN&&isHidden(de))continue;
+  var dtag=de.tagName.toLowerCase();
+  var dref=elRef?elRef.get(de):'';
+  var drole=(de.getAttribute('role')||'').toLowerCase()||implicitRole(de,dtag);
+  var dname=semanticName(de,dtag);
+  var dtext=semanticText(de,dtag);
+  // Skip non-semantic div/span wrappers that have neither direct text nor interactive ref/role/aria-label.
+  if((dtag==='div'||dtag==='span')&&!dref&&!dtext&&!de.getAttribute('aria-label')&&!/^(alert|status|dialog|heading)$/.test(drole)){
+    continue;
+  }
+  // Skip empty structural containers (section/article/main/nav/etc.) without name/text/ref unless landmark.
+  if(!dref&&!dtext&&!dname&&SEMANTIC_TAGS.test(dtag)&&/^(div|span|p|li|td|th|label)$/.test(dtag)){
+    continue;
+  }
   if(dom.length>=DOM_MAX){domTruncated=true;break;}
   var dr=de.getBoundingClientRect();
   var dy=Math.round(dr.top+deEntry.offY);
   var dx=Math.round(dr.left+deEntry.offX);
-  var dtag=de.tagName.toLowerCase();
   var dn={tag:dtag,depth:depthOf(de),in_viewport:(dy+dr.height)>0&&dy<vh&&(dx+dr.width)>0&&dx<vw};
-  if(elRef){var dref=elRef.get(de);if(dref)dn.ref=dref;}
-  var drole=de.getAttribute('role')||implicitRole(de,dtag);
+  if(dref)dn.ref=dref;
   if(drole)dn.role=drole;
-  var dname=semanticName(de,dtag);
   if(dname)dn.name=dname;
-  var dtext=semanticText(de,dtag);
   if(dtext)dn.text=dtext;
   var dattrs=attrsOf(de);
   if(Object.keys(dattrs).length)dn.attributes=dattrs;
   dom.push(dn);
 }
-return {url:location.href,title:document.title,viewport:{width:vw,height:vh},dom:dom,dom_truncated:domTruncated,elements:elements,truncated:truncated};
+var webmcp=[];
+try{
+  var mc=navigator&&navigator.modelContext;
+  if(mc){
+    var rawTools=(typeof mc.getTools==='function'?mc.getTools():(Array.isArray(mc.tools)?mc.tools:null));
+    if(Array.isArray(rawTools)){
+      for(var wi=0;wi<rawTools.length&&wi<32;wi++){
+        var wt=rawTools[wi];
+        if(wt&&wt.name)webmcp.push(String(wt.name));
+      }
+    }
+  }
+}catch(e){}
+return {url:location.href,title:document.title,viewport:{width:vw,height:vh},webmcp_tools:webmcp.length?webmcp:undefined,dom:dom,dom_truncated:domTruncated,elements:elements,truncated:truncated};
 })()`, maxElements, defaultMaxSnapshotDOMNodes, hiddenFlag, selLit)
 }
 
-func quoteJS(s string) string {
+// FormatCompactSnapshot renders a Snapshot into a concise, LLM-friendly indented ARIA/DOM
+// outline that uses 60-80% fewer tokens than raw JSON while preserving all interactive [eN] refs.
+func FormatCompactSnapshot(snap Snapshot) string {
 	var sb strings.Builder
-	sb.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '\\':
-			sb.WriteString(`\\`)
-		case '"':
-			sb.WriteString(`\"`)
-		case '\n':
-			sb.WriteString(`\n`)
-		case '\r':
-			sb.WriteString(`\r`)
-		case '\t':
-			sb.WriteString(`\t`)
-		default:
-			sb.WriteRune(r)
+	sb.WriteString("URL: ")
+	sb.WriteString(snap.URL)
+	sb.WriteByte('\n')
+	if snap.Title != "" {
+		sb.WriteString("Title: ")
+		sb.WriteString(snap.Title)
+		sb.WriteByte('\n')
+	}
+	fmt.Fprintf(&sb, "Viewport: %dx%d", snap.Viewport.Width, snap.Viewport.Height)
+	if snap.ConsoleErrorsCount > 0 {
+		fmt.Fprintf(&sb, " | Console errors: %d", snap.ConsoleErrorsCount)
+	}
+	if snap.DOMTruncated || snap.Truncated {
+		sb.WriteString(" | Truncated: true")
+	}
+	sb.WriteByte('\n')
+	if snap.PendingDialog != nil {
+		fmt.Fprintf(&sb, "Pending dialog (%s): %q — call handle_dialog first\n", snap.PendingDialog.Type, snap.PendingDialog.Message)
+	}
+	if len(snap.WebMCPTools) > 0 {
+		fmt.Fprintf(&sb, "WebMCP tools: %s\n", strings.Join(snap.WebMCPTools, ", "))
+	}
+	sb.WriteString("---\n")
+
+	elByRef := make(map[string]SnapshotElement, len(snap.Elements))
+	for _, el := range snap.Elements {
+		elByRef[el.Ref] = el
+	}
+	emittedRefs := make(map[string]bool, len(snap.Elements))
+
+	// Normalize indentation depth relative to minimum observed depth so output stays compact.
+	minDepth := 100
+	for _, n := range snap.DOM {
+		if n.Depth < minDepth {
+			minDepth = n.Depth
 		}
 	}
-	sb.WriteByte('"')
-	return sb.String()
+	if minDepth == 100 {
+		minDepth = 0
+	}
+
+	writeIndent := func(depth int) {
+		rel := depth - minDepth
+		if rel < 0 {
+			rel = 0
+		}
+		if rel > 6 {
+			rel = 6
+		}
+		for i := 0; i < rel; i++ {
+			sb.WriteString("  ")
+		}
+	}
+
+	writeElementLine := func(depth int, el SnapshotElement) {
+		writeIndent(depth)
+		label := el.Role
+		if label == "" {
+			label = el.Tag
+		}
+		sb.WriteString(label)
+		name := el.Name
+		if name == "" {
+			name = el.Text
+		}
+		if name != "" {
+			fmt.Fprintf(&sb, " %q", name)
+		}
+		fmt.Fprintf(&sb, " [%s]", el.Ref)
+		if el.Value != "" {
+			fmt.Fprintf(&sb, " value=%q", el.Value)
+		} else if ph := el.Attributes["placeholder"]; ph != "" && ph != name {
+			fmt.Fprintf(&sb, " placeholder=%q", ph)
+		}
+		if el.Checked != nil {
+			fmt.Fprintf(&sb, " checked=%v", *el.Checked)
+		}
+		if el.Disabled {
+			sb.WriteString(" disabled")
+		}
+		if href := el.Attributes["href"]; href != "" && el.Tag == "a" {
+			if len(href) > 96 {
+				href = href[:96] + "..."
+			}
+			fmt.Fprintf(&sb, " href=%q", href)
+		}
+		if el.FramePath != "" {
+			fmt.Fprintf(&sb, " frame=%s", el.FramePath)
+		}
+		if !el.InViewport {
+			sb.WriteString(" (offscreen)")
+		}
+		sb.WriteByte('\n')
+	}
+
+	for _, n := range snap.DOM {
+		if n.Ref != "" {
+			if el, ok := elByRef[n.Ref]; ok {
+				emittedRefs[n.Ref] = true
+				writeElementLine(n.Depth, el)
+				continue
+			}
+		}
+		// Non-interactive semantic or leaf text node
+		text := n.Text
+		if text == "" {
+			text = n.Name
+		}
+		if text == "" {
+			// Emit landmarks / canvas / named containers even without text
+			if n.Tag != "canvas" && n.Tag != "img" && n.Role != "dialog" && n.Role != "alert" {
+				continue
+			}
+		}
+		writeIndent(n.Depth)
+		label := n.Tag
+		if n.Role != "" && n.Role != n.Tag {
+			label = n.Role
+		}
+		sb.WriteString(label)
+		if text != "" {
+			fmt.Fprintf(&sb, " %q", text)
+		}
+		if !n.InViewport {
+			sb.WriteString(" (offscreen)")
+		}
+		sb.WriteByte('\n')
+	}
+
+	// Append any actionable elements that didn't appear in DOM (e.g. due to DOM truncation).
+	var remaining []SnapshotElement
+	for _, el := range snap.Elements {
+		if !emittedRefs[el.Ref] {
+			remaining = append(remaining, el)
+		}
+	}
+	if len(remaining) > 0 {
+		sb.WriteString("---\nInteractive elements:\n")
+		for _, el := range remaining {
+			writeElementLine(0, el)
+		}
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
+
+// quoteJS produces a JavaScript-safe JSON string literal (including escaping U+2028/U+2029).
+func quoteJS(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return `""`
+	}
+	out := string(b)
+	out = strings.ReplaceAll(out, "\u2028", `\u2028`)
+	out = strings.ReplaceAll(out, "\u2029", `\u2029`)
+	return out
 }

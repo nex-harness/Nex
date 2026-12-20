@@ -836,9 +836,10 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 			if childrenDone != nil {
 				l.emit(Event{Type: EventMessageStart, TurnIdx: turnNo})
 			}
-			l.appendMessage(*assistantMsg)
-			lastAssistant = assistantMsg
-			l.emit(Event{Type: EventMessageEnd, TurnIdx: turnNo, Message: assistantMsg})
+			persistedAssistant := l.sanitizeAssistantMessage(*assistantMsg)
+			l.appendMessage(persistedAssistant)
+			lastAssistant = &persistedAssistant
+			l.emit(Event{Type: EventMessageEnd, TurnIdx: turnNo, Message: &persistedAssistant})
 		}
 
 		// Skip telemetry when the stream ended with no visible/tool output and zero token usage
@@ -1208,6 +1209,41 @@ func (l *Loop) forceCompact(ctx context.Context, turnNo int, reason string, acti
 	return true
 }
 
+func (l *Loop) sanitizeToolArgs(toolImpl tools.Tool, raw json.RawMessage) json.RawMessage {
+	if s, ok := toolImpl.(tools.ArgSanitizer); ok {
+		return s.SanitizeArgs(raw)
+	}
+	return raw
+}
+
+func (l *Loop) sanitizeAssistantMessage(msg ai.Message) ai.Message {
+	if len(msg.Content) == 0 {
+		return msg
+	}
+	var cloned []ai.ContentBlock
+	for i, b := range msg.Content {
+		if b.Type != ai.BlockToolCall || len(b.Arguments) == 0 {
+			continue
+		}
+		toolImpl, exists := l.findTool(b.ToolName)
+		if !exists {
+			continue
+		}
+		san := l.sanitizeToolArgs(toolImpl, b.Arguments)
+		if string(san) == string(b.Arguments) {
+			continue
+		}
+		if cloned == nil {
+			cloned = append([]ai.ContentBlock(nil), msg.Content...)
+		}
+		cloned[i].Arguments = san
+	}
+	if cloned != nil {
+		msg.Content = cloned
+	}
+	return msg
+}
+
 func (l *Loop) isCallReadOnly(call ai.ContentBlock) bool {
 	toolImpl, exists := l.findTool(call.ToolName)
 	if !exists {
@@ -1459,6 +1495,8 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 		}
 	}
 
+	safeArgs := l.sanitizeToolArgs(toolImpl, args)
+
 	// 2. Permission Guard Check (Online Interactive vs Headless Autonomous)
 	if !toolImpl.IsReadOnly(args) {
 		mode := l.PermissionMode()
@@ -1490,7 +1528,7 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 				SessionID:  l.cfg.SessionID,
 				ToolCallID: call.ToolCallID,
 				ToolName:   call.ToolName,
-				Arguments:  args,
+				Arguments:  safeArgs,
 			}
 			// Directory-scoped inheritance: once the user allowed a folder, new files and
 			// subdirectories inside it must not re-prompt on every single call.
@@ -1540,7 +1578,7 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 		TurnIdx:    turnNo,
 		ToolCallID: call.ToolCallID,
 		ToolName:   call.ToolName,
-		ToolArgs:   args,
+		ToolArgs:   safeArgs,
 	})
 
 	// Capture file-level checkpoint right BEFORE write/edit modifies disk so any turn can be rewound!

@@ -32,6 +32,7 @@ export function SettingsBrowserSection({ onFlash }: { onFlash: (msg: string) => 
   const runners = useNexStore((s) => s.runners);
   const browserProbes = useNexStore((s) => s.browserProbes);
   const browserInstalling = useNexStore((s) => s.browserInstalling);
+  const browserInstallProgress = useNexStore((s) => s.browserInstallProgress);
   const refreshInitialData = useNexStore((s) => s.refreshInitialData);
   const probeRunnerBrowser = useNexStore((s) => s.probeRunnerBrowser);
   const installRunnerBrowser = useNexStore((s) => s.installRunnerBrowser);
@@ -49,7 +50,11 @@ export function SettingsBrowserSection({ onFlash }: { onFlash: (msg: string) => 
     browser_attach_url: preferences.browser_attach_url || '',
     browser_executable_path: preferences.browser_executable_path || '',
     browser_download_mirror: preferences.browser_download_mirror || '',
+    browser_allowed_domains: preferences.browser_allowed_domains || [],
+    browser_blocked_domains: preferences.browser_blocked_domains || [],
   });
+  const [allowedDomainsText, setAllowedDomainsText] = useState(() => (preferences.browser_allowed_domains || []).join(', '));
+  const [blockedDomainsText, setBlockedDomainsText] = useState(() => (preferences.browser_blocked_domains || []).join(', '));
   const [mirrorPreset, setMirrorPreset] = useState<'official' | 'npmmirror' | 'custom'>(() => {
     const cur = (preferences.browser_download_mirror || '').trim();
     if (!cur) return 'official';
@@ -65,8 +70,18 @@ export function SettingsBrowserSection({ onFlash }: { onFlash: (msg: string) => 
       browser_mode: preferences.browser_mode || 'managed_cdp',
       browser_headless: preferences.browser_headless ?? true,
       browser_profile_mode: preferences.browser_profile_mode || 'persistent',
+      browser_allowed_domains: preferences.browser_allowed_domains || [],
+      browser_blocked_domains: preferences.browser_blocked_domains || [],
     }));
+    setAllowedDomainsText((preferences.browser_allowed_domains || []).join(', '));
+    setBlockedDomainsText((preferences.browser_blocked_domains || []).join(', '));
   }, [preferences]);
+
+  const parseDomainList = (raw: string): string[] =>
+    raw
+      .split(/[,\n;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
 
   const onlineRunners = runners.filter((r) => r.status === 'online');
   const onlineRunnerIdsKey = onlineRunners.map((r) => r.id).join(',');
@@ -268,6 +283,44 @@ export function SettingsBrowserSection({ onFlash }: { onFlash: (msg: string) => 
             <option value="ephemeral">{formatMsg(locale, 'settings.browser.profileEphemeral')}</option>
           </select>
         </SettingsRow>
+
+        <SettingsRow
+          label={formatMsg(locale, 'settings.browser.allowedDomains')}
+          description={formatMsg(locale, 'settings.browser.allowedDomainsDesc')}
+        >
+          <input
+            data-testid="browser-allowed-domains-input"
+            value={allowedDomainsText}
+            onChange={(e) => setAllowedDomainsText(e.target.value)}
+            onBlur={() =>
+              void savePrefs({
+                ...prefs,
+                browser_allowed_domains: parseDomainList(allowedDomainsText),
+              })
+            }
+            placeholder={formatMsg(locale, 'settings.browser.allowedDomainsPlaceholder')}
+            className={settingsMonoInputClass}
+          />
+        </SettingsRow>
+
+        <SettingsRow
+          label={formatMsg(locale, 'settings.browser.blockedDomains')}
+          description={formatMsg(locale, 'settings.browser.blockedDomainsDesc')}
+        >
+          <input
+            data-testid="browser-blocked-domains-input"
+            value={blockedDomainsText}
+            onChange={(e) => setBlockedDomainsText(e.target.value)}
+            onBlur={() =>
+              void savePrefs({
+                ...prefs,
+                browser_blocked_domains: parseDomainList(blockedDomainsText),
+              })
+            }
+            placeholder={formatMsg(locale, 'settings.browser.blockedDomainsPlaceholder')}
+            className={settingsMonoInputClass}
+          />
+        </SettingsRow>
       </SettingsGroupCard>
 
       <SectionHeading
@@ -285,6 +338,7 @@ export function SettingsBrowserSection({ onFlash }: { onFlash: (msg: string) => 
             const probe = browserProbes[r.id];
             const probing = Boolean(probingRunners[r.id]);
             const installing = Boolean(browserInstalling[r.id]);
+            const installProg = browserInstallProgress[r.id];
             const browserLabel = probe ? formatBrowserLabel(probe) : '';
             return (
               <div key={r.id} className="space-y-2 px-5 py-4">
@@ -400,6 +454,20 @@ export function SettingsBrowserSection({ onFlash }: { onFlash: (msg: string) => 
                         {probe.executable_path}
                       </code>
                     ) : null}
+                  </div>
+                ) : null}
+                {installing && installProg ? (
+                  <div data-testid={`browser-install-progress-${r.id}`} className="space-y-1">
+                    <div className="flex items-center justify-between text-ui-xs text-foreground-subtle">
+                      <span className="truncate">{installProg.message || installProg.phase}</span>
+                      <span className="shrink-0 font-mono tabular-nums">{Math.round(installProg.percent)}%</span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface">
+                      <div
+                        className="h-full rounded-full bg-primary transition-all duration-300"
+                        style={{ width: `${Math.min(100, Math.max(0, installProg.percent))}%` }}
+                      />
+                    </div>
                   </div>
                 ) : null}
                 {probe?.suggested_command && probe.status !== 'ready' ? (

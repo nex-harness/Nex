@@ -30,6 +30,7 @@ import {
   AppUpdateCheckResult,
   BrowseDirsResult,
   BrowserHandoffState,
+  BrowserInstallProgress,
   BrowserProbeResult,
   BrowserSessionState,
   ComputerHandoffState,
@@ -935,9 +936,11 @@ export interface AppState {
   gitSummary: GitSummary | null;
   gitDiffLoading: boolean;
   browserStates: Record<string, BrowserSessionState>;
+  browserErrors: Record<string, string>;
   browserAutoOpenedSessions: Record<string, boolean>;
   browserProbes: Record<string, BrowserProbeResult>;
   browserInstalling: Record<string, boolean>;
+  browserInstallProgress: Record<string, BrowserInstallProgress>;
   computerStates: Record<string, ComputerSessionState>;
   computerStreamPrefs: Record<string, { displayId: string; resolutionKey: string; fps: number }>;
   computerAutoOpenedSessions: Record<string, boolean>;
@@ -1108,6 +1111,7 @@ export interface AppState {
   focusBottomTerminal: (id: string) => void;
 
   openBrowserTab: () => void;
+  clearBrowserError: (sessionId: string) => void;
   sendBrowserControl: (req: {
     session_id?: string;
     tab_id?: string;
@@ -1115,6 +1119,7 @@ export interface AppState {
     url?: string;
     width?: number;
     height?: number;
+    device_scale?: number;
     quality?: number;
     max_width?: number;
     max_height?: number;
@@ -1122,11 +1127,12 @@ export interface AppState {
   sendBrowserInput: (ev: {
     session_id?: string;
     tab_id?: string;
-    kind: 'mouse' | 'wheel' | 'key';
+    kind: 'mouse' | 'wheel' | 'key' | 'text';
     type?: string;
     x?: number;
     y?: number;
     button?: string;
+    buttons?: number;
     click_count?: number;
     delta_x?: number;
     delta_y?: number;
@@ -1435,9 +1441,11 @@ export const useNexStore = create<AppState>((set, get) => ({
   bottomTerminals: [],
   activeBottomTermId: '',
   browserStates: {},
+  browserErrors: {},
   browserAutoOpenedSessions: {},
   browserProbes: {},
   browserInstalling: {},
+  browserInstallProgress: {},
   computerStates: {},
   computerStreamPrefs: {},
   computerAutoOpenedSessions: {},
@@ -2856,20 +2864,43 @@ export const useNexStore = create<AppState>((set, get) => ({
           void get().dispatchClientNotification(payload);
           return;
         }
+        if (env.type === 'browser.install' && env.payload && !env.reply_to) {
+          const prog = env.payload as BrowserInstallProgress;
+          const rid = prog.runner_id || env.runner_id || '';
+          if (rid && prog.phase) {
+            set((state) => ({
+              browserInstallProgress: { ...state.browserInstallProgress, [rid]: prog },
+            }));
+          }
+          return;
+        }
         if (env.type === 'browser.state' && env.payload) {
           const st = env.payload as BrowserSessionState;
           const sid = st.session_id || env.session_id || '';
           if (!sid) return;
-          const hadAutoOpened = Boolean(get().browserAutoOpenedSessions[sid]);
+          const curState = get();
+          const activeSid = curState.activeSessionId;
+          const childSess = curState.sessions.find((s) => s.id === sid);
+          const isChildOfActive = Boolean(activeSid && childSess?.parent_session_id === activeSid);
+          const matchesActive = sid === activeSid || isChildOfActive;
+          const autoOpenKey = isChildOfActive ? activeSid : sid;
+          const hadAutoOpened = Boolean(curState.browserAutoOpenedSessions[autoOpenKey]);
           const hasBrowserContent = (st.tabs || []).length > 0 || Boolean(st.active_tab_id);
           set((state) => ({
-            browserStates: { ...state.browserStates, [sid]: st },
-            ...(hasBrowserContent && sid === state.activeSessionId && !hadAutoOpened
-              ? { browserAutoOpenedSessions: { ...state.browserAutoOpenedSessions, [sid]: true } }
+            browserStates: {
+              ...state.browserStates,
+              [sid]: {
+                ...st,
+                // Preserve existing diagnostics when periodic browser.state updates arrive.
+                diagnostics: st.diagnostics ?? state.browserStates[sid]?.diagnostics,
+              },
+            },
+            ...(hasBrowserContent && matchesActive && !hadAutoOpened
+              ? { browserAutoOpenedSessions: { ...state.browserAutoOpenedSessions, [autoOpenKey]: true } }
               : {}),
           }));
           // Auto-open the browser tab at most once per session so user closing/collapsing it is respected.
-          if (sid === get().activeSessionId && hasBrowserContent && !hadAutoOpened) {
+          if (matchesActive && hasBrowserContent && !hadAutoOpened) {
             get().openBrowserTab();
           }
           return;
@@ -2878,6 +2909,10 @@ export const useNexStore = create<AppState>((set, get) => ({
           const hst = env.payload as BrowserHandoffState;
           const sid = hst.session_id || env.session_id || '';
           if (!sid) return;
+          const curState = get();
+          const activeSid = curState.activeSessionId;
+          const childSess = curState.sessions.find((s) => s.id === sid);
+          const matchesActive = sid === activeSid || Boolean(activeSid && childSess?.parent_session_id === activeSid);
           set((state) => {
             const prev = state.browserStates[sid] || { session_id: sid, tabs: [] };
             return {
@@ -2890,7 +2925,7 @@ export const useNexStore = create<AppState>((set, get) => ({
               },
             };
           });
-          if (sid === get().activeSessionId && hst.state === 'awaiting_human') {
+          if (matchesActive && hst.state === 'awaiting_human') {
             get().openBrowserTab();
           }
           return;
@@ -3297,7 +3332,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   refreshRegistries: async () => {
     const [agentProfiles, memories, sshTargets, reverseDialTargets, skills, plugins, workflows, mcpServers, cronJobs, credentials] = await Promise.all([
       apiFetch<AgentProfile[]>('/api/v1/agents').catch(() => []),
-      apiFetch<MemoryRecord[]>('/api/v1/memories').catch(() => []),
+      apiFetch<MemoryRecord[]>('/api/v1/memories?status=all').catch(() => []),
       apiFetch<SSHTargetRecord[]>('/api/v1/ssh/targets').catch(() => []),
       apiFetch<ReverseDialTargetRecord[]>('/api/v1/runners/reverse-targets').catch(() => []),
       apiFetch<SkillRecord[]>('/api/v1/skills').catch(() => []),
@@ -5071,7 +5106,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       }),
     });
     if (res && Array.isArray(res.memories)) {
-      set({ memories: res.memories });
+      await get().refreshRegistries();
     } else {
       await get().refreshRegistries();
     }
@@ -5354,9 +5389,20 @@ export const useNexStore = create<AppState>((set, get) => ({
     wsClient.sendEnvelope('display.webrtc.ice', { ...cand, session_id: sid }, { runner_id: rid, session_id: sid });
   },
 
+  clearBrowserError: (sessionId) => {
+    set((s) => {
+      if (!s.browserErrors[sessionId]) return s;
+      const next = { ...s.browserErrors };
+      delete next[sessionId];
+      return { browserErrors: next };
+    });
+  },
+
   sendBrowserControl: async (req) => {
-    const rid = get().selectedRunnerId;
-    const sid = req.session_id || get().activeSessionId || 'default';
+    const cur = get();
+    const sid = req.session_id || cur.activeSessionId || 'default';
+    const sessRunner = cur.browserStates[sid]?.runner_id || cur.sessions.find((s) => s.id === sid)?.runner_id;
+    const rid = sessRunner || cur.selectedRunnerId;
     if (!rid || !wsClient.connected) return null;
     try {
       const resp = await wsClient.requestRPC<typeof req & { session_id: string }, BrowserSessionState>(
@@ -5367,26 +5413,45 @@ export const useNexStore = create<AppState>((set, get) => ({
       if (resp.payload) {
         const st = resp.payload;
         const targetSid = st.session_id || sid;
-        set((s) => ({
-          browserStates: { ...s.browserStates, [targetSid]: st },
-        }));
+        set((s) => {
+          const nextErrors = { ...s.browserErrors };
+          delete nextErrors[sid];
+          delete nextErrors[targetSid];
+          const prevDiag = s.browserStates[targetSid]?.diagnostics;
+          return {
+            browserStates: {
+              ...s.browserStates,
+              [targetSid]: { ...st, diagnostics: st.diagnostics ?? prevDiag },
+            },
+            browserErrors: nextErrors,
+          };
+        });
         return st;
       }
-    } catch {
-      // ignore transient RPC errors
+    } catch (err) {
+      if (req.action !== 'stream_stop' && req.action !== 'get_state') {
+        const msg = err instanceof Error ? err.message : String(err || 'Browser action failed');
+        set((s) => ({
+          browserErrors: { ...s.browserErrors, [sid]: msg },
+        }));
+      }
     }
     return null;
   },
 
   sendBrowserInput: (ev) => {
-    const rid = get().selectedRunnerId;
-    const sid = ev.session_id || get().activeSessionId || 'default';
+    const cur = get();
+    const sid = ev.session_id || cur.activeSessionId || 'default';
+    const sessRunner = cur.browserStates[sid]?.runner_id || cur.sessions.find((s) => s.id === sid)?.runner_id;
+    const rid = sessRunner || cur.selectedRunnerId;
     if (!rid || !wsClient.connected) return;
     wsClient.sendEnvelope('browser.input', { ...ev, session_id: sid }, { runner_id: rid, session_id: sid });
   },
 
   resolveBrowserHandoff: (sessionId, tabId, resumed) => {
-    const rid = get().selectedRunnerId;
+    const cur = get();
+    const sessRunner = cur.browserStates[sessionId]?.runner_id || cur.sessions.find((s) => s.id === sessionId)?.runner_id;
+    const rid = sessRunner || cur.selectedRunnerId;
     if (!rid || !wsClient.connected) return;
     wsClient.sendEnvelope(
       'browser.handoff',

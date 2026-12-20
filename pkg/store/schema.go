@@ -313,17 +313,76 @@ CREATE TABLE IF NOT EXISTS usage_rollups_hourly (
 CREATE INDEX IF NOT EXISTS idx_rollups_runner_hour ON usage_rollups_hourly(runner_id, hour_bucket);
 
 CREATE TABLE IF NOT EXISTS memories (
-    id             TEXT PRIMARY KEY,
-    scope          TEXT NOT NULL DEFAULT 'project',
-    workspace_path TEXT NOT NULL DEFAULT '',
-    category       TEXT NOT NULL DEFAULT 'fact',
-    title          TEXT NOT NULL,
-    content        TEXT NOT NULL,
-    created_at     INTEGER NOT NULL,
-    updated_at     INTEGER NOT NULL
+    id                 TEXT PRIMARY KEY,
+    scope              TEXT NOT NULL DEFAULT 'project',
+    workspace_path     TEXT NOT NULL DEFAULT '',
+    project_key        TEXT NOT NULL DEFAULT '',
+    category           TEXT NOT NULL DEFAULT 'fact',
+    title              TEXT NOT NULL,
+    content            TEXT NOT NULL,
+    status             TEXT NOT NULL DEFAULT 'active',
+    pinned             INTEGER NOT NULL DEFAULT 0,
+    source             TEXT NOT NULL DEFAULT 'user',
+    source_session_id  TEXT NOT NULL DEFAULT '',
+    anchors_json       TEXT NOT NULL DEFAULT '[]',
+    ttl_expires_at     INTEGER NOT NULL DEFAULT 0,
+    exposure_count     INTEGER NOT NULL DEFAULT 0,
+    hit_count          INTEGER NOT NULL DEFAULT 0,
+    reinforce_count    INTEGER NOT NULL DEFAULT 0,
+    last_hit_at        INTEGER NOT NULL DEFAULT 0,
+    last_reinforced_at INTEGER NOT NULL DEFAULT 0,
+    last_verified_at   INTEGER NOT NULL DEFAULT 0,
+    superseded_by      TEXT NOT NULL DEFAULT '',
+    stale_reason       TEXT NOT NULL DEFAULT '',
+    revision           INTEGER NOT NULL DEFAULT 1,
+    deleted_at         INTEGER NOT NULL DEFAULT 0,
+    created_at         INTEGER NOT NULL,
+    updated_at         INTEGER NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_memories_scope_ws ON memories(scope, workspace_path, updated_at DESC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+    memory_id UNINDEXED,
+    title,
+    content,
+    category,
+    search_tokens,
+    tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TABLE IF NOT EXISTS memory_embeddings (
+    memory_id   TEXT NOT NULL,
+    model_key   TEXT NOT NULL,
+    dims        INTEGER NOT NULL,
+    vector_blob BLOB NOT NULL,
+    content_sha TEXT NOT NULL,
+    updated_at  INTEGER NOT NULL,
+    PRIMARY KEY (memory_id, model_key)
+);
+
+CREATE TABLE IF NOT EXISTS memory_consolidation_logs (
+    id              TEXT PRIMARY KEY,
+    scope_key       TEXT NOT NULL,
+    trigger_source  TEXT NOT NULL,
+    summary         TEXT NOT NULL,
+    ops_json        TEXT NOT NULL,
+    snapshot_before TEXT NOT NULL,
+    reverted_at     INTEGER NOT NULL DEFAULT 0,
+    created_at      INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_consolidation_logs_created ON memory_consolidation_logs(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS memory_sync_outbox (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    memory_id  TEXT NOT NULL,
+    action     TEXT NOT NULL,
+    payload    TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_sync_outbox_id ON memory_sync_outbox(id ASC);
 
 CREATE TABLE IF NOT EXISTS file_checkpoints (
     id             TEXT PRIMARY KEY,

@@ -377,6 +377,10 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 			}
 			s.broadcastToAllClients(ctx, env)
 
+		case protocol.TypeBrowserInstall:
+			// Progress broadcasts (ReplyTo == "") are forwarded live to SettingsBrowser UI.
+			s.broadcastToAllClients(ctx, env)
+
 		case protocol.TypeBrowserHandoff:
 			s.broadcastToAllClients(ctx, env)
 			var hst struct {
@@ -387,25 +391,27 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 				Message   string `json:"message,omitempty"`
 			}
 			if json.Unmarshal(env.Payload, &hst) == nil && hst.State == "awaiting_human" && hst.SessionID != "" {
+				notifySessionID := hst.SessionID
 				sessionTitle := ""
-				isChild := false
 				if sess, err := s.store.GetSession(ctx, hst.SessionID); err == nil && sess != nil {
-					if sess.ParentSessionID != "" {
-						isChild = true
-					}
 					sessionTitle = strings.TrimSpace(sess.Title)
+					if sess.ParentSessionID != "" {
+						// Escalate child browser-subagent handoffs to the parent session so the user is notified.
+						notifySessionID = sess.ParentSessionID
+						if parent, pErr := s.store.GetSession(ctx, sess.ParentSessionID); pErr == nil && parent != nil && strings.TrimSpace(parent.Title) != "" {
+							sessionTitle = strings.TrimSpace(parent.Title)
+						}
+					}
 				}
-				if !isChild {
-					s.emitClientNotification(ctx, protocol.ClientNotificationPayload{
-						SessionID:    hst.SessionID,
-						RunnerID:     hello.RunnerID,
-						Kind:         "browser_handoff",
-						SessionTitle: sessionTitle,
-						Title:        strings.TrimSpace(hst.Reason),
-						Body:         strings.TrimSpace(hst.Message),
-						RequestID:    hst.TabID,
-					})
-				}
+				s.emitClientNotification(ctx, protocol.ClientNotificationPayload{
+					SessionID:    notifySessionID,
+					RunnerID:     hello.RunnerID,
+					Kind:         "browser_handoff",
+					SessionTitle: sessionTitle,
+					Title:        strings.TrimSpace(hst.Reason),
+					Body:         strings.TrimSpace(hst.Message),
+					RequestID:    hst.TabID,
+				})
 			}
 
 		case protocol.TypeComputerState, protocol.TypeDisplayState:
@@ -847,27 +853,89 @@ func (s *Server) handleRunnerMemorySync(ctx context.Context, env protocol.Envelo
 	if err := json.Unmarshal(env.Payload, &p); err != nil {
 		return
 	}
+	var delta []store.MemoryRecord
 	switch p.Action {
 	case "upsert":
 		if p.Record == nil || strings.TrimSpace(p.Record.Title) == "" || strings.TrimSpace(p.Record.Content) == "" {
 			return
 		}
-		if _, err := s.store.UpsertMemory(ctx, *p.Record); err != nil {
-			return
+		if strings.TrimSpace(p.SupersededID) != "" {
+			saved, oldSaved, err := s.store.UpsertMemoryAndSupersede(ctx, *p.Record, p.SupersededID, "contradicted")
+			if err != nil {
+				return
+			}
+			delta = append(delta, saved)
+			if oldSaved != nil {
+				delta = append(delta, *oldSaved)
+			}
+		} else {
+			saved, err := s.store.UpsertMemory(ctx, *p.Record)
+			if err != nil {
+				return
+			}
+			delta = append(delta, saved)
 		}
 	case "delete":
 		if strings.TrimSpace(p.MemoryID) == "" {
 			return
 		}
-		if err := s.store.DeleteMemory(ctx, p.MemoryID); err != nil {
+		existed, err := s.store.SoftDeleteMemory(ctx, p.MemoryID, p.HardDelete)
+		if err != nil || !existed {
 			return
 		}
+		if rec, gErr := s.store.GetMemoryRaw(ctx, p.MemoryID); gErr == nil && rec != nil {
+			delta = append(delta, *rec)
+		}
+	case "feedback":
+		nowMs := time.Now().UnixMilli()
+		switch p.FeedbackKind {
+		case "exposure":
+			_ = s.store.RecordMemoryExposures(ctx, p.MemoryIDs)
+			return
+		case "hit":
+			if rec, reheated, err := s.store.RecordMemoryHit(ctx, p.MemoryID, nowMs); err == nil && rec != nil && reheated {
+				delta = append(delta, *rec)
+			} else {
+				return
+			}
+		case "reinforce":
+			if rec, err := s.store.ReinforceMemory(ctx, p.MemoryID, nowMs); err == nil && rec != nil {
+				delta = append(delta, *rec)
+			} else {
+				return
+			}
+		case "anchor_stale":
+			if rec, err := s.store.MarkMemoryStale(ctx, p.MemoryID, p.StaleReason); err == nil && rec != nil {
+				delta = append(delta, *rec)
+			} else {
+				return
+			}
+		default:
+			return
+		}
+	case "pull_delta":
+		// Runner reconnect reconciliation: send only records newer than SinceRevision back to the requesting Runner.
+		recs, err := s.store.ListMemoriesSinceRevision(ctx, p.SinceRevision)
+		if err != nil || len(recs) == 0 || env.RunnerID == "" {
+			return
+		}
+		s.mu.RLock()
+		rc := s.runners[env.RunnerID]
+		s.mu.RUnlock()
+		if rc != nil {
+			if replyEnv, eErr := protocol.NewEnvelope(protocol.TypeMemorySync, protocol.MemorySyncPayload{
+				Action:  "delta",
+				Records: recs,
+			}); eErr == nil {
+				replyEnv.RunnerID = rc.id
+				_ = rc.sendJSON(ctx, replyEnv)
+			}
+		}
+		return
 	default:
 		return
 	}
-	s.BroadcastConfigSync(ctx)
-	notifyEnv, _ := protocol.NewEnvelope(protocol.TypeMemorySync, protocol.MemorySyncPayload{Action: "refresh"})
-	s.broadcastToAllClients(ctx, notifyEnv)
+	s.broadcastMemoryDelta(ctx, delta)
 }
 
 func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {

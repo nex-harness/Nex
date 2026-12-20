@@ -35,6 +35,12 @@ type cdpEnvelope struct {
 // CDPEventHandler receives CDP event payloads along with their flat target sessionID.
 type CDPEventHandler func(sessionID string, params json.RawMessage)
 
+type cdpEvent struct {
+	method    string
+	sessionID string
+	params    json.RawMessage
+}
+
 // CDPClient is a zero-CGO JSON-RPC client over WebSocket supporting flat target multiplexing.
 type CDPClient struct {
 	conn      *websocket.Conn
@@ -44,6 +50,7 @@ type CDPClient struct {
 	pending   map[int64]chan cdpEnvelope
 	eventsMu  sync.RWMutex
 	handlers  map[string][]CDPEventHandler
+	eventCh   chan cdpEvent
 	closeOnce sync.Once
 	closedCh  chan struct{}
 }
@@ -60,8 +67,10 @@ func DialCDP(ctx context.Context, wsURL string) (*CDPClient, error) {
 		conn:     conn,
 		pending:  make(map[int64]chan cdpEnvelope),
 		handlers: make(map[string][]CDPEventHandler),
+		eventCh:  make(chan cdpEvent, 512),
 		closedCh: make(chan struct{}),
 	}
+	go c.eventLoop()
 	go c.readLoop()
 	return c, nil
 }
@@ -163,11 +172,31 @@ func (c *CDPClient) readLoop() {
 			continue
 		}
 		if env.Method != "" {
+			ev := cdpEvent{
+				method:    env.Method,
+				sessionID: env.SessionID,
+				params:    env.Params,
+			}
+			select {
+			case c.eventCh <- ev:
+			case <-c.closedCh:
+				return
+			}
+		}
+	}
+}
+
+func (c *CDPClient) eventLoop() {
+	for {
+		select {
+		case <-c.closedCh:
+			return
+		case ev := <-c.eventCh:
 			c.eventsMu.RLock()
-			list := append([]CDPEventHandler(nil), c.handlers[env.Method]...)
+			list := append([]CDPEventHandler(nil), c.handlers[ev.method]...)
 			c.eventsMu.RUnlock()
 			for _, fn := range list {
-				fn(env.SessionID, env.Params)
+				fn(ev.sessionID, ev.params)
 			}
 		}
 	}

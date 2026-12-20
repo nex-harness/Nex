@@ -67,6 +67,16 @@ func AttachDefaultSubsystems(n *Node) *DefaultRuntimeWiring {
 			},
 			n.sendBinaryFrame,
 		)
+		browserMgr.SetInstallProgressCallback(func(p browser.InstallProgress) {
+			env, _ := protocol.NewEnvelope(protocol.TypeBrowserInstall, map[string]any{
+				"runner_id": n.cfg.RunnerID,
+				"phase":     p.Phase,
+				"percent":   p.Percent,
+				"message":   p.Message,
+			})
+			env.RunnerID = n.cfg.RunnerID
+			_ = n.sendEnvelope(context.Background(), env)
+		})
 		if prefs, err := n.store.GetUserPreferences(ctx); err == nil {
 			browserMgr.UpdateConfig(browserConfigFromPrefs(prefs))
 		}
@@ -171,6 +181,8 @@ func browserConfigFromPrefs(p store.UserPreferences) browser.Config {
 	cfg.AttachURL = p.BrowserAttachURL
 	cfg.ExecutablePath = p.BrowserExecutablePath
 	cfg.DownloadMirror = p.BrowserDownloadMirror
+	cfg.AllowedDomains = p.BrowserAllowedDomains
+	cfg.BlockedDomains = p.BrowserBlockedDomains
 	return cfg
 }
 

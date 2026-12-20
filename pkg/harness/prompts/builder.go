@@ -347,9 +347,10 @@ func buildMemoriesSection(memories []string) string {
 	}
 	var sb strings.Builder
 	sb.WriteString("# Long-term memories\n")
-	sb.WriteString("Persistent preferences and project facts recalled from prior sessions. Load `memory_read`, `memory_save`, or `memory_delete` via `tool_search` when needed (never save secrets/keys).\n")
+	sb.WriteString("Persistent preferences and project facts recalled from prior sessions. Use `memory_read` (load via `tool_search` if deferred) to inspect indexed or dormant entries, and `memory_save` / `memory_delete` to keep facts accurate (never save secrets/keys).\n")
 	memBudget := maxMemoriesSectionBytes
 	added := 0
+	omitted := 0
 	for _, m := range memories {
 		trimmed := strings.TrimSpace(m)
 		if trimmed == "" {
@@ -357,7 +358,8 @@ func buildMemoriesSection(memories []string) string {
 		}
 		line := "- " + trimmed + "\n"
 		if len(line) > memBudget {
-			break
+			omitted++
+			continue
 		}
 		sb.WriteString(line)
 		memBudget -= len(line)
@@ -365,6 +367,9 @@ func buildMemoriesSection(memories []string) string {
 	}
 	if added == 0 {
 		return ""
+	}
+	if omitted > 0 {
+		sb.WriteString("- ... " + itoa(omitted) + " more memories omitted; search with `memory_read(query=...)`.\n")
 	}
 	return strings.TrimRight(sb.String(), "\n")
 }

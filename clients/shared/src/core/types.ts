@@ -154,6 +154,8 @@ export interface UserPreferences {
   auto_archive_after_days: number;
   cron_auto_archive_after_days?: number;
   memory_auto_extract?: boolean;
+  memory_auto_dream?: boolean;
+  memory_archive_retention_days?: number;
   memory_provider_id?: string;
   memory_model_id?: string;
   browser_enabled?: boolean;
@@ -163,6 +165,8 @@ export interface UserPreferences {
   browser_attach_url?: string;
   browser_executable_path?: string;
   browser_download_mirror?: string;
+  browser_allowed_domains?: string[];
+  browser_blocked_domains?: string[];
   computer_enabled?: boolean;
   computer_mode?: 'companion' | 'host' | 'sandbox' | string;
   computer_max_long_edge?: number;
@@ -749,10 +753,44 @@ export interface BrowserTabInfo {
   url: string;
   title: string;
   viewport: { width: number; height: number };
+  device_scale?: number;
   active: boolean;
+  loading?: boolean;
   can_go_back: boolean;
   can_go_forward: boolean;
+  console_errors?: number;
+  network_errors?: number;
   human_control?: boolean;
+  pending_dialog?: { type: string; message: string; default_prompt?: string } | null;
+}
+
+export interface BrowserConsoleEntry {
+  level: string;
+  text: string;
+  url?: string;
+  ts: number;
+}
+
+export interface BrowserNetworkEntry {
+  url: string;
+  method?: string;
+  status?: number;
+  error_text?: string;
+  resource_type?: string;
+  ts: number;
+}
+
+export interface BrowserSessionDiagnostics {
+  tab_id: string;
+  console: BrowserConsoleEntry[];
+  network: BrowserNetworkEntry[];
+}
+
+export interface BrowserInstallProgress {
+  runner_id?: string;
+  phase: string;
+  percent: number;
+  message?: string;
 }
 
 export interface BrowserHandoffState {
@@ -770,6 +808,7 @@ export interface BrowserSessionState {
   active_tab_id?: string;
   human_control?: boolean;
   handoff?: BrowserHandoffState | null;
+  diagnostics?: BrowserSessionDiagnostics | null;
 }
 
 export interface BrowserProbeResult {
@@ -948,11 +987,38 @@ export interface MemoryRecord {
   id: string;
   scope: 'global' | 'project';
   workspace_path?: string;
+  project_key?: string;
   category: 'preference' | 'architecture' | 'convention' | 'fact' | string;
   title: string;
   content: string;
+  status?: 'active' | 'dormant' | 'archived' | 'superseded' | 'deleted' | string;
+  pinned?: boolean;
+  source?: string;
+  source_session_id?: string;
+  anchors?: string[];
+  ttl_expires_at?: number;
+  exposure_count?: number;
+  hit_count?: number;
+  reinforce_count?: number;
+  last_hit_at?: number;
+  last_reinforced_at?: number;
+  last_verified_at?: number;
+  superseded_by?: string;
+  stale_reason?: string;
+  revision?: number;
+  vitality?: number;
   created_at: number;
   updated_at: number;
+}
+
+export interface MemoryConsolidationLog {
+  id: string;
+  scope_key: string;
+  trigger_source: 'auto' | 'manual' | string;
+  summary: string;
+  ops_json: string;
+  reverted_at?: number;
+  created_at: number;
 }
 
 export interface SessionSearchHit {

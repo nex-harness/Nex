@@ -105,25 +105,31 @@ type Rect struct {
 }
 
 type TabInfo struct {
-	TabID        string   `json:"tab_id"`
-	URL          string   `json:"url"`
-	Title        string   `json:"title"`
-	Viewport     Viewport `json:"viewport"`
-	Active       bool     `json:"active"`
-	CanGoBack    bool     `json:"can_go_back"`
-	CanGoForward bool     `json:"can_go_forward"`
-	HumanControl bool     `json:"human_control,omitempty"`
+	TabID         string      `json:"tab_id"`
+	URL           string      `json:"url"`
+	Title         string      `json:"title"`
+	Viewport      Viewport    `json:"viewport"`
+	DeviceScale   float64     `json:"device_scale,omitempty"`
+	Active        bool        `json:"active"`
+	Loading       bool        `json:"loading,omitempty"`
+	CanGoBack     bool        `json:"can_go_back"`
+	CanGoForward  bool        `json:"can_go_forward"`
+	ConsoleErrors int         `json:"console_errors,omitempty"`
+	NetworkErrors int         `json:"network_errors,omitempty"`
+	HumanControl  bool        `json:"human_control,omitempty"`
+	PendingDialog *DialogInfo `json:"pending_dialog,omitempty"`
 }
 
 type PageState struct {
-	TabID        string   `json:"tab_id"`
-	URL          string   `json:"url"`
-	Title        string   `json:"title"`
-	CanGoBack    bool     `json:"can_go_back"`
-	CanGoForward bool     `json:"can_go_forward"`
-	ScrollX      int      `json:"scroll_x"`
-	ScrollY      int      `json:"scroll_y"`
-	Viewport     Viewport `json:"viewport"`
+	TabID         string      `json:"tab_id"`
+	URL           string      `json:"url"`
+	Title         string      `json:"title"`
+	CanGoBack     bool        `json:"can_go_back"`
+	CanGoForward  bool        `json:"can_go_forward"`
+	ScrollX       int         `json:"scroll_x"`
+	ScrollY       int         `json:"scroll_y"`
+	Viewport      Viewport    `json:"viewport"`
+	PendingDialog *DialogInfo `json:"pending_dialog,omitempty"`
 }
 
 // SnapshotDOMNode represents a visible semantic node for reading the page.
@@ -163,6 +169,8 @@ type Snapshot struct {
 	Title              string            `json:"title"`
 	Viewport           Viewport          `json:"viewport"`
 	ConsoleErrorsCount int               `json:"console_errors_count"`
+	PendingDialog      *DialogInfo       `json:"pending_dialog,omitempty"`
+	WebMCPTools        []string          `json:"webmcp_tools,omitempty"`
 	DOM                []SnapshotDOMNode `json:"dom"`
 	DOMTruncated       bool              `json:"dom_truncated"`
 	Elements           []SnapshotElement `json:"elements"`
@@ -191,6 +199,17 @@ type DialogInfo struct {
 	DefaultPrompt string `json:"default_prompt,omitempty"`
 }
 
+type DownloadEntry struct {
+	GUID              string `json:"guid"`
+	URL               string `json:"url,omitempty"`
+	SuggestedFilename string `json:"suggested_filename"`
+	Path              string `json:"path,omitempty"`
+	State             string `json:"state"` // "inProgress" | "completed" | "canceled"
+	ReceivedBytes     int64  `json:"received_bytes,omitempty"`
+	TotalBytes        int64  `json:"total_bytes,omitempty"`
+	Timestamp         int64  `json:"ts"`
+}
+
 type HandoffState struct {
 	SessionID string `json:"session_id"`
 	TabID     string `json:"tab_id"`
@@ -199,13 +218,20 @@ type HandoffState struct {
 	Message   string `json:"message,omitempty"`
 }
 
+type SessionDiagnostics struct {
+	TabID   string         `json:"tab_id"`
+	Console []ConsoleEntry `json:"console"`
+	Network []NetworkEntry `json:"network"`
+}
+
 type SessionStatePayload struct {
-	SessionID    string        `json:"session_id"`
-	RunnerID     string        `json:"runner_id,omitempty"`
-	Tabs         []TabInfo     `json:"tabs"`
-	ActiveTabID  string        `json:"active_tab_id,omitempty"`
-	HumanControl bool          `json:"human_control,omitempty"`
-	Handoff      *HandoffState `json:"handoff,omitempty"`
+	SessionID    string              `json:"session_id"`
+	RunnerID     string              `json:"runner_id,omitempty"`
+	Tabs         []TabInfo           `json:"tabs"`
+	ActiveTabID  string              `json:"active_tab_id,omitempty"`
+	HumanControl bool                `json:"human_control,omitempty"`
+	Handoff      *HandoffState       `json:"handoff,omitempty"`
+	Diagnostics  *SessionDiagnostics `json:"diagnostics,omitempty"`
 }
 
 type ProbeResult struct {
@@ -230,16 +256,17 @@ type InstallProgress struct {
 type InputEvent struct {
 	SessionID string `json:"session_id"`
 	TabID     string `json:"tab_id"`
-	Kind      string `json:"kind"` // "mouse" | "wheel" | "key"
+	Kind      string `json:"kind"` // "mouse" | "wheel" | "key" | "text"
 	// Mouse / Wheel fields in normalized CSS viewport coordinates
 	Type       string  `json:"type,omitempty"` // mousePressed|mouseReleased|mouseMoved|keyDown|keyUp|char
 	X          float64 `json:"x,omitempty"`
 	Y          float64 `json:"y,omitempty"`
 	Button     string  `json:"button,omitempty"` // left|right|middle|none
+	Buttons    int     `json:"buttons,omitempty"`
 	ClickCount int     `json:"click_count,omitempty"`
 	DeltaX     float64 `json:"delta_x,omitempty"`
 	DeltaY     float64 `json:"delta_y,omitempty"`
-	// Keyboard fields
+	// Keyboard / IME text fields
 	Key       string `json:"key,omitempty"`
 	Code      string `json:"code,omitempty"`
 	Text      string `json:"text,omitempty"`
@@ -247,13 +274,14 @@ type InputEvent struct {
 }
 
 type ControlRequest struct {
-	SessionID string `json:"session_id"`
-	TabID     string `json:"tab_id,omitempty"`
-	Action    string `json:"action"` // navigate|back|forward|reload|switch_tab|new_tab|close_tab|set_viewport|stream_start|stream_stop|takeover|handback
-	URL       string `json:"url,omitempty"`
-	Width     int    `json:"width,omitempty"`
-	Height    int    `json:"height,omitempty"`
-	Quality   int    `json:"quality,omitempty"`
-	MaxWidth  int    `json:"max_width,omitempty"`
-	MaxHeight int    `json:"max_height,omitempty"`
+	SessionID   string  `json:"session_id"`
+	TabID       string  `json:"tab_id,omitempty"`
+	Action      string  `json:"action"` // navigate|back|forward|reload|stop|switch_tab|new_tab|close_tab|set_viewport|stream_start|stream_stop|takeover|handback|get_state|get_diagnostics
+	URL         string  `json:"url,omitempty"`
+	Width       int     `json:"width,omitempty"`
+	Height      int     `json:"height,omitempty"`
+	DeviceScale float64 `json:"device_scale,omitempty"`
+	Quality     int     `json:"quality,omitempty"`
+	MaxWidth    int     `json:"max_width,omitempty"`
+	MaxHeight   int     `json:"max_height,omitempty"`
 }

@@ -132,7 +132,7 @@
           return false;
         }
         el.focus();
-        const val = String(args.value ?? '');
+        const val = String(args.text ?? args.value ?? '');
         if ('value' in el) {
           el.value = val;
         } else if (el.isContentEditable) {

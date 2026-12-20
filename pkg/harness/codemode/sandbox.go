@@ -126,13 +126,13 @@ func (t *Tool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{
 		Name:        "codemode",
 		Category:    "mcp",
-		Description: "Run async JavaScript in an isolated zero-privilege goja sandbox (no fs/process/network) to discover, batch, and filter MCP, browser, or model calls.\n\n- APIs: `searchTools(query)`, `describeTool(name)`, `tools.<ns>.<tool>(args)` / `callTool(\"<ns>.<tool>\", args)`, `browser.{open,snapshot,click,fill,eval,wait,scroll,getState,call}` (when browser enabled), `models.{classify,generateImages}`, `text(v)`, `store(k,v)` / `load(k)`.\n- Discover MCP tools with `searchTools` + `describeTool` first; batch independent calls with `Promise.all` and return only reduced output. Inner `tools.*` calls go through hooks/permissions.\n- Optional header `// @options: {\"timeout_ms\": 30000, \"max_output_bytes\": 16384}`.",
+		Description: "Run async JavaScript in an isolated zero-privilege goja sandbox (no fs/process/network) to discover, batch, and filter MCP, browser, or model calls.\n\n- APIs: `searchTools(query)`, `describeTool(name)`, `tools.<ns>.<tool>(args)` / `callTool(\"<ns>.<tool>\", args)`, Playwright-style `page.{goto,locator,getByRole,getByText,evaluate,snapshot,click,fill,press,type,waitForSelector,waitForText,waitForURL,waitForTimeout,console,network,downloads,cdp,tabs,newTab,switchTab,closeTab,back,forward,reload,state,screenshot}` & `browser.*` (when browser enabled), `models.{classify,generateImages}`, `text(v)`, `store(k,v)` / `load(k)`.\n- For multi-step browser flows, loops, or table/list extraction, write a `page.*` script and return only reduced results. Inner `tools.*` calls go through hooks/permissions.\n- Optional header `// @options: {\"timeout_ms\": 30000, \"max_output_bytes\": 16384}`.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
 				"code": {
 					"type": "string",
-					"description": "Async JS body (supports top-level await, return, Promise.all, searchTools, describeTool, tools.<ns>.<tool>, browser.*, models.*, text, store, load)."
+					"description": "Async JS body (supports top-level await, return, Promise.all, searchTools, describeTool, tools.<ns>.<tool>, page.*, browser.*, models.*, text, store, load)."
 				}
 			},
 			"required": ["code"]
@@ -404,8 +404,20 @@ func (t *Tool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, o
 	})
 	_ = vm.Set("models", modelsObj)
 
-	// Expose `browser` Code-First helpers for batch multi-step browser automation in a single turn.
+	// Expose `browser` and Playwright-style `page` Code-First helpers for batch multi-step browser automation in a single turn.
 	browserObj := vm.NewObject()
+	unwrapUntrusted := func(s string) string {
+		trimmed := strings.TrimSpace(s)
+		if !strings.HasPrefix(trimmed, "[UNTRUSTED_PAGE_CONTENT ") {
+			return s
+		}
+		nl := strings.IndexByte(trimmed, '\n')
+		end := strings.LastIndex(trimmed, "\n[/UNTRUSTED_PAGE_CONTENT]")
+		if nl > 0 && end > nl {
+			return strings.TrimSpace(trimmed[nl+1 : end])
+		}
+		return s
+	}
 	invokeBrowser := func(action string, args map[string]any) *goja.Promise {
 		promise, resolve, reject := vm.NewPromise()
 		if t.browserCaller == nil {
@@ -424,11 +436,12 @@ func (t *Tool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, o
 					_ = reject(vm.ToValue(callErr.Error()))
 					return
 				}
+				raw := unwrapUntrusted(out)
 				var parsed any
-				if json.Unmarshal([]byte(out), &parsed) == nil {
+				if json.Unmarshal([]byte(raw), &parsed) == nil {
 					_ = resolve(vm.ToValue(parsed))
 				} else {
-					_ = resolve(vm.ToValue(out))
+					_ = resolve(vm.ToValue(raw))
 				}
 			})
 		}()
@@ -439,10 +452,72 @@ func (t *Tool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, o
 			return map[string]any{}
 		}
 		if m, ok := v.Export().(map[string]any); ok {
-			return m
+			out := make(map[string]any, len(m))
+			for k, val := range m {
+				out[k] = val
+			}
+			return out
 		}
 		return map[string]any{}
 	}
+	isRefString := func(s string) bool {
+		if len(s) < 2 || s[0] != 'e' {
+			return false
+		}
+		for i := 1; i < len(s); i++ {
+			if s[i] < '0' || s[i] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	applyTarget := func(m map[string]any, target goja.Value) {
+		if target == nil || goja.IsUndefined(target) || goja.IsNull(target) {
+			return
+		}
+		if s, ok := target.Export().(string); ok {
+			if isRefString(s) {
+				m["ref"] = s
+			} else {
+				m["selector"] = s
+			}
+			return
+		}
+		if tm, ok := target.Export().(map[string]any); ok {
+			for _, k := range []string{"ref", "selector", "role", "name", "text", "x", "y"} {
+				if v, exists := tm[k]; exists {
+					m[k] = v
+				}
+			}
+		}
+	}
+	snapshotHelper := func(opts goja.Value) *goja.Promise {
+		m := toArgMap(opts)
+		if _, hasVerbose := m["verbose"]; !hasVerbose {
+			m["verbose"] = true
+		}
+		return invokeBrowser("snapshot", m)
+	}
+	evalHelper := func(call goja.FunctionCall) goja.Value {
+		if len(call.Arguments) == 0 {
+			return vm.ToValue(invokeBrowser("eval", map[string]any{"expression": ""}))
+		}
+		first := call.Arguments[0]
+		var expr string
+		if _, isFn := goja.AssertFunction(first); isFn {
+			fnSrc := first.String()
+			if len(call.Arguments) >= 2 && !goja.IsUndefined(call.Arguments[1]) {
+				argJSON, _ := json.Marshal(call.Arguments[1].Export())
+				expr = fmt.Sprintf("((%s)(%s))", fnSrc, string(argJSON))
+			} else {
+				expr = fmt.Sprintf("((%s)())", fnSrc)
+			}
+		} else {
+			expr = first.String()
+		}
+		return vm.ToValue(invokeBrowser("eval", map[string]any{"expression": expr}))
+	}
+
 	_ = browserObj.Set("call", func(action string, args goja.Value) *goja.Promise {
 		return invokeBrowser(action, toArgMap(args))
 	})
@@ -451,31 +526,19 @@ func (t *Tool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, o
 		m["url"] = url
 		return invokeBrowser("open", m)
 	})
-	_ = browserObj.Set("snapshot", func(opts goja.Value) *goja.Promise {
-		return invokeBrowser("snapshot", toArgMap(opts))
-	})
-	_ = browserObj.Set("click", func(refOrSelector string, opts goja.Value) *goja.Promise {
+	_ = browserObj.Set("snapshot", snapshotHelper)
+	_ = browserObj.Set("click", func(target goja.Value, opts goja.Value) *goja.Promise {
 		m := toArgMap(opts)
-		if strings.HasPrefix(refOrSelector, "e") && len(refOrSelector) >= 2 && refOrSelector[1] >= '0' && refOrSelector[1] <= '9' {
-			m["ref"] = refOrSelector
-		} else {
-			m["selector"] = refOrSelector
-		}
+		applyTarget(m, target)
 		return invokeBrowser("click", m)
 	})
-	_ = browserObj.Set("fill", func(refOrSelector string, value string, opts goja.Value) *goja.Promise {
+	_ = browserObj.Set("fill", func(target goja.Value, value string, opts goja.Value) *goja.Promise {
 		m := toArgMap(opts)
-		if strings.HasPrefix(refOrSelector, "e") && len(refOrSelector) >= 2 && refOrSelector[1] >= '0' && refOrSelector[1] <= '9' {
-			m["ref"] = refOrSelector
-		} else {
-			m["selector"] = refOrSelector
-		}
-		m["value"] = value
+		applyTarget(m, target)
+		m["text"] = value
 		return invokeBrowser("fill", m)
 	})
-	_ = browserObj.Set("eval", func(expression string) *goja.Promise {
-		return invokeBrowser("eval", map[string]any{"expression": expression})
-	})
+	_ = browserObj.Set("eval", evalHelper)
 	_ = browserObj.Set("wait", func(opts goja.Value) *goja.Promise {
 		return invokeBrowser("wait", toArgMap(opts))
 	})
@@ -489,7 +552,254 @@ func (t *Tool) Execute(ctx context.Context, _ string, rawArgs json.RawMessage, o
 	_ = browserObj.Set("getState", func() *goja.Promise {
 		return invokeBrowser("get_state", nil)
 	})
+	_ = browserObj.Set("cdp", func(method string, params goja.Value) *goja.Promise {
+		m := map[string]any{"method": method}
+		if p := toArgMap(params); len(p) > 0 {
+			m["params"] = p
+		}
+		return invokeBrowser("cdp", m)
+	})
+	_ = browserObj.Set("downloads", func() *goja.Promise {
+		return invokeBrowser("downloads", nil)
+	})
 	_ = vm.Set("browser", browserObj)
+
+	// Playwright-style ergonomic `page` facade backed by the same pure-Go CDP BrowserTool.
+	makeLocator := func(base map[string]any) *goja.Object {
+		loc := vm.NewObject()
+		mergeTarget := func(opts goja.Value) map[string]any {
+			m := toArgMap(opts)
+			for k, v := range base {
+				m[k] = v
+			}
+			return m
+		}
+		_ = loc.Set("click", func(opts goja.Value) *goja.Promise {
+			return invokeBrowser("click", mergeTarget(opts))
+		})
+		_ = loc.Set("dblclick", func(opts goja.Value) *goja.Promise {
+			return invokeBrowser("dblclick", mergeTarget(opts))
+		})
+		_ = loc.Set("hover", func(opts goja.Value) *goja.Promise {
+			return invokeBrowser("hover", mergeTarget(opts))
+		})
+		_ = loc.Set("fill", func(value string, opts goja.Value) *goja.Promise {
+			m := mergeTarget(opts)
+			m["text"] = value
+			return invokeBrowser("fill", m)
+		})
+		_ = loc.Set("check", func(opts goja.Value) *goja.Promise {
+			m := mergeTarget(opts)
+			m["checked"] = true
+			return invokeBrowser("check", m)
+		})
+		_ = loc.Set("uncheck", func(opts goja.Value) *goja.Promise {
+			m := mergeTarget(opts)
+			m["checked"] = false
+			return invokeBrowser("check", m)
+		})
+		_ = loc.Set("selectOption", func(vals goja.Value, opts goja.Value) *goja.Promise {
+			m := mergeTarget(opts)
+			if s, ok := vals.Export().(string); ok {
+				m["values"] = []string{s}
+			} else if arr, ok := vals.Export().([]any); ok {
+				list := make([]string, 0, len(arr))
+				for _, item := range arr {
+					list = append(list, fmt.Sprint(item))
+				}
+				m["values"] = list
+			}
+			return invokeBrowser("select", m)
+		})
+		_ = loc.Set("upload", func(paths goja.Value, opts goja.Value) *goja.Promise {
+			m := mergeTarget(opts)
+			if s, ok := paths.Export().(string); ok {
+				m["paths"] = []string{s}
+			} else if arr, ok := paths.Export().([]any); ok {
+				list := make([]string, 0, len(arr))
+				for _, item := range arr {
+					list = append(list, fmt.Sprint(item))
+				}
+				m["paths"] = list
+			}
+			return invokeBrowser("upload", m)
+		})
+		_ = loc.Set("scroll", func(direction string, opts goja.Value) *goja.Promise {
+			m := mergeTarget(opts)
+			if direction != "" {
+				m["direction"] = direction
+			}
+			return invokeBrowser("scroll", m)
+		})
+		_ = loc.Set("waitFor", func(opts goja.Value) *goja.Promise {
+			m := toArgMap(opts)
+			if sel, ok := base["selector"].(string); ok && sel != "" {
+				m["for"] = "selector"
+				m["value"] = sel
+			} else if txt, ok := base["text"].(string); ok && txt != "" {
+				m["for"] = "text"
+				m["value"] = txt
+			} else if name, ok := base["name"].(string); ok && name != "" {
+				m["for"] = "text"
+				m["value"] = name
+			} else {
+				m["for"] = "load"
+			}
+			return invokeBrowser("wait", m)
+		})
+		_ = loc.Set("textContent", func() *goja.Promise {
+			if sel, ok := base["selector"].(string); ok && sel != "" {
+				selJSON, _ := json.Marshal(sel)
+				return invokeBrowser("eval", map[string]any{
+					"expression": fmt.Sprintf("(function(){var el=document.querySelector(%s);return el?el.textContent:null;})()", string(selJSON)),
+				})
+			}
+			if ref, ok := base["ref"].(string); ok && ref != "" {
+				refJSON, _ := json.Marshal(ref)
+				return invokeBrowser("eval", map[string]any{
+					"expression": fmt.Sprintf("(function(){var el=window.__nexRefs&&window.__nexRefs.get(%s);return el?el.textContent:null;})()", string(refJSON)),
+				})
+			}
+			return invokeBrowser("eval", map[string]any{"expression": "null"})
+		})
+		_ = loc.Set("count", func() *goja.Promise {
+			if sel, ok := base["selector"].(string); ok && sel != "" {
+				selJSON, _ := json.Marshal(sel)
+				return invokeBrowser("eval", map[string]any{
+					"expression": fmt.Sprintf("document.querySelectorAll(%s).length", string(selJSON)),
+				})
+			}
+			return invokeBrowser("eval", map[string]any{"expression": "0"})
+		})
+		return loc
+	}
+
+	pageObj := vm.NewObject()
+	_ = pageObj.Set("goto", func(url string, opts goja.Value) *goja.Promise {
+		m := toArgMap(opts)
+		m["url"] = url
+		return invokeBrowser("open", m)
+	})
+	_ = pageObj.Set("snapshot", snapshotHelper)
+	_ = pageObj.Set("evaluate", evalHelper)
+	_ = pageObj.Set("locator", func(selectorOrRef string) *goja.Object {
+		if isRefString(selectorOrRef) {
+			return makeLocator(map[string]any{"ref": selectorOrRef})
+		}
+		return makeLocator(map[string]any{"selector": selectorOrRef})
+	})
+	_ = pageObj.Set("getByRole", func(role string, opts goja.Value) *goja.Object {
+		base := map[string]any{"role": role}
+		om := toArgMap(opts)
+		if n, ok := om["name"].(string); ok && n != "" {
+			base["name"] = n
+		}
+		return makeLocator(base)
+	})
+	_ = pageObj.Set("getByText", func(text string) *goja.Object {
+		return makeLocator(map[string]any{"text": text})
+	})
+	_ = pageObj.Set("click", func(target goja.Value, opts goja.Value) *goja.Promise {
+		m := toArgMap(opts)
+		applyTarget(m, target)
+		return invokeBrowser("click", m)
+	})
+	_ = pageObj.Set("fill", func(target goja.Value, value string, opts goja.Value) *goja.Promise {
+		m := toArgMap(opts)
+		applyTarget(m, target)
+		m["text"] = value
+		return invokeBrowser("fill", m)
+	})
+	_ = pageObj.Set("press", func(key string) *goja.Promise {
+		return invokeBrowser("press", map[string]any{"key": key})
+	})
+	_ = pageObj.Set("type", func(text string, opts goja.Value) *goja.Promise {
+		m := toArgMap(opts)
+		m["text"] = text
+		return invokeBrowser("type", m)
+	})
+	_ = pageObj.Set("scroll", func(direction string, opts goja.Value) *goja.Promise {
+		m := toArgMap(opts)
+		if direction != "" {
+			m["direction"] = direction
+		}
+		return invokeBrowser("scroll", m)
+	})
+	_ = pageObj.Set("waitForSelector", func(sel string, opts goja.Value) *goja.Promise {
+		m := toArgMap(opts)
+		m["for"] = "selector"
+		m["value"] = sel
+		return invokeBrowser("wait", m)
+	})
+	_ = pageObj.Set("waitForText", func(text string, opts goja.Value) *goja.Promise {
+		m := toArgMap(opts)
+		m["for"] = "text"
+		m["value"] = text
+		return invokeBrowser("wait", m)
+	})
+	_ = pageObj.Set("waitForURL", func(substr string, opts goja.Value) *goja.Promise {
+		m := toArgMap(opts)
+		m["for"] = "url"
+		m["value"] = substr
+		return invokeBrowser("wait", m)
+	})
+	_ = pageObj.Set("waitForTimeout", func(ms int) *goja.Promise {
+		return invokeBrowser("wait", map[string]any{"for": "timeout", "timeout_ms": ms})
+	})
+	_ = pageObj.Set("screenshot", func(opts goja.Value) *goja.Promise {
+		return invokeBrowser("screenshot", toArgMap(opts))
+	})
+	_ = pageObj.Set("console", func(opts goja.Value) *goja.Promise {
+		return invokeBrowser("console", toArgMap(opts))
+	})
+	_ = pageObj.Set("network", func(opts goja.Value) *goja.Promise {
+		return invokeBrowser("network", toArgMap(opts))
+	})
+	_ = pageObj.Set("downloads", func() *goja.Promise {
+		return invokeBrowser("downloads", nil)
+	})
+	_ = pageObj.Set("cdp", func(method string, params goja.Value) *goja.Promise {
+		m := map[string]any{"method": method}
+		if p := toArgMap(params); len(p) > 0 {
+			m["params"] = p
+		}
+		return invokeBrowser("cdp", m)
+	})
+	_ = pageObj.Set("tabs", func() *goja.Promise {
+		return invokeBrowser("list_tabs", nil)
+	})
+	_ = pageObj.Set("newTab", func(url string) *goja.Promise {
+		m := map[string]any{}
+		if url != "" {
+			m["url"] = url
+		}
+		return invokeBrowser("new_tab", m)
+	})
+	_ = pageObj.Set("switchTab", func(tabID string) *goja.Promise {
+		return invokeBrowser("switch_tab", map[string]any{"tab_id": tabID})
+	})
+	_ = pageObj.Set("closeTab", func(tabID string) *goja.Promise {
+		m := map[string]any{}
+		if tabID != "" {
+			m["tab_id"] = tabID
+		}
+		return invokeBrowser("close_tab", m)
+	})
+	_ = pageObj.Set("back", func() *goja.Promise { return invokeBrowser("back", nil) })
+	_ = pageObj.Set("forward", func() *goja.Promise { return invokeBrowser("forward", nil) })
+	_ = pageObj.Set("reload", func() *goja.Promise { return invokeBrowser("reload", nil) })
+	_ = pageObj.Set("state", func() *goja.Promise { return invokeBrowser("get_state", nil) })
+	_ = pageObj.Set("setViewport", func(width, height int) *goja.Promise {
+		return invokeBrowser("set_viewport", map[string]any{"width": width, "height": height})
+	})
+	_ = pageObj.Set("handleDialog", func(accept bool, promptText string) *goja.Promise {
+		m := map[string]any{"accept": accept}
+		if promptText != "" {
+			m["prompt_text"] = promptText
+		}
+		return invokeBrowser("handle_dialog", m)
+	})
+	_ = vm.Set("page", pageObj)
 
 	_ = vm.Set("store", func(key string, val any) {
 		if err := t.kv.Store(key, val); err != nil {

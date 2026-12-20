@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -58,36 +60,10 @@ func LaunchManaged(ctx context.Context, execPath, profileDir string, headless bo
 		if err := os.MkdirAll(profileDir, 0o700); err != nil {
 			return nil, "", newError(ErrExecutionError, "none", fmt.Sprintf("create browser profile dir: %v", err))
 		}
+		cleanStaleSingletonLock(profileDir)
 	}
 
-	args := []string{
-		"--remote-debugging-port=0",
-		"--no-first-run",
-		"--no-default-browser-check",
-		"--disable-background-networking",
-		"--disable-dev-shm-usage",
-		"--disable-features=Translate,OptimizationHints",
-		fmt.Sprintf("--window-size=%d,%d", DefaultViewportWidth, DefaultViewportHeight),
-	}
-	if profileDir != "" {
-		args = append(args, "--user-data-dir="+profileDir)
-	}
-	if extDir := strings.TrimSpace(os.Getenv("NEX_BROWSER_EXT_DIR")); extDir != "" {
-		if st, err := os.Stat(filepath.Join(extDir, "manifest.json")); err == nil && !st.IsDir() {
-			args = append(args,
-				"--disable-extensions-except="+extDir,
-				"--load-extension="+extDir,
-			)
-		}
-	}
-	if headless {
-		if strings.Contains(filepath.Base(execPath), "chrome-headless-shell") {
-			args = append(args, "--headless")
-		} else {
-			args = append(args, "--headless=new")
-		}
-	}
-	args = append(args, "about:blank")
+	args := buildLaunchArgs(execPath, profileDir, headless)
 
 	cmd := exec.Command(execPath, args...)
 	setProcessGroup(cmd)
@@ -190,4 +166,90 @@ func DiscoverAttachWS(ctx context.Context, rawURL string) (string, error) {
 		return "", newError(ErrBackendUnavailable, "none", "missing webSocketDebuggerUrl in /json/version response")
 	}
 	return meta.WebSocketDebuggerURL, nil
+}
+
+func buildLaunchArgs(execPath, profileDir string, headless bool) []string {
+	args := []string{
+		"--remote-debugging-port=0",
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--disable-background-networking",
+		"--disable-background-timer-throttling",
+		"--disable-backgrounding-occluded-windows",
+		"--disable-renderer-backgrounding",
+		"--disable-dev-shm-usage",
+		"--disable-features=Translate,OptimizationHints",
+		fmt.Sprintf("--window-size=%d,%d", DefaultViewportWidth, DefaultViewportHeight),
+	}
+	if runtime.GOOS == "darwin" {
+		args = append(args, "--use-mock-keychain", "--password-store=basic")
+	}
+	if needsNoSandboxFlag() {
+		args = append(args, "--no-sandbox")
+	}
+	if profileDir != "" {
+		args = append(args, "--user-data-dir="+profileDir)
+	}
+	if extDir := strings.TrimSpace(os.Getenv("NEX_BROWSER_EXT_DIR")); extDir != "" {
+		if st, err := os.Stat(filepath.Join(extDir, "manifest.json")); err == nil && !st.IsDir() {
+			args = append(args,
+				"--disable-extensions-except="+extDir,
+				"--load-extension="+extDir,
+			)
+		}
+	}
+	if headless {
+		args = append(args, "--mute-audio")
+		if strings.Contains(filepath.Base(execPath), "chrome-headless-shell") {
+			args = append(args, "--headless")
+		} else {
+			args = append(args, "--headless=new")
+		}
+	}
+	args = append(args, "about:blank")
+	return args
+}
+
+func needsNoSandboxFlag() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	if os.Getenv("NEX_BROWSER_NO_SANDBOX") == "1" || runningAsRoot() {
+		return true
+	}
+	for _, marker := range []string{"/.dockerenv", "/run/.containerenv"} {
+		if _, err := os.Stat(marker); err == nil {
+			return true
+		}
+	}
+	if b, err := os.ReadFile("/proc/sys/kernel/unprivileged_userns_clone"); err == nil {
+		if strings.TrimSpace(string(b)) == "0" {
+			return true
+		}
+	}
+	return false
+}
+
+// cleanStaleSingletonLock removes leftover Chromium Singleton* lock files in a managed
+// profile directory if the lock symlink references a PID that is no longer running.
+func cleanStaleSingletonLock(profileDir string) {
+	if profileDir == "" || runtime.GOOS == "windows" {
+		return
+	}
+	lockPath := filepath.Join(profileDir, "SingletonLock")
+	target, err := os.Readlink(lockPath)
+	if err != nil {
+		return
+	}
+	idx := strings.LastIndex(target, "-")
+	if idx < 0 || idx == len(target)-1 {
+		return
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(target[idx+1:]))
+	if err != nil || pid <= 0 || isProcessAlive(pid) {
+		return
+	}
+	for _, name := range []string{"SingletonLock", "SingletonSocket", "SingletonCookie"} {
+		_ = os.Remove(filepath.Join(profileDir, name))
+	}
 }

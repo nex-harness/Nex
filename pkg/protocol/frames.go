@@ -470,20 +470,24 @@ type RunnerSpeedtestResultPayload struct {
 
 // MemoryConfigSync distributes memory automation preferences from Server to Runners.
 type MemoryConfigSync struct {
-	AutoExtract bool   `json:"auto_extract"`
-	ProviderID  string `json:"provider_id,omitempty"`
-	ModelID     string `json:"model_id,omitempty"`
+	AutoExtract          bool   `json:"auto_extract"`
+	AutoDream            bool   `json:"auto_dream"`
+	ArchiveRetentionDays int    `json:"archive_retention_days,omitempty"`
+	ProviderID           string `json:"provider_id,omitempty"`
+	ModelID              string `json:"model_id,omitempty"`
 }
 
 // BrowserConfigSync distributes Browser Use preferences from Server to Runners.
 type BrowserConfigSync struct {
-	Enabled        bool   `json:"enabled"`
-	Mode           string `json:"mode,omitempty"` // "managed_cdp" | "attach_cdp"
-	Headless       bool   `json:"headless"`
-	ProfileMode    string `json:"profile_mode,omitempty"` // "persistent" | "ephemeral"
-	AttachURL      string `json:"attach_url,omitempty"`
-	ExecutablePath string `json:"executable_path,omitempty"`
-	DownloadMirror string `json:"download_mirror,omitempty"`
+	Enabled        bool     `json:"enabled"`
+	Mode           string   `json:"mode,omitempty"` // "managed_cdp" | "attach_cdp"
+	Headless       bool     `json:"headless"`
+	ProfileMode    string   `json:"profile_mode,omitempty"` // "persistent" | "ephemeral"
+	AttachURL      string   `json:"attach_url,omitempty"`
+	ExecutablePath string   `json:"executable_path,omitempty"`
+	DownloadMirror string   `json:"download_mirror,omitempty"`
+	AllowedDomains []string `json:"allowed_domains,omitempty"`
+	BlockedDomains []string `json:"blocked_domains,omitempty"`
 }
 
 // ICEServerConfig describes a STUN/TURN endpoint distributed to WebRTC peers.
@@ -515,11 +519,18 @@ type ComputerConfigSync struct {
 	StreamQuality  int    `json:"stream_quality,omitempty"`
 }
 
-// MemorySyncPayload synchronizes a Runner-created/deleted memory back to Server (and live Web clients).
+// MemorySyncPayload synchronizes memory mutations, delta batches, and utility feedback between Runners, Server, and Web clients.
 type MemorySyncPayload struct {
-	Action   string              `json:"action"` // "upsert" | "delete" | "refresh"
-	Record   *store.MemoryRecord `json:"record,omitempty"`
-	MemoryID string              `json:"memory_id,omitempty"`
+	Action        string               `json:"action"` // "upsert" | "delete" | "delta" | "pull_delta" | "feedback" | "refresh"
+	Record        *store.MemoryRecord  `json:"record,omitempty"`
+	Records       []store.MemoryRecord `json:"records,omitempty"`
+	MemoryID      string               `json:"memory_id,omitempty"`
+	MemoryIDs     []string             `json:"memory_ids,omitempty"`
+	SupersededID  string               `json:"superseded_id,omitempty"`
+	HardDelete    bool                 `json:"hard_delete,omitempty"`
+	SinceRevision int64                `json:"since_revision,omitempty"`
+	FeedbackKind  string               `json:"feedback_kind,omitempty"` // "exposure" | "hit" | "reinforce" | "anchor_stale"
+	StaleReason   string               `json:"stale_reason,omitempty"`
 }
 
 // MultimodalConfigSync distributes Image Generation and Classifier (Jev) settings from Server to Runners.

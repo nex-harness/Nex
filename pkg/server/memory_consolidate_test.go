@@ -1,7 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/nex-harness/nex/pkg/ai"
@@ -21,7 +25,7 @@ func (p *stubConsolidateProvider) Stream(_ context.Context, _ *ai.StreamRequest)
 	return ch, nil
 }
 
-func TestRunMemoryConsolidation(t *testing.T) {
+func TestRunMemoryConsolidationLegacyCompat(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(t.TempDir())
 	if err != nil {
@@ -69,13 +73,186 @@ func TestRunMemoryConsolidation(t *testing.T) {
 	if err != nil || len(stored) != 1 || stored[0].Title != "Pure-Go static builds" {
 		t.Fatalf("unexpected stored memories after consolidation: %+v err=%v", stored, err)
 	}
+	// Superseded entry is preserved (not hard-wiped) for audit & undo.
+	oldB, err := st.GetMemory(ctx, "mem_b")
+	if err != nil || oldB.Status != store.MemoryStatusSuperseded || oldB.SupersededBy != "mem_a" {
+		t.Fatalf("expected mem_b to be marked superseded by mem_a, got %+v err=%v", oldB, err)
+	}
 
 	// Safety guard: empty result aborts without wiping existing memories
-	if _, err := srv.runMemoryConsolidation(ctx, &stubConsolidateProvider{text: `{"summary":"oops","memories":[]}`}, "gpt-5", stored); err == nil {
+	m3, _ := st.UpsertMemory(ctx, store.MemoryRecord{
+		ID:       "mem_c",
+		Scope:    "global",
+		Category: "fact",
+		Title:    "Keep me",
+		Content:  "Important fact",
+	})
+	if _, err := srv.runMemoryConsolidation(ctx, &stubConsolidateProvider{text: `{"summary":"oops","memories":[]}`}, "gpt-5", []store.MemoryRecord{stored[0], m3}); err == nil {
 		t.Fatalf("expected safety error when consolidation returns empty array")
 	}
 	stillThere, _ := st.ListMemories(ctx, "")
-	if len(stillThere) != 1 {
-		t.Fatalf("existing memory should remain intact after aborted consolidation, got %+v", stillThere)
+	if len(stillThere) != 2 {
+		t.Fatalf("existing memories should remain intact after aborted consolidation, got %+v", stillThere)
+	}
+}
+
+func TestDream2PatchOpsPinnedGuardAndOneClickUndo(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m1, _ := st.UpsertMemory(ctx, store.MemoryRecord{
+		ID:       "mem_1",
+		Scope:    "global",
+		Category: "preference",
+		Title:    "Run tests before commit",
+		Content:  "Run go test before git commit.",
+	})
+	m2, _ := st.UpsertMemory(ctx, store.MemoryRecord{
+		ID:       "mem_2",
+		Scope:    "global",
+		Category: "preference",
+		Title:    "Always test commits",
+		Content:  "Run both Go and Web tests before committing.",
+	})
+	mPinned, _ := st.UpsertMemory(ctx, store.MemoryRecord{
+		ID:       "mem_pin",
+		Scope:    "global",
+		Category: "convention",
+		Title:    "Pinned rule",
+		Content:  "Never force-push main.",
+		Pinned:   true,
+	})
+	mNoise, _ := st.UpsertMemory(ctx, store.MemoryRecord{
+		ID:       "mem_noise",
+		Scope:    "global",
+		Category: "fact",
+		Title:    "Temp debug port",
+		Content:  "Tested on port 9999 once.",
+	})
+
+	patchResp := `{
+		"summary": "Merged duplicate test preferences and archived debug noise.",
+		"ops": [
+			{
+				"op": "merge",
+				"source_ids": ["mem_1", "mem_2"],
+				"result": {
+					"category": "preference",
+					"title": "Run Go & Web tests before commit",
+					"content": "Always run Go and Web test suites before committing changes."
+				}
+			},
+			{
+				"op": "archive",
+				"id": "mem_noise",
+				"reason": "one-off debugging noise"
+			},
+			{
+				"op": "archive",
+				"id": "mem_pin",
+				"reason": "attempting to archive pinned should be blocked"
+			}
+		]
+	}`
+
+	res, err := srv.runShardedMemoryConsolidation(ctx, &stubConsolidateProvider{text: patchResp}, "gpt-5", []store.MemoryRecord{m1, m2, mPinned, mNoise}, "auto", "")
+	if err != nil {
+		t.Fatalf("Dream 2.0 failed: %v", err)
+	}
+	if len(res.LogIDs) != 1 || res.AppliedOps != 2 {
+		t.Fatalf("expected 1 audit log & 2 applied ops (pinned archive blocked), got logs=%v ops=%d", res.LogIDs, res.AppliedOps)
+	}
+
+	gotPin, _ := st.GetMemory(ctx, "mem_pin")
+	if gotPin.Status != store.MemoryStatusActive {
+		t.Fatalf("pinned memory must never be archived by Dream, got status=%s", gotPin.Status)
+	}
+	gotNoise, _ := st.GetMemory(ctx, "mem_noise")
+	if gotNoise.Status != store.MemoryStatusArchived {
+		t.Fatalf("expected mem_noise archived, got %s", gotNoise.Status)
+	}
+
+	// Undo the consolidation batch and verify exact restoration!
+	restored, err := srv.UndoMemoryConsolidation(ctx, res.LogIDs[0])
+	if err != nil {
+		t.Fatalf("UndoMemoryConsolidation failed: %v", err)
+	}
+	if len(restored) < 3 {
+		t.Fatalf("expected >= 3 restored records, got %d", len(restored))
+	}
+	m1After, _ := st.GetMemory(ctx, "mem_1")
+	m2After, _ := st.GetMemory(ctx, "mem_2")
+	mNoiseAfter, _ := st.GetMemory(ctx, "mem_noise")
+	if m1After.Title != "Run tests before commit" || m2After.Status != store.MemoryStatusActive || mNoiseAfter.Status != store.MemoryStatusActive {
+		t.Fatalf("undo did not restore original state: m1=%+v m2=%+v noise=%+v", m1After, m2After, mNoiseAfter)
+	}
+}
+
+func TestMemoryAPISecretGuardPinAndRestore(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Secret material must be rejected via HTTP API.
+	secretBody := `{"scope":"global","category":"fact","title":"Key","content":"sk-proj-1234567890abcdefghijklmno"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/memories", bytes.NewBufferString(secretBody))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when saving secret via API, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Create, pin, soft-delete (archive), and restore via HTTP API.
+	createBody := `{"scope":"global","category":"preference","title":"Format","content":"Keep code concise"}`
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/memories", bytes.NewBufferString(createBody))
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("create failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var created store.MemoryRecord
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+
+	// Pin
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/memories/"+created.ID+"/pin", bytes.NewBufferString(`{"pinned":true}`))
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pin failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Soft-delete -> archived
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/memories/"+created.ID, nil)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Restore -> active
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/memories/"+created.ID+"/restore", nil)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restore failed: %d %s", rec.Code, rec.Body.String())
+	}
+	got, _ := st.GetMemory(context.Background(), created.ID)
+	if got == nil || got.Status != store.MemoryStatusActive || !got.Pinned {
+		t.Fatalf("expected restored pinned active memory, got %+v", got)
 	}
 }

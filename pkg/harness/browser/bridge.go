@@ -2,11 +2,17 @@ package browser
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -39,6 +45,7 @@ type BridgeServer struct {
 	srv     *http.Server
 	ln      net.Listener
 	addr    string
+	token   string
 	conn    *websocket.Conn
 	pending map[string]chan bridgeResponse
 	seq     atomic.Int64
@@ -47,6 +54,12 @@ type BridgeServer struct {
 
 // NewBridgeServer starts the loopback WebSocket server on listenAddr (e.g. "127.0.0.1:19222" or "127.0.0.1:0").
 func NewBridgeServer(listenAddr string) (*BridgeServer, error) {
+	return NewBridgeServerWithToken(listenAddr, "")
+}
+
+// NewBridgeServerWithToken starts the loopback WebSocket server enforcing extension-only Origins
+// and (when token is non-empty) bearer token validation via `?token=` or `X-Nex-Bridge-Token`.
+func NewBridgeServerWithToken(listenAddr, token string) (*BridgeServer, error) {
 	if listenAddr == "" {
 		listenAddr = DefaultBridgeListenAddr
 	}
@@ -57,6 +70,7 @@ func NewBridgeServer(listenAddr string) (*BridgeServer, error) {
 	b := &BridgeServer{
 		ln:      ln,
 		addr:    ln.Addr().String(),
+		token:   strings.TrimSpace(token),
 		pending: make(map[string]chan bridgeResponse),
 	}
 	mux := http.NewServeMux()
@@ -64,9 +78,10 @@ func NewBridgeServer(listenAddr string) (*BridgeServer, error) {
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":        true,
-			"connected": b.Connected(),
-			"addr":      b.addr,
+			"ok":           true,
+			"connected":    b.Connected(),
+			"addr":         b.addr,
+			"auth_enabled": b.token != "",
 		})
 	})
 	b.srv = &http.Server{Handler: mux}
@@ -74,6 +89,46 @@ func NewBridgeServer(listenAddr string) (*BridgeServer, error) {
 		_ = b.srv.Serve(ln)
 	}()
 	return b, nil
+}
+
+// Token returns the configured bridge auth token (empty if unauthenticated).
+func (b *BridgeServer) Token() string {
+	return b.token
+}
+
+// loadOrCreateBridgeToken returns NEX_BROWSER_BRIDGE_TOKEN if set, otherwise loads or
+// creates a persistent 32-byte random hex token inside <dataDir>/browser-bridge-token.
+func loadOrCreateBridgeToken(dataDir string) string {
+	if envTok := strings.TrimSpace(os.Getenv("NEX_BROWSER_BRIDGE_TOKEN")); envTok != "" {
+		return envTok
+	}
+	if strings.TrimSpace(dataDir) == "" {
+		return ""
+	}
+	tokPath := filepath.Join(dataDir, "browser-bridge-token")
+	if raw, err := os.ReadFile(tokPath); err == nil {
+		if s := strings.TrimSpace(string(raw)); len(s) >= 16 {
+			return s
+		}
+	}
+	var buf [32]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return ""
+	}
+	tok := hex.EncodeToString(buf[:])
+	_ = os.MkdirAll(dataDir, 0o700)
+	_ = os.WriteFile(tokPath, []byte(tok+"\n"), 0o600)
+	return tok
+}
+
+func isAllowedBridgeOrigin(origin string) bool {
+	o := strings.ToLower(strings.TrimSpace(origin))
+	if o == "" {
+		return true // non-browser native/test WebSocket client
+	}
+	return strings.HasPrefix(o, "chrome-extension://") ||
+		strings.HasPrefix(o, "moz-extension://") ||
+		strings.HasPrefix(o, "safari-web-extension://")
 }
 
 // Addr returns the actual bound host:port (useful when listening on :0 in tests).
@@ -117,8 +172,22 @@ func (b *BridgeServer) Close() {
 }
 
 func (b *BridgeServer) handleWS(w http.ResponseWriter, r *http.Request) {
+	if !isAllowedBridgeOrigin(r.Header.Get("Origin")) {
+		http.Error(w, "forbidden bridge origin", http.StatusForbidden)
+		return
+	}
+	if b.token != "" {
+		provided := strings.TrimSpace(r.URL.Query().Get("token"))
+		if provided == "" {
+			provided = strings.TrimSpace(r.Header.Get("X-Nex-Bridge-Token"))
+		}
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(b.token)) != 1 {
+			http.Error(w, "unauthorized bridge token", http.StatusUnauthorized)
+			return
+		}
+	}
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // Extension origin is chrome-extension://<id>
+		InsecureSkipVerify: true, // Origin explicitly verified above for chrome-extension:// / moz-extension://
 	})
 	if err != nil {
 		return

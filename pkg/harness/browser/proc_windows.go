@@ -11,3 +11,11 @@ func killProcessGroup(cmd *exec.Cmd) {
 		_ = cmd.Process.Kill()
 	}
 }
+
+func isProcessAlive(_ int) bool {
+	return true
+}
+
+func runningAsRoot() bool {
+	return false
+}

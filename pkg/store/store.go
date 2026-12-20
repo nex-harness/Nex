@@ -124,6 +124,28 @@ func applyMigrations(mainDB, archiveDB *sql.DB) {
 	_, _ = mainDB.Exec(`ALTER TABLE providers ADD COLUMN extra_headers_json TEXT NOT NULL DEFAULT '{}'`)
 	_, _ = mainDB.Exec(`ALTER TABLE providers ADD COLUMN proxy_url TEXT NOT NULL DEFAULT ''`)
 	_, _ = mainDB.Exec(`ALTER TABLE providers ADD COLUMN plugin_id TEXT NOT NULL DEFAULT ''`)
+
+	// Memory v2 lifecycle, aging, project_key, FTS5, and incremental sync migrations
+	_, _ = mainDB.Exec(`ALTER TABLE memories ADD COLUMN project_key TEXT NOT NULL DEFAULT ''`)
+	_, _ = mainDB.Exec(`ALTER TABLE memories ADD COLUMN status TEXT NOT NULL DEFAULT 'active'`)
+	_, _ = mainDB.Exec(`ALTER TABLE memories ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`)
+	_, _ = mainDB.Exec(`ALTER TABLE memories ADD COLUMN source TEXT NOT NULL DEFAULT 'user'`)
+	_, _ = mainDB.Exec(`ALTER TABLE memories ADD COLUMN source_session_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = mainDB.Exec(`ALTER TABLE memories ADD COLUMN anchors_json TEXT NOT NULL DEFAULT '[]'`)
+	_, _ = mainDB.Exec(`ALTER TABLE memories ADD COLUMN ttl_expires_at INTEGER NOT NULL DEFAULT 0`)
+	_, _ = mainDB.Exec(`ALTER TABLE memories ADD COLUMN exposure_count INTEGER NOT NULL DEFAULT 0`)
+	_, _ = mainDB.Exec(`ALTER TABLE memories ADD COLUMN hit_count INTEGER NOT NULL DEFAULT 0`)
+	_, _ = mainDB.Exec(`ALTER TABLE memories ADD COLUMN reinforce_count INTEGER NOT NULL DEFAULT 0`)
+	_, _ = mainDB.Exec(`ALTER TABLE memories ADD COLUMN last_hit_at INTEGER NOT NULL DEFAULT 0`)
+	_, _ = mainDB.Exec(`ALTER TABLE memories ADD COLUMN last_reinforced_at INTEGER NOT NULL DEFAULT 0`)
+	_, _ = mainDB.Exec(`ALTER TABLE memories ADD COLUMN last_verified_at INTEGER NOT NULL DEFAULT 0`)
+	_, _ = mainDB.Exec(`ALTER TABLE memories ADD COLUMN superseded_by TEXT NOT NULL DEFAULT ''`)
+	_, _ = mainDB.Exec(`ALTER TABLE memories ADD COLUMN stale_reason TEXT NOT NULL DEFAULT ''`)
+	_, _ = mainDB.Exec(`ALTER TABLE memories ADD COLUMN revision INTEGER NOT NULL DEFAULT 1`)
+	_, _ = mainDB.Exec(`ALTER TABLE memories ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0`)
+	_, _ = mainDB.Exec(`CREATE INDEX IF NOT EXISTS idx_memories_scope_proj_status ON memories(scope, project_key, status, pinned DESC, updated_at DESC)`)
+	_, _ = mainDB.Exec(`CREATE INDEX IF NOT EXISTS idx_memories_revision ON memories(revision)`)
+	backfillLegacyMemories(mainDB)
 }
 
 func openSQLite(path, ddl string) (*sql.DB, error) {
@@ -196,6 +218,8 @@ type UserPreferences struct {
 	AutoArchiveAfterDays         int                         `json:"auto_archive_after_days"`                 // 0 = disabled
 	CronAutoArchiveAfterDays     int                         `json:"cron_auto_archive_after_days"`            // Shorter retention for sess_cron_* runs (default 7 days; 0 = disabled)
 	MemoryAutoExtract            bool                        `json:"memory_auto_extract"`                     // Background auto-extract after turns
+	MemoryAutoDream              bool                        `json:"memory_auto_dream"`                       // Silent background sharded Dream consolidation
+	MemoryArchiveRetentionDays   int                         `json:"memory_archive_retention_days"`           // Days to retain archived memories before tombstone GC (0 = forever)
 	MemoryProviderID             string                      `json:"memory_provider_id"`                      // Optional dedicated provider for extract/dream
 	MemoryModelID                string                      `json:"memory_model_id"`                         // Optional dedicated fast model for extract/dream
 	BrowserEnabled               bool                        `json:"browser_enabled"`                         // Enable Browser Use capability
@@ -205,6 +229,8 @@ type UserPreferences struct {
 	BrowserAttachURL             string                      `json:"browser_attach_url"`                      // Optional CDP HTTP/WS endpoint for attach_cdp
 	BrowserExecutablePath        string                      `json:"browser_executable_path"`                 // Optional override Chrome/Chromium path
 	BrowserDownloadMirror        string                      `json:"browser_download_mirror"`                 // Optional Chrome for Testing mirror URL
+	BrowserAllowedDomains        []string                    `json:"browser_allowed_domains,omitempty"`       // Optional domain allowlist for browser navigation
+	BrowserBlockedDomains        []string                    `json:"browser_blocked_domains,omitempty"`       // Optional domain blocklist for browser navigation
 	ComputerEnabled              bool                        `json:"computer_enabled"`                        // Enable Remote Computer Use capability
 	ComputerMode                 string                      `json:"computer_mode"`                           // "companion" | "host" | "sandbox"
 	ComputerMaxLongEdge          int                         `json:"computer_max_long_edge"`                  // Downscale long edge of fallback screenshots (px)
@@ -283,6 +309,8 @@ func DefaultUserPreferences() UserPreferences {
 		AutoArchiveAfterDays:         30,
 		CronAutoArchiveAfterDays:     7,
 		MemoryAutoExtract:            false,
+		MemoryAutoDream:              true,
+		MemoryArchiveRetentionDays:   60,
 		MemoryProviderID:             "",
 		MemoryModelID:                "",
 		BrowserEnabled:               true,
