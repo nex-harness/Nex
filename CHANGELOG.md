@@ -7,10 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.4] - 2026-12-19
+
 ### Added
 - **Terminal Shell Selection**: Settings → Appearance now picks the shell used by new terminal tabs (`auto` / `bash` / `zsh`), persisted as `UserPreferences.terminal_shell` on the Server and sent with `pty.open`; the Runner whitelists the requested shell, resolves it on `PATH`, and falls back to its default shell when it is not installed.
 
 ### Fixed
+- **ACP Permission Modes in the Nex MCP Tool Bridge**: Nex MCP tools exposed to an ACP agent (browser, computer, codemode) now honor the selected ACP permission mode — `full-access` / `turbo` / `bypassPermissions` authorizes unattended execution, `read-only` / `inspect` restricts the bridge to read-only tools, and ACP launch flags (e.g. `--dangerously-skip-permissions`) classify the mode as well (`pkg/acp/modes.go`, `pkg/runner/acp_mcp.go`).
+- **Localized ACP Permission Modes & Composer Mode Truncation**: ACP permission mode labels and hints are now translated (en-US / zh-CN), and the composer permission-mode button no longer truncates longer mode names.
+- **Running Background Subagents**: background subagents that are still running are no longer shown under the "Ended" list in the conversation status panel.
+- **LLM Request Attribution Headers**: outbound model requests now send `X-Session-Id` (internal `sess_` prefix stripped) and a per-attempt `X-Request-Id` on the OpenAI Chat, OpenAI Responses, and Anthropic drivers, and the Server's `/llm-proxy` forwards both headers (synthesizing a request ID when absent) so upstream providers can attribute traffic to a session.
 - **Integrated Terminal Layering & Height**: the bottom terminal panel now stacks above floating panels (status/progress card) and can be dragged up to ~88% of the viewport height instead of a fixed 520px cap.
 - **New Terminal Garbled Prompt**: the Runner now holds live PTY output while an attach snapshot is in flight (`history_only`), so the client no longer renders duplicated startup/prompt fragments; the web terminal also replays the ring buffer once layout settles so resizes during the panel open animation cannot leave stale glyphs behind.
 
