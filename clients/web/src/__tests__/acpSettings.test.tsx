@@ -7,11 +7,13 @@ import { resolveEffortLevels } from '../core/effort';
 import type { RunnerRecord } from '../core/types';
 import {
   ACP_AGENT_IDS,
+  ACP_AUTO_REFRESH_COOLDOWN_MS,
   ACP_TOOL_GROUPS,
   ACPAgentsSettingsCard,
   normalizeACPAgentConfig,
   normalizeACPProbeResult,
   normalizeACPUsageResult,
+  resetACPAutoRefreshCooldown,
 } from '../features/SettingsACP';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -224,6 +226,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  resetACPAutoRefreshCooldown();
   useNexStore.setState({
     runners: [makeRunner('run_a', 'online'), makeRunner('run_b', 'offline')],
     selectedRunnerId: 'run_a',
@@ -898,5 +901,168 @@ describe('SettingsACP agents card', () => {
     expect(normalized.supported).toBe(true);
     expect(normalized.groups[0].buckets[0].remaining_fraction).toBe(1);
     expect(normalized.groups[0].buckets[0].remaining_percent).toBe(100);
+  });
+
+  it('auto-refreshes configured agents on mount with loading indicators and displays account and plan', async () => {
+    let resolveProbe!: (res: Response) => void;
+    let resolveUsage!: (res: Response) => void;
+    const probePending = new Promise<Response>((resolve) => {
+      resolveProbe = resolve;
+    });
+    const usagePending = new Promise<Response>((resolve) => {
+      resolveUsage = resolve;
+    });
+
+    const requests: RecordedRequest[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url;
+      const method = (init?.method || 'GET').toUpperCase();
+      const rawBody = typeof init?.body === 'string' ? init.body : '';
+      const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : null;
+      requests.push({ url, method, body });
+
+      if (url.includes('/api/v1/acp/tools')) {
+        return jsonResponse({ tools: [] });
+      }
+      if (url.includes('/api/v1/acp/agents')) {
+        return jsonResponse([
+          {
+            runner_id: 'run_a',
+            agent_id: 'agy',
+            enabled: true,
+            tools: [],
+            probe: { ...OK_PROBE, name: 'Antigravity', version: '1.5.31' },
+            usage: {
+              supported: true,
+              ok: true,
+              fetched_at: '2026-12-21T15:51:00Z',
+              groups: [
+                {
+                  name: 'Gemini Models',
+                  buckets: [
+                    { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.9 },
+                  ],
+                },
+              ],
+            },
+          },
+        ]);
+      }
+      if (url.includes('/api/v1/acp/probe') && method === 'POST') {
+        return probePending;
+      }
+      if (url.includes('/api/v1/acp/usage') && method === 'POST') {
+        return usagePending;
+      }
+      return jsonResponse([]);
+    });
+
+    const container = renderCard(vi.fn());
+    await flush();
+
+    // Auto-refresh triggers both probe and usage immediately on mount with visible loading indicators.
+    expect(findRequests(requests, '/api/v1/acp/probe', 'POST')).toHaveLength(1);
+    expect(findRequests(requests, '/api/v1/acp/usage', 'POST')).toHaveLength(1);
+    expect(testId(container, 'acp-runner-refreshing-badge')).toBeTruthy();
+    expect(testId(container, 'acp-probe-loading-agy')).toBeTruthy();
+    expect(testId(container, 'acp-usage-loading-agy')).toBeTruthy();
+    expect((testId(container, 'acp-refresh-all-btn') as HTMLButtonElement).disabled).toBe(true);
+
+    // Resolve live probe & usage responses containing account + plan + refreshed version/quota.
+    resolveProbe(
+      jsonResponse({
+        ...OK_PROBE,
+        name: 'Antigravity',
+        version: '1.6.1',
+        account: 'alice@example.com',
+        plan: 'Google AI Ultra',
+      }),
+    );
+    resolveUsage(
+      jsonResponse({
+        supported: true,
+        ok: true,
+        fetched_at: '2026-12-21T16:00:00Z',
+        groups: [
+          {
+            name: 'Gemini Models',
+            buckets: [
+              { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.82 },
+            ],
+          },
+        ],
+      }),
+    );
+    await flush();
+
+    // Loading indicators clear and updated account, plan, version, and usage render without clobbering.
+    expect(queryTestId(container, 'acp-probe-loading-agy')).toBeNull();
+    expect(queryTestId(container, 'acp-usage-loading-agy')).toBeNull();
+    expect(queryTestId(container, 'acp-runner-refreshing-badge')).toBeNull();
+    expect(testId(container, 'acp-account-agy').textContent).toContain('alice@example.com');
+    expect(testId(container, 'acp-plan-agy').textContent).toContain('Google AI Ultra');
+    expect(testId(container, 'acp-agent-card-agy').textContent).toContain('1.6.1');
+    expect(testId(container, 'acp-usage-bucket-agy-gemini-weekly').textContent).toContain('82%');
+  });
+
+  it('throttles auto-refresh to once per 60s per runner across remounts while keeping manual refresh unrestricted', async () => {
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const { requests } = installFetch({
+      agents: () => ({
+        data: [
+          {
+            runner_id: 'run_a',
+            agent_id: 'agy',
+            enabled: true,
+            tools: [],
+            probe: OK_PROBE,
+          },
+        ],
+      }),
+      probe: () => ({ data: OK_PROBE }),
+      usage: () => ({
+        data: { supported: true, ok: true, groups: [], fetched_at: '2026-12-21T16:00:00Z' },
+      }),
+    });
+
+    // First mount triggers auto-refresh.
+    renderCard(vi.fn());
+    await flush();
+    expect(findRequests(requests, '/api/v1/acp/probe', 'POST')).toHaveLength(1);
+    expect(findRequests(requests, '/api/v1/acp/usage', 'POST')).toHaveLength(1);
+
+    // Unmount and remount after 30s (within 60s cooldown) -> no second auto-refresh.
+    const firstMount = mountedRoots.pop()!;
+    act(() => {
+      firstMount.root.unmount();
+    });
+    firstMount.container.remove();
+    now += 30_000;
+
+    const secondContainer = renderCard(vi.fn());
+    await flush();
+    expect(findRequests(requests, '/api/v1/acp/probe', 'POST')).toHaveLength(1);
+    expect(findRequests(requests, '/api/v1/acp/usage', 'POST')).toHaveLength(1);
+
+    // Manual Refresh button bypasses cooldown immediately.
+    click(testId(secondContainer, 'acp-refresh-all-btn'));
+    await flush();
+    expect(findRequests(requests, '/api/v1/acp/probe', 'POST')).toHaveLength(2);
+    expect(findRequests(requests, '/api/v1/acp/usage', 'POST')).toHaveLength(2);
+
+    // Remount after full 60s cooldown -> triggers auto-refresh again.
+    const secondMount = mountedRoots.pop()!;
+    act(() => {
+      secondMount.root.unmount();
+    });
+    secondMount.container.remove();
+    now += ACP_AUTO_REFRESH_COOLDOWN_MS;
+
+    renderCard(vi.fn());
+    await flush();
+    expect(findRequests(requests, '/api/v1/acp/probe', 'POST')).toHaveLength(3);
+    expect(findRequests(requests, '/api/v1/acp/usage', 'POST')).toHaveLength(3);
   });
 });

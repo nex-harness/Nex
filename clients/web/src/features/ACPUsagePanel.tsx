@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertTriangle, LoaderCircle, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Crown, LoaderCircle, RefreshCw, User } from 'lucide-react';
 import type { ACPUsageBucket, ACPUsageResult } from '../core/acp';
 import { formatMsg, type LocaleCode, type MessageKey } from '../i18n/messages';
 
@@ -121,6 +121,8 @@ function UsageProgressRing({ percent }: { percent: number }) {
 export interface ACPUsagePanelProps {
   locale: LocaleCode;
   usage?: ACPUsageResult | null;
+  account?: string;
+  plan?: string;
   loading: boolean;
   error?: string;
   offline?: boolean;
@@ -131,6 +133,8 @@ export interface ACPUsagePanelProps {
 export const ACPUsagePanel: React.FC<ACPUsagePanelProps> = ({
   locale,
   usage,
+  account,
+  plan,
   loading,
   error,
   offline = false,
@@ -138,6 +142,8 @@ export const ACPUsagePanel: React.FC<ACPUsagePanelProps> = ({
   nowMs,
 }) => {
   const effectiveNow = nowMs ?? Date.now();
+  const effectiveAccount = (account || usage?.account || '').trim();
+  const effectivePlan = (plan || usage?.plan || '').trim();
   const groups = usage?.groups ?? [];
   const hasGroups = groups.length > 0;
   const rawText = (usage?.raw_text || '').trim();
@@ -163,6 +169,32 @@ export const ACPUsagePanel: React.FC<ACPUsagePanelProps> = ({
           <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} />
         </button>
       </div>
+
+      {(effectiveAccount || effectivePlan) && (
+        <div
+          data-testid="composer-acp-usage-identity"
+          className="flex flex-wrap items-center justify-between gap-1.5 border-b border-border/70 bg-surface/40 px-3.5 py-1.5 text-ui-xs"
+        >
+          {effectiveAccount && (
+            <span
+              className="inline-flex min-w-0 items-center gap-1 text-foreground-subtle"
+              title={effectiveAccount}
+            >
+              <User className="size-3 shrink-0 text-foreground-subtlest" />
+              <span className="truncate">{effectiveAccount}</span>
+            </span>
+          )}
+          {effectivePlan && (
+            <span
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-foreground"
+              title={effectivePlan}
+            >
+              <Crown className="size-2.5 shrink-0 text-primary" />
+              <span>{effectivePlan}</span>
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="max-h-80 overflow-y-auto px-3.5 py-3">
         {!hasData && loading ? (

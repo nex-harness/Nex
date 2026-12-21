@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
+  Crown,
   Download,
   ExternalLink,
   Gauge,
+  LoaderCircle,
   LogIn,
   Plus,
   RefreshCw,
@@ -12,6 +14,7 @@ import {
   ShieldAlert,
   Terminal,
   Trash2,
+  User,
   Wrench,
   X,
 } from 'lucide-react';
@@ -24,6 +27,7 @@ import {
   acpDefaultLoginCommands,
   acpDefaultUsageCommands,
   acpDisplayName,
+  acpSupportsUsage,
   isBuiltinACP,
   normalizeACPUsageResult,
   runnerSupportsACP,
@@ -115,6 +119,13 @@ const TOOL_GROUP_KEYS: Record<ACPToolGroup, { title: MessageKey; desc: MessageKe
 
 const CUSTOM_ID_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
 
+export const ACP_AUTO_REFRESH_COOLDOWN_MS = 60_000;
+const lastAutoRefreshByRunner = new Map<string, number>();
+
+export function resetACPAutoRefreshCooldown(): void {
+  lastAutoRefreshByRunner.clear();
+}
+
 /* -------------------------------------------------------------------------- */
 /* Normalization Helpers                                                       */
 /* -------------------------------------------------------------------------- */
@@ -168,7 +179,8 @@ export function normalizeACPProbeResult(raw: unknown): ACPProbeResult {
     auth_methods: authMethods,
     installed,
     authenticated,
-    account: typeof obj.account === 'string' ? obj.account : '',
+    account: typeof obj.account === 'string' ? obj.account.trim() : '',
+    plan: typeof obj.plan === 'string' ? obj.plan.trim() : '',
     login_command: typeof obj.login_command === 'string' ? obj.login_command : '',
     install_command: typeof obj.install_command === 'string' ? obj.install_command : '',
     image: Boolean(obj.image),
@@ -343,6 +355,7 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
   });
 
   const [configs, setConfigs] = useState<ACPAgentConfig[]>([]);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [globalTools, setGlobalTools] = useState<string[]>([]);
   const [savingTools, setSavingTools] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -367,6 +380,9 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
   const [addingCustom, setAddingCustom] = useState(false);
 
   const mountedRef = useRef(true);
+  const autoRefreshedRunnersRef = useRef<Set<string>>(new Set());
+  const probingRef = useRef<Set<string>>(new Set());
+  const refreshingUsageRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -433,6 +449,7 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
       if (mountedRef.current) {
         setConfigs(normalized);
         setGlobalTools(toolsList);
+        setHasLoaded(true);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -555,6 +572,8 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
     ) => {
       if (!runnerId) return;
       const key = `${runnerId}::${cfg.agent_id}`;
+      if (refreshingUsageRef.current.has(key)) return;
+      refreshingUsageRef.current.add(key);
       setRefreshingUsage((prev) => ({ ...prev, [key]: true }));
       try {
         const raw = await apiFetch<unknown>('/api/v1/acp/usage', {
@@ -597,6 +616,7 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
           flash(formatMsg(locale, 'settings.acp.usageFailed', { error: msg }), true);
         }
       } finally {
+        refreshingUsageRef.current.delete(key);
         if (mountedRef.current) {
           setRefreshingUsage((prev) => ({ ...prev, [key]: false }));
         }
@@ -606,7 +626,11 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
   );
 
   const runProbe = useCallback(
-    async (runnerId: string, cfg: ACPAgentConfig, opts?: { silentSuccess?: boolean }) => {
+    async (
+      runnerId: string,
+      cfg: ACPAgentConfig,
+      opts?: { silentSuccess?: boolean; silentError?: boolean; skipUsage?: boolean },
+    ) => {
       if (!runnerId) return;
       const runnerObj = runners.find((r) => r.id === runnerId);
       if (runnerObj && runnerObj.status === 'online' && !runnerSupportsACP(runnerObj)) {
@@ -615,12 +639,14 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
           version: (runnerObj.version || 'unknown').replace(/^v/, ''),
         });
         const failedProbe = normalizeACPProbeResult({ error: errMsg });
-        upsertLocalConfig({ ...cfg, probe: failedProbe });
-        flash(errMsg, true);
+        patchLocalConfig(runnerId, cfg.agent_id, { probe: failedProbe });
+        if (!opts?.silentError) flash(errMsg, true);
         return;
       }
 
       const key = `${runnerId}::${cfg.agent_id}`;
+      if (probingRef.current.has(key)) return;
+      probingRef.current.add(key);
       setProbingAgents((prev) => ({ ...prev, [key]: true }));
       try {
         const raw = await apiFetch<unknown>('/api/v1/acp/probe', {
@@ -634,9 +660,11 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
         const probe = normalizeACPProbeResult(raw);
         if (!mountedRef.current) return;
         const mergedCfg: ACPAgentConfig = { ...cfg, probe };
-        upsertLocalConfig(mergedCfg);
+        patchLocalConfig(runnerId, cfg.agent_id, { probe });
         if (probe.error) {
-          flash(formatMsg(locale, 'settings.acp.probeFailed', { error: probe.error }), true);
+          if (!opts?.silentError) {
+            flash(formatMsg(locale, 'settings.acp.probeFailed', { error: probe.error }), true);
+          }
         } else {
           if (!opts?.silentSuccess) {
             flash(
@@ -646,25 +674,68 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
               }),
             );
           }
-          if (isRunnerOnline && runnerHasACP) {
+          if (!opts?.skipUsage && isRunnerOnline && runnerHasACP && acpSupportsUsage(mergedCfg)) {
             void refreshUsage(runnerId, mergedCfg, { silent: true });
           }
         }
         void refreshInitialData();
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (mountedRef.current) {
-          upsertLocalConfig({ ...cfg, probe: normalizeACPProbeResult({ error: msg }) });
+        if (mountedRef.current && !(opts?.silentError && cfg.probe && !cfg.probe.error)) {
+          patchLocalConfig(runnerId, cfg.agent_id, {
+            probe: normalizeACPProbeResult({ error: msg }),
+          });
         }
-        flash(formatMsg(locale, 'settings.acp.probeFailed', { error: msg }), true);
+        if (!opts?.silentError) {
+          flash(formatMsg(locale, 'settings.acp.probeFailed', { error: msg }), true);
+        }
       } finally {
+        probingRef.current.delete(key);
         if (mountedRef.current) {
           setProbingAgents((prev) => ({ ...prev, [key]: false }));
         }
       }
     },
-    [agentLabel, flash, isRunnerOnline, locale, refreshInitialData, refreshUsage, runnerHasACP, runners, upsertLocalConfig],
+    [agentLabel, flash, isRunnerOnline, locale, patchLocalConfig, refreshInitialData, refreshUsage, runnerHasACP, runners],
   );
+
+  const refreshRunnerAgents = useCallback(
+    (runnerId: string, agents: ACPAgentConfig[], opts?: { silent?: boolean }) => {
+      if (!runnerId || agents.length === 0) return;
+      let triggered = false;
+      for (const cfg of agents) {
+        if (opts?.silent && looksMissingBinary(cfg.probe)) continue;
+        triggered = true;
+        const shouldRefreshUsage = acpSupportsUsage(cfg) && (!cfg.probe || isSignedIn(cfg.probe));
+        void runProbe(runnerId, cfg, {
+          silentSuccess: true,
+          silentError: Boolean(opts?.silent),
+          skipUsage: shouldRefreshUsage,
+        });
+        if (shouldRefreshUsage) {
+          void refreshUsage(runnerId, cfg, { silent: Boolean(opts?.silent) });
+        }
+      }
+      if (triggered) {
+        lastAutoRefreshByRunner.set(runnerId, Date.now());
+      }
+    },
+    [refreshUsage, runProbe],
+  );
+
+  // Automatically refresh configured ACP agents (probe + quota usage) when entering
+  // Model Settings → ACP Agent or switching to an online ACP-capable Runner,
+  // throttled per Runner with a 60-second cooldown across tab/settings remounts.
+  useEffect(() => {
+    if (!hasLoaded || !selectedRunnerId || !isRunnerOnline || !runnerHasACP) return;
+    if (autoRefreshedRunnersRef.current.has(selectedRunnerId)) return;
+    autoRefreshedRunnersRef.current.add(selectedRunnerId);
+    const targets = configs.filter((c) => c.runner_id === selectedRunnerId);
+    if (targets.length === 0) return;
+    const lastAt = lastAutoRefreshByRunner.get(selectedRunnerId) ?? 0;
+    if (Date.now() - lastAt < ACP_AUTO_REFRESH_COOLDOWN_MS) return;
+    refreshRunnerAgents(selectedRunnerId, targets, { silent: true });
+  }, [configs, hasLoaded, isRunnerOnline, refreshRunnerAgents, runnerHasACP, selectedRunnerId]);
 
   const persistAgentConfig = useCallback(
     async (
@@ -930,6 +1001,10 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
 
   const allToolsEnabled = globalTools.length >= ACP_TOOL_GROUPS.length;
   const activeRunnerVersionRaw = (activeRunner?.version || 'unknown').replace(/^v/, '');
+  const anyRunnerRefreshing = configuredAgents.some((cfg) => {
+    const k = `${selectedRunnerId}::${cfg.agent_id}`;
+    return Boolean(probingAgents[k] || refreshingUsage[k]);
+  });
 
   return (
     <div className="mt-4 space-y-4" data-testid="settings-acp-panel">
@@ -1078,8 +1153,18 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
           )}
 
           {loading && configs.length === 0 && (
-            <div className="mt-3 rounded-xl border border-border bg-surface/50 p-4 text-ui-sm text-foreground-subtle">
-              {formatMsg(locale, 'settings.acp.loading')}
+            <div
+              data-testid="acp-initial-loading"
+              className="mt-3 space-y-2.5 rounded-xl border border-border bg-surface/50 p-4"
+            >
+              <div className="flex items-center gap-2 text-ui-sm text-foreground-subtle">
+                <LoaderCircle className="size-4 shrink-0 animate-spin text-primary" />
+                <span>{formatMsg(locale, 'settings.acp.loading')}</span>
+              </div>
+              <div className="space-y-2 animate-pulse">
+                <div className="h-3 w-1/3 rounded bg-tag" />
+                <div className="h-14 w-full rounded-lg bg-tag/60" />
+              </div>
             </div>
           )}
           {loadError && (
@@ -1094,23 +1179,51 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
             </div>
           ) : (
             <>
-              {/* Section header + Add Agent */}
-              <div className="mt-4 flex items-center justify-between gap-3 border-t border-border pt-4">
-                <div className="text-ui-xs font-medium text-foreground-subtlest">
-                  {formatMsg(locale, 'settings.acp.agentsSectionTitle')}
+              {/* Section header + Refresh All + Add Agent */}
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+                <div className="flex items-center gap-2 text-ui-xs font-medium text-foreground-subtlest">
+                  <span>{formatMsg(locale, 'settings.acp.agentsSectionTitle')}</span>
+                  {anyRunnerRefreshing && (
+                    <span
+                      data-testid="acp-runner-refreshing-badge"
+                      className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-normal text-foreground-subtle"
+                    >
+                      <LoaderCircle className="size-3 animate-spin text-primary" />
+                      <span>{formatMsg(locale, 'settings.acp.refreshingAll')}</span>
+                    </span>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  data-testid="acp-add-agent-btn"
-                  onClick={() => {
-                    setPickerMode('list');
-                    setPickerOpen(true);
-                  }}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-ui-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
-                >
-                  <Plus className="size-3.5" />
-                  <span>{formatMsg(locale, 'settings.acp.addAgentBtn')}</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  {configuredAgents.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="acp-refresh-all-btn"
+                      disabled={!isRunnerOnline || !runnerHasACP || anyRunnerRefreshing}
+                      onClick={() => refreshRunnerAgents(selectedRunnerId, configuredAgents)}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <RefreshCw className={`size-3.5 ${anyRunnerRefreshing ? 'animate-spin' : ''}`} />
+                      <span>
+                        {formatMsg(
+                          locale,
+                          anyRunnerRefreshing ? 'settings.acp.refreshingAll' : 'settings.acp.refreshAllBtn',
+                        )}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="acp-add-agent-btn"
+                    onClick={() => {
+                      setPickerMode('list');
+                      setPickerOpen(true);
+                    }}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-ui-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+                  >
+                    <Plus className="size-3.5" />
+                    <span>{formatMsg(locale, 'settings.acp.addAgentBtn')}</span>
+                  </button>
+                </div>
               </div>
 
               {configuredAgents.length === 0 ? (
@@ -1154,7 +1267,12 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
                       : [];
                     const sortedEfforts = sortACPEffortOptions(probe?.efforts);
                     const usage = cfg.usage ?? null;
+                    const effectiveAccount = (probe?.account || usage?.account || '').trim();
+                    const effectivePlan = (probe?.plan || usage?.plan || '').trim();
                     const isRefreshingUsage = Boolean(refreshingUsage[key]);
+                    const hasUsageData = Boolean(
+                      usage && usage.supported && (usage.groups.length > 0 || Boolean(usage.raw_text)),
+                    );
                     const defaultUsageCmd = acpDefaultUsageCommands[agentId] || '';
                     const usageCmdDraft = usageCommandDrafts[key] ?? cfg.usage_command ?? '';
                     const usageCmdDirty = usageCmdDraft.trim() !== (cfg.usage_command || '').trim();
@@ -1367,7 +1485,36 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
                         )}
 
                         {/* Probe status */}
-                        {!probe ? (
+                        {!probe && isProbing ? (
+                          <div
+                            data-testid={`acp-probe-loading-${agentId}`}
+                            className="mt-3 space-y-2.5 rounded-xl border border-border bg-card p-3"
+                          >
+                            <div className="flex items-center gap-2 text-ui-xs font-medium text-foreground-subtle">
+                              <LoaderCircle className="size-3.5 shrink-0 animate-spin text-primary" />
+                              <span>{formatMsg(locale, 'settings.acp.refreshingStatus')}</span>
+                            </div>
+                            <div className="grid grid-cols-1 gap-3 animate-pulse sm:grid-cols-3">
+                              <div className="space-y-1.5">
+                                <div className="h-2.5 w-12 rounded bg-tag" />
+                                <div className="h-4 w-20 rounded bg-tag/70" />
+                              </div>
+                              <div className="space-y-1.5">
+                                <div className="h-2.5 w-12 rounded bg-tag" />
+                                <div className="h-4 w-10 rounded bg-tag/70" />
+                              </div>
+                              <div className="space-y-1.5">
+                                <div className="h-2.5 w-16 rounded bg-tag" />
+                                <div className="h-4 w-32 rounded bg-tag/70" />
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5 animate-pulse">
+                              <div className="h-5 w-20 rounded-md bg-tag/70" />
+                              <div className="h-5 w-24 rounded-md bg-tag/70" />
+                              <div className="h-5 w-28 rounded-md bg-tag/70" />
+                            </div>
+                          </div>
+                        ) : !probe ? (
                           <div className="mt-3 rounded-xl border border-dashed border-border px-3 py-2 text-ui-sm text-foreground-subtle">
                             {formatMsg(locale, 'settings.acp.notProbed')}
                           </div>
@@ -1376,12 +1523,18 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
                             data-testid={`acp-probe-error-${agentId}`}
                             className="mt-3 flex items-start gap-2 rounded-xl border border-warning/30 bg-warning-surface px-3 py-2.5 text-ui-sm text-warning-surface-fg"
                           >
-                            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                            {isProbing ? (
+                              <LoaderCircle className="mt-0.5 size-4 shrink-0 animate-spin" />
+                            ) : (
+                              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                            )}
                             <div className="min-w-0 space-y-1">
                               <div>
-                                {formatMsg(locale, 'settings.acp.probeFailed', { error: probe.error })}
+                                {isProbing
+                                  ? formatMsg(locale, 'settings.acp.refreshingStatus')
+                                  : formatMsg(locale, 'settings.acp.probeFailed', { error: probe.error })}
                               </div>
-                              {missingBinary && installCmd && (
+                              {!isProbing && missingBinary && installCmd && (
                                 <div className="text-ui-xs opacity-80">
                                   {formatMsg(locale, 'settings.acp.notInstalled', {
                                     runner: activeRunner?.name || selectedRunnerId,
@@ -1389,7 +1542,7 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
                                   })}
                                 </div>
                               )}
-                              {looksUnauthenticated(probe) && loginCmd && (
+                              {!isProbing && looksUnauthenticated(probe) && loginCmd && (
                                 <div className="text-ui-xs opacity-80">
                                   {formatMsg(locale, 'settings.acp.loginRequired', {
                                     command: loginCmd,
@@ -1400,144 +1553,217 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
                             </div>
                           </div>
                         ) : (
-                          <div className="mt-3 space-y-2.5 rounded-xl border border-border bg-card p-3">
-                            {protocolMismatch && (
-                              <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-surface px-3 py-2 text-ui-xs text-warning-surface-fg">
-                                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-                                <span>
-                                  {formatMsg(locale, 'settings.acp.protocolMismatch', {
-                                    version: probe.protocol_version,
-                                  })}
-                                </span>
+                          <div className="relative mt-3 overflow-hidden rounded-xl border border-border bg-card p-3">
+                            {isProbing && (
+                              <div className="absolute inset-x-0 top-0 h-0.5 overflow-hidden bg-tag/60">
+                                <div className="h-full w-full animate-pulse bg-primary/70" />
                               </div>
                             )}
 
-                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                              <div>
-                                <div className="text-ui-xs text-foreground-subtlest">
-                                  {formatMsg(locale, 'settings.acp.versionLabel')}
-                                </div>
-                                <div className="mt-0.5 font-mono text-ui-sm text-foreground">
-                                  {probe.version || '—'}
-                                </div>
+                            {isProbing && (
+                              <div
+                                data-testid={`acp-probe-loading-${agentId}`}
+                                className="mb-2.5 flex items-center gap-1.5 text-ui-xs font-medium text-primary"
+                              >
+                                <LoaderCircle className="size-3.5 shrink-0 animate-spin" />
+                                <span>{formatMsg(locale, 'settings.acp.refreshingStatus')}</span>
                               </div>
-                              <div>
-                                <div className="text-ui-xs text-foreground-subtlest">
-                                  {formatMsg(locale, 'settings.acp.protocolLabel')}
-                                </div>
-                                <div className="mt-0.5 font-mono text-ui-sm text-foreground">
-                                  {probe.protocol_version ? `v${probe.protocol_version}` : '—'}
-                                </div>
-                              </div>
-                              <div>
-                                <div className="text-ui-xs text-foreground-subtlest">
-                                  {formatMsg(locale, 'settings.acp.authLabel')}
-                                </div>
-                                <div className="mt-0.5 text-ui-sm text-foreground">
-                                  {probe.auth_methods && probe.auth_methods.length > 0
-                                    ? probe.auth_methods.join(', ')
-                                    : formatMsg(locale, 'settings.acp.authNone')}
-                                </div>
-                              </div>
-                            </div>
+                            )}
 
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="mr-1 text-ui-xs font-medium text-foreground-subtle">
-                                {formatMsg(locale, 'settings.acp.capLabel')}:
-                              </span>
-                              {activeCaps.length > 0 ? (
-                                activeCaps.map((c) => (
-                                  <span
-                                    key={c.field}
-                                    className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-ui-xs text-foreground-subtle"
-                                  >
-                                    <CheckCircle2 className="size-3 text-success" />
-                                    {formatMsg(locale, c.labelKey)}
+                            <div className={`space-y-2.5 transition-opacity ${isProbing ? 'opacity-60' : ''}`}>
+                              {protocolMismatch && (
+                                <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-surface px-3 py-2 text-ui-xs text-warning-surface-fg">
+                                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                                  <span>
+                                    {formatMsg(locale, 'settings.acp.protocolMismatch', {
+                                      version: probe.protocol_version,
+                                    })}
                                   </span>
-                                ))
-                              ) : (
-                                <span className="text-ui-xs text-foreground-subtlest">
-                                  {formatMsg(locale, 'settings.acp.capNone')}
-                                </span>
+                                </div>
                               )}
-                            </div>
 
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="mr-1 text-ui-xs font-medium text-foreground-subtle">
-                                {formatMsg(locale, 'settings.acp.modelsLabel')}:
-                              </span>
-                              {probe.models && probe.models.length > 0 ? (
-                                probe.models.map((m) => (
-                                  <span
-                                    key={m.value}
-                                    title={m.value}
-                                    className="rounded-md border border-border bg-surface px-2 py-0.5 text-ui-xs text-foreground-subtle"
-                                  >
-                                    {m.name || m.value}
-                                  </span>
-                                ))
-                              ) : (
-                                <span className="text-ui-xs text-foreground-subtlest">
-                                  {formatMsg(locale, 'settings.acp.modelsNone')}
-                                </span>
+                              {(effectiveAccount || effectivePlan) && (
+                                <div
+                                  data-testid={`acp-identity-${agentId}`}
+                                  className="grid grid-cols-1 gap-3 border-b border-border/60 pb-2.5 sm:grid-cols-2"
+                                >
+                                  {effectiveAccount && (
+                                    <div data-testid={`acp-account-${agentId}`} className="min-w-0">
+                                      <div className="text-ui-xs text-foreground-subtlest">
+                                        {formatMsg(locale, 'settings.acp.accountLabel')}
+                                      </div>
+                                      <div className="mt-0.5 flex items-center gap-1.5 text-ui-sm font-medium text-foreground">
+                                        <User className="size-3.5 shrink-0 text-foreground-subtlest" />
+                                        <span className="truncate" title={effectiveAccount}>
+                                          {effectiveAccount}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  )}
+                                  {effectivePlan && (
+                                    <div data-testid={`acp-plan-${agentId}`} className="min-w-0">
+                                      <div className="text-ui-xs text-foreground-subtlest">
+                                        {formatMsg(locale, 'settings.acp.planLabel')}
+                                      </div>
+                                      <div className="mt-0.5 flex items-center gap-1.5">
+                                        <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-2 py-0.5 text-ui-xs font-medium text-foreground">
+                                          <Crown className="size-3 shrink-0 text-primary" />
+                                          <span className="truncate" title={effectivePlan}>
+                                            {effectivePlan}
+                                          </span>
+                                        </span>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
                               )}
-                            </div>
 
-                            {sortedEfforts.length > 0 && (
+                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                                <div>
+                                  <div className="text-ui-xs text-foreground-subtlest">
+                                    {formatMsg(locale, 'settings.acp.versionLabel')}
+                                  </div>
+                                  <div className="mt-0.5 font-mono text-ui-sm text-foreground">
+                                    {probe.version || '—'}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="text-ui-xs text-foreground-subtlest">
+                                    {formatMsg(locale, 'settings.acp.protocolLabel')}
+                                  </div>
+                                  <div className="mt-0.5 font-mono text-ui-sm text-foreground">
+                                    {probe.protocol_version ? `v${probe.protocol_version}` : '—'}
+                                  </div>
+                                </div>
+                                <div>
+                                  <div className="text-ui-xs text-foreground-subtlest">
+                                    {formatMsg(locale, 'settings.acp.authLabel')}
+                                  </div>
+                                  <div className="mt-0.5 text-ui-sm text-foreground">
+                                    {probe.auth_methods && probe.auth_methods.length > 0
+                                      ? probe.auth_methods.join(', ')
+                                      : formatMsg(locale, 'settings.acp.authNone')}
+                                  </div>
+                                </div>
+                              </div>
+
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="mr-1 text-ui-xs font-medium text-foreground-subtle">
-                                  {formatMsg(locale, 'settings.acp.effortsLabel')}:
+                                  {formatMsg(locale, 'settings.acp.capLabel')}:
                                 </span>
-                                {sortedEfforts.map((e) => (
-                                  <span
-                                    key={e.value}
-                                    className="rounded-md border border-border bg-surface px-2 py-0.5 text-ui-xs text-foreground-subtle"
-                                  >
-                                    {e.name || e.value}
+                                {activeCaps.length > 0 ? (
+                                  activeCaps.map((c) => (
+                                    <span
+                                      key={c.field}
+                                      className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-ui-xs text-foreground-subtle"
+                                    >
+                                      <CheckCircle2 className="size-3 text-success" />
+                                      {formatMsg(locale, c.labelKey)}
+                                    </span>
+                                  ))
+                                ) : (
+                                  <span className="text-ui-xs text-foreground-subtlest">
+                                    {formatMsg(locale, 'settings.acp.capNone')}
                                   </span>
-                                ))}
+                                )}
                               </div>
-                            )}
 
-                            {probe.modes && probe.modes.length > 0 && (
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="mr-1 text-ui-xs font-medium text-foreground-subtle">
-                                  {formatMsg(locale, 'settings.acp.modesLabel')}:
+                                  {formatMsg(locale, 'settings.acp.modelsLabel')}:
                                 </span>
-                                {probe.modes.map((m) => (
-                                  <span
-                                    key={m.id}
-                                    title={m.description || m.id}
-                                    className={`rounded-md border px-2 py-0.5 text-ui-xs ${
-                                      m.id === probe.current_mode
-                                        ? 'border-primary/40 bg-primary/5 text-foreground'
-                                        : 'border-border bg-surface text-foreground-subtle'
-                                    }`}
-                                  >
-                                    {m.name || m.id}
+                                {probe.models && probe.models.length > 0 ? (
+                                  probe.models.map((m) => (
+                                    <span
+                                      key={m.value}
+                                      title={m.value}
+                                      className="rounded-md border border-border bg-surface px-2 py-0.5 text-ui-xs text-foreground-subtle"
+                                    >
+                                      {m.name || m.value}
+                                    </span>
+                                  ))
+                                ) : (
+                                  <span className="text-ui-xs text-foreground-subtlest">
+                                    {formatMsg(locale, 'settings.acp.modelsNone')}
                                   </span>
-                                ))}
+                                )}
                               </div>
-                            )}
+
+                              {sortedEfforts.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="mr-1 text-ui-xs font-medium text-foreground-subtle">
+                                    {formatMsg(locale, 'settings.acp.effortsLabel')}:
+                                  </span>
+                                  {sortedEfforts.map((e) => (
+                                    <span
+                                      key={e.value}
+                                      className="rounded-md border border-border bg-surface px-2 py-0.5 text-ui-xs text-foreground-subtle"
+                                    >
+                                      {e.name || e.value}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+
+                              {probe.modes && probe.modes.length > 0 && (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="mr-1 text-ui-xs font-medium text-foreground-subtle">
+                                    {formatMsg(locale, 'settings.acp.modesLabel')}:
+                                  </span>
+                                  {probe.modes.map((m) => (
+                                    <span
+                                      key={m.id}
+                                      title={m.description || m.id}
+                                      className={`rounded-md border px-2 py-0.5 text-ui-xs ${
+                                        m.id === probe.current_mode
+                                          ? 'border-primary/40 bg-primary/5 text-foreground'
+                                          : 'border-border bg-surface text-foreground-subtle'
+                                      }`}
+                                    >
+                                      {m.name || m.id}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
                           </div>
                         )}
 
                         {/* Usage / account quota */}
                         <div
                           data-testid={`acp-usage-section-${agentId}`}
-                          className="mt-3 space-y-2.5 rounded-xl border border-border bg-card p-3"
+                          className="relative mt-3 space-y-2.5 overflow-hidden rounded-xl border border-border bg-card p-3"
                         >
+                          {isRefreshingUsage && (
+                            <div className="absolute inset-x-0 top-0 h-0.5 overflow-hidden bg-tag/60">
+                              <div className="h-full w-full animate-pulse bg-primary/70" />
+                            </div>
+                          )}
+
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-1.5 text-ui-xs font-medium text-foreground-subtle">
-                              <Gauge className="size-3.5 shrink-0" />
+                              {isRefreshingUsage ? (
+                                <LoaderCircle className="size-3.5 shrink-0 animate-spin text-primary" />
+                              ) : (
+                                <Gauge className="size-3.5 shrink-0" />
+                              )}
                               <span>{formatMsg(locale, 'settings.acp.usageTitle')}</span>
-                              {usage?.fetched_at && (
-                                <span className="font-normal text-foreground-subtlest">
-                                  ·{' '}
-                                  {formatMsg(locale, 'settings.acp.usageUpdatedAt', {
-                                    time: formatUsageTime(usage.fetched_at, locale),
-                                  })}
+                              {isRefreshingUsage ? (
+                                <span
+                                  data-testid={`acp-usage-loading-${agentId}`}
+                                  className="font-normal text-primary"
+                                >
+                                  · {formatMsg(locale, 'settings.acp.usageRefreshing')}
                                 </span>
+                              ) : (
+                                usage?.fetched_at && (
+                                  <span className="font-normal text-foreground-subtlest">
+                                    ·{' '}
+                                    {formatMsg(locale, 'settings.acp.usageUpdatedAt', {
+                                      time: formatUsageTime(usage.fetched_at, locale),
+                                    })}
+                                  </span>
+                                )
                               )}
                             </div>
                             <button
@@ -1559,8 +1785,32 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
                             </button>
                           </div>
 
+                          {!hasUsageData && isRefreshingUsage && (
+                            <div
+                              data-testid={`acp-usage-skeleton-${agentId}`}
+                              className="grid grid-cols-1 gap-1.5 animate-pulse sm:grid-cols-2"
+                            >
+                              <div className="space-y-2 rounded-lg border border-border/70 bg-surface/40 px-2.5 py-2.5">
+                                <div className="flex justify-between gap-2">
+                                  <div className="h-3 w-28 rounded bg-tag" />
+                                  <div className="h-3 w-12 rounded bg-tag" />
+                                </div>
+                                <div className="h-1.5 w-full rounded-full bg-tag" />
+                                <div className="h-2.5 w-20 rounded bg-tag/70" />
+                              </div>
+                              <div className="space-y-2 rounded-lg border border-border/70 bg-surface/40 px-2.5 py-2.5">
+                                <div className="flex justify-between gap-2">
+                                  <div className="h-3 w-28 rounded bg-tag" />
+                                  <div className="h-3 w-12 rounded bg-tag" />
+                                </div>
+                                <div className="h-1.5 w-full rounded-full bg-tag" />
+                                <div className="h-2.5 w-20 rounded bg-tag/70" />
+                              </div>
+                            </div>
+                          )}
+
                           {usage && usage.supported && usage.groups.length > 0 && (
-                            <div className="space-y-2">
+                            <div className={`space-y-2 transition-opacity ${isRefreshingUsage ? 'opacity-60' : ''}`}>
                               {usage.groups.map((group) => (
                                 <div key={group.name}>
                                   <div className="text-ui-xs font-medium text-foreground">
@@ -1624,12 +1874,16 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
                           )}
 
                           {usage && usage.supported && usage.groups.length === 0 && usage.raw_text && (
-                            <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded-lg bg-surface/50 px-2.5 py-2 font-mono text-ui-xs text-foreground-subtle">
+                            <pre
+                              className={`max-h-32 overflow-auto whitespace-pre-wrap rounded-lg bg-surface/50 px-2.5 py-2 font-mono text-ui-xs text-foreground-subtle transition-opacity ${
+                                isRefreshingUsage ? 'opacity-60' : ''
+                              }`}
+                            >
                               {usage.raw_text}
                             </pre>
                           )}
 
-                          {usageUnsupported && (
+                          {usageUnsupported && !isRefreshingUsage && (
                             <div
                               data-testid={`acp-usage-unsupported-${agentId}`}
                               className="text-ui-xs leading-relaxed text-foreground-subtle"
@@ -1638,7 +1892,7 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
                             </div>
                           )}
 
-                          {!usage && !usageUnsupported && (
+                          {!usage && !usageUnsupported && !isRefreshingUsage && (
                             <div
                               data-testid={`acp-usage-empty-${agentId}`}
                               className="text-ui-xs leading-relaxed text-foreground-subtle"

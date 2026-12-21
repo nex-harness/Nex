@@ -239,10 +239,13 @@ func parseUsageCLIOutput(base UsageResult, clean string, runErr error, timedOut 
 				res.RawText = strings.TrimSpace(env.Response)
 			}
 			if len(res.Groups) == 0 && strings.Contains(clean, "creditUsagePercent") {
-				if grokGroups, grokDesc, err := normalizeGrokBilling(jsonBytes); err == nil && len(grokGroups) > 0 {
+				if grokGroups, grokDesc, grokPlan, err := normalizeGrokBilling(jsonBytes); err == nil && len(grokGroups) > 0 {
 					res.Groups = grokGroups
 					if grokDesc != "" {
 						res.RawText = grokDesc
+					}
+					if grokPlan != "" {
+						res.Plan = grokPlan
 					}
 				}
 			}
@@ -351,10 +354,10 @@ func normalizeUsageGroups(groups []usageGroupWire) []UsageGroup {
 // normalizeGrokBilling converts Grok's billing payload into usage groups. The
 // payload reports the share of plan credits already used (creditUsagePercent),
 // so the exposed bucket is the remaining share for UI consistency.
-func normalizeGrokBilling(raw []byte) ([]UsageGroup, string, error) {
+func normalizeGrokBilling(raw []byte) ([]UsageGroup, string, string, error) {
 	var payload grokBillingPayload
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	cfg := payload.Config
 	if cfg == nil && payload.CreditUsagePercent != nil {
@@ -370,7 +373,7 @@ func normalizeGrokBilling(raw []byte) ([]UsageGroup, string, error) {
 		}
 	}
 	if cfg == nil || cfg.CreditUsagePercent == nil {
-		return nil, "", errors.New("grok billing response did not include usage data")
+		return nil, "", "", errors.New("grok billing response did not include usage data")
 	}
 	used := clampPercent(*cfg.CreditUsagePercent)
 	remaining := (100 - used) / 100
@@ -419,9 +422,10 @@ func normalizeGrokBilling(raw []byte) ([]UsageGroup, string, error) {
 		})
 	}
 
+	plan := strings.TrimSpace(payload.SubscriptionTier)
 	descParts := []string{}
-	if tier := strings.TrimSpace(payload.SubscriptionTier); tier != "" {
-		descParts = append(descParts, tier)
+	if plan != "" {
+		descParts = append(descParts, plan)
 	}
 	descParts = append(descParts, fmt.Sprintf("%.0f%% of %s credits used", used, window))
 	desc := strings.Join(descParts, " · ")
@@ -431,7 +435,7 @@ func normalizeGrokBilling(raw []byte) ([]UsageGroup, string, error) {
 		Description: desc,
 		Buckets:     buckets,
 	}}
-	return groups, desc, nil
+	return groups, desc, plan, nil
 }
 
 // probeGrokBillingUsage queries Grok's `_x.ai/billing` ACP extension. It works
@@ -459,13 +463,14 @@ func probeGrokBillingUsage(ctx context.Context, agentCmd, cwd string) (UsageResu
 		return res, err
 	}
 	res.RawJSON = rawMsg
-	groups, desc, err := normalizeGrokBilling(rawMsg)
+	groups, desc, plan, err := normalizeGrokBilling(rawMsg)
 	if err != nil {
 		res.Error = err.Error()
 		return res, err
 	}
 	res.Groups = groups
 	res.RawText = desc
+	res.Plan = plan
 	res.OK = true
 	finalizeUsageSummary(&res, now)
 	return res, nil

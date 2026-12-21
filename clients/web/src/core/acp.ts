@@ -20,6 +20,7 @@ export interface ACPProbeResult {
   installed?: boolean;
   authenticated?: boolean;
   account?: string;
+  plan?: string;
   login_command?: string;
   install_command?: string;
   image: boolean;
@@ -72,6 +73,8 @@ export interface ACPUsageResult {
   ok: boolean;
   command?: string;
   fetched_at?: string;
+  account?: string;
+  plan?: string;
   raw_text?: string;
   groups: ACPUsageGroup[];
   min_remaining_fraction?: number;
@@ -195,6 +198,8 @@ export function normalizeACPUsageResult(raw: unknown): ACPUsageResult {
     ok: Boolean(obj.ok),
     command: typeof obj.command === 'string' ? obj.command : undefined,
     fetched_at: typeof obj.fetched_at === 'string' ? obj.fetched_at : undefined,
+    account: typeof obj.account === 'string' ? obj.account.trim() || undefined : undefined,
+    plan: typeof obj.plan === 'string' ? obj.plan.trim() || undefined : undefined,
     raw_text: typeof obj.raw_text === 'string' ? obj.raw_text : undefined,
     groups,
     min_remaining_fraction:

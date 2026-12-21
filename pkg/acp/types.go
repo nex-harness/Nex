@@ -41,6 +41,8 @@ type UsageResult struct {
 	OK                   bool            `json:"ok"`
 	Command              string          `json:"command,omitempty"`
 	FetchedAt            string          `json:"fetched_at"`
+	Account              string          `json:"account,omitempty"`
+	Plan                 string          `json:"plan,omitempty"`
 	RawText              string          `json:"raw_text,omitempty"`
 	RawJSON              json.RawMessage `json:"raw_json,omitempty"`
 	Groups               []UsageGroup    `json:"groups,omitempty"`
@@ -68,6 +70,7 @@ type ProbeResult struct {
 	Installed       bool     `json:"installed"`
 	Authenticated   bool     `json:"authenticated"`
 	Account         string   `json:"account,omitempty"`
+	Plan            string   `json:"plan,omitempty"`
 	LoginCommand    string   `json:"login_command,omitempty"`
 	InstallCommand  string   `json:"install_command,omitempty"`
 	Image           bool     `json:"image"`

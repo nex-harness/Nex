@@ -114,7 +114,7 @@ func TestHelperProcess(t *testing.T) {
 			case "initialize":
 				emit(rpcFrame{ID: req.ID, Result: json.RawMessage(`{"protocolVersion":1,"agentInfo":{"name":"Fake","version":"1.2.3"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true},"mcpCapabilities":{"http":true},"sessionCapabilities":{"resume":{}}}}`)})
 			case "session/new":
-				emit(rpcFrame{ID: req.ID, Result: json.RawMessage(`{"sessionId":"s1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default","description":"Ask first"},{"id":"plan","name":"Plan","description":"Plan only"}]},"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"m1","options":[{"value":"m1","name":"M1"}]},{"id":"mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default","description":"Ask first"},{"value":"accept-edits","name":"Accept edits","description":"Auto accept edits"},{"value":"plan","name":"Plan"}]}]}`)})
+				emit(rpcFrame{ID: req.ID, Result: json.RawMessage(`{"sessionId":"s1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default","description":"Ask first"},{"id":"plan","name":"Plan","description":"Plan only"}]},"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"m1","options":[{"value":"m1","name":"M1"}]},{"id":"mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default","description":"Ask first"},{"value":"accept-edits","name":"Accept edits","description":"Auto accept edits"},{"value":"plan","name":"Plan"}]}],"_meta":{"antigravity":{"tier":{"name":"Google AI Ultra","id":"g1-ultra-tier"}}}}`)})
 			default:
 				emit(rpcFrame{ID: req.ID, Error: &rpcError{Code: -32601, Message: "method not found"}})
 			}
@@ -128,6 +128,8 @@ func TestHelperProcess(t *testing.T) {
 			switch req.Method {
 			case "initialize":
 				emit(rpcFrame{ID: req.ID, Result: json.RawMessage(`{"protocolVersion":1,"agentInfo":{"name":"Grok Build","version":"1.0.112"},"agentCapabilities":{}}`)})
+			case "session/new":
+				emit(rpcFrame{ID: req.ID, Result: json.RawMessage(`{"sessionId":"s-grok","configOptions":[{"id":"model","category":"model","type":"select","currentValue":"grok-4.7","options":[{"value":"grok-4.7","name":"Grok 4.7"}]}]}`)})
 			case "_x.ai/billing":
 				emit(rpcFrame{ID: req.ID, Result: json.RawMessage(`{"config":{"creditUsagePercent":3.0,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-12-11T14:19:07.122521+00:00","end":"2099-12-18T14:19:07.122521+00:00"},"onDemandCap":{"val":0},"onDemandUsed":{"val":0},"prepaidBalance":{"val":0},"isUnifiedBillingUser":true},"subscription_tier":"SuperGrok"}`)})
 			default:
@@ -315,6 +317,63 @@ func TestProbeWithCommandParsesModes(t *testing.T) {
 	}
 	if res.Modes[1].ID != "accept-edits" || res.Modes[1].Name != "Accept edits" || res.Modes[1].Description != "Auto accept edits" {
 		t.Fatalf("unexpected mode option: %+v", res.Modes[1])
+	}
+	if res.Plan != "Google AI Ultra" {
+		t.Fatalf("plan = %q, want Google AI Ultra", res.Plan)
+	}
+}
+
+func TestProbeGrokReadsBillingPlanAndAuthEmail(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	grokDir := filepath.Join(home, ".grok")
+	if err := os.MkdirAll(grokDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	authJSON := `{"cursor::session":{"email":null,"create_time":"2026-12-15T10:00:00Z","oidc_issuer":"https://cursor.com"},"https://auth.x.ai::abc":{"email":"alice@example.com","create_time":"2026-12-21T15:00:00Z","oidc_issuer":"https://auth.x.ai"}}`
+	if err := os.WriteFile(filepath.Join(grokDir, "auth.json"), []byte(authJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readGrokAuthEmail(); got != "alice@example.com" {
+		t.Fatalf("readGrokAuthEmail = %q, want alice@example.com", got)
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "grok")
+	body := fmt.Sprintf("#!/bin/sh\nexport ACP_HELPER_MODE=billing\nexec %q -test.run=^TestHelperProcess$ -test.paniconexit0=false\n", exe)
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ProbeWithCommand(context.Background(), "grok", script, t.TempDir())
+	if err != nil {
+		t.Fatalf("ProbeWithCommand grok: %v", err)
+	}
+	if res.Plan != "SuperGrok" {
+		t.Fatalf("grok plan = %q, want SuperGrok", res.Plan)
+	}
+	if res.Account != "alice@example.com" {
+		t.Fatalf("grok account = %q, want alice@example.com", res.Account)
+	}
+}
+
+func TestParseAgentIdentityHelpers(t *testing.T) {
+	if got := parseAgyLoginStatus("Signed in as user@example.com (Google OAuth)."); got != "user@example.com" {
+		t.Fatalf("parseAgyLoginStatus = %q, want user@example.com", got)
+	}
+	if got := parseAgyLoginStatus("Not signed in."); got != "" {
+		t.Fatalf("parseAgyLoginStatus not signed in = %q, want empty", got)
+	}
+
+	acc, plan := parseClaudeAuthStatus(`{"loggedIn":true,"email":"dev@anthropic.example","subscriptionType":"max"}`)
+	if acc != "dev@anthropic.example" || plan != "Claude Max" {
+		t.Fatalf("parseClaudeAuthStatus = (%q, %q), want (dev@anthropic.example, Claude Max)", acc, plan)
+	}
+	acc2, plan2 := parseClaudeAuthStatus(`{"loggedIn":false,"email":"old@example.com","subscriptionType":"pro"}`)
+	if acc2 != "" || plan2 != "" {
+		t.Fatalf("loggedOut claude should return empty, got (%q, %q)", acc2, plan2)
 	}
 }
 

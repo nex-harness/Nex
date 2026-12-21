@@ -109,9 +109,12 @@ func TestProbeUsageTextOutput(t *testing.T) {
 func TestNormalizeGrokBilling(t *testing.T) {
 	reset := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Second)
 	raw := json.RawMessage(fmt.Sprintf(`{"config":{"creditUsagePercent":3.0,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-12-11T14:19:07Z","end":%q},"onDemandCap":{"val":0},"onDemandUsed":{"val":0},"prepaidBalance":{"val":0},"isUnifiedBillingUser":true},"subscription_tier":"SuperGrok"}`, reset.Format(time.RFC3339)))
-	groups, desc, err := normalizeGrokBilling(raw)
+	groups, desc, plan, err := normalizeGrokBilling(raw)
 	if err != nil {
 		t.Fatalf("normalizeGrokBilling: %v", err)
+	}
+	if plan != "SuperGrok" {
+		t.Fatalf("plan = %q, want SuperGrok", plan)
 	}
 	if len(groups) != 1 || groups[0].Name != "Grok Build" || len(groups[0].Buckets) != 1 {
 		t.Fatalf("unexpected groups: %+v", groups)
@@ -137,9 +140,9 @@ func TestNormalizeGrokBilling(t *testing.T) {
 
 	// Top-level config shape (no "config" wrapper) is also accepted.
 	raw2 := json.RawMessage(fmt.Sprintf(`{"creditUsagePercent":100,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":%q},"subscription_tier":"SuperGrok"}`, reset.Format(time.RFC3339)))
-	groups2, _, err := normalizeGrokBilling(raw2)
-	if err != nil || len(groups2) != 1 || groups2[0].Buckets[0].RemainingFraction != 0 {
-		t.Fatalf("expected top-level shape parsed with 0 remaining, got %+v err=%v", groups2, err)
+	groups2, _, plan2, err := normalizeGrokBilling(raw2)
+	if err != nil || len(groups2) != 1 || groups2[0].Buckets[0].RemainingFraction != 0 || plan2 != "SuperGrok" {
+		t.Fatalf("expected top-level shape parsed with 0 remaining and SuperGrok plan, got %+v plan=%q err=%v", groups2, plan2, err)
 	}
 }
 
@@ -161,6 +164,9 @@ func TestProbeUsageGrokFallsBackToBillingExtension(t *testing.T) {
 	}
 	if res.Command != "acp:_x.ai/billing" {
 		t.Fatalf("command = %q, want acp:_x.ai/billing", res.Command)
+	}
+	if res.Plan != "SuperGrok" {
+		t.Fatalf("plan = %q, want SuperGrok", res.Plan)
 	}
 	if len(res.Groups) != 1 || len(res.Groups[0].Buckets) != 1 {
 		t.Fatalf("unexpected fallback groups: %+v", res.Groups)

@@ -3,11 +3,13 @@ package acp
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -190,6 +192,19 @@ func ProbeWithCommand(ctx context.Context, agentID, customCmd, cwd string) (Prob
 	res.Installed = true
 	res.LoginCommand = DefaultLoginCommand(agentID)
 	res.InstallCommand = DefaultInstallCommand(agentID)
+
+	// Start best-effort account/plan identity lookup in parallel with session/new
+	// so CLI checks (e.g. `agy login --status`) overlap with session startup.
+	type identityResult struct {
+		account string
+		plan    string
+	}
+	idCh := make(chan identityResult, 1)
+	go func() {
+		acc, plan := probeAgentIdentity(ctx, agentID, customCmd, cwd)
+		idCh <- identityResult{account: acc, plan: plan}
+	}()
+
 	var session struct {
 		ConfigOptions []struct {
 			ID           string `json:"id"`
@@ -217,6 +232,7 @@ func ProbeWithCommand(ctx context.Context, agentID, customCmd, cwd string) (Prob
 				Description string `json:"description"`
 			} `json:"availableModes"`
 		} `json:"modes"`
+		Meta json.RawMessage `json:"_meta"`
 	}
 	err = c.Call(ctx, "session/new", map[string]any{"cwd": cwd, "mcpServers": []any{}}, &session)
 	if err != nil {
@@ -227,6 +243,40 @@ func ProbeWithCommand(ctx context.Context, agentID, customCmd, cwd string) (Prob
 		return res, err
 	}
 	res.Authenticated = true
+	if acc, plan := parseSessionMetaIdentity(session.Meta); acc != "" || plan != "" {
+		if acc != "" {
+			res.Account = acc
+		}
+		if plan != "" {
+			res.Plan = plan
+		}
+	}
+	// For Grok Build, query `_x.ai/billing` on the already-open ACP connection
+	// to capture the subscription tier (e.g. "SuperGrok") at probe time.
+	if agentID == "grok" && res.Plan == "" {
+		billingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		var billingRaw json.RawMessage
+		if c.Call(billingCtx, "_x.ai/billing", map[string]any{"includeAi": true}, &billingRaw) == nil {
+			var payload struct {
+				SubscriptionTier string `json:"subscription_tier"`
+			}
+			if json.Unmarshal(billingRaw, &payload) == nil {
+				res.Plan = strings.TrimSpace(payload.SubscriptionTier)
+			}
+		}
+		cancel()
+	}
+	select {
+	case idRes := <-idCh:
+		if res.Account == "" && idRes.account != "" {
+			res.Account = idRes.account
+		}
+		if res.Plan == "" && idRes.plan != "" {
+			res.Plan = idRes.plan
+		}
+	case <-time.After(4 * time.Second):
+	case <-ctx.Done():
+	}
 	modeDescByID := map[string]string{}
 	if session.Modes != nil {
 		for _, m := range session.Modes.AvailableModes {
@@ -425,4 +475,287 @@ func TriggerLogin(ctx context.Context, agentID, cwd string) (LoginResult, error)
 	}, nil
 }
 
-var ansiRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+var (
+	ansiRe  = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+)
+
+func parseSessionMetaIdentity(raw json.RawMessage) (account, plan string) {
+	if len(raw) == 0 {
+		return "", ""
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil || len(m) == 0 {
+		return "", ""
+	}
+	extractName := func(v any) string {
+		switch x := v.(type) {
+		case string:
+			return strings.TrimSpace(x)
+		case map[string]any:
+			for _, k := range []string{"name", "displayName", "display_name", "label", "id"} {
+				if s, ok := x[k].(string); ok && strings.TrimSpace(s) != "" {
+					return strings.TrimSpace(s)
+				}
+			}
+		}
+		return ""
+	}
+	extractAccount := func(v any) string {
+		switch x := v.(type) {
+		case string:
+			return strings.TrimSpace(x)
+		case map[string]any:
+			for _, k := range []string{"email", "account", "username", "name"} {
+				if s, ok := x[k].(string); ok && strings.TrimSpace(s) != "" {
+					return strings.TrimSpace(s)
+				}
+			}
+		}
+		return ""
+	}
+	// Antigravity advertises tier under `_meta.antigravity.tier`.
+	if agy, ok := m["antigravity"].(map[string]any); ok {
+		if tier, ok := agy["tier"]; ok {
+			plan = extractName(tier)
+		}
+		if acc := extractAccount(agy["account"]); acc != "" {
+			account = acc
+		}
+		if account == "" {
+			if acc := extractAccount(agy["email"]); acc != "" {
+				account = acc
+			}
+		}
+	}
+	if plan == "" {
+		for _, k := range []string{"plan", "tier", "subscription_tier", "subscriptionTier", "subscription_type", "subscriptionType"} {
+			if p := extractName(m[k]); p != "" {
+				plan = p
+				break
+			}
+		}
+	}
+	if account == "" {
+		for _, k := range []string{"account", "email", "user"} {
+			if a := extractAccount(m[k]); a != "" {
+				account = a
+				break
+			}
+		}
+	}
+	return account, plan
+}
+
+func resolveIdentityBinary(customCmd, defaultBin string, allowedCustomBases ...string) (string, bool) {
+	if strings.TrimSpace(customCmd) == "" {
+		p, err := lookBinary(defaultBin)
+		return p, err == nil
+	}
+	argv, err := SplitCommand(customCmd)
+	if err != nil || len(argv) == 0 {
+		return "", false
+	}
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(argv[0]), ".exe"))
+	if base == strings.ToLower(defaultBin) {
+		p, err := lookBinary(argv[0])
+		return p, err == nil
+	}
+	for _, allowed := range allowedCustomBases {
+		if base == strings.ToLower(allowed) {
+			p, err := lookBinary(defaultBin)
+			return p, err == nil
+		}
+	}
+	return "", false
+}
+
+func runIdentityCLI(ctx context.Context, bin string, args []string, cwd string) string {
+	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, bin, args...)
+	cmd.Dir = cwd
+	for _, k := range []string{
+		"HOME", "USER", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL",
+		"SYSTEMROOT", "USERPROFILE", "LOCALAPPDATA", "APPDATA",
+		"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR",
+		"SSL_CERT_FILE", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
+		"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY",
+	} {
+		if v, ok := os.LookupEnv(k); ok {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+	}
+	cmd.Env = append(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE=true", "TERM=dumb")
+	rawOut, _ := cmd.CombinedOutput()
+	return strings.TrimSpace(ansiRe.ReplaceAllString(string(rawOut), ""))
+}
+
+func probeAgentIdentity(ctx context.Context, agentID, customCmd, cwd string) (account, plan string) {
+	switch agentID {
+	case "agy":
+		bin, ok := resolveIdentityBinary(customCmd, "agy")
+		if !ok {
+			return "", ""
+		}
+		out := runIdentityCLI(ctx, bin, []string{"login", "--status"}, cwd)
+		return parseAgyLoginStatus(out), ""
+	case "grok":
+		if strings.TrimSpace(customCmd) != "" {
+			if _, ok := resolveIdentityBinary(customCmd, "grok"); !ok {
+				return "", ""
+			}
+		}
+		return readGrokAuthEmail(), ""
+	case "claude":
+		bin, ok := resolveIdentityBinary(customCmd, "claude", "claude-agent-acp", "npx")
+		if !ok {
+			return "", ""
+		}
+		out := runIdentityCLI(ctx, bin, []string{"auth", "status", "--json"}, cwd)
+		return parseClaudeAuthStatus(out)
+	case "codex":
+		bin, ok := resolveIdentityBinary(customCmd, "codex", "codex-acp", "npx")
+		if !ok {
+			return "", ""
+		}
+		out := runIdentityCLI(ctx, bin, []string{"login", "status"}, cwd)
+		return parseCodexLoginStatus(out), ""
+	default:
+		return "", ""
+	}
+}
+
+func parseAgyLoginStatus(raw string) string {
+	clean := strings.TrimSpace(ansiRe.ReplaceAllString(raw, ""))
+	if clean == "" {
+		return ""
+	}
+	lower := strings.ToLower(clean)
+	if strings.Contains(lower, "not signed in") || strings.Contains(lower, "not logged in") {
+		return ""
+	}
+	for _, prefix := range []string{"signed in as ", "logged in as "} {
+		if idx := strings.Index(lower, prefix); idx >= 0 {
+			rest := strings.TrimSpace(clean[idx+len(prefix):])
+			if nl := strings.IndexAny(rest, "\r\n"); nl >= 0 {
+				rest = strings.TrimSpace(rest[:nl])
+			}
+			if paren := strings.Index(rest, " ("); paren >= 0 {
+				rest = strings.TrimSpace(rest[:paren])
+			}
+			rest = strings.TrimRight(rest, ".,;:")
+			if rest != "" {
+				return rest
+			}
+		}
+	}
+	return strings.TrimSpace(emailRe.FindString(clean))
+}
+
+func readGrokAuthEmail() string {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".grok", "auth.json"))
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	var entries map[string]struct {
+		Email      string `json:"email"`
+		CreateTime string `json:"create_time"`
+		OIDCIssuer string `json:"oidc_issuer"`
+	}
+	if json.Unmarshal(raw, &entries) != nil {
+		return ""
+	}
+	bestEmail := ""
+	bestIsXAI := false
+	bestTime := ""
+	for k, entry := range entries {
+		email := strings.TrimSpace(entry.Email)
+		if email == "" {
+			continue
+		}
+		isXAI := strings.Contains(strings.ToLower(entry.OIDCIssuer), "x.ai") ||
+			strings.Contains(strings.ToLower(k), "x.ai")
+		if bestEmail == "" || (isXAI && !bestIsXAI) || (isXAI == bestIsXAI && entry.CreateTime > bestTime) {
+			bestEmail = email
+			bestIsXAI = isXAI
+			bestTime = entry.CreateTime
+		}
+	}
+	return bestEmail
+}
+
+func parseClaudeAuthStatus(raw string) (account, plan string) {
+	jsonBytes := extractJSONObject(raw)
+	if len(jsonBytes) == 0 {
+		return "", ""
+	}
+	var payload struct {
+		LoggedIn          *bool  `json:"loggedIn"`
+		Email             string `json:"email"`
+		AccountEmail      string `json:"accountEmail"`
+		OrgName           string `json:"orgName"`
+		SubscriptionType  string `json:"subscriptionType"`
+		SubscriptionType2 string `json:"subscription_type"`
+		Plan              string `json:"plan"`
+		Tier              string `json:"tier"`
+	}
+	if json.Unmarshal(jsonBytes, &payload) != nil {
+		return "", ""
+	}
+	if payload.LoggedIn != nil && !*payload.LoggedIn {
+		return "", ""
+	}
+	account = firstNonEmpty(payload.Email, payload.AccountEmail, payload.OrgName)
+	rawPlan := firstNonEmpty(payload.SubscriptionType, payload.SubscriptionType2, payload.Plan, payload.Tier)
+	if rawPlan != "" {
+		plan = formatClaudePlanName(rawPlan)
+	}
+	return account, plan
+}
+
+func formatClaudePlanName(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	switch strings.ToLower(trimmed) {
+	case "free":
+		return "Claude Free"
+	case "pro":
+		return "Claude Pro"
+	case "max":
+		return "Claude Max"
+	case "team":
+		return "Claude Team"
+	case "enterprise":
+		return "Claude Enterprise"
+	default:
+		return trimmed
+	}
+}
+
+func parseCodexLoginStatus(raw string) string {
+	clean := strings.TrimSpace(ansiRe.ReplaceAllString(raw, ""))
+	if clean == "" {
+		return ""
+	}
+	lower := strings.ToLower(clean)
+	if strings.Contains(lower, "not logged in") || strings.Contains(lower, "not signed in") {
+		return ""
+	}
+	if email := strings.TrimSpace(emailRe.FindString(clean)); email != "" {
+		return email
+	}
+	return ""
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
+}

@@ -3574,6 +3574,8 @@ function Composer({
                   <ACPUsagePanel
                     locale={locale}
                     usage={activeAcpConfig?.usage}
+                    account={activeAcpConfig?.probe?.account || activeAcpConfig?.usage?.account}
+                    plan={activeAcpConfig?.probe?.plan || activeAcpConfig?.usage?.plan}
                     loading={activeAcpUsageLoading}
                     error={activeAcpUsageError}
                     offline={isRunnerOffline}
@@ -3687,6 +3689,8 @@ function Composer({
                         <ACPUsagePanel
                           locale={locale}
                           usage={activeAcpConfig?.usage}
+                          account={activeAcpConfig?.probe?.account || activeAcpConfig?.usage?.account}
+                          plan={activeAcpConfig?.probe?.plan || activeAcpConfig?.usage?.plan}
                           loading={activeAcpUsageLoading}
                           error={activeAcpUsageError}
                           offline={isRunnerOffline}
