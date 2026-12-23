@@ -227,7 +227,6 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_runner_active ON sessions(runner_id, last_active_at DESC);
-CREATE INDEX IF NOT EXISTS idx_sessions_worktree ON sessions(worktree_id);
 
 CREATE TABLE IF NOT EXISTS worktrees (
     id                    TEXT PRIMARY KEY,

@@ -2,8 +2,92 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
 	"testing"
 )
+
+func TestOpenMigratesLegacySessionsWithoutWorktreeColumns(t *testing.T) {
+	dir := t.TempDir()
+	// Simulate a pre-worktree main.db and archive.db where sessions lacks worktree_id & project_path.
+	for _, pair := range []struct {
+		file string
+		sql  string
+	}{
+		{
+			file: "main.db",
+			sql: `CREATE TABLE sessions (
+				id TEXT PRIMARY KEY,
+				runner_id TEXT NOT NULL,
+				parent_session_id TEXT NOT NULL DEFAULT '',
+				parent_tool_call_id TEXT NOT NULL DEFAULT '',
+				depth INTEGER NOT NULL DEFAULT 0,
+				title TEXT NOT NULL,
+				workspace_path TEXT NOT NULL DEFAULT '',
+				agent_profile_slug TEXT NOT NULL DEFAULT 'main',
+				model_id TEXT NOT NULL DEFAULT '',
+				provider_id TEXT NOT NULL DEFAULT '',
+				thinking_effort TEXT NOT NULL DEFAULT '',
+				permission_mode TEXT NOT NULL DEFAULT 'interactive',
+				acp_mode TEXT NOT NULL DEFAULT '',
+				status TEXT NOT NULL DEFAULT 'idle',
+				latest_context_tokens INTEGER NOT NULL DEFAULT 0,
+				context_window_limit INTEGER NOT NULL DEFAULT 200000,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL,
+				last_active_at INTEGER NOT NULL
+			);
+			INSERT INTO sessions (id, runner_id, title, workspace_path, created_at, updated_at, last_active_at)
+			VALUES ('sess_legacy', 'run_1', 'Legacy Session', '/repos/nex', 1, 1, 1);`,
+		},
+		{
+			file: "archive.db",
+			sql: `CREATE TABLE sessions (
+				id TEXT PRIMARY KEY,
+				runner_id TEXT NOT NULL,
+				parent_session_id TEXT NOT NULL DEFAULT '',
+				parent_tool_call_id TEXT NOT NULL DEFAULT '',
+				depth INTEGER NOT NULL DEFAULT 0,
+				title TEXT NOT NULL,
+				workspace_path TEXT NOT NULL DEFAULT '',
+				agent_profile_slug TEXT NOT NULL DEFAULT 'main',
+				model_id TEXT NOT NULL DEFAULT '',
+				provider_id TEXT NOT NULL DEFAULT '',
+				thinking_effort TEXT NOT NULL DEFAULT '',
+				permission_mode TEXT NOT NULL DEFAULT 'interactive',
+				acp_mode TEXT NOT NULL DEFAULT '',
+				status TEXT NOT NULL DEFAULT 'archived',
+				latest_context_tokens INTEGER NOT NULL DEFAULT 0,
+				context_window_limit INTEGER NOT NULL DEFAULT 200000,
+				created_at INTEGER NOT NULL,
+				updated_at INTEGER NOT NULL,
+				last_active_at INTEGER NOT NULL,
+				archived_at INTEGER NOT NULL
+			);`,
+		},
+	} {
+		db, err := sql.Open("sqlite", filepath.Join(dir, pair.file))
+		if err != nil {
+			t.Fatalf("open legacy %s: %v", pair.file, err)
+		}
+		if _, err := db.Exec(pair.sql); err != nil {
+			_ = db.Close()
+			t.Fatalf("seed legacy %s: %v", pair.file, err)
+		}
+		_ = db.Close()
+	}
+
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open() failed on legacy db: %v", err)
+	}
+	defer st.Close()
+
+	sess, err := st.GetSession(context.Background(), "sess_legacy")
+	if err != nil || sess.ID != "sess_legacy" || sess.WorktreeID != "" || sess.ProjectPath != "" {
+		t.Fatalf("unexpected migrated legacy session: %+v err=%v", sess, err)
+	}
+}
 
 func TestWorktreeCRUDAndSessionBinding(t *testing.T) {
 	st, err := Open(t.TempDir())
