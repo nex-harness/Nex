@@ -482,6 +482,9 @@ func (s *Server) handleAppPluginSubroutes(w http.ResponseWriter, r *http.Request
 				}
 			}
 			s.reconcileProviderPlugin(ctx, pluginID)
+			if s.channelHub != nil {
+				s.channelHub.ReconcileByPlugin(ctx, pluginID)
+			}
 			s.BroadcastConfigSync(ctx)
 			saved, _ := s.store.GetAppPlugin(ctx, pluginID)
 			writeJSON(w, http.StatusOK, saved)
@@ -496,6 +499,9 @@ func (s *Server) handleAppPluginSubroutes(w http.ResponseWriter, r *http.Request
 				return
 			}
 			_ = s.store.DeleteProvider(ctx, appplugin.ProviderIDForPlugin(pluginID))
+			if s.channelHub != nil {
+				s.channelHub.ReconcileByPlugin(ctx, pluginID)
+			}
 			s.BroadcastConfigSync(ctx)
 			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 

@@ -1103,6 +1103,7 @@ export type SettingsSectionId =
   | 'agents'
   | 'memories'
   | 'plugins'
+  | 'channels'
   | 'mcp'
   | 'skills'
   | 'websearch'
@@ -1346,6 +1347,108 @@ export interface AppPluginStreamManifest {
   tool_prefix?: string;
 }
 
+export interface ChannelCapabilities {
+  edit_message?: boolean;
+  delete_message?: boolean;
+  inline_buttons?: boolean;
+  select_menu?: boolean;
+  threads?: boolean;
+  typing?: boolean;
+  attachments?: boolean;
+  max_text_len?: number;
+  callback_data_max_bytes?: number;
+}
+
+export interface ChannelManifest {
+  transports?: string[];
+  multi_instance?: boolean;
+  capabilities?: ChannelCapabilities;
+}
+
+export interface ChannelDriverInfo {
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  icon?: string;
+  enabled: boolean;
+  channel?: ChannelManifest;
+  settings_schema?: AppPluginSettingField[];
+  permissions?: string[];
+}
+
+export interface ChannelInstancePolicy {
+  allowed_runners?: string[];
+  allowed_workspaces?: string[];
+  allowed_commands?: string[];
+  max_permission_mode?: 'read_only' | 'plan' | 'interactive' | 'full_access' | string;
+  default_runner_id?: string;
+  default_workspace_path?: string;
+  default_provider_id?: string;
+  default_model_id?: string;
+  default_permission_mode?: string;
+  default_thinking_effort?: string;
+  reply_mode?: 'summary' | 'standard' | 'verbose' | 'streaming' | string;
+  allow_group_threads?: boolean;
+}
+
+export interface ChannelInstanceView {
+  id: string;
+  plugin_id: string;
+  name: string;
+  enabled: boolean;
+  config: Record<string, unknown>;
+  has_secrets: Record<string, boolean>;
+  policy: ChannelInstancePolicy;
+  transport_state?: Record<string, unknown>;
+  last_status?: string;
+  last_error?: string;
+  last_event_at: number;
+  created_at: number;
+  updated_at: number;
+  driver_name?: string;
+  transports?: string[];
+  capabilities?: ChannelCapabilities;
+  binding_count: number;
+  live_status?: string;
+  live_error?: string;
+}
+
+export interface ChannelBindingRecord {
+  id: string;
+  instance_id: string;
+  chat_key: string;
+  chat_type: 'private' | 'group' | 'thread' | string;
+  chat_id: string;
+  thread_id?: string;
+  provider_user_id: string;
+  display_name?: string;
+  active_session_id?: string;
+  runner_id?: string;
+  workspace_path?: string;
+  provider_id?: string;
+  model_id?: string;
+  permission_mode?: string;
+  thinking_effort?: string;
+  reply_mode?: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ChannelBindCodeResult {
+  instance_id: string;
+  code: string;
+  expires_at: number;
+}
+
+export interface ChannelProbeResult {
+  ok: boolean;
+  bot_id?: string;
+  bot_name?: string;
+  username?: string;
+  message?: string;
+}
+
 export interface AppPluginManifest {
   id: string;
   name: string;
@@ -1365,6 +1468,7 @@ export interface AppPluginManifest {
   workflows?: AppPluginWorkflowManifest[];
   skills?: AppPluginSkillManifest[];
   stream?: AppPluginStreamManifest;
+  channel?: ChannelManifest;
 }
 
 export interface AppPluginRecord {

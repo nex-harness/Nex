@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/appplugin"
+	"github.com/nex-harness/nex/pkg/channel"
 	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/relay"
 	"github.com/nex-harness/nex/pkg/remote"
@@ -185,6 +186,9 @@ type Server struct {
 	teamSweepStop      chan struct{}
 	appPluginHost      *appplugin.Host
 	appPluginSchedStop chan struct{}
+	channelHub         *channel.Hub
+	sessionSubMu       sync.RWMutex
+	sessionSubs        map[string]func(sessionID string, ev store.SessionEvent)
 	modelsCache        modelsDevCache
 	releaseCache     releaseManifestCache
 	appUpdateCache   appUpdateCache
@@ -386,6 +390,7 @@ func New(cfg Config) (*Server, error) {
 		teamSweepStop:      make(chan struct{}),
 		appPluginHost:      appplugin.NewHost(cfg.Store, hc),
 		appPluginSchedStop: make(chan struct{}),
+		sessionSubs:        make(map[string]func(sessionID string, ev store.SessionEvent)),
 	}
 	go s.runAppPluginSchedulerLoop()
 	go func() {
@@ -414,6 +419,13 @@ func New(cfg Config) (*Server, error) {
 	if acpCfgs, err := s.loadACPConfigs(ctx); err == nil {
 		s.syncACPSubagentProfiles(ctx, acpCfgs)
 	}
+
+	channelHC := cfg.HTTPClient
+	if channelHC == nil {
+		channelHC = &http.Client{Timeout: 0}
+	}
+	s.channelHub = channel.NewHub(cfg.Store, s.appPluginHost, s, channelHC)
+	_ = s.channelHub.Start(ctx)
 
 	s.registerRoutes()
 
@@ -460,6 +472,9 @@ func (s *Server) Close() error {
 		default:
 			close(s.teamSweepStop)
 		}
+	}
+	if s.channelHub != nil {
+		s.channelHub.Close()
 	}
 	if s.appPluginSchedStop != nil {
 		select {

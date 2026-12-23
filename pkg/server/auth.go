@@ -261,6 +261,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			p == "/api/v1/runners/install.ps1" ||
 			p == "/api/v1/runners/install.sh" ||
 			strings.HasPrefix(p, "/api/v1/runners/binary/") ||
+			strings.HasPrefix(p, "/api/v1/channels/webhook/") ||
 			isAppPluginAssetRequest(r.Method, p) ||
 			strings.HasPrefix(p, "/api/internal/teamwork/") ||
 			strings.HasPrefix(p, "/api/artifacts/") ||

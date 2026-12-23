@@ -59,12 +59,21 @@ type FSSearchHit struct {
 
 // HTTPRequest describes a host.http request from a plugin.
 type HTTPRequest struct {
-	Method   string            `json:"method"`
-	URL      string            `json:"url"`
-	Headers  map[string]string `json:"headers,omitempty"`
-	Body     string            `json:"body,omitempty"`
-	Username string            `json:"username,omitempty"`
-	Password string            `json:"password,omitempty"`
+	Method    string            `json:"method"`
+	URL       string            `json:"url"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	Body      string            `json:"body,omitempty"`
+	Username  string            `json:"username,omitempty"`
+	Password  string            `json:"password,omitempty"`
+	TimeoutMS int               `json:"timeout_ms,omitempty"`
+}
+
+// ChannelMediaInfo describes a media file downloaded to the host's temporary channel media store.
+type ChannelMediaInfo struct {
+	MediaID   string `json:"media_id"`
+	Filename  string `json:"filename"`
+	MimeType  string `json:"mime_type"`
+	SizeBytes int64  `json:"size_bytes"`
 }
 
 // HTTPResponse describes the response returned to a plugin.
@@ -432,6 +441,11 @@ func (h *Host) FSSearch(m *Manifest, scope, query string) ([]FSSearchHit, error)
 }
 
 func checkHTTPPermission(m *Manifest, rawURL string) error {
+	return CheckHTTPPermission(m, rawURL)
+}
+
+// CheckHTTPPermission validates that manifest m is authorized to access the HTTP/HTTPS host of rawURL.
+func CheckHTTPPermission(m *Manifest, rawURL string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("appplugin: invalid http url %q", rawURL)
@@ -440,6 +454,18 @@ func checkHTTPPermission(m *Manifest, rawURL string) error {
 		return nil
 	}
 	return fmt.Errorf("appplugin: plugin %q lacks permission for http host %q", m.ID, u.Host)
+}
+
+// CheckWSPermission validates that manifest m is authorized to open a WebSocket connection to rawURL.
+func CheckWSPermission(m *Manifest, rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "ws" && u.Scheme != "wss") || u.Host == "" {
+		return fmt.Errorf("appplugin: invalid websocket url %q", rawURL)
+	}
+	if m.HasPermission("ws:*") || m.HasPermission("ws:"+u.Host) || m.HasPermission("ws:"+u.Hostname()) {
+		return nil
+	}
+	return fmt.Errorf("appplugin: plugin %q lacks permission for websocket host %q", m.ID, u.Host)
 }
 
 func buildHTTPRequest(ctx context.Context, m *Manifest, req HTTPRequest) (*http.Request, error) {
@@ -479,6 +505,15 @@ func flattenRespHeaders(hdr http.Header) map[string]string {
 
 // HTTPFetch executes an authorized HTTP request on behalf of a plugin.
 func (h *Host) HTTPFetch(ctx context.Context, m *Manifest, req HTTPRequest) (*HTTPResponse, error) {
+	if req.TimeoutMS > 0 {
+		timeout := time.Duration(req.TimeoutMS) * time.Millisecond
+		if timeout > 90*time.Second {
+			timeout = 90 * time.Second
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	httpReq, err := buildHTTPRequest(ctx, m, req)
 	if err != nil {
 		return nil, err

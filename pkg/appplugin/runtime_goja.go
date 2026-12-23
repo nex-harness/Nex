@@ -112,7 +112,7 @@ func (h *Host) execBackendFnOptional(ctx context.Context, pluginID, fnName strin
 		return false, nil, fmt.Errorf("appplugin: plugin %q has no backend entry", pluginID)
 	}
 
-	compiledJS, err := compilePluginScript(filepath.Join(rec.InstallDir, filepath.FromSlash(m.Backend)))
+	compiledJS, err := h.compileScriptCached(filepath.Join(rec.InstallDir, filepath.FromSlash(m.Backend)))
 	if err != nil {
 		return false, nil, err
 	}
