@@ -13,6 +13,7 @@ import {
   CloudOff,
   ExternalLink,
   Folder,
+  GitBranch,
   ListTodo,
   MessageSquare,
   PanelLeftClose,
@@ -31,6 +32,7 @@ import { useNexStore } from '../core/store';
 import { SessionRecord, TeamMailRecord, TeamTaskRecord } from '../core/types';
 import { formatMsg, formatRelativeTimeShort } from '../i18n/messages';
 import { ModeRail } from './ModeRail';
+import { WorktreeDrillDown } from './WorktreeDrillDown';
 
 function projectLeaf(workspacePath: string, fallback: string): string {
   return workspacePath.split(/[\\/]/).filter(Boolean).pop() || fallback;
@@ -241,6 +243,8 @@ export function ProjectSidebar() {
 
   const [search, setSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
+  const worktrees = useNexStore((s) => s.worktrees);
+  const [wtDrillProject, setWtDrillProject] = useState<{ runnerId: string; repoRootPath: string; name: string } | null>(null);
   const [selectedRunnerFilter, setSelectedRunnerFilter] = useState<string>('all');
   const [groupMode, setGroupMode] = useState<'project' | 'recent'>(() => readPersistedGroupMode());
   const [visibleCountByGroup, setVisibleCountByGroup] = useState<Record<string, number>>({});
@@ -433,7 +437,8 @@ export function ProjectSidebar() {
   const groups = useMemo<ProjectGroup[]>(() => {
     const map = new Map<string, ProjectGroup>();
     for (const sess of filteredSessions) {
-      const key = `${sess.runner_id}::${sess.workspace_path || ''}`;
+      const groupPath = sess.project_path || sess.workspace_path || '';
+      const key = `${sess.runner_id}::${groupPath}`;
       const ts = sess.last_active_at || sess.updated_at || sess.created_at || 0;
       const hiddenFromGroup = Boolean(pinnedSessionIds[sess.id]);
       let grp = map.get(key);
@@ -444,8 +449,8 @@ export function ProjectSidebar() {
           runnerId: sess.runner_id,
           runnerName: runnerMeta?.name || sess.runner_id || '',
           runnerStatus: runnerMeta?.status,
-          workspacePath: sess.workspace_path || '',
-          name: projectLeaf(sess.workspace_path || '', sess.runner_id || 'Workspace'),
+          workspacePath: groupPath,
+          name: projectLeaf(groupPath, sess.runner_id || 'Workspace'),
           latestAt: ts,
           sessions: [],
         };
@@ -564,6 +569,14 @@ export function ProjectSidebar() {
       const st = streams[ch.id];
       return st ? st.running : ch.status === 'running';
     }).length;
+    const sessWorktree = sess.worktree_id
+      ? worktrees.find((w) => w.id === sess.worktree_id && w.status !== 'removed')
+      : undefined;
+    const wtBranchLabel = sessWorktree
+      ? sessWorktree.branch_name || formatMsg(locale, 'worktree.detached')
+      : sess.worktree_id
+        ? sess.worktree_id
+        : '';
 
     return (
       <div
@@ -571,7 +584,7 @@ export function ProjectSidebar() {
         data-testid={`session-row-${sess.id}`}
         onClick={() => handleSelectSession(sess.id)}
         className={`group relative flex cursor-pointer items-center justify-between gap-2 rounded-lg pr-2 transition-colors ${
-          contextLabel ? 'min-h-8 py-1.5' : 'h-8'
+          contextLabel || wtBranchLabel ? 'min-h-8 py-1.5' : 'h-8'
         } ${indent ? 'pl-6' : 'pl-2'} ${
           active ? 'bg-selected font-medium text-foreground' : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
         }`}
@@ -587,6 +600,21 @@ export function ProjectSidebar() {
             <span className="block overflow-hidden whitespace-nowrap text-ui-base" style={FADE_MASK}>
               {sess.title}
             </span>
+            {wtBranchLabel && (
+              <span
+                data-testid={`session-worktree-badge-${sess.id}`}
+                className="mt-0.5 flex items-center gap-1.5 truncate font-mono text-[10px] leading-tight text-primary/90"
+              >
+                <GitBranch className="size-2.5 shrink-0" />
+                <span className="truncate">{wtBranchLabel}</span>
+                {sessWorktree && (sessWorktree.additions > 0 || sessWorktree.deletions > 0) && (
+                  <span className="shrink-0">
+                    <span className="text-success">+{sessWorktree.additions}</span>{' '}
+                    <span className="text-destructive">-{sessWorktree.deletions}</span>
+                  </span>
+                )}
+              </span>
+            )}
             {contextLabel && (
               <span className="block truncate text-[11px] leading-tight text-foreground-subtlest">
                 {contextLabel}
@@ -760,7 +788,35 @@ export function ProjectSidebar() {
               </span>
             )}
           </span>
-          <div className="flex shrink-0 items-center">
+          <div className="flex shrink-0 items-center gap-1">
+            {(() => {
+              const wtCount = worktrees.filter(
+                (w) => w.status !== 'removed' && w.runner_id === group.runnerId && w.repo_root_path === group.workspacePath,
+              ).length;
+              return (
+                <button
+                  type="button"
+                  data-testid={`project-worktrees-btn-${group.key}`}
+                  title={formatMsg(locale, 'worktree.title')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setWtDrillProject({
+                      runnerId: group.runnerId,
+                      repoRootPath: group.workspacePath,
+                      name: group.name,
+                    });
+                  }}
+                  className={`inline-flex h-5 shrink-0 items-center gap-0.5 rounded px-1.5 font-mono text-[10px] transition-colors ${
+                    wtCount > 0
+                      ? 'bg-primary/10 text-primary hover:bg-primary/20'
+                      : 'hidden text-foreground-subtlest hover:bg-selected hover:text-foreground group-hover:inline-flex'
+                  }`}
+                >
+                  <GitBranch className="size-2.5 shrink-0" />
+                  {wtCount > 0 && <span>{wtCount}</span>}
+                </button>
+              );
+            })()}
             {group.sessions.length > 0 && (
               <span
                 data-testid={`project-group-count-${group.key}`}
@@ -916,6 +972,17 @@ export function ProjectSidebar() {
 
         <div className="flex min-w-0 flex-1 flex-col">
       {(() => {
+        if (wtDrillProject) {
+          return (
+            <WorktreeDrillDown
+              runnerId={wtDrillProject.runnerId}
+              repoRootPath={wtDrillProject.repoRootPath}
+              projectName={wtDrillProject.name}
+              onBack={() => setWtDrillProject(null)}
+              onCollapseMobile={maybeCollapseOnMobile}
+            />
+          );
+        }
         const drillParent = drillDownParentId ? sessions.find((s) => s.id === drillDownParentId) || null : null;
         const drillChildren = drillParent ? childSessionsByParent[drillParent.id] || [] : [];
         if (drillParent) {

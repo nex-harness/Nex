@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/harness/tools"
+	"github.com/nex-harness/nex/pkg/harness/worktree"
 )
 
 const (
@@ -101,6 +102,7 @@ type Manager struct {
 	mu            sync.Mutex
 	entries       map[string]*runningEntry
 	onStateChange func(parentSessionID string)
+	wtMgr         *worktree.Manager
 }
 
 // SetRemoteExecutor registers an optional cross-runner delegation backend.
@@ -114,6 +116,13 @@ func (m *Manager) SetRemoteExecutor(r RemoteExecutor) {
 func (m *Manager) SetOnStateChange(fn func(parentSessionID string)) {
 	m.mu.Lock()
 	m.onStateChange = fn
+	m.mu.Unlock()
+}
+
+// SetWorktreeManager attaches the unified external Worktree Manager for `isolation: "worktree"` subagents.
+func (m *Manager) SetWorktreeManager(mgr *worktree.Manager) {
+	m.mu.Lock()
+	m.wtMgr = mgr
 	m.mu.Unlock()
 }
 
@@ -201,16 +210,39 @@ func (m *Manager) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 
 	effectiveDir := req.WorkDir
 	var branchName string
+	var worktreeID string
 	isWorktree := false
 
+	m.mu.Lock()
+	wtMgr := m.wtMgr
+	m.mu.Unlock()
+
 	if !readOnly && req.Isolation == "worktree" && req.WorkDir != "" {
-		wtDir, br, err := createGitWorktree(ctx, req.WorkDir, subID)
-		if err != nil {
-			return "", fmt.Errorf("git worktree isolation failed: %w", err)
+		if wtMgr != nil && wtMgr.Config().Enabled {
+			wtRec, err := wtMgr.Create(ctx, worktree.CreateOptions{
+				RepoPath:           req.WorkDir,
+				Name:               subID,
+				BaseRefMode:        "local_head",
+				Origin:             "subagent",
+				CreatedBySessionID: req.ParentSessionID,
+				WaitForSetup:       true,
+			})
+			if err != nil {
+				return "", fmt.Errorf("git worktree isolation failed: %w", err)
+			}
+			effectiveDir = wtRec.WorktreePath
+			branchName = wtRec.BranchName
+			worktreeID = wtRec.ID
+			isWorktree = true
+		} else {
+			wtDir, br, err := createGitWorktree(ctx, req.WorkDir, subID)
+			if err != nil {
+				return "", fmt.Errorf("git worktree isolation failed: %w", err)
+			}
+			effectiveDir = wtDir
+			branchName = br
+			isWorktree = true
 		}
-		effectiveDir = wtDir
-		branchName = br
-		isWorktree = true
 	}
 
 	if req.RunInBackground {
@@ -259,7 +291,25 @@ func (m *Manager) Spawn(ctx context.Context, req SpawnRequest) (string, error) {
 
 		wtNote := ""
 		if isWorktree {
-			wtNote = finalizeGitWorktree(req.WorkDir, effectiveDir, branchName)
+			if wtMgr != nil && worktreeID != "" {
+				if wtMgr.Config().AutoCleanupCleanOnExit {
+					rmErr := wtMgr.Remove(context.Background(), worktree.RemoveOptions{
+						WorktreeID:   worktreeID,
+						WorktreePath: effectiveDir,
+						RepoRootPath: req.WorkDir,
+						BranchName:   branchName,
+						DeleteBranch: true,
+						Force:        false,
+					})
+					if rmErr != nil {
+						wtNote = fmt.Sprintf("[Worktree isolation preserved changes at %s on branch %s (id: %s)]", effectiveDir, branchName, worktreeID)
+					}
+				} else {
+					wtNote = fmt.Sprintf("[Worktree isolation preserved at %s on branch %s (id: %s)]", effectiveDir, branchName, worktreeID)
+				}
+			} else {
+				wtNote = finalizeGitWorktree(req.WorkDir, effectiveDir, branchName)
+			}
 		}
 		finalOut := summary
 		if wtNote != "" {

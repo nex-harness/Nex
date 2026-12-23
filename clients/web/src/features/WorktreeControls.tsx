@@ -1,0 +1,571 @@
+import {
+  ArrowLeftRight,
+  ChevronDown,
+  Copy,
+  ExternalLink,
+  GitBranch,
+  GitMerge,
+  GitPullRequest,
+  Home,
+  Pin,
+  PinOff,
+  RefreshCw,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useNexStore } from '../core/store';
+import { RepoRefsInfo } from '../core/types';
+import { formatMsg } from '../i18n/messages';
+
+/**
+ * Interactive header pill shown in ConversationPane for worktree sessions (full landing menu)
+ * or local git sessions (quick Handoff -> Worktree).
+ */
+export function WorktreeHeaderControl({ sessionId }: { sessionId: string }) {
+  const locale = useNexStore((s) => s.locale);
+  const sess = useNexStore((s) => s.sessions.find((it) => it.id === sessionId));
+  const worktrees = useNexStore((s) => s.worktrees);
+  const gitSummary = useNexStore((s) => s.gitSummary);
+  const applyWorktree = useNexStore((s) => s.applyWorktree);
+  const syncWorktreeBase = useNexStore((s) => s.syncWorktreeBase);
+  const mergeWorktree = useNexStore((s) => s.mergeWorktree);
+  const pushWorktree = useNexStore((s) => s.pushWorktree);
+  const createWorktreePR = useNexStore((s) => s.createWorktreePR);
+  const materializeWorktreeBranch = useNexStore((s) => s.materializeWorktreeBranch);
+  const updateWorktreeMeta = useNexStore((s) => s.updateWorktreeMeta);
+  const removeWorktree = useNexStore((s) => s.removeWorktree);
+  const retryWorktreeSetup = useNexStore((s) => s.retryWorktreeSetup);
+  const handoffSession = useNexStore((s) => s.handoffSession);
+  const openRightTab = useNexStore((s) => s.openRightTab);
+  const loadWorktreeDiff = useNexStore((s) => s.loadWorktreeDiff);
+
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const wt = useMemo(
+    () => (sess?.worktree_id ? worktrees.find((w) => w.id === sess.worktree_id) : undefined),
+    [sess?.worktree_id, worktrees],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [open]);
+
+  if (!sess) return null;
+
+  const notify = (ok: boolean, text: string) => {
+    setFeedback({ ok, text });
+    window.setTimeout(() => setFeedback((cur) => (cur?.text === text ? null : cur)), 4500);
+  };
+
+  // Local git session: show compact Handoff -> Worktree button when in a Git repo.
+  if (!sess.worktree_id) {
+    if (!gitSummary?.is_git_repo) return null;
+    return (
+      <div className="nex-no-drag relative" ref={menuRef}>
+        <button
+          type="button"
+          data-testid="session-move-to-worktree-btn"
+          disabled={busy}
+          title={formatMsg(locale, 'worktree.handoffToWorktree')}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              const res = await handoffSession(sess.id, {
+                direction: 'to_worktree',
+                carry_dirty: (gitSummary?.changed_files || 0) > 0,
+              });
+              if (res.ok) {
+                notify(true, formatMsg(locale, 'worktree.handoffSuccess'));
+              } else {
+                notify(false, res.message || '');
+              }
+            } catch (err) {
+              notify(false, formatMsg(locale, 'worktree.actionFailed', { error: err instanceof Error ? err.message : String(err) }));
+            } finally {
+              setBusy(false);
+            }
+          }}
+          className="inline-flex h-7 items-center gap-1 rounded-lg border border-border/80 px-2 text-ui-xs text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground disabled:opacity-50"
+        >
+          <GitBranch className="size-3" />
+          <span className="hidden sm:inline">{formatMsg(locale, 'worktree.handoffToWorktree')}</span>
+        </button>
+      </div>
+    );
+  }
+
+  const branchLabel = wt?.branch_name || formatMsg(locale, 'worktree.detached');
+
+  return (
+    <div className="nex-no-drag relative" ref={menuRef}>
+      <button
+        type="button"
+        data-testid="session-worktree-pill"
+        onClick={() => setOpen((v) => !v)}
+        className="inline-flex h-7 max-w-[200px] items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-2 font-mono text-ui-xs text-primary transition-colors hover:bg-primary/15"
+      >
+        <GitBranch className="size-3 shrink-0" />
+        <span className="truncate">{branchLabel}</span>
+        {wt?.setup_status === 'running' && <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-warning" />}
+        {wt?.setup_status === 'failed' && <span className="size-1.5 shrink-0 rounded-full bg-destructive" />}
+        <ChevronDown className="size-3 shrink-0 opacity-70" />
+      </button>
+
+      {open && (
+        <div
+          data-testid="session-worktree-menu"
+          className="absolute left-0 top-9 z-50 w-64 rounded-xl border border-border bg-popover p-1.5 text-ui-xs shadow-lg"
+        >
+          <div className="border-b border-border/60 px-2 py-1.5">
+            <div className="flex items-center justify-between gap-1 font-mono font-medium text-foreground">
+              <span className="truncate">{branchLabel}</span>
+              {wt?.pr_url && (
+                <a
+                  href={wt.pr_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex shrink-0 items-center gap-0.5 text-primary hover:underline"
+                >
+                  <GitPullRequest className="size-3" />
+                  <span>#{wt.pr_number}</span>
+                  <ExternalLink className="size-2.5" />
+                </a>
+              )}
+            </div>
+            {wt?.base_ref && (
+              <div className="mt-0.5 text-[11px] text-foreground-subtlest">
+                {formatMsg(locale, 'worktree.fromBase', { base: wt.base_ref })} ·{' '}
+                {formatMsg(locale, 'worktree.aheadBehind', { ahead: wt.ahead_count || 0, behind: wt.behind_count || 0 })}
+              </div>
+            )}
+          </div>
+
+          {feedback && (
+            <div
+              className={`mx-1 my-1 rounded-md px-2 py-1 text-[11px] ${
+                feedback.ok ? 'bg-success/10 text-success' : 'bg-destructive/10 text-destructive'
+              }`}
+            >
+              {feedback.text}
+            </div>
+          )}
+
+          <div className="mt-1 space-y-0.5">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setOpen(false);
+                if (wt) {
+                  void openRightTab('review').then(() => loadWorktreeDiff(wt.id, 'branch_vs_base'));
+                }
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-foreground hover:bg-hover"
+            >
+              <GitBranch className="size-3.5 text-foreground-subtle" />
+              <span>{formatMsg(locale, 'worktree.openDiff')}</span>
+            </button>
+
+            {wt && wt.branch_mode === 'detached' && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  await materializeWorktreeBranch(wt.id);
+                  setBusy(false);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-foreground hover:bg-hover"
+              >
+                <GitBranch className="size-3.5 text-primary" />
+                <span>{formatMsg(locale, 'worktree.materializeBranch')}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={busy || !wt}
+              onClick={async () => {
+                if (!wt) return;
+                setBusy(true);
+                try {
+                  const res = await syncWorktreeBase(wt.id, { strategy: 'rebase', fetch: true });
+                  notify(res.ok, res.ok ? formatMsg(locale, 'worktree.syncSuccess', { base: wt.base_ref || 'base' }) : res.output || '');
+                } catch (err) {
+                  notify(false, formatMsg(locale, 'worktree.actionFailed', { error: err instanceof Error ? err.message : String(err) }));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-foreground hover:bg-hover"
+            >
+              <RefreshCw className="size-3.5 text-foreground-subtle" />
+              <span>{formatMsg(locale, 'worktree.syncRebase')}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy || !wt}
+              onClick={async () => {
+                if (!wt) return;
+                setBusy(true);
+                try {
+                  const res = await applyWorktree(wt.id, { scope: 'all' });
+                  notify(
+                    res.ok,
+                    res.ok
+                      ? formatMsg(locale, 'worktree.applySuccess', { count: res.applied_files })
+                      : formatMsg(locale, 'worktree.applyConflict', { message: res.message || '' }),
+                  );
+                } catch (err) {
+                  notify(false, formatMsg(locale, 'worktree.actionFailed', { error: err instanceof Error ? err.message : String(err) }));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-foreground hover:bg-hover"
+            >
+              <ArrowLeftRight className="size-3.5 text-foreground-subtle" />
+              <span>{formatMsg(locale, 'worktree.apply')}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy || !wt}
+              onClick={async () => {
+                if (!wt) return;
+                setBusy(true);
+                try {
+                  const res = await mergeWorktree(wt.id, { strategy: 'squash', auto_commit: true });
+                  notify(
+                    res.ok,
+                    res.ok
+                      ? formatMsg(locale, 'worktree.mergeSuccess', { branch: res.target_branch, commit: res.merge_commit || '' })
+                      : res.output || '',
+                  );
+                } catch (err) {
+                  notify(false, formatMsg(locale, 'worktree.actionFailed', { error: err instanceof Error ? err.message : String(err) }));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-foreground hover:bg-hover"
+            >
+              <GitMerge className="size-3.5 text-foreground-subtle" />
+              <span>{formatMsg(locale, 'worktree.mergeSquash')}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy || !wt}
+              onClick={async () => {
+                if (!wt) return;
+                setBusy(true);
+                try {
+                  const res = await createWorktreePR(wt.id, { title: sess.title || wt.name });
+                  if (res.pr_url) {
+                    notify(true, formatMsg(locale, 'worktree.prCreated', { url: res.pr_url }));
+                  } else if (res.compare_url) {
+                    notify(true, formatMsg(locale, 'worktree.prCompareFallback'));
+                    window.open(res.compare_url, '_blank', 'noopener,noreferrer');
+                  } else {
+                    const p = await pushWorktree(wt.id, { set_upstream: true });
+                    notify(true, formatMsg(locale, 'worktree.pushSuccess', { branch: p.branch_name }));
+                  }
+                } catch (err) {
+                  notify(false, formatMsg(locale, 'worktree.actionFailed', { error: err instanceof Error ? err.message : String(err) }));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-foreground hover:bg-hover"
+            >
+              <Upload className="size-3.5 text-foreground-subtle" />
+              <span>{formatMsg(locale, 'worktree.createPR')}</span>
+            </button>
+
+            <div className="my-1 border-t border-border/60" />
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  const res = await handoffSession(sess.id, { direction: 'to_local', remove_after: false });
+                  if (res.ok) {
+                    setOpen(false);
+                  } else {
+                    notify(false, res.message || '');
+                  }
+                } catch (err) {
+                  notify(false, formatMsg(locale, 'worktree.actionFailed', { error: err instanceof Error ? err.message : String(err) }));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-foreground hover:bg-hover"
+            >
+              <Home className="size-3.5 text-foreground-subtle" />
+              <span>{formatMsg(locale, 'worktree.handoffToLocal')}</span>
+            </button>
+
+            {wt && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(wt.worktree_path);
+                    notify(true, formatMsg(locale, 'worktree.copiedPath'));
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-foreground hover:bg-hover"
+                >
+                  <Copy className="size-3.5 text-foreground-subtle" />
+                  <span>{formatMsg(locale, 'worktree.copyPath')}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    void updateWorktreeMeta(wt.id, {
+                      keep_policy: wt.keep_policy === 'pinned' ? 'auto' : 'pinned',
+                    })
+                  }
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-foreground hover:bg-hover"
+                >
+                  {wt.keep_policy === 'pinned' ? (
+                    <PinOff className="size-3.5 text-primary" />
+                  ) : (
+                    <Pin className="size-3.5 text-foreground-subtle" />
+                  )}
+                  <span>
+                    {wt.keep_policy === 'pinned' ? formatMsg(locale, 'worktree.unpin') : formatMsg(locale, 'worktree.pin')}
+                  </span>
+                </button>
+
+                {wt.setup_status === 'failed' && (
+                  <button
+                    type="button"
+                    onClick={() => void retryWorktreeSetup(wt.id)}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-warning hover:bg-hover"
+                  >
+                    <RefreshCw className="size-3.5" />
+                    <span>{formatMsg(locale, 'worktree.setupRetry')}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    const res = await removeWorktree(wt.id, { deleteBranch: true });
+                    if (res.conflict) {
+                      const forceRes = await removeWorktree(wt.id, { force: true, deleteBranch: true });
+                      if (!forceRes.ok) notify(false, forceRes.error || '');
+                      else setOpen(false);
+                    } else if (!res.ok) {
+                      notify(false, res.error || '');
+                    } else {
+                      setOpen(false);
+                    }
+                    setBusy(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-destructive hover:bg-destructive/10"
+                >
+                  <Trash2 className="size-3.5" />
+                  <span>{formatMsg(locale, 'worktree.delete')}</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Compact [Local | Worktree] selector shown in the draft (new conversation) composer.
+ */
+export function WorktreeDraftBar() {
+  const locale = useNexStore((s) => s.locale);
+  const activeSessionId = useNexStore((s) => s.activeSessionId);
+  const selectedRunnerId = useNexStore((s) => s.selectedRunnerId);
+  const selectedRunnerOnline = useNexStore(
+    (s) => s.runners.find((r) => r.id === s.selectedRunnerId)?.status === 'online',
+  );
+  const selectedWorkspacePath = useNexStore((s) => s.selectedWorkspacePath);
+  const worktrees = useNexStore((s) => s.worktrees);
+  const draftWorktreeMode = useNexStore((s) => s.draftWorktreeMode);
+  const draftWorktreeId = useNexStore((s) => s.draftWorktreeId);
+  const draftWorktreeName = useNexStore((s) => s.draftWorktreeName);
+  const draftWorktreeBaseRef = useNexStore((s) => s.draftWorktreeBaseRef);
+  const draftWorktreeBranchMode = useNexStore((s) => s.draftWorktreeBranchMode);
+  const draftWorktreeCarryDirty = useNexStore((s) => s.draftWorktreeCarryDirty);
+  const setDraftWorktreeConfig = useNexStore((s) => s.setDraftWorktreeConfig);
+  const loadWorktreeRefs = useNexStore((s) => s.loadWorktreeRefs);
+
+  const [refs, setRefs] = useState<RepoRefsInfo | null>(null);
+
+  useEffect(() => {
+    if (activeSessionId || !selectedRunnerId || !selectedRunnerOnline || !selectedWorkspacePath) {
+      setRefs(null);
+      return;
+    }
+    let cancelled = false;
+    void loadWorktreeRefs(selectedRunnerId, selectedWorkspacePath).then((r) => {
+      if (!cancelled) {
+        setRefs(r);
+        if (r?.recommended_base && !useNexStore.getState().draftWorktreeBaseRef) {
+          setDraftWorktreeConfig({ draftWorktreeBaseRef: r.recommended_base });
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSessionId, selectedRunnerId, selectedRunnerOnline, selectedWorkspacePath, loadWorktreeRefs, setDraftWorktreeConfig]);
+
+  const existingForRepo = useMemo(() => {
+    const repoRoot = refs?.repo_root_path || selectedWorkspacePath;
+    return worktrees.filter(
+      (w) => w.status !== 'removed' && w.runner_id === selectedRunnerId && w.repo_root_path === repoRoot,
+    );
+  }, [worktrees, selectedRunnerId, refs?.repo_root_path, selectedWorkspacePath]);
+
+  const baseChoices = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (v?: string) => {
+      if (v && !seen.has(v)) {
+        seen.add(v);
+        out.push(v);
+      }
+    };
+    add(refs?.recommended_base);
+    add(refs?.default_remote_ref);
+    add(refs?.current_branch);
+    (refs?.local_branches || []).forEach(add);
+    (refs?.remote_branches || []).slice(0, 12).forEach(add);
+    return out;
+  }, [refs]);
+
+  if (activeSessionId || (!refs?.is_git_repo && draftWorktreeMode !== 'worktree')) {
+    return null;
+  }
+
+  return (
+    <div
+      data-testid="worktree-draft-bar"
+      className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-border/70 bg-card/60 px-2.5 py-1.5 text-ui-xs"
+    >
+      {/* Segmented Local | Worktree toggle */}
+      <div className="inline-flex rounded-lg border border-border bg-background p-0.5">
+        <button
+          type="button"
+          data-testid="worktree-mode-local"
+          onClick={() => setDraftWorktreeConfig({ draftWorktreeMode: 'local', draftWorktreeId: '' })}
+          className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-ui-xs transition-colors ${
+            draftWorktreeMode === 'local'
+              ? 'bg-selected font-medium text-foreground'
+              : 'text-foreground-subtle hover:text-foreground'
+          }`}
+        >
+          <Home className="size-3" />
+          <span>{formatMsg(locale, 'worktree.local')}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="worktree-mode-isolated"
+          onClick={() => setDraftWorktreeConfig({ draftWorktreeMode: 'worktree' })}
+          className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-ui-xs transition-colors ${
+            draftWorktreeMode === 'worktree'
+              ? 'bg-primary/15 font-medium text-primary'
+              : 'text-foreground-subtle hover:text-foreground'
+          }`}
+        >
+          <GitBranch className="size-3" />
+          <span>{formatMsg(locale, 'worktree.isolated')}</span>
+        </button>
+      </div>
+
+      {draftWorktreeMode === 'worktree' && (
+        <>
+          {existingForRepo.length > 0 && (
+            <select
+              data-testid="worktree-draft-attach-select"
+              value={draftWorktreeId}
+              onChange={(e) => setDraftWorktreeConfig({ draftWorktreeId: e.target.value })}
+              className="h-6 max-w-[170px] rounded-md border border-border bg-input px-1.5 text-ui-xs text-foreground"
+            >
+              <option value="">+ {formatMsg(locale, 'worktree.createNew')}</option>
+              {existingForRepo.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.branch_name || w.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {!draftWorktreeId && (
+            <>
+              <input
+                type="text"
+                data-testid="worktree-draft-name-input"
+                value={draftWorktreeName}
+                onChange={(e) => setDraftWorktreeConfig({ draftWorktreeName: e.target.value })}
+                placeholder={formatMsg(locale, 'worktree.namePlaceholder')}
+                className="h-6 w-40 rounded-md border border-border bg-input px-2 text-ui-xs text-foreground placeholder-foreground-subtlest"
+              />
+              {baseChoices.length > 0 && (
+                <select
+                  data-testid="worktree-draft-base-select"
+                  value={draftWorktreeBaseRef}
+                  onChange={(e) => setDraftWorktreeConfig({ draftWorktreeBaseRef: e.target.value })}
+                  className="h-6 max-w-[150px] rounded-md border border-border bg-input px-1.5 font-mono text-ui-xs text-foreground"
+                >
+                  {baseChoices.map((b) => (
+                    <option key={b} value={b}>
+                      {b}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <select
+                value={draftWorktreeBranchMode}
+                onChange={(e) =>
+                  setDraftWorktreeConfig({ draftWorktreeBranchMode: e.target.value as 'branch' | 'detached' | '' })
+                }
+                className="h-6 rounded-md border border-border bg-input px-1.5 text-ui-xs text-foreground"
+              >
+                <option value="">{formatMsg(locale, 'worktree.branchModeBranch')}</option>
+                <option value="detached">{formatMsg(locale, 'worktree.branchModeDetached')}</option>
+              </select>
+              <label className="inline-flex items-center gap-1 text-foreground-subtle">
+                <input
+                  type="checkbox"
+                  checked={draftWorktreeCarryDirty}
+                  onChange={(e) => setDraftWorktreeConfig({ draftWorktreeCarryDirty: e.target.checked })}
+                  className="rounded border-border"
+                />
+                <span>{formatMsg(locale, 'worktree.carryDirty')}</span>
+              </label>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -441,6 +442,14 @@ func (s *Store) ResolveEffectiveEnv(ctx context.Context, runnerID, workDir, trig
 	}
 
 	wsNorm := NormalizeWorkspaceKey(workDir)
+	repoRootNorm := ""
+	if strings.TrimSpace(workDir) != "" {
+		if abs, err := filepath.Abs(workDir); err == nil {
+			if _, commonDir := locateGitRootAndCommonDir(abs); commonDir != "" && filepath.Base(commonDir) == ".git" {
+				repoRootNorm = NormalizeWorkspaceKey(filepath.Dir(commonDir))
+			}
+		}
+	}
 	cronAllow := make(map[string]bool, len(cronCredentialIDs))
 	for _, cid := range cronCredentialIDs {
 		if strings.TrimSpace(cid) != "" {
@@ -484,7 +493,8 @@ func (s *Store) ResolveEffectiveEnv(ctx context.Context, runnerID, workDir, trig
 			continue
 		}
 		if c.Scope == "workspace" {
-			if wsNorm == "" || NormalizeWorkspaceKey(c.WorkspacePath) != wsNorm {
+			cNorm := NormalizeWorkspaceKey(c.WorkspacePath)
+			if cNorm == "" || (cNorm != wsNorm && (repoRootNorm == "" || cNorm != repoRootNorm)) {
 				continue
 			}
 		}

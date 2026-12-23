@@ -148,6 +148,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/sessions/search", s.handleSessionSearch)
 	s.mux.HandleFunc("/api/v1/sessions/import", s.handleSessionImport)
 	s.mux.HandleFunc("/api/v1/sessions/", s.handleSessionSubroutes)
+	s.mux.HandleFunc("/api/v1/worktrees", s.handleWorktrees)
+	s.mux.HandleFunc("/api/v1/worktrees/refs", s.handleWorktreeRefs)
+	s.mux.HandleFunc("/api/v1/worktrees/prune", s.handleWorktreesPrune)
+	s.mux.HandleFunc("/api/v1/worktrees/", s.handleWorktreeSubroutes)
+	s.mux.HandleFunc("/api/v1/settings/worktrees", s.handleWorktreeSettings)
 	s.mux.HandleFunc("/api/v1/archives", s.handleArchives)
 	s.mux.HandleFunc("/api/v1/archives/", s.handleArchiveSubroutes)
 	s.mux.HandleFunc("/api/v1/blobs/", s.handleBlobs)
@@ -357,6 +362,7 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 		prefs.WebSearchBackend = normalizeWebSearchBackend(prefs.WebSearchBackend)
 		prefs.WebSearchSearxURL = strings.TrimSpace(prefs.WebSearchSearxURL)
 		prefs.WebSearchProviderID = strings.TrimSpace(prefs.WebSearchProviderID)
+		normalizeWorktreePreferences(&prefs)
 		if err := s.store.SaveUserPreferences(r.Context(), prefs); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
@@ -1123,6 +1129,9 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 	}
 
 	switch action {
+	case "handoff":
+		s.handleSessionHandoff(w, r, sessID)
+		return
 	case "export-bundle":
 		if r.Method != http.MethodGet {
 			w.WriteHeader(http.StatusMethodNotAllowed)

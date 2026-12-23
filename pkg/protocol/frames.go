@@ -94,8 +94,12 @@ const (
 	TypeCredentialProbe      = "credential.probe"
 
 	// Remote Workspace (Files Tree, Preview, Git Diff) & Remote PTY Control
-	TypeWorkspaceReq  = "workspace.req"
-	TypeWorkspaceResp = "workspace.resp"
+	TypeWorkspaceReq   = "workspace.req"
+	TypeWorkspaceResp  = "workspace.resp"
+	TypeWorktreeReq    = "worktree.req"
+	TypeWorktreeResp   = "worktree.resp"
+	TypeWorktreeEvent  = "worktree.event"
+	TypeSessionUpdated = "session.updated"
 	TypePTYOpen       = "pty.open"
 	TypePTYOpened     = "pty.opened"
 	TypePTYResize     = "pty.resize"
@@ -576,6 +580,34 @@ type GoalConfigSync struct {
 	VerifierModelID          string `json:"verifier_model_id,omitempty"`
 }
 
+// WorktreeConfigSync carries Git Worktree settings from Server to Runner.
+type WorktreeConfigSync struct {
+	Enabled                bool     `json:"enabled"`
+	BaseDir                string   `json:"base_dir,omitempty"`
+	DefaultBaseRefMode     string   `json:"default_base_ref_mode,omitempty"` // "remote_head" | "local_head"
+	DefaultBranchMode      string   `json:"default_branch_mode,omitempty"`   // "branch" | "detached"
+	BranchPrefix           string   `json:"branch_prefix,omitempty"`         // default "nex/"
+	CopyIgnoredFiles       bool     `json:"copy_ignored_files"`
+	GlobalIncludePatterns  []string `json:"global_include_patterns,omitempty"`
+	RunSetupHooks          bool     `json:"run_setup_hooks"`
+	SetupTimeoutSec        int      `json:"setup_timeout_sec,omitempty"`
+	AutoCleanupCleanOnExit bool     `json:"auto_cleanup_clean_on_exit"`
+	AutoGCEnabled          bool     `json:"auto_gc_enabled"`
+	GCMaxCountPerRunner    int      `json:"gc_max_count_per_runner,omitempty"`
+	GCIdleHours            int      `json:"gc_idle_hours,omitempty"`
+	GCIntervalHours        int      `json:"gc_interval_hours,omitempty"`
+}
+
+// WorktreeEventPayload streams worktree lifecycle updates and setup logs from Runner -> Server -> Clients.
+type WorktreeEventPayload struct {
+	Kind       string                `json:"kind"` // "created" | "updated" | "removed" | "setup_log"
+	WorktreeID string                `json:"worktree_id"`
+	RunnerID   string                `json:"runner_id,omitempty"`
+	Worktree   *store.WorktreeRecord `json:"worktree,omitempty"`
+	Chunk      string                `json:"chunk,omitempty"`
+	SetupState string                `json:"setup_status,omitempty"`
+}
+
 // TurnLimitsConfigSync carries per-mode max-turn limits from Server to Runner.
 // 0 means unlimited for ChatMaxTurns / SubagentMaxTurns / CronMaxTurns.
 type TurnLimitsConfigSync struct {
@@ -654,6 +686,7 @@ type ConfigSnapshot struct {
 	MultimodalSettings   *MultimodalConfigSync                `json:"multimodal_settings,omitempty"`
 	WebSearchSettings    *WebSearchConfigSync                 `json:"web_search_settings,omitempty"`
 	GoalSettings         *GoalConfigSync                      `json:"goal_settings,omitempty"`
+	WorktreeSettings     *WorktreeConfigSync                  `json:"worktree_settings,omitempty"`
 	TurnLimits           *TurnLimitsConfigSync                `json:"turn_limits,omitempty"`
 	GlobalInstructions   *string                              `json:"global_instructions,omitempty"`
 }
@@ -714,6 +747,8 @@ type PromptPayload struct {
 	RunnerID          string            `json:"runner_id"`
 	PromptID          string            `json:"prompt_id,omitempty"`
 	WorkspacePath     string            `json:"workspace_path,omitempty"`
+	WorktreeID        string            `json:"worktree_id,omitempty"`
+	ProjectPath       string            `json:"project_path,omitempty"`
 	AgentProfileSlug  string            `json:"agent_profile_slug,omitempty"`
 	ProviderID        string            `json:"provider_id,omitempty"`
 	ModelID           string            `json:"model_id,omitempty"`
@@ -726,6 +761,15 @@ type PromptPayload struct {
 	ResumeGoalID      string            `json:"resume_goal_id,omitempty"`
 	ResumeObjective   string            `json:"resume_objective,omitempty"`
 	ResetGoalRounds   bool              `json:"reset_goal_rounds,omitempty"`
+}
+
+// SessionUpdatedPayload notifies Server / Clients that a session's metadata (e.g. worktree binding) changed live.
+type SessionUpdatedPayload struct {
+	SessionID     string `json:"session_id"`
+	RunnerID      string `json:"runner_id,omitempty"`
+	WorkspacePath string `json:"workspace_path,omitempty"`
+	WorktreeID    string `json:"worktree_id"`
+	ProjectPath   string `json:"project_path,omitempty"`
 }
 
 // PromptAckPayload confirms that a Runner received a session.prompt frame (sent before execution).

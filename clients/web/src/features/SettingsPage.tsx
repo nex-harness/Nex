@@ -13,6 +13,7 @@ import {
   Database,
   Eye,
   EyeOff,
+  GitBranch,
   Globe,
   GripVertical,
   HardDrive,
@@ -72,6 +73,7 @@ import { SettingsRemoteAccessSection } from './SettingsRemoteAccess';
 import { SettingsStorageBackupSection } from './SettingsStorageBackup';
 import { WebSearchSettingsSection } from './SettingsWebSearch';
 import { RunnersSettingsSection } from './SettingsRunners';
+import { SettingsWorktreesSection } from './SettingsWorktrees';
 
 /* -------------------------------------------------------------------------- */
 /* Shared settings primitives (also consumed by the sibling settings files)    */
@@ -181,6 +183,7 @@ const NAV_ITEMS: NavItem[] = [
 
   { id: 'providers', icon: Package, titleKey: 'settings.modelProvider.title', descKey: 'settings.modelProvider.desc', groupKey: 'settings.group.modelsAndInfra' },
   { id: 'runners', icon: HardDrive, titleKey: 'settings.remoteDevices.title', descKey: 'settings.remoteDevices.desc', groupKey: 'settings.group.modelsAndInfra' },
+  { id: 'worktrees', icon: GitBranch, titleKey: 'settings.worktrees.title', descKey: 'settings.worktrees.desc', groupKey: 'settings.group.modelsAndInfra' },
   { id: 'remote', icon: Radio, titleKey: 'settings.remote.title', descKey: 'settings.remote.desc', groupKey: 'settings.group.modelsAndInfra' },
   { id: 'credentials', icon: KeyRound, titleKey: 'settings.credentials.title', descKey: 'settings.credentials.desc', groupKey: 'settings.group.modelsAndInfra' },
 
@@ -381,6 +384,7 @@ export function SettingsPage() {
             />
           )}
           {activeMeta.id === 'runners' && <RunnersSettingsSection onFlash={showFlash} />}
+          {activeMeta.id === 'worktrees' && <SettingsWorktreesSection onFlash={showFlash} />}
           {activeMeta.id === 'credentials' && <SettingsCredentialsSection onFlash={showFlash} />}
           {activeMeta.id === 'remote' && <SettingsRemoteAccessSection onFlash={showFlash} />}
           {activeMeta.id === 'agents' && <AgentsSettingsSection onFlash={showFlash} />}

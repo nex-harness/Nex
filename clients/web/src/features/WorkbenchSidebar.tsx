@@ -864,6 +864,20 @@ const GitReviewPanel = memo(function GitReviewPanelImpl({
   onOpenFile: (rel: string) => void;
 }) {
   const locale = useNexStore((s) => s.locale);
+  const activeSessionId = useNexStore((s) => s.activeSessionId);
+  const activeSession = useNexStore((s) => s.sessions.find((it) => it.id === s.activeSessionId));
+  const activeWorktree = useNexStore((s) =>
+    activeSession?.worktree_id ? s.worktrees.find((w) => w.id === activeSession.worktree_id) : undefined,
+  );
+  const worktreeDiffMode = useNexStore((s) => s.worktreeDiffMode);
+  const worktreeDiffMeta = useNexStore((s) => s.worktreeDiffMeta);
+  const worktreeSetupLogs = useNexStore((s) => s.worktreeSetupLogs);
+  const setWorktreeDiffMode = useNexStore((s) => s.setWorktreeDiffMode);
+  const applyWorktree = useNexStore((s) => s.applyWorktree);
+  const syncWorktreeBase = useNexStore((s) => s.syncWorktreeBase);
+  const mergeWorktree = useNexStore((s) => s.mergeWorktree);
+  const createWorktreePR = useNexStore((s) => s.createWorktreePR);
+  const retryWorktreeSetup = useNexStore((s) => s.retryWorktreeSetup);
   const gitStage = useNexStore((s) => s.gitStage);
   const gitUnstage = useNexStore((s) => s.gitUnstage);
   const gitDiscard = useNexStore((s) => s.gitDiscard);
@@ -881,6 +895,8 @@ const GitReviewPanel = memo(function GitReviewPanelImpl({
   const [newBranchName, setNewBranchName] = useState('');
   const [toggledFiles, setToggledFiles] = useState<Record<string, boolean>>({});
   const [bulkExpand, setBulkExpand] = useState<boolean | null>(null);
+  const [wtActionMsg, setWtActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [wtLogOpen, setWtLogOpen] = useState(false);
   const didMountFetchRef = useRef(false);
 
   useEffect(() => {
@@ -952,6 +968,211 @@ const GitReviewPanel = memo(function GitReviewPanelImpl({
 
   return (
     <div className="flex flex-col">
+      {/* Worktree Context Bar: Setup Status + Diff Mode (Working vs Branch-vs-Base) + Landing Actions */}
+      {activeWorktree && activeSessionId && (
+        <div
+          data-testid="workbench-worktree-bar"
+          className="space-y-1.5 border-b border-border/60 bg-primary/[0.04] px-3 py-2 text-ui-xs"
+        >
+          {(activeWorktree.setup_status === 'running' || activeWorktree.setup_status === 'failed') && (
+            <div
+              className={`rounded-md border px-2 py-1 text-[11px] ${
+                activeWorktree.setup_status === 'failed'
+                  ? 'border-destructive/30 bg-destructive/10 text-destructive'
+                  : 'border-border bg-background text-foreground-subtle'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span>
+                  {activeWorktree.setup_status === 'failed'
+                    ? formatMsg(locale, 'worktree.setupFailed')
+                    : formatMsg(locale, 'worktree.setupRunning')}
+                </span>
+                <div className="flex items-center gap-2">
+                  {(worktreeSetupLogs[activeWorktree.id] || activeWorktree.setup_log) && (
+                    <button type="button" onClick={() => setWtLogOpen((v) => !v)} className="underline">
+                      {wtLogOpen ? formatMsg(locale, 'worktree.setupHideLog') : formatMsg(locale, 'worktree.setupShowLog')}
+                    </button>
+                  )}
+                  {activeWorktree.setup_status === 'failed' && (
+                    <button
+                      type="button"
+                      onClick={() => void retryWorktreeSetup(activeWorktree.id)}
+                      className="underline"
+                    >
+                      {formatMsg(locale, 'worktree.setupRetry')}
+                    </button>
+                  )}
+                </div>
+              </div>
+              {wtLogOpen && (
+                <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded bg-background p-1.5 font-mono text-[10px] text-foreground">
+                  {worktreeSetupLogs[activeWorktree.id] || activeWorktree.setup_log || ''}
+                </pre>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="inline-flex rounded-md border border-border bg-background p-0.5">
+              <button
+                type="button"
+                data-testid="wt-diff-mode-working"
+                onClick={() => void setWorktreeDiffMode('working')}
+                className={`rounded px-2 py-0.5 text-[11px] transition-colors ${
+                  worktreeDiffMode === 'working'
+                    ? 'bg-selected font-medium text-foreground'
+                    : 'text-foreground-subtle hover:text-foreground'
+                }`}
+              >
+                {formatMsg(locale, 'worktree.diffWorking')}
+              </button>
+              <button
+                type="button"
+                data-testid="wt-diff-mode-base"
+                onClick={() => void setWorktreeDiffMode('branch_vs_base')}
+                className={`rounded px-2 py-0.5 text-[11px] transition-colors ${
+                  worktreeDiffMode === 'branch_vs_base'
+                    ? 'bg-primary/15 font-medium text-primary'
+                    : 'text-foreground-subtle hover:text-foreground'
+                }`}
+              >
+                {formatMsg(locale, 'worktree.diffBranchVsBase')}
+              </button>
+            </div>
+            {(worktreeDiffMeta || activeWorktree.base_ref) && (
+              <span className="font-mono text-[11px] text-foreground-subtlest">
+                {formatMsg(locale, 'worktree.aheadBehind', {
+                  ahead: worktreeDiffMeta?.ahead_count ?? activeWorktree.ahead_count ?? 0,
+                  behind: worktreeDiffMeta?.behind_count ?? activeWorktree.behind_count ?? 0,
+                })}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={async () => {
+                setBusyAction(true);
+                setWtActionMsg(null);
+                try {
+                  const res = await applyWorktree(activeWorktree.id, { scope: 'all' });
+                  setWtActionMsg({
+                    ok: res.ok,
+                    text: res.ok
+                      ? formatMsg(locale, 'worktree.applySuccess', { count: res.applied_files })
+                      : formatMsg(locale, 'worktree.applyConflict', { message: res.message || '' }),
+                  });
+                } catch (err) {
+                  setWtActionMsg({
+                    ok: false,
+                    text: formatMsg(locale, 'worktree.actionFailed', { error: err instanceof Error ? err.message : String(err) }),
+                  });
+                } finally {
+                  setBusyAction(false);
+                }
+              }}
+              className="rounded-md border border-border bg-background px-2 py-0.5 text-[11px] text-foreground hover:bg-hover disabled:opacity-40"
+            >
+              {formatMsg(locale, 'worktree.apply')}
+            </button>
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={async () => {
+                setBusyAction(true);
+                setWtActionMsg(null);
+                try {
+                  const res = await syncWorktreeBase(activeWorktree.id, { strategy: 'rebase', fetch: true });
+                  setWtActionMsg({
+                    ok: res.ok,
+                    text: res.ok
+                      ? formatMsg(locale, 'worktree.syncSuccess', { base: activeWorktree.base_ref || 'base' })
+                      : res.output || '',
+                  });
+                } catch (err) {
+                  setWtActionMsg({
+                    ok: false,
+                    text: formatMsg(locale, 'worktree.actionFailed', { error: err instanceof Error ? err.message : String(err) }),
+                  });
+                } finally {
+                  setBusyAction(false);
+                }
+              }}
+              className="rounded-md border border-border bg-background px-2 py-0.5 text-[11px] text-foreground hover:bg-hover disabled:opacity-40"
+            >
+              {formatMsg(locale, 'worktree.syncBase')}
+            </button>
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={async () => {
+                setBusyAction(true);
+                setWtActionMsg(null);
+                try {
+                  const res = await mergeWorktree(activeWorktree.id, { strategy: 'squash', auto_commit: true });
+                  setWtActionMsg({
+                    ok: res.ok,
+                    text: res.ok
+                      ? formatMsg(locale, 'worktree.mergeSuccess', { branch: res.target_branch, commit: res.merge_commit || '' })
+                      : res.output || '',
+                  });
+                } catch (err) {
+                  setWtActionMsg({
+                    ok: false,
+                    text: formatMsg(locale, 'worktree.actionFailed', { error: err instanceof Error ? err.message : String(err) }),
+                  });
+                } finally {
+                  setBusyAction(false);
+                }
+              }}
+              className="rounded-md border border-border bg-background px-2 py-0.5 text-[11px] text-foreground hover:bg-hover disabled:opacity-40"
+            >
+              {formatMsg(locale, 'worktree.merge')}
+            </button>
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={async () => {
+                setBusyAction(true);
+                setWtActionMsg(null);
+                try {
+                  const res = await createWorktreePR(activeWorktree.id, { title: activeSession?.title || activeWorktree.name });
+                  if (res.pr_url) {
+                    setWtActionMsg({ ok: true, text: formatMsg(locale, 'worktree.prCreated', { url: res.pr_url }) });
+                  } else if (res.compare_url) {
+                    setWtActionMsg({ ok: true, text: formatMsg(locale, 'worktree.prCompareFallback') });
+                    window.open(res.compare_url, '_blank', 'noopener,noreferrer');
+                  }
+                } catch (err) {
+                  setWtActionMsg({
+                    ok: false,
+                    text: formatMsg(locale, 'worktree.actionFailed', { error: err instanceof Error ? err.message : String(err) }),
+                  });
+                } finally {
+                  setBusyAction(false);
+                }
+              }}
+              className="rounded-md border border-border bg-background px-2 py-0.5 text-[11px] text-foreground hover:bg-hover disabled:opacity-40"
+            >
+              {formatMsg(locale, 'worktree.createPR')}
+            </button>
+          </div>
+
+          {wtActionMsg && (
+            <div
+              className={`rounded px-2 py-1 text-[11px] ${
+                wtActionMsg.ok ? 'bg-success/10 text-success' : 'bg-destructive/10 text-destructive'
+              }`}
+            >
+              {wtActionMsg.text}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Header: Branch Switcher + Stats + Stage All / Refresh */}
       <div className="relative flex items-center justify-between gap-2 border-b border-border/60 px-3 py-2 text-ui-sm">
         <div className="flex min-w-0 items-center gap-2">

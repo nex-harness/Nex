@@ -68,6 +68,18 @@ import {
   UserPreferences,
   WorkbenchTab,
   WorkbenchTabKind,
+  WorktreeApplyResult,
+  WorktreeDiffBaseResult,
+  WorktreeEventPayload,
+  WorktreeHandoffResult,
+  WorktreeMergeResult,
+  WorktreePRResult,
+  WorktreePruneResult,
+  WorktreePushResult,
+  WorktreeRecord,
+  WorktreeSettings,
+  WorktreeSyncBaseResult,
+  RepoRefsInfo,
 } from './types';
 import { wsClient } from './wsClient';
 
@@ -586,6 +598,7 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionId>([
   'appearance',
   'providers',
   'runners',
+  'worktrees',
   'credentials',
   'remote',
   'browser',
@@ -945,6 +958,18 @@ export interface AppState {
   mcpServers: MCPServerRecord[];
   cronJobs: CronJobRecord[];
   credentials: CredentialRecord[];
+  worktrees: WorktreeRecord[];
+  worktreeSettings: WorktreeSettings | null;
+  worktreeSetupLogs: Record<string, string>;
+  draftWorktreeMode: 'local' | 'worktree';
+  draftWorktreeId: string;
+  draftWorktreeName: string;
+  draftWorktreeBaseRef: string;
+  draftWorktreeBranchMode: 'branch' | 'detached' | '';
+  draftWorktreeCarryDirty: boolean;
+  draftWorktreeCreating: boolean;
+  worktreeDiffMode: 'working' | 'branch_vs_base';
+  worktreeDiffMeta: { base_ref?: string; base_commit?: string; ahead_count?: number; behind_count?: number } | null;
   todaySummary: UsageSummary | null;
 
   selectedRunnerId: string;
@@ -1149,6 +1174,52 @@ export interface AppState {
   gitCommit: (message: string) => Promise<{ ok: boolean; commit?: string; error?: string }>;
   gitListBranches: () => Promise<{ current: string; branches: string[] }>;
   gitCheckout: (branch: string, createBranch?: boolean) => Promise<{ ok: boolean; error?: string }>;
+  setDraftWorktreeConfig: (patch: Partial<{
+    draftWorktreeMode: 'local' | 'worktree';
+    draftWorktreeId: string;
+    draftWorktreeName: string;
+    draftWorktreeBaseRef: string;
+    draftWorktreeBranchMode: 'branch' | 'detached' | '';
+    draftWorktreeCarryDirty: boolean;
+  }>) => void;
+  startNewConversationInWorktree: (wt: WorktreeRecord) => void;
+  loadWorktrees: (opts?: { runnerId?: string; repoRootPath?: string; reconcile?: boolean; includeExternal?: boolean }) => Promise<WorktreeRecord[]>;
+  loadWorktreeRefs: (runnerId: string, repoPath: string) => Promise<RepoRefsInfo | null>;
+  loadWorktreeSettings: () => Promise<WorktreeSettings | null>;
+  saveWorktreeSettings: (cfg: WorktreeSettings) => Promise<WorktreeSettings | null>;
+  createWorktree: (req: {
+    runner_id: string;
+    repo_path: string;
+    name?: string;
+    base_ref?: string;
+    branch_mode?: string;
+    checkout_branch?: string;
+    carry_dirty?: boolean;
+    attach_session_id?: string;
+  }) => Promise<WorktreeRecord>;
+  updateWorktreeMeta: (id: string, patch: { name?: string; keep_policy?: 'auto' | 'pinned' }) => Promise<WorktreeRecord | null>;
+  removeWorktree: (id: string, opts?: { force?: boolean; deleteBranch?: boolean }) => Promise<{ ok: boolean; conflict?: boolean; error?: string }>;
+  pruneWorktrees: (runnerId: string, repoPath?: string, scope?: 'orphaned' | 'merged' | 'clean_stale') => Promise<WorktreePruneResult | null>;
+  retryWorktreeSetup: (id: string) => Promise<WorktreeRecord | null>;
+  materializeWorktreeBranch: (id: string, branchName?: string) => Promise<WorktreeRecord | null>;
+  setWorktreeDiffMode: (mode: 'working' | 'branch_vs_base') => Promise<void>;
+  loadWorktreeDiff: (id: string, mode?: 'working' | 'branch_vs_base', relPath?: string) => Promise<WorktreeDiffBaseResult | null>;
+  applyWorktree: (id: string, opts?: { scope?: 'all' | 'committed' | 'working'; remove_after?: boolean; force?: boolean }) => Promise<WorktreeApplyResult>;
+  syncWorktreeBase: (id: string, opts?: { strategy?: 'rebase' | 'merge'; base_ref?: string; fetch?: boolean }) => Promise<WorktreeSyncBaseResult>;
+  mergeWorktree: (id: string, opts?: { target_branch?: string; strategy?: 'squash' | 'merge' | 'ff'; commit_message?: string; auto_commit?: boolean; remove_after?: boolean }) => Promise<WorktreeMergeResult>;
+  pushWorktree: (id: string, opts?: { remote?: string; branch_name?: string; set_upstream?: boolean; force_with_lease?: boolean }) => Promise<WorktreePushResult>;
+  createWorktreePR: (id: string, opts?: { title?: string; body?: string; base_branch?: string; draft?: boolean }) => Promise<WorktreePRResult>;
+  refreshWorktreePR: (id: string) => Promise<WorktreePRResult | null>;
+  handoffSession: (sessionId: string, req: {
+    direction: 'to_local' | 'to_worktree';
+    name?: string;
+    base_ref?: string;
+    branch_mode?: string;
+    carry_dirty?: boolean;
+    clean_source_dirty?: boolean;
+    remove_after?: boolean;
+    force?: boolean;
+  }) => Promise<WorktreeHandoffResult>;
   spawnBottomTerminal: () => Promise<void>;
   closeBottomTerminal: (id: string) => void;
   focusBottomTerminal: (id: string) => void;
@@ -1405,6 +1476,18 @@ export const useNexStore = create<AppState>((set, get) => ({
   mcpServers: [],
   cronJobs: [],
   credentials: [],
+  worktrees: [],
+  worktreeSettings: null,
+  worktreeSetupLogs: {},
+  draftWorktreeMode: 'local',
+  draftWorktreeId: '',
+  draftWorktreeName: '',
+  draftWorktreeBaseRef: '',
+  draftWorktreeBranchMode: '',
+  draftWorktreeCarryDirty: false,
+  draftWorktreeCreating: false,
+  worktreeDiffMode: 'working',
+  worktreeDiffMeta: null,
   todaySummary: null,
 
   selectedRunnerId: '',
@@ -2871,6 +2954,76 @@ export const useNexStore = create<AppState>((set, get) => ({
           void get().refreshRegistries();
           return;
         }
+        if (env.type === 'worktree.event' && env.payload) {
+          const ev = env.payload as WorktreeEventPayload;
+          set((state) => {
+            if (ev.kind === 'setup_log' && ev.worktree_id && ev.chunk) {
+              const prevLog = state.worktreeSetupLogs[ev.worktree_id] || '';
+              return {
+                worktreeSetupLogs: {
+                  ...state.worktreeSetupLogs,
+                  [ev.worktree_id]: (prevLog + ev.chunk).slice(-32768),
+                },
+                worktrees: state.worktrees.map((w) =>
+                  w.id === ev.worktree_id && ev.setup_status
+                    ? { ...w, setup_status: ev.setup_status }
+                    : w,
+                ),
+              };
+            }
+            if (ev.kind === 'removed' && ev.worktree_id) {
+              const nextLogs = { ...state.worktreeSetupLogs };
+              delete nextLogs[ev.worktree_id];
+              return {
+                worktrees: state.worktrees.filter((w) => w.id !== ev.worktree_id),
+                worktreeSetupLogs: nextLogs,
+              };
+            }
+            if ((ev.kind === 'created' || ev.kind === 'updated') && ev.worktree) {
+              const wt = ev.worktree;
+              const exists = state.worktrees.some((w) => w.id === wt.id);
+              return {
+                worktrees: exists
+                  ? state.worktrees.map((w) => (w.id === wt.id ? { ...w, ...wt } : w))
+                  : [wt, ...state.worktrees],
+                ...(wt.setup_log
+                  ? { worktreeSetupLogs: { ...state.worktreeSetupLogs, [wt.id]: wt.setup_log } }
+                  : {}),
+              };
+            }
+            return {};
+          });
+          return;
+        }
+        if (env.type === 'session.updated' && env.payload) {
+          const p = env.payload as {
+            session_id?: string;
+            workspace_path?: string;
+            worktree_id?: string;
+            project_path?: string;
+          };
+          const sid = p.session_id || env.session_id || '';
+          if (sid) {
+            const isActive = get().activeSessionId === sid;
+            set((state) => ({
+              sessions: state.sessions.map((it) =>
+                it.id === sid
+                  ? {
+                      ...it,
+                      workspace_path: p.workspace_path || it.workspace_path,
+                      worktree_id: p.worktree_id ?? '',
+                      project_path: p.project_path || it.project_path,
+                    }
+                  : it,
+              ),
+              ...(isActive && p.workspace_path ? { selectedWorkspacePath: p.workspace_path } : {}),
+            }));
+            if (isActive) {
+              void get().refreshGitSummary(true);
+            }
+          }
+          return;
+        }
         if (env.type === 'client.notify' && env.payload) {
           const payload = env.payload as ClientNotificationPayload;
           if (payload.kind === 'task_completed' && payload.session_id) {
@@ -3211,7 +3364,7 @@ export const useNexStore = create<AppState>((set, get) => ({
 
   refreshInitialData: async () => {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai';
-    const [runners, providers, models, prefs, allSessions, archives, todaySummary, appPlugins, agents] = await Promise.all([
+    const [runners, providers, models, prefs, allSessions, archives, todaySummary, appPlugins, agents, worktrees] = await Promise.all([
       apiFetch<RunnerRecord[]>('/api/v1/runners').catch(() => []),
       apiFetch<ProviderRecord[]>('/api/v1/providers').catch(() => []),
       apiFetch<ModelMeta[]>('/api/v1/models').catch(() => []),
@@ -3221,6 +3374,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       apiFetch<UsageSummary>(`/api/v1/stats?window=today&tz=${encodeURIComponent(tz)}`).catch(() => null),
       apiFetch<AppPluginRecord[]>('/api/v1/app-plugins').catch(() => []),
       apiFetch<ACPConfig[] | { agents?: ACPConfig[] }>('/api/v1/acp/agents').catch(() => []),
+      apiFetch<WorktreeRecord[]>('/api/v1/worktrees').catch(() => []),
     ]);
 
     const { sessions, childSessionsByParent } = splitSessionsAndChildren(allSessions || []);
@@ -3321,6 +3475,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         sessions: mergedSessions,
         childSessionsByParent,
         archivedSessions: archives || [],
+        worktrees: worktrees || [],
         todaySummary,
         selectedRunnerId: nextRunner,
         selectedWorkspacePath: state.selectedWorkspacePath || chosenRunnerObj?.workspace_default || '',
@@ -4068,6 +4223,40 @@ export const useNexStore = create<AppState>((set, get) => ({
     const effectiveThinkingEffort = resolveEffectiveEffort(activeModel, s.thinkingEffort);
     const storedEffort = encodeStoredEffort(effectiveThinkingEffort);
 
+    if (!sessionId && s.draftWorktreeMode === 'worktree' && !s.draftWorktreeId) {
+      if (s.draftWorktreeCreating) return;
+      const runnerObj = s.runners.find((r) => r.id === s.selectedRunnerId);
+      const baseRepoPath = s.selectedWorkspacePath || runnerObj?.workspace_default || '';
+      if (baseRepoPath) {
+        set({ draftWorktreeCreating: true });
+        void get()
+          .createWorktree({
+            runner_id: s.selectedRunnerId,
+            repo_path: baseRepoPath,
+            name: s.draftWorktreeName.trim() || undefined,
+            base_ref: s.draftWorktreeBaseRef.trim() || undefined,
+            branch_mode: s.draftWorktreeBranchMode || undefined,
+            carry_dirty: s.draftWorktreeCarryDirty,
+          })
+          .then((wt) => {
+            set({
+              draftWorktreeCreating: false,
+              draftWorktreeId: wt.id,
+              selectedWorkspacePath: wt.worktree_path,
+            });
+            get().sendPromptOrSteer(overrideText, mode, overrideAttachments);
+          })
+          .catch(() => {
+            set({ draftWorktreeCreating: false });
+          });
+        return;
+      }
+    }
+
+    let boundWorktreeId = '';
+    let boundProjectPath = '';
+    let effectiveWorkspacePath = s.selectedWorkspacePath || '';
+
     if (!sessionId) {
       sessionId = `sess_${crypto.randomUUID()}`;
       persistActiveSessionId(sessionId);
@@ -4076,6 +4265,15 @@ export const useNexStore = create<AppState>((set, get) => ({
       safeStorageSet(DRAFT_EFFORT_STORAGE_KEY, encodeStoredEffort(s.thinkingEffort));
       const nowMs = Date.now();
       const runnerObj = s.runners.find((r) => r.id === s.selectedRunnerId);
+      effectiveWorkspacePath = s.selectedWorkspacePath || runnerObj?.workspace_default || '';
+      if (s.draftWorktreeMode === 'worktree' && s.draftWorktreeId) {
+        const wtObj = s.worktrees.find((w) => w.id === s.draftWorktreeId);
+        if (wtObj) {
+          boundWorktreeId = wtObj.id;
+          boundProjectPath = wtObj.repo_root_path;
+          effectiveWorkspacePath = wtObj.worktree_path;
+        }
+      }
       const optimisticTitle =
         (promptText || text || attachments[0]?.name || 'New task').replace(/\s+/g, ' ').trim().slice(0, 60);
       const optimisticSession: SessionRecord = {
@@ -4083,7 +4281,9 @@ export const useNexStore = create<AppState>((set, get) => ({
         runner_id: s.selectedRunnerId,
         depth: 0,
         title: optimisticTitle,
-        workspace_path: s.selectedWorkspacePath || runnerObj?.workspace_default || '',
+        workspace_path: effectiveWorkspacePath,
+        worktree_id: boundWorktreeId || undefined,
+        project_path: boundProjectPath || undefined,
         agent_profile_slug: 'main',
         model_id: activeModel.id,
         provider_id: activeModel.provider_id,
@@ -4108,6 +4308,12 @@ export const useNexStore = create<AppState>((set, get) => ({
         return {
           mainView: 'workspace',
           activeSessionId: sessionId,
+          selectedWorkspacePath: effectiveWorkspacePath,
+          draftWorktreeMode: 'local',
+          draftWorktreeId: '',
+          draftWorktreeName: '',
+          draftWorktreeBaseRef: '',
+          draftWorktreeCarryDirty: false,
           permissionMode: effectivePermMode,
           acpMode: effectiveAcpMode || s.acpMode,
           draftProviderId: activeModel.provider_id,
@@ -4124,6 +4330,12 @@ export const useNexStore = create<AppState>((set, get) => ({
         };
       });
     } else {
+      const existingSess = s.sessions.find((it) => it.id === sessionId);
+      if (existingSess) {
+        boundWorktreeId = existingSess.worktree_id || '';
+        boundProjectPath = existingSess.project_path || '';
+        effectiveWorkspacePath = existingSess.workspace_path || effectiveWorkspacePath;
+      }
       const nowMs = Date.now();
       set((prev) => {
         let nextUnread = prev.unreadSessionIds;
@@ -4173,7 +4385,9 @@ export const useNexStore = create<AppState>((set, get) => ({
       session_id: sessionId,
       runner_id: s.selectedRunnerId,
       prompt_id: promptId,
-      workspace_path: s.selectedWorkspacePath || undefined,
+      workspace_path: effectiveWorkspacePath || s.selectedWorkspacePath || undefined,
+      worktree_id: boundWorktreeId || undefined,
+      project_path: boundProjectPath || undefined,
       provider_id: s.selectedProviderId,
       model_id: s.selectedModelId,
       thinking_effort: effectiveThinkingEffort,
@@ -5739,5 +5953,306 @@ export const useNexStore = create<AppState>((set, get) => ({
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
+  },
+
+  setDraftWorktreeConfig: (patch) => set(patch),
+
+  startNewConversationInWorktree: (wt) => {
+    get().startNewSession(wt.runner_id, wt.repo_root_path);
+    set({
+      selectedRunnerId: wt.runner_id,
+      selectedWorkspacePath: wt.worktree_path,
+      draftWorktreeMode: 'worktree',
+      draftWorktreeId: wt.id,
+      draftWorktreeName: wt.name,
+      draftWorktreeBaseRef: wt.base_ref || '',
+    });
+  },
+
+  loadWorktrees: async (opts) => {
+    const params = new URLSearchParams();
+    if (opts?.runnerId) params.set('runner_id', opts.runnerId);
+    if (opts?.repoRootPath) params.set('repo_root_path', opts.repoRootPath);
+    if (opts?.reconcile) params.set('reconcile', '1');
+    if (opts?.includeExternal) params.set('include_external', '1');
+    const qs = params.toString();
+    const list = await apiFetch<WorktreeRecord[]>(`/api/v1/worktrees${qs ? `?${qs}` : ''}`).catch(() => []);
+    if (!opts?.repoRootPath && !opts?.runnerId) {
+      set({ worktrees: list || [] });
+    } else if (Array.isArray(list)) {
+      set((state) => {
+        const fetchedIds = new Set(list.map((w) => w.id));
+        const kept = state.worktrees.filter((w) => {
+          if (fetchedIds.has(w.id)) return false;
+          if (opts?.runnerId && w.runner_id !== opts.runnerId) return true;
+          if (opts?.repoRootPath && w.repo_root_path !== opts.repoRootPath) return true;
+          return false;
+        });
+        return { worktrees: [...list, ...kept] };
+      });
+    }
+    return list || [];
+  },
+
+  loadWorktreeRefs: async (runnerId, repoPath) => {
+    if (!runnerId || !repoPath) return null;
+    try {
+      const qs = new URLSearchParams({ runner_id: runnerId, repo_path: repoPath }).toString();
+      return await apiFetch<RepoRefsInfo>(`/api/v1/worktrees/refs?${qs}`);
+    } catch {
+      return null;
+    }
+  },
+
+  loadWorktreeSettings: async () => {
+    try {
+      const cfg = await apiFetch<WorktreeSettings>('/api/v1/settings/worktrees');
+      set({ worktreeSettings: cfg });
+      return cfg;
+    } catch {
+      return null;
+    }
+  },
+
+  saveWorktreeSettings: async (cfg) => {
+    const saved = await apiFetch<WorktreeSettings>('/api/v1/settings/worktrees', {
+      method: 'PUT',
+      body: JSON.stringify(cfg),
+    });
+    set({ worktreeSettings: saved });
+    return saved;
+  },
+
+  createWorktree: async (req) => {
+    const created = await apiFetch<WorktreeRecord>('/api/v1/worktrees', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+    set((state) => ({
+      worktrees: [created, ...state.worktrees.filter((w) => w.id !== created.id)],
+    }));
+    return created;
+  },
+
+  updateWorktreeMeta: async (id, patch) => {
+    try {
+      const updated = await apiFetch<WorktreeRecord>(`/api/v1/worktrees/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      set((state) => ({
+        worktrees: state.worktrees.map((w) => (w.id === id ? { ...w, ...updated } : w)),
+      }));
+      return updated;
+    } catch {
+      return null;
+    }
+  },
+
+  removeWorktree: async (id, opts) => {
+    try {
+      const qs = new URLSearchParams();
+      if (opts?.force) qs.set('force', '1');
+      if (opts?.deleteBranch === false) qs.set('delete_branch', '0');
+      const query = qs.toString();
+      await apiFetch(`/api/v1/worktrees/${encodeURIComponent(id)}${query ? `?${query}` : ''}`, {
+        method: 'DELETE',
+      });
+      set((state) => ({
+        worktrees: state.worktrees.filter((w) => w.id !== id),
+      }));
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const conflict = msg.includes('pass force=true') || msg.includes('409');
+      return { ok: false, conflict, error: msg };
+    }
+  },
+
+  pruneWorktrees: async (runnerId, repoPath, scope = 'merged') => {
+    try {
+      const res = await apiFetch<WorktreePruneResult>('/api/v1/worktrees/prune', {
+        method: 'POST',
+        body: JSON.stringify({ runner_id: runnerId, repo_path: repoPath || '', scope }),
+      });
+      if (res?.removed_ids?.length) {
+        const removedSet = new Set(res.removed_ids);
+        set((state) => ({
+          worktrees: state.worktrees.filter((w) => !removedSet.has(w.id)),
+        }));
+      }
+      return res;
+    } catch {
+      return null;
+    }
+  },
+
+  retryWorktreeSetup: async (id) => {
+    try {
+      const updated = await apiFetch<WorktreeRecord>(`/api/v1/worktrees/${encodeURIComponent(id)}/retry-setup`, {
+        method: 'POST',
+      });
+      set((state) => ({
+        worktrees: state.worktrees.map((w) => (w.id === id ? { ...w, ...updated } : w)),
+      }));
+      return updated;
+    } catch {
+      return null;
+    }
+  },
+
+  materializeWorktreeBranch: async (id, branchName) => {
+    try {
+      const updated = await apiFetch<WorktreeRecord>(`/api/v1/worktrees/${encodeURIComponent(id)}/branch`, {
+        method: 'POST',
+        body: JSON.stringify({ branch_name: branchName || '' }),
+      });
+      set((state) => ({
+        worktrees: state.worktrees.map((w) => (w.id === id ? { ...w, ...updated } : w)),
+      }));
+      return updated;
+    } catch {
+      return null;
+    }
+  },
+
+  setWorktreeDiffMode: async (mode) => {
+    set({ worktreeDiffMode: mode });
+    const s = get();
+    const sess = s.sessions.find((it) => it.id === s.activeSessionId);
+    if (sess?.worktree_id && mode === 'branch_vs_base') {
+      await get().loadWorktreeDiff(sess.worktree_id, 'branch_vs_base');
+    } else {
+      set({ worktreeDiffMeta: null });
+      await get().refreshGitSummary(true);
+    }
+  },
+
+  loadWorktreeDiff: async (id, mode = 'branch_vs_base', relPath) => {
+    set({ gitDiffLoading: true });
+    try {
+      const qs = new URLSearchParams({ mode });
+      if (relPath) qs.set('rel_path', relPath);
+      const res = await apiFetch<WorktreeDiffBaseResult>(`/api/v1/worktrees/${encodeURIComponent(id)}/diff?${qs.toString()}`);
+      set({
+        gitDiffLoading: false,
+        gitSummary: res.summary,
+        worktreeDiffMode: mode === 'working' ? 'working' : 'branch_vs_base',
+        worktreeDiffMeta: {
+          base_ref: res.base_ref,
+          base_commit: res.base_commit,
+          ahead_count: res.ahead_count,
+          behind_count: res.behind_count,
+        },
+      });
+      return res;
+    } catch {
+      set({ gitDiffLoading: false });
+      return null;
+    }
+  },
+
+  applyWorktree: async (id, opts) => {
+    return apiFetch<WorktreeApplyResult>(`/api/v1/worktrees/${encodeURIComponent(id)}/apply`, {
+      method: 'POST',
+      body: JSON.stringify(opts || {}),
+    });
+  },
+
+  syncWorktreeBase: async (id, opts) => {
+    const res = await apiFetch<WorktreeSyncBaseResult>(`/api/v1/worktrees/${encodeURIComponent(id)}/sync-base`, {
+      method: 'POST',
+      body: JSON.stringify(opts || {}),
+    });
+    if (res.worktree) {
+      set((state) => ({
+        worktrees: state.worktrees.map((w) => (w.id === id ? { ...w, ...res.worktree! } : w)),
+      }));
+    }
+    return res;
+  },
+
+  mergeWorktree: async (id, opts) => {
+    const res = await apiFetch<WorktreeMergeResult>(`/api/v1/worktrees/${encodeURIComponent(id)}/merge`, {
+      method: 'POST',
+      body: JSON.stringify(opts || {}),
+    });
+    if (res.ok && res.removed) {
+      set((state) => ({ worktrees: state.worktrees.filter((w) => w.id !== id) }));
+    } else if (res.worktree) {
+      set((state) => ({
+        worktrees: state.worktrees.map((w) => (w.id === id ? { ...w, ...res.worktree! } : w)),
+      }));
+    }
+    return res;
+  },
+
+  pushWorktree: async (id, opts) => {
+    const res = await apiFetch<WorktreePushResult>(`/api/v1/worktrees/${encodeURIComponent(id)}/push`, {
+      method: 'POST',
+      body: JSON.stringify(opts || {}),
+    });
+    if (res.worktree) {
+      set((state) => ({
+        worktrees: state.worktrees.map((w) => (w.id === id ? { ...w, ...res.worktree! } : w)),
+      }));
+    }
+    return res;
+  },
+
+  createWorktreePR: async (id, opts) => {
+    const res = await apiFetch<WorktreePRResult>(`/api/v1/worktrees/${encodeURIComponent(id)}/pr`, {
+      method: 'POST',
+      body: JSON.stringify(opts || {}),
+    });
+    if (res.worktree) {
+      set((state) => ({
+        worktrees: state.worktrees.map((w) => (w.id === id ? { ...w, ...res.worktree! } : w)),
+      }));
+    }
+    return res;
+  },
+
+  refreshWorktreePR: async (id) => {
+    try {
+      const res = await apiFetch<WorktreePRResult>(`/api/v1/worktrees/${encodeURIComponent(id)}/pr`);
+      if (res.worktree) {
+        set((state) => ({
+          worktrees: state.worktrees.map((w) => (w.id === id ? { ...w, ...res.worktree! } : w)),
+        }));
+      }
+      return res;
+    } catch {
+      return null;
+    }
+  },
+
+  handoffSession: async (sessionId, req) => {
+    const res = await apiFetch<WorktreeHandoffResult>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/handoff`, {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+    if (res.ok) {
+      set((state) => ({
+        sessions: state.sessions.map((it) =>
+          it.id === sessionId
+            ? {
+                ...it,
+                workspace_path: res.workspace_path,
+                worktree_id: res.worktree_id || '',
+                project_path: res.project_path || it.project_path,
+              }
+            : it,
+        ),
+        ...(state.activeSessionId === sessionId ? { selectedWorkspacePath: res.workspace_path } : {}),
+        ...(res.worktree
+          ? { worktrees: [res.worktree, ...state.worktrees.filter((w) => w.id !== res.worktree!.id)] }
+          : {}),
+      }));
+      if (get().activeSessionId === sessionId) {
+        void get().refreshGitSummary(true);
+      }
+    }
+    return res;
   },
 }));

@@ -818,6 +818,7 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 			VerifierProviderID:       prefs.GoalVerifierProviderID,
 			VerifierModelID:          prefs.GoalVerifierModelID,
 		},
+		WorktreeSettings: buildWorktreeConfigSync(prefs),
 		TurnLimits: &protocol.TurnLimitsConfigSync{
 			ChatMaxTurns:     prefs.ChatMaxTurns,
 			SubagentMaxTurns: prefs.SubagentMaxTurns,

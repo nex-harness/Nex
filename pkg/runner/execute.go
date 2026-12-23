@@ -442,6 +442,8 @@ func (n *Node) ExecutePrompt(
 			RunnerID:           n.cfg.RunnerID,
 			Title:              title,
 			WorkspacePath:      workDir,
+			WorktreeID:         p.WorktreeID,
+			ProjectPath:        p.ProjectPath,
 			AgentProfileSlug:   p.AgentProfileSlug,
 			ProviderID:         provID,
 			ModelID:            modelID,
@@ -541,6 +543,24 @@ func (n *Node) ExecutePrompt(
 		tools.NewMemoryReadTool(memStore, workDir),
 		tools.NewMemoryDeleteToolScoped(memStore, workDir),
 	)
+	var wtState *sessionWorktreeState
+	if sessRec.Depth == 0 && n.cfg.Worktree != nil && n.cfg.Worktree.Config().Enabled {
+		projPath := sessRec.ProjectPath
+		if projPath == "" {
+			projPath = workDir
+		}
+		wtState = &sessionWorktreeState{
+			node:         n,
+			sessionID:    sessRec.ID,
+			worktreeID:   sessRec.WorktreeID,
+			worktreePath: workDir,
+			projectPath:  projPath,
+		}
+		candidateTools = append(candidateTools,
+			newEnterWorktreeTool(wtState),
+			newExitWorktreeTool(wtState),
+		)
+	}
 	if _, _, imgErr := n.resolveImageProvider(parentCtx, ""); imgErr == nil {
 		candidateTools = append(candidateTools, tools.NewGenerateImageTool(n.resolveImageProvider))
 	}
@@ -1044,6 +1064,9 @@ func (n *Node) ExecutePrompt(
 		loopCfg.MaxTurns = turnLimits.ChatMaxTurns
 	}
 	loop := agent.NewLoop(loopCfg, history)
+	if wtState != nil {
+		wtState.bindLoopSetter(loop.SetWorkDir)
+	}
 
 	n.suppressBackgroundWake(sessRec.ID, false)
 
@@ -1069,6 +1092,14 @@ func (n *Node) ExecutePrompt(
 		if cur, gErr := n.store.GetSession(context.Background(), sessRec.ID); gErr == nil && cur != nil {
 			if mode := strings.TrimSpace(cur.PermissionMode); mode != "" {
 				sessRec.PermissionMode = mode
+			}
+			// Preserve any mid-turn enter_worktree / exit_worktree / handoff binding.
+			sessRec.WorktreeID = cur.WorktreeID
+			if cur.WorkspacePath != "" {
+				sessRec.WorkspacePath = cur.WorkspacePath
+			}
+			if cur.ProjectPath != "" {
+				sessRec.ProjectPath = cur.ProjectPath
 			}
 		}
 		_, _ = n.store.CreateOrUpdateSession(context.Background(), *sessRec)

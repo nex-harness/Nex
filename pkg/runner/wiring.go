@@ -21,6 +21,7 @@ import (
 	"github.com/nex-harness/nex/pkg/harness/subagent"
 	"github.com/nex-harness/nex/pkg/harness/tools"
 	"github.com/nex-harness/nex/pkg/harness/workspace"
+	"github.com/nex-harness/nex/pkg/harness/worktree"
 	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/store"
 )
@@ -36,6 +37,7 @@ type DefaultRuntimeWiring struct {
 	browserMgr   *browser.Manager
 	computerMgr  *computer.Manager
 	displayMgr   *display.Manager
+	worktreeMgr  *worktree.Manager
 }
 
 // AttachDefaultSubsystems wires all M3, M4, M5, and Browser Use subsystems onto n.
@@ -43,6 +45,45 @@ func AttachDefaultSubsystems(n *Node) *DefaultRuntimeWiring {
 	ctx := context.Background()
 	if n.cfg.WorkspaceRPC == nil {
 		n.cfg.WorkspaceRPC = workspace.NewService()
+	}
+	var worktreeMgr *worktree.Manager
+	if n.cfg.Worktree == nil {
+		wsSvc, _ := n.cfg.WorkspaceRPC.(*workspace.Service)
+		worktreeMgr = worktree.NewManager(n.cfg.RunnerID, n.cfg.DataDir, wsSvc, func(ev protocol.WorktreeEventPayload) {
+			env, err := protocol.NewEnvelope(protocol.TypeWorktreeEvent, ev)
+			if err != nil {
+				return
+			}
+			env.RunnerID = n.cfg.RunnerID
+			_ = n.sendEnvelope(context.Background(), env)
+		})
+		if prefs, err := n.store.GetUserPreferences(ctx); err == nil {
+			worktreeMgr.UpdateConfig(worktree.ConfigFromPrefs(n.cfg.DataDir, prefs))
+		}
+		worktreeMgr.SetActiveSessionCheck(func(wtID, wtPath string) bool {
+			if ptyMgr, ok := n.cfg.PTY.(*pty.Manager); ok && ptyMgr != nil && ptyMgr.HasActiveInWorkDir(wtPath) {
+				return true
+			}
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			for sessID := range n.activeSessions {
+				if sess, err := n.store.GetSession(context.Background(), sessID); err == nil && sess != nil {
+					if (wtID != "" && sess.WorktreeID == wtID) || (wtPath != "" && sess.WorkspacePath == wtPath) {
+						return true
+					}
+				}
+			}
+			return false
+		})
+		worktreeMgr.SetBeforeRemoveHook(func(wtPath string) {
+			if ptyMgr, ok := n.cfg.PTY.(*pty.Manager); ok && ptyMgr != nil {
+				ptyMgr.CloseByWorkDir(wtPath)
+			}
+		})
+		worktreeMgr.StartGC(ctx)
+		n.cfg.Worktree = worktreeMgr
+	} else {
+		worktreeMgr = n.cfg.Worktree
 	}
 	if n.cfg.PTY == nil {
 		n.cfg.PTY = pty.NewManager(n.cfg.WorkspaceDefault)
@@ -149,10 +190,14 @@ func AttachDefaultSubsystems(n *Node) *DefaultRuntimeWiring {
 		browserMgr:   browserMgr,
 		computerMgr:  computerMgr,
 		displayMgr:   displayMgr,
+		worktreeMgr:  worktreeMgr,
 	}
 	w.mcpPool = codemode.NewPool(w)
 	w.subMgr = subagent.NewManager(w, subagent.DefaultMaxDepth, subagent.DefaultMaxConcurrent)
 	w.subMgr.SetRemoteExecutor(w)
+	if worktreeMgr != nil {
+		w.subMgr.SetWorktreeManager(worktreeMgr)
+	}
 	w.subMgr.SetOnStateChange(func(parentSessionID string) {
 		w.node.emitBackgroundTasksSnapshot(parentSessionID)
 	})
@@ -261,6 +306,9 @@ func (w *DefaultRuntimeWiring) Close() {
 	}
 	if w.displayMgr != nil {
 		w.displayMgr.Close()
+	}
+	if w.worktreeMgr != nil {
+		w.worktreeMgr.Close()
 	}
 }
 

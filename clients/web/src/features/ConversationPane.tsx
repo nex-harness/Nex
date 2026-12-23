@@ -95,6 +95,7 @@ import { DirectoryBrowserModal } from './DirectoryBrowserModal';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { buildTurnTimeline, partitionTurnTimeline, type TurnTimelineNode } from './turnTimeline';
 import { VoiceInputButton } from './VoiceInputButton';
+import { WorktreeDraftBar, WorktreeHeaderControl } from './WorktreeControls';
 
 function isMacOSPlatform(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -5612,6 +5613,8 @@ export function ConversationPane() {
               </h1>
             )}
 
+            {activeSessionId && <WorktreeHeaderControl sessionId={activeSessionId} />}
+
             <div className="nex-no-drag relative" ref={headerMenuRef}>
               <button
                 type="button"
@@ -5784,7 +5787,11 @@ export function ConversationPane() {
               {currentStream.pendingUIPrompt ? (
                 <InlineQuestionCard key={currentStream.pendingUIPrompt.requestId} prompt={currentStream.pendingUIPrompt} />
               ) : (
-                <Composer
+                <>
+                  <div className="w-full max-w-[740px]">
+                    <WorktreeDraftBar />
+                  </div>
+                  <Composer
                   isDraft
                   locale={locale}
                   stream={currentStream}
@@ -5807,6 +5814,7 @@ export function ConversationPane() {
                   abortActiveSession={abortActiveSession}
                   composerText={composerText}
                 />
+                </>
               )}
 
               <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">

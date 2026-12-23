@@ -381,6 +381,12 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 			// Progress broadcasts (ReplyTo == "") are forwarded live to SettingsBrowser UI.
 			s.broadcastToAllClients(ctx, env)
 
+		case protocol.TypeWorktreeEvent:
+			s.handleWorktreeEventFromRunner(ctx, hello.RunnerID, env.Payload)
+
+		case protocol.TypeSessionUpdated:
+			s.handleSessionUpdatedFromRunner(ctx, hello.RunnerID, env.Payload)
+
 		case protocol.TypeBrowserHandoff:
 			s.broadcastToAllClients(ctx, env)
 			var hst struct {
@@ -1128,7 +1134,7 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 			protocol.TypeDisplayInput, protocol.TypeDisplayHandoff, protocol.TypeDisplayWebRTCICE:
 			s.forwardControlToRunner(ctx, cc, env)
 
-		case protocol.TypeWorkspaceReq, protocol.TypePTYOpen, protocol.TypePTYResize, protocol.TypePTYClose, protocol.TypePTYList,
+		case protocol.TypeWorkspaceReq, protocol.TypeWorktreeReq, protocol.TypePTYOpen, protocol.TypePTYResize, protocol.TypePTYClose, protocol.TypePTYList,
 			protocol.TypeBrowserControl, protocol.TypeBrowserProbe, protocol.TypeBrowserClearData,
 			protocol.TypeComputerControl, protocol.TypeComputerProbe,
 			protocol.TypeDisplayProbe, protocol.TypeDisplaySessionStart, protocol.TypeDisplaySessionUpdate, protocol.TypeDisplaySessionStop,
@@ -1176,11 +1182,33 @@ func (s *Server) dispatchPromptInternal(ctx context.Context, cc *clientConn, env
 		effortToSave = "off"
 	}
 	if existing, err := s.store.GetSession(ctx, p.SessionID); err != nil {
+		wtID := strings.TrimSpace(p.WorktreeID)
+		projPath := strings.TrimSpace(p.ProjectPath)
+		if wtID == "" && p.RunnerID != "" && strings.TrimSpace(p.WorkspacePath) != "" {
+			if matchedWT, wErr := s.store.GetWorktreeByPath(ctx, p.RunnerID, strings.TrimSpace(p.WorkspacePath)); wErr == nil && matchedWT != nil {
+				wtID = matchedWT.ID
+				if projPath == "" {
+					projPath = matchedWT.RepoRootPath
+				}
+			}
+		} else if wtID != "" && projPath == "" {
+			if wtRec, wErr := s.store.GetWorktree(ctx, wtID); wErr == nil && wtRec != nil {
+				projPath = wtRec.RepoRootPath
+				if p.WorkspacePath == "" {
+					p.WorkspacePath = wtRec.WorktreePath
+				}
+			}
+		}
+		if wtID != "" {
+			s.store.TouchWorktreeUsed(ctx, wtID)
+		}
 		_, _ = s.store.CreateOrUpdateSession(ctx, store.SessionRecord{
 			ID:               p.SessionID,
 			RunnerID:         p.RunnerID,
 			Title:            title,
 			WorkspacePath:    p.WorkspacePath,
+			WorktreeID:       wtID,
+			ProjectPath:      projPath,
 			AgentProfileSlug: p.AgentProfileSlug,
 			ProviderID:       p.ProviderID,
 			ModelID:          p.ModelID,
@@ -1193,6 +1221,13 @@ func (s *Server) dispatchPromptInternal(ctx context.Context, cc *clientConn, env
 		p.RunnerID = existing.RunnerID
 		if p.WorkspacePath == "" {
 			p.WorkspacePath = existing.WorkspacePath
+		}
+		if existing.WorktreeID != "" {
+			p.WorktreeID = existing.WorktreeID
+			s.store.TouchWorktreeUsed(ctx, existing.WorktreeID)
+		}
+		if existing.ProjectPath != "" && p.ProjectPath == "" {
+			p.ProjectPath = existing.ProjectPath
 		}
 		if p.ProviderID != "" {
 			existing.ProviderID = p.ProviderID

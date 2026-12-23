@@ -100,6 +100,11 @@ func applyMigrations(mainDB, archiveDB *sql.DB) {
 	_, _ = archiveDB.Exec(`ALTER TABLE sessions ADD COLUMN thinking_effort TEXT NOT NULL DEFAULT ''`)
 	_, _ = mainDB.Exec(`ALTER TABLE sessions ADD COLUMN acp_mode TEXT NOT NULL DEFAULT ''`)
 	_, _ = archiveDB.Exec(`ALTER TABLE sessions ADD COLUMN acp_mode TEXT NOT NULL DEFAULT ''`)
+	_, _ = mainDB.Exec(`ALTER TABLE sessions ADD COLUMN worktree_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = archiveDB.Exec(`ALTER TABLE sessions ADD COLUMN worktree_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = mainDB.Exec(`ALTER TABLE sessions ADD COLUMN project_path TEXT NOT NULL DEFAULT ''`)
+	_, _ = archiveDB.Exec(`ALTER TABLE sessions ADD COLUMN project_path TEXT NOT NULL DEFAULT ''`)
+	_, _ = mainDB.Exec(`CREATE INDEX IF NOT EXISTS idx_sessions_worktree ON sessions(worktree_id)`)
 	_, _ = mainDB.Exec(`ALTER TABLE cron_jobs ADD COLUMN credential_ids_json TEXT NOT NULL DEFAULT '[]'`)
 	_, _ = mainDB.Exec(`ALTER TABLE cron_jobs ADD COLUMN provider_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = mainDB.Exec(`ALTER TABLE cron_jobs ADD COLUMN model_id TEXT NOT NULL DEFAULT ''`)
@@ -290,6 +295,20 @@ type UserPreferences struct {
 	WebSearchSearxURL            string                      `json:"web_search_searx_url"`        // SearXNG endpoint used by the "searxng" backend
 	WebSearchProviderID          string                      `json:"web_search_provider_id"`      // Provider used by the "deepseek" backend (must point at api.deepseek.com)
 	ModelsDevURL                 string                      `json:"models_dev_url,omitempty"`    // Custom models.dev JSON URL (empty => https://models.dev/api.json)
+	WorktreeEnabled              bool                        `json:"worktree_enabled"`
+	WorktreeBaseDir              string                      `json:"worktree_base_dir,omitempty"`
+	WorktreeDefaultBaseRefMode   string                      `json:"worktree_default_base_ref_mode,omitempty"` // "remote_head" | "local_head"
+	WorktreeDefaultBranchMode    string                      `json:"worktree_default_branch_mode,omitempty"`   // "branch" | "detached"
+	WorktreeBranchPrefix         string                      `json:"worktree_branch_prefix,omitempty"`         // default "nex/"
+	WorktreeCopyIgnoredFiles     bool                        `json:"worktree_copy_ignored_files"`
+	WorktreeGlobalIncludes       []string                    `json:"worktree_global_includes,omitempty"`
+	WorktreeRunSetupHooks        bool                        `json:"worktree_run_setup_hooks"`
+	WorktreeSetupTimeoutSec      int                         `json:"worktree_setup_timeout_sec,omitempty"`
+	WorktreeAutoCleanupOnExit    bool                        `json:"worktree_auto_cleanup_on_exit"`
+	WorktreeAutoGCEnabled        bool                        `json:"worktree_auto_gc_enabled"`
+	WorktreeGCMaxCountPerRunner  int                         `json:"worktree_gc_max_count_per_runner,omitempty"`
+	WorktreeGCIdleHours          int                         `json:"worktree_gc_idle_hours,omitempty"`
+	WorktreeGCIntervalHours      int                         `json:"worktree_gc_interval_hours,omitempty"`
 }
 
 func DefaultUserPreferences() UserPreferences {
@@ -354,6 +373,19 @@ func DefaultUserPreferences() UserPreferences {
 		WebSearchBackend:             "auto",
 		WebSearchSearxURL:            "",
 		WebSearchProviderID:          "",
+		WorktreeEnabled:              true,
+		WorktreeBaseDir:              "",
+		WorktreeDefaultBaseRefMode:   "remote_head",
+		WorktreeDefaultBranchMode:    "branch",
+		WorktreeBranchPrefix:         "nex/",
+		WorktreeCopyIgnoredFiles:     true,
+		WorktreeRunSetupHooks:        true,
+		WorktreeSetupTimeoutSec:      180,
+		WorktreeAutoCleanupOnExit:    true,
+		WorktreeAutoGCEnabled:        true,
+		WorktreeGCMaxCountPerRunner:  25,
+		WorktreeGCIdleHours:          168,
+		WorktreeGCIntervalHours:      6,
 	}
 }
 

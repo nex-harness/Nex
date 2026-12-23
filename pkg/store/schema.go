@@ -209,6 +209,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     depth                   INTEGER NOT NULL DEFAULT 0,
     title                   TEXT NOT NULL,
     workspace_path          TEXT NOT NULL DEFAULT '',
+    worktree_id             TEXT NOT NULL DEFAULT '',
+    project_path            TEXT NOT NULL DEFAULT '',
     agent_profile_slug      TEXT NOT NULL DEFAULT 'main',
     model_id                TEXT NOT NULL DEFAULT '',
     provider_id             TEXT NOT NULL DEFAULT '',
@@ -225,6 +227,43 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_runner_active ON sessions(runner_id, last_active_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_worktree ON sessions(worktree_id);
+
+CREATE TABLE IF NOT EXISTS worktrees (
+    id                    TEXT PRIMARY KEY,
+    runner_id             TEXT NOT NULL,
+    project_key           TEXT NOT NULL DEFAULT '',
+    repo_root_path        TEXT NOT NULL,
+    worktree_path         TEXT NOT NULL,
+    name                  TEXT NOT NULL DEFAULT '',
+    branch_mode           TEXT NOT NULL DEFAULT 'branch',
+    branch_name           TEXT NOT NULL DEFAULT '',
+    base_ref              TEXT NOT NULL DEFAULT '',
+    base_commit           TEXT NOT NULL DEFAULT '',
+    origin                TEXT NOT NULL DEFAULT 'user',
+    status                TEXT NOT NULL DEFAULT 'creating',
+    keep_policy           TEXT NOT NULL DEFAULT 'auto',
+    setup_status          TEXT NOT NULL DEFAULT 'none',
+    setup_log             TEXT NOT NULL DEFAULT '',
+    changed_files         INTEGER NOT NULL DEFAULT 0,
+    additions             INTEGER NOT NULL DEFAULT 0,
+    deletions             INTEGER NOT NULL DEFAULT 0,
+    ahead_count           INTEGER NOT NULL DEFAULT 0,
+    behind_count          INTEGER NOT NULL DEFAULT 0,
+    pr_url                TEXT NOT NULL DEFAULT '',
+    pr_number             INTEGER NOT NULL DEFAULT 0,
+    pr_state              TEXT NOT NULL DEFAULT '',
+    ci_status             TEXT NOT NULL DEFAULT '',
+    created_by_session_id TEXT NOT NULL DEFAULT '',
+    created_at            INTEGER NOT NULL,
+    updated_at            INTEGER NOT NULL,
+    last_used_at          INTEGER NOT NULL,
+    archived_at           INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_worktrees_runner_repo ON worktrees(runner_id, repo_root_path, status);
+CREATE INDEX IF NOT EXISTS idx_worktrees_project_key ON worktrees(project_key, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_worktrees_runner_path ON worktrees(runner_id, worktree_path) WHERE status != 'removed';
 
 CREATE TABLE IF NOT EXISTS session_events (
     session_id       TEXT NOT NULL,
@@ -578,6 +617,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     depth                   INTEGER NOT NULL DEFAULT 0,
     title                   TEXT NOT NULL,
     workspace_path          TEXT NOT NULL DEFAULT '',
+    worktree_id             TEXT NOT NULL DEFAULT '',
+    project_path            TEXT NOT NULL DEFAULT '',
     agent_profile_slug      TEXT NOT NULL DEFAULT 'main',
     model_id                TEXT NOT NULL DEFAULT '',
     provider_id             TEXT NOT NULL DEFAULT '',

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -337,6 +338,49 @@ func (m *Manager) CloseAll() {
 	ids := make([]string, 0, len(m.sessions))
 	for id := range m.sessions {
 		ids = append(ids, id)
+	}
+	m.mu.RUnlock()
+	for _, id := range ids {
+		m.removeAndClose(id)
+	}
+}
+
+// HasActiveInWorkDir reports whether any open PTY has its Cwd equal to or nested inside dir.
+func (m *Manager) HasActiveInWorkDir(dir string) bool {
+	target := filepath.Clean(strings.TrimSpace(dir))
+	if target == "" {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, sess := range m.sessions {
+		if sess == nil {
+			continue
+		}
+		cwd := filepath.Clean(strings.TrimSpace(sess.info.Cwd))
+		if cwd == target || strings.HasPrefix(cwd, target+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// CloseByWorkDir terminates any active PTYs rooted inside dir (used before deleting a worktree).
+func (m *Manager) CloseByWorkDir(dir string) {
+	target := filepath.Clean(strings.TrimSpace(dir))
+	if target == "" {
+		return
+	}
+	m.mu.RLock()
+	var ids []string
+	for id, sess := range m.sessions {
+		if sess == nil {
+			continue
+		}
+		cwd := filepath.Clean(strings.TrimSpace(sess.info.Cwd))
+		if cwd == target || strings.HasPrefix(cwd, target+string(filepath.Separator)) {
+			ids = append(ids, id)
+		}
 	}
 	m.mu.RUnlock()
 	for _, id := range ids {

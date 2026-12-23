@@ -448,6 +448,8 @@ export interface SessionRecord {
   depth: number;
   title: string;
   workspace_path: string;
+  worktree_id?: string;
+  project_path?: string;
   agent_profile_slug: string;
   model_id: string;
   provider_id: string;
@@ -1096,6 +1098,7 @@ export type SettingsSectionId =
   | 'appearance'
   | 'providers'
   | 'runners'
+  | 'worktrees'
   | 'credentials'
   | 'remote'
   | 'browser'
@@ -1112,6 +1115,150 @@ export type SettingsSectionId =
   | 'usage'
   | 'archives'
   | 'storage';
+
+export interface WorktreeRecord {
+  id: string;
+  runner_id: string;
+  project_key?: string;
+  repo_root_path: string;
+  worktree_path: string;
+  name: string;
+  branch_mode: 'branch' | 'detached' | string;
+  branch_name?: string;
+  base_ref?: string;
+  base_commit?: string;
+  origin: 'user' | 'agent' | 'subagent' | 'external' | string;
+  status: 'creating' | 'ready' | 'setup_failed' | 'merged' | 'pr_open' | 'removing' | 'removed' | 'orphaned' | string;
+  keep_policy: 'auto' | 'pinned' | string;
+  setup_status: 'none' | 'running' | 'ok' | 'failed' | string;
+  setup_log?: string;
+  changed_files: number;
+  additions: number;
+  deletions: number;
+  ahead_count: number;
+  behind_count: number;
+  pr_url?: string;
+  pr_number?: number;
+  pr_state?: string;
+  ci_status?: string;
+  created_by_session_id?: string;
+  session_count?: number;
+  created_at: number;
+  updated_at: number;
+  last_used_at: number;
+  archived_at?: number;
+}
+
+export interface WorktreeSettings {
+  enabled: boolean;
+  base_dir?: string;
+  default_base_ref_mode: 'remote_head' | 'local_head';
+  default_branch_mode: 'branch' | 'detached';
+  branch_prefix: string;
+  copy_ignored_files: boolean;
+  global_include_patterns?: string[];
+  run_setup_hooks: boolean;
+  setup_timeout_sec: number;
+  auto_cleanup_clean_on_exit: boolean;
+  auto_gc_enabled: boolean;
+  gc_max_count_per_runner: number;
+  gc_idle_hours: number;
+  gc_interval_hours: number;
+}
+
+export interface WorktreeEventPayload {
+  kind: 'created' | 'updated' | 'removed' | 'setup_log';
+  worktree_id: string;
+  runner_id?: string;
+  worktree?: WorktreeRecord;
+  chunk?: string;
+  setup_status?: string;
+}
+
+export interface RepoRefsInfo {
+  is_git_repo: boolean;
+  repo_root_path?: string;
+  project_key?: string;
+  current_branch?: string;
+  default_remote_ref?: string;
+  recommended_base?: string;
+  local_branches?: string[];
+  remote_branches?: string[];
+}
+
+export interface WorktreeDiffBaseResult {
+  mode: 'working' | 'branch_vs_base' | 'commits_only' | string;
+  base_ref?: string;
+  base_commit?: string;
+  ahead_count: number;
+  behind_count: number;
+  summary: GitSummary;
+}
+
+export interface WorktreeApplyResult {
+  ok: boolean;
+  applied_files: number;
+  conflicts?: string[];
+  removed?: boolean;
+  message?: string;
+}
+
+export interface WorktreeSyncBaseResult {
+  ok: boolean;
+  strategy: string;
+  conflicts?: string[];
+  output?: string;
+  worktree?: WorktreeRecord;
+}
+
+export interface WorktreeMergeResult {
+  ok: boolean;
+  strategy: string;
+  target_branch: string;
+  merge_commit?: string;
+  conflicts?: string[];
+  removed?: boolean;
+  output?: string;
+  worktree?: WorktreeRecord;
+}
+
+export interface WorktreePushResult {
+  ok: boolean;
+  remote: string;
+  branch_name: string;
+  output?: string;
+  compare_url?: string;
+  worktree?: WorktreeRecord;
+}
+
+export interface WorktreePRResult {
+  ok: boolean;
+  provider?: string;
+  pr_url?: string;
+  pr_number?: number;
+  pr_state?: string;
+  ci_status?: string;
+  compare_url?: string;
+  message?: string;
+  worktree?: WorktreeRecord;
+}
+
+export interface WorktreeHandoffResult {
+  ok: boolean;
+  direction: 'to_local' | 'to_worktree' | string;
+  workspace_path: string;
+  project_path: string;
+  worktree_id?: string;
+  worktree?: WorktreeRecord;
+  conflicts?: string[];
+  message?: string;
+}
+
+export interface WorktreePruneResult {
+  removed_ids: string[];
+  removed_paths: string[];
+  skipped?: string[];
+}
 
 export interface WorkspaceStorageUsage {
   workspace_path: string;

@@ -216,6 +216,24 @@ func (l *Loop) SetPermissionMode(mode PermissionMode) {
 	l.permMu.Unlock()
 }
 
+// WorkDir returns the current working directory used for tool execution.
+func (l *Loop) WorkDir() string {
+	l.permMu.RLock()
+	defer l.permMu.RUnlock()
+	return l.cfg.WorkDir
+}
+
+// SetWorkDir updates the working directory of an in-flight run (used by enter_worktree / exit_worktree).
+func (l *Loop) SetWorkDir(dir string) {
+	d := strings.TrimSpace(dir)
+	if d == "" {
+		return
+	}
+	l.permMu.Lock()
+	l.cfg.WorkDir = d
+	l.permMu.Unlock()
+}
+
 // Steer enqueues an immediate steering message, interrupting any active LLM stream
 // as well as remaining queued tool calls in the current turn.
 func (l *Loop) Steer(msg ai.Message) {
@@ -1584,7 +1602,7 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 	// Capture file-level checkpoint right BEFORE write/edit modifies disk so any turn can be rewound!
 	l.recordPreEditCheckpoint(ctx, turnNo, call.ToolName, call.ToolCallID, args)
 
-	res, err := toolImpl.Execute(tools.WithToolCallID(ctx, call.ToolCallID), l.cfg.WorkDir, args, func(delta string) {
+	res, err := toolImpl.Execute(tools.WithToolCallID(ctx, call.ToolCallID), l.WorkDir(), args, func(delta string) {
 		l.emit(Event{
 			Type:       EventToolExecutionUpdate,
 			TurnIdx:    turnNo,
@@ -1678,8 +1696,9 @@ func (l *Loop) recordPreEditCheckpoint(ctx context.Context, turnNo int, toolName
 		return
 	}
 	absPath := target
-	if !filepath.IsAbs(absPath) && l.cfg.WorkDir != "" {
-		absPath = filepath.Join(l.cfg.WorkDir, absPath)
+	curWorkDir := l.WorkDir()
+	if !filepath.IsAbs(absPath) && curWorkDir != "" {
+		absPath = filepath.Join(curWorkDir, absPath)
 	}
 	seq, err := l.cfg.Store.LatestSessionSeq(ctx, l.cfg.SessionID)
 	if err != nil || seq == 0 {

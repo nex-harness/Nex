@@ -29,6 +29,7 @@ import (
 	"github.com/nex-harness/nex/pkg/harness/codemode"
 	"github.com/nex-harness/nex/pkg/harness/scheduler"
 	"github.com/nex-harness/nex/pkg/harness/tools"
+	"github.com/nex-harness/nex/pkg/harness/worktree"
 	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/skills"
 	"github.com/nex-harness/nex/pkg/store"
@@ -123,6 +124,7 @@ type Config struct {
 	// Modular capabilities (optional, wired across milestones)
 	ProviderOverride ai.Provider // Optional override for deterministic unit/e2e tests
 	WorkspaceRPC     WorkspaceRPCHandler
+	Worktree         *worktree.Manager
 	PTY              PTYHandler
 	Browser          BrowserHandler
 	Computer         ComputerHandler
@@ -1606,6 +1608,47 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 			_ = n.store.SaveUserPreferences(ctx, prefs)
 		}
 	}
+	if snap.WorktreeSettings != nil {
+		ws := *snap.WorktreeSettings
+		if n.cfg.Worktree != nil {
+			n.cfg.Worktree.UpdateConfig(worktree.ConfigFromSync(n.cfg.DataDir, ws))
+		}
+		if n.store != nil {
+			prefs, err := n.store.GetUserPreferences(ctx)
+			if err != nil {
+				prefs = store.DefaultUserPreferences()
+			}
+			prefs.WorktreeEnabled = ws.Enabled
+			prefs.WorktreeBaseDir = ws.BaseDir
+			if ws.DefaultBaseRefMode != "" {
+				prefs.WorktreeDefaultBaseRefMode = ws.DefaultBaseRefMode
+			}
+			if ws.DefaultBranchMode != "" {
+				prefs.WorktreeDefaultBranchMode = ws.DefaultBranchMode
+			}
+			if ws.BranchPrefix != "" {
+				prefs.WorktreeBranchPrefix = ws.BranchPrefix
+			}
+			prefs.WorktreeCopyIgnoredFiles = ws.CopyIgnoredFiles
+			prefs.WorktreeGlobalIncludes = append([]string(nil), ws.GlobalIncludePatterns...)
+			prefs.WorktreeRunSetupHooks = ws.RunSetupHooks
+			if ws.SetupTimeoutSec > 0 {
+				prefs.WorktreeSetupTimeoutSec = ws.SetupTimeoutSec
+			}
+			prefs.WorktreeAutoCleanupOnExit = ws.AutoCleanupCleanOnExit
+			prefs.WorktreeAutoGCEnabled = ws.AutoGCEnabled
+			if ws.GCMaxCountPerRunner > 0 {
+				prefs.WorktreeGCMaxCountPerRunner = ws.GCMaxCountPerRunner
+			}
+			if ws.GCIdleHours > 0 {
+				prefs.WorktreeGCIdleHours = ws.GCIdleHours
+			}
+			if ws.GCIntervalHours > 0 {
+				prefs.WorktreeGCIntervalHours = ws.GCIntervalHours
+			}
+			_ = n.store.SaveUserPreferences(ctx, prefs)
+		}
+	}
 	if snap.TurnLimits != nil {
 		tl := *snap.TurnLimits
 		n.mu.Lock()
@@ -2189,6 +2232,27 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 				return
 			}
 			reply, _ := protocol.NewEnvelope(protocol.TypeWorkspaceResp, nil)
+			reply.ReplyTo = env.ID
+			reply.Payload = raw
+			_ = n.sendEnvelope(ctx, reply)
+		}()
+
+	case protocol.TypeWorktreeReq:
+		go func() {
+			if n.cfg.Worktree == nil {
+				errEnv, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": "worktree manager not initialized"})
+				errEnv.ReplyTo = env.ID
+				_ = n.sendEnvelope(ctx, errEnv)
+				return
+			}
+			raw, err := n.cfg.Worktree.HandleRequest(ctx, n.cfg.WorkspaceDefault, env.Payload)
+			if err != nil {
+				errEnv, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": err.Error()})
+				errEnv.ReplyTo = env.ID
+				_ = n.sendEnvelope(ctx, errEnv)
+				return
+			}
+			reply, _ := protocol.NewEnvelope(protocol.TypeWorktreeResp, nil)
 			reply.ReplyTo = env.ID
 			reply.Payload = raw
 			_ = n.sendEnvelope(ctx, reply)
