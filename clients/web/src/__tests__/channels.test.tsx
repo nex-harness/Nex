@@ -110,7 +110,7 @@ describe('IM Channels settings', () => {
     useNexStore.setState({
       locale: 'en-US',
       mainView: 'settings',
-      settingsSection: 'channels',
+      settingsSection: 'general',
       runners: [
         {
           id: 'runner-1',
@@ -131,7 +131,11 @@ describe('IM Channels settings', () => {
 
     render(<SettingsPage />);
 
+    // Click the IM Channels item in the Settings sidebar to exercise openSettings('channels') & VALID_SETTINGS_SECTIONS.
+    fireEvent.click(screen.getByText('IM Channels'));
+
     await waitFor(() => {
+      expect(useNexStore.getState().settingsSection).toBe('channels');
       expect(screen.getByTestId('settings-channels-section')).toBeTruthy();
       expect(screen.getByText('Personal Telegram Bot')).toBeTruthy();
     });

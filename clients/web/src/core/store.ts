@@ -593,6 +593,7 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionId>([
   'agents',
   'memories',
   'plugins',
+  'channels',
   'mcp',
   'skills',
   'websearch',
