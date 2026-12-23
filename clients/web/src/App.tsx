@@ -417,7 +417,11 @@ export function App() {
             </div>
 
             <div className="min-h-0 flex-1 overflow-hidden">
-              <GhosttyTerminal ptyId={activeBottomTerm?.ptyId || ''} runnerId={selectedRunnerId} visible={showBottomPanel} />
+              <GhosttyTerminal
+                ptyId={activeBottomTerm?.ptyId || ''}
+                runnerId={activeBottomTerm?.runnerId || selectedRunnerId}
+                visible={showBottomPanel}
+              />
             </div>
           </section>
         )}

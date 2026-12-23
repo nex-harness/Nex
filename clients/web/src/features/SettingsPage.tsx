@@ -1447,7 +1447,8 @@ function ProvidersAndModelsSection({
   const [addingRemote, setAddingRemote] = useState(false);
   const [testingModelId, setTestingModelId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; msg: string }>>({});
-  const [hiddenModelIds, setHiddenModelIds] = useState<Record<string, boolean>>({});
+  const [deletingModelKeys, setDeletingModelKeys] = useState<Record<string, boolean>>({});
+  const modelKey = (providerId: string, modelId: string) => `${providerId}::${modelId}`;
   const [draggingProviderId, setDraggingProviderId] = useState<string | null>(null);
   const [dragOverProviderId, setDragOverProviderId] = useState<string | null>(null);
   const [draggingModelId, setDraggingModelId] = useState<string | null>(null);
@@ -1584,7 +1585,9 @@ function ProvidersAndModelsSection({
         },
       );
       const existingIds = new Set(
-        models.filter((m) => m.provider_id === draft?.id).map((m) => m.id),
+        models
+          .filter((m) => m.provider_id === draft?.id && !deletingModelKeys[modelKey(m.provider_id, m.id)])
+          .map((m) => m.id),
       );
       setRemoteModels((res.models || []).filter((id) => !existingIds.has(id)));
       setRemoteMatchedMeta(res.matched_meta || {});
@@ -1649,9 +1652,23 @@ function ProvidersAndModelsSection({
         method: 'POST',
         body: JSON.stringify(batchPayload),
       });
+      setDeletingModelKeys((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const id of chosen) {
+          const key = modelKey(draft.id, id);
+          if (next[key]) {
+            delete next[key];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
       setFetchRemoteOpen(false);
       await refreshInitialData();
       onFlash(formatMsg(locale, 'settings.addedModels', { length: chosen.length }));
+    } catch (e) {
+      onFlash((e as Error).message);
     } finally {
       setAddingRemote(false);
     }
@@ -1793,6 +1810,13 @@ function ProvidersAndModelsSection({
         reasoning_map: parsedMap,
       }),
     }).catch(() => {});
+    const addedKey = modelKey(draft.id, modelId);
+    setDeletingModelKeys((prev) => {
+      if (!prev[addedKey]) return prev;
+      const next = { ...prev };
+      delete next[addedKey];
+      return next;
+    });
     setEditingModel(null);
     setLookedUpMeta(null);
     setNewModelId('');
@@ -1809,17 +1833,29 @@ function ProvidersAndModelsSection({
   };
 
   const removeModel = async (m: ModelMeta) => {
-    setHiddenModelIds((prev) => ({ ...prev, [m.id]: true }));
-    await apiFetch(`/api/v1/models/${encodeURIComponent(m.id)}?provider_id=${encodeURIComponent(m.provider_id)}`, {
-      method: 'DELETE',
-    }).catch(() => {});
-    await refreshInitialData();
-    onFlash(formatMsg(locale, 'settings.deleted', { id: m.id }));
+    const key = modelKey(m.provider_id, m.id);
+    setDeletingModelKeys((prev) => ({ ...prev, [key]: true }));
+    try {
+      await apiFetch(`/api/v1/models/${encodeURIComponent(m.id)}?provider_id=${encodeURIComponent(m.provider_id)}`, {
+        method: 'DELETE',
+      }).catch(() => {});
+      await refreshInitialData();
+      onFlash(formatMsg(locale, 'settings.deleted', { id: m.id }));
+    } finally {
+      setDeletingModelKeys((prev) => {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
   };
 
   const providerModels = (() => {
     if (!draft) return [];
-    const base = models.filter((m) => m.provider_id === draft.id && !hiddenModelIds[m.id]);
+    const base = models.filter(
+      (m) => m.provider_id === draft.id && !deletingModelKeys[modelKey(m.provider_id, m.id)],
+    );
     const customOrder = modelOrder[draft.id];
     if (!customOrder || customOrder.length === 0) return base;
     const rank = new Map(customOrder.map((id, i) => [id, i]));

@@ -255,4 +255,124 @@ describe('terminal preferences', () => {
     expect(term.options.scrollback).toBe(50000);
     unmount();
   });
+
+  it('scopes bottom terminal panel visibility and tabs per conversation session', async () => {
+    const prevConnected = wsClient.connected;
+    const prevRequestRPC = wsClient.requestRPC;
+    const prevSendEnvelope = wsClient.sendEnvelope;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/events') || url.includes('/telemetry') || url.includes('/api/v1/sessions')) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    let ptyCounter = 0;
+    wsClient.connected = true;
+    wsClient.requestRPC = vi.fn(async () => ({
+      type: 'pty.opened',
+      payload: { pty_id: `p${++ptyCounter}_abcdef1234`, title: 'Nex' },
+    })) as unknown as typeof wsClient.requestRPC;
+    const sentEnvelopes: Array<{ type: string; payload: unknown }> = [];
+    wsClient.sendEnvelope = vi.fn((type: string, payload: unknown) => {
+      sentEnvelopes.push({ type, payload });
+    }) as unknown as typeof wsClient.sendEnvelope;
+
+    const now = Date.now();
+    const mkSession = (id: string) => ({
+      id,
+      runner_id: 'run_1',
+      depth: 0,
+      title: id,
+      workspace_path: '/tmp',
+      agent_profile_slug: 'main',
+      model_id: 'm1',
+      provider_id: 'p1',
+      thinking_effort: '',
+      permission_mode: 'interactive' as const,
+      status: 'idle' as const,
+      latest_context_tokens: 0,
+      context_window_limit: 200000,
+      created_at: now,
+      updated_at: now,
+      last_active_at: now,
+    });
+
+    try {
+      useNexStore.setState({
+        selectedRunnerId: 'run_1',
+        activeSessionId: 'sess_a',
+        sessions: [mkSession('sess_a'), mkSession('sess_b')],
+        showBottomPanel: false,
+        bottomTerminals: [],
+        activeBottomTermId: '',
+        bottomTerminalBySession: {},
+      });
+
+      // Open bottom terminal in sess_a
+      await useNexStore.getState().spawnBottomTerminal();
+      expect(useNexStore.getState().showBottomPanel).toBe(true);
+      expect(useNexStore.getState().bottomTerminals).toHaveLength(1);
+      const sessATermId = useNexStore.getState().bottomTerminals[0].id;
+      const sessAPtyId = useNexStore.getState().bottomTerminals[0].ptyId;
+
+      // Switch to sess_b -> panel must hide and show no terminals from sess_a
+      await useNexStore.getState().selectSession('sess_b');
+      expect(useNexStore.getState().activeSessionId).toBe('sess_b');
+      expect(useNexStore.getState().showBottomPanel).toBe(false);
+      expect(useNexStore.getState().bottomTerminals).toHaveLength(0);
+      expect(useNexStore.getState().activeBottomTermId).toBe('');
+
+      // Open a separate terminal in sess_b
+      await useNexStore.getState().spawnBottomTerminal();
+      expect(useNexStore.getState().showBottomPanel).toBe(true);
+      expect(useNexStore.getState().bottomTerminals).toHaveLength(1);
+      const sessBTermId = useNexStore.getState().bottomTerminals[0].id;
+      expect(sessBTermId).not.toBe(sessATermId);
+
+      // Switch back to sess_a -> restores sess_a's terminal panel and tabs
+      await useNexStore.getState().selectSession('sess_a');
+      expect(useNexStore.getState().showBottomPanel).toBe(true);
+      expect(useNexStore.getState().bottomTerminals).toHaveLength(1);
+      expect(useNexStore.getState().bottomTerminals[0].id).toBe(sessATermId);
+      expect(useNexStore.getState().activeBottomTermId).toBe(sessATermId);
+
+      // Starting a new conversation hides the terminal panel
+      useNexStore.getState().startNewSession();
+      expect(useNexStore.getState().activeSessionId).toBe('');
+      expect(useNexStore.getState().showBottomPanel).toBe(false);
+      expect(useNexStore.getState().bottomTerminals).toHaveLength(0);
+
+      // Deleting sess_a closes its cached PTY and clears its saved terminal state
+      const origRefresh = useNexStore.getState().refreshInitialData;
+      useNexStore.setState({ refreshInitialData: vi.fn(async () => {}) });
+      try {
+        await useNexStore.getState().deleteSession('sess_a');
+      } finally {
+        useNexStore.setState({ refreshInitialData: origRefresh });
+      }
+      expect(sentEnvelopes.some((e) => e.type === 'pty.close' && (e.payload as { pty_id?: string })?.pty_id === sessAPtyId)).toBe(true);
+      expect(useNexStore.getState().bottomTerminalBySession.sess_a).toBeUndefined();
+
+      // sess_b still retains its own terminal
+      await useNexStore.getState().selectSession('sess_b');
+      expect(useNexStore.getState().showBottomPanel).toBe(true);
+      expect(useNexStore.getState().bottomTerminals).toHaveLength(1);
+      expect(useNexStore.getState().bottomTerminals[0].id).toBe(sessBTermId);
+    } finally {
+      wsClient.connected = prevConnected;
+      wsClient.requestRPC = prevRequestRPC;
+      wsClient.sendEnvelope = prevSendEnvelope;
+      fetchSpy.mockRestore();
+      useNexStore.setState({
+        activeSessionId: '',
+        sessions: [],
+        showBottomPanel: false,
+        bottomTerminals: [],
+        activeBottomTermId: '',
+        bottomTerminalBySession: {},
+      });
+    }
+  });
 });

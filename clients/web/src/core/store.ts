@@ -199,6 +199,47 @@ export function sessionSubscriptionIds(state: Pick<AppState,
 
 const sessionStreamLoads = new Map<string, Promise<void>>();
 
+export interface BottomTerminalEntry {
+  id: string;
+  title: string;
+  ptyId: string;
+  createdAt: number;
+  runnerId?: string;
+}
+
+export interface BottomTerminalSessionState {
+  showBottomPanel: boolean;
+  bottomTerminals: BottomTerminalEntry[];
+  activeBottomTermId: string;
+}
+
+const EMPTY_BOTTOM_TERMINAL_STATE: BottomTerminalSessionState = {
+  showBottomPanel: false,
+  bottomTerminals: [],
+  activeBottomTermId: '',
+};
+
+function saveBottomTerminalForSession(
+  cache: Record<string, BottomTerminalSessionState>,
+  key: string,
+  state: BottomTerminalSessionState,
+): Record<string, BottomTerminalSessionState> {
+  if (state.bottomTerminals.length === 0 && !state.showBottomPanel) {
+    if (!Object.prototype.hasOwnProperty.call(cache, key)) return cache;
+    const next = { ...cache };
+    delete next[key];
+    return next;
+  }
+  return {
+    ...cache,
+    [key]: {
+      showBottomPanel: state.showBottomPanel,
+      bottomTerminals: state.bottomTerminals,
+      activeBottomTermId: state.activeBottomTermId,
+    },
+  };
+}
+
 export function pruneSidePaneCache<T>(
   cache: Record<string, T>,
   activeKey: string,
@@ -956,8 +997,9 @@ export interface AppState {
   rightTabs: WorkbenchTab[];
   activeRightTabId: string;
   sidePaneBySession: Record<string, { sidePaneVisible: boolean; rightTabs: WorkbenchTab[]; activeRightTabId: string }>;
-  bottomTerminals: Array<{ id: string; title: string; ptyId: string; createdAt: number }>;
+  bottomTerminals: BottomTerminalEntry[];
   activeBottomTermId: string;
+  bottomTerminalBySession: Record<string, BottomTerminalSessionState>;
 
   openSettings: (section?: SettingsSectionId) => void;
   closeSettings: () => void;
@@ -1440,6 +1482,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   sidePaneBySession: {},
   bottomTerminals: [],
   activeBottomTermId: '',
+  bottomTerminalBySession: {},
   browserStates: {},
   browserErrors: {},
   browserAutoOpenedSessions: {},
@@ -2988,7 +3031,13 @@ export const useNexStore = create<AppState>((set, get) => ({
           set((state) => {
             const hasBottom = state.bottomTerminals.some((t) => t.ptyId === closedPtyId);
             const hasRight = state.rightTabs.some((t) => t.kind === 'terminal' && t.ptyId === closedPtyId);
-            if (!hasBottom && !hasRight) return {};
+            const hasSavedBottom = Object.values(state.bottomTerminalBySession).some((entry) =>
+              entry.bottomTerminals.some((t) => t.ptyId === closedPtyId),
+            );
+            const hasSavedRight = Object.values(state.sidePaneBySession).some((entry) =>
+              entry.rightTabs.some((t) => t.kind === 'terminal' && t.ptyId === closedPtyId),
+            );
+            if (!hasBottom && !hasRight && !hasSavedBottom && !hasSavedRight) return {};
             const patch: Partial<AppState> = {};
             if (hasBottom) {
               const remBottom = state.bottomTerminals.filter((t) => t.ptyId !== closedPtyId);
@@ -3000,6 +3049,22 @@ export const useNexStore = create<AppState>((set, get) => ({
                 ? remBottom[remBottom.length - 1]?.id || ''
                 : state.activeBottomTermId;
               patch.showBottomPanel = remBottom.length > 0 ? state.showBottomPanel : false;
+            }
+            if (hasSavedBottom) {
+              let nextBySession = { ...state.bottomTerminalBySession };
+              for (const [k, entry] of Object.entries(state.bottomTerminalBySession)) {
+                if (!entry.bottomTerminals.some((t) => t.ptyId === closedPtyId)) continue;
+                const rem = entry.bottomTerminals.filter((t) => t.ptyId !== closedPtyId);
+                const activeRemoved = entry.bottomTerminals.some(
+                  (t) => t.ptyId === closedPtyId && t.id === entry.activeBottomTermId,
+                );
+                nextBySession = saveBottomTerminalForSession(nextBySession, k, {
+                  bottomTerminals: rem,
+                  activeBottomTermId: activeRemoved ? rem[rem.length - 1]?.id || '' : entry.activeBottomTermId,
+                  showBottomPanel: rem.length > 0 ? entry.showBottomPanel : false,
+                });
+              }
+              patch.bottomTerminalBySession = nextBySession;
             }
             if (hasRight) {
               const remRight = state.rightTabs.filter(
@@ -3016,6 +3081,29 @@ export const useNexStore = create<AppState>((set, get) => ({
               } else if (activeRightRemoved) {
                 patch.activeRightTabId = remRight[remRight.length - 1]?.id || '';
               }
+            }
+            if (hasSavedRight) {
+              const nextSidePane = { ...state.sidePaneBySession };
+              for (const [k, entry] of Object.entries(state.sidePaneBySession)) {
+                if (!entry.rightTabs.some((t) => t.kind === 'terminal' && t.ptyId === closedPtyId)) continue;
+                const remRight = entry.rightTabs.filter(
+                  (t) => !(t.kind === 'terminal' && t.ptyId === closedPtyId),
+                );
+                const activeRightRemoved = entry.rightTabs.some(
+                  (t) => t.kind === 'terminal' && t.ptyId === closedPtyId && t.id === entry.activeRightTabId,
+                );
+                nextSidePane[k] = {
+                  sidePaneVisible: remRight.length > 0 ? entry.sidePaneVisible : false,
+                  rightTabs: remRight,
+                  activeRightTabId:
+                    remRight.length === 0
+                      ? ''
+                      : activeRightRemoved
+                        ? remRight[remRight.length - 1]?.id || ''
+                        : entry.activeRightTabId,
+                };
+              }
+              patch.sidePaneBySession = nextSidePane;
             }
             return patch;
           });
@@ -3419,6 +3507,22 @@ export const useNexStore = create<AppState>((set, get) => ({
             };
           })()
         : restoredSidePane;
+      const savedBottomTerminalBySession =
+        prevKey !== nextKey
+          ? saveBottomTerminalForSession(s.bottomTerminalBySession, prevKey, {
+              showBottomPanel: s.showBottomPanel,
+              bottomTerminals: s.bottomTerminals,
+              activeBottomTermId: s.activeBottomTermId,
+            })
+          : s.bottomTerminalBySession;
+      const restoredBottomTerminal =
+        prevKey !== nextKey
+          ? savedBottomTerminalBySession[nextKey] || EMPTY_BOTTOM_TERMINAL_STATE
+          : {
+              showBottomPanel: s.showBottomPanel,
+              bottomTerminals: s.bottomTerminals,
+              activeBottomTermId: s.activeBottomTermId,
+            };
       const restoredDraft = wireTextToComposerDisplay(readPersistedComposerDraft(sessionId), s.sessions);
       return {
         mainView: preserveView ? s.mainView : 'workspace',
@@ -3435,6 +3539,10 @@ export const useNexStore = create<AppState>((set, get) => ({
         sidePaneVisible: finalSidePane.sidePaneVisible,
         rightTabs: finalSidePane.rightTabs,
         activeRightTabId: finalSidePane.activeRightTabId,
+        bottomTerminalBySession: savedBottomTerminalBySession,
+        showBottomPanel: restoredBottomTerminal.showBottomPanel,
+        bottomTerminals: restoredBottomTerminal.bottomTerminals,
+        activeBottomTermId: restoredBottomTerminal.activeBottomTermId,
         ...(nextUnread !== s.unreadSessionIds ? { unreadSessionIds: nextUnread } : {}),
       };
     });
@@ -3656,6 +3764,22 @@ export const useNexStore = create<AppState>((set, get) => ({
             };
           })()
         : restoredSidePane;
+      const savedBottomTerminalBySession =
+        prevKey !== nextKey
+          ? saveBottomTerminalForSession(s.bottomTerminalBySession, prevKey, {
+              showBottomPanel: s.showBottomPanel,
+              bottomTerminals: s.bottomTerminals,
+              activeBottomTermId: s.activeBottomTermId,
+            })
+          : s.bottomTerminalBySession;
+      const restoredBottomTerminal =
+        prevKey !== nextKey
+          ? savedBottomTerminalBySession[nextKey] || EMPTY_BOTTOM_TERMINAL_STATE
+          : {
+              showBottomPanel: s.showBottomPanel,
+              bottomTerminals: s.bottomTerminals,
+              activeBottomTermId: s.activeBottomTermId,
+            };
       const restoredDraft = wireTextToComposerDisplay(readPersistedComposerDraft(''), s.sessions);
       return {
         mainView: 'workspace',
@@ -3676,6 +3800,10 @@ export const useNexStore = create<AppState>((set, get) => ({
         sidePaneVisible: finalSidePane.sidePaneVisible,
         rightTabs: finalSidePane.rightTabs,
         activeRightTabId: finalSidePane.activeRightTabId,
+        bottomTerminalBySession: savedBottomTerminalBySession,
+        showBottomPanel: restoredBottomTerminal.showBottomPanel,
+        bottomTerminals: restoredBottomTerminal.bottomTerminals,
+        activeBottomTermId: restoredBottomTerminal.activeBottomTermId,
       };
     });
   },
@@ -3716,19 +3844,37 @@ export const useNexStore = create<AppState>((set, get) => ({
   },
 
   deleteSession: async (sessionId) => {
+    const before = get();
+    const doomedKey = composerDraftKey(sessionId);
+    const doomedTerminals =
+      before.activeSessionId === sessionId
+        ? before.bottomTerminals
+        : before.bottomTerminalBySession[doomedKey]?.bottomTerminals || [];
+    for (const term of doomedTerminals) {
+      if (term.ptyId) {
+        wsClient.sendEnvelope('pty.close', { pty_id: term.ptyId }, { runner_id: term.runnerId || before.selectedRunnerId });
+      }
+    }
     await apiFetch(`/api/v1/sessions/${sessionId}`, { method: 'DELETE' });
     persistComposerDraft(sessionId, '');
     set((s) => {
       const updates: Partial<AppState> = {};
       const nextAttachMap = { ...s.composerAttachmentsBySession };
-      delete nextAttachMap[composerDraftKey(sessionId)];
+      delete nextAttachMap[doomedKey];
+      const nextBottomMap = { ...s.bottomTerminalBySession };
+      delete nextBottomMap[doomedKey];
+      updates.bottomTerminalBySession = nextBottomMap;
       if (s.activeSessionId === sessionId) {
         persistActiveSessionId('');
         const restoredDraft = wireTextToComposerDisplay(readPersistedComposerDraft(''), s.sessions);
+        const restoredBottom = nextBottomMap[COMPOSER_DRAFT_NEW_KEY] || EMPTY_BOTTOM_TERMINAL_STATE;
         updates.activeSessionId = '';
         updates.composerText = restoredDraft.text;
         updates.composerSessionRefs = restoredDraft.refMap;
         updates.composerAttachments = nextAttachMap[composerDraftKey('')] || [];
+        updates.showBottomPanel = restoredBottom.showBottomPanel;
+        updates.bottomTerminals = restoredBottom.bottomTerminals;
+        updates.activeBottomTermId = restoredBottom.activeBottomTermId;
       }
       updates.composerAttachmentsBySession = nextAttachMap;
       if (s.unreadSessionIds[sessionId]) {
@@ -3953,6 +4099,11 @@ export const useNexStore = create<AppState>((set, get) => ({
       set((prev) => {
         const nextEfforts = { ...prev.sessionEfforts, [sessionId]: s.thinkingEffort };
         persistSessionEfforts(nextEfforts);
+        let nextBottomMap = prev.bottomTerminalBySession;
+        if (Object.prototype.hasOwnProperty.call(prev.bottomTerminalBySession, COMPOSER_DRAFT_NEW_KEY)) {
+          nextBottomMap = { ...prev.bottomTerminalBySession };
+          delete nextBottomMap[COMPOSER_DRAFT_NEW_KEY];
+        }
         return {
           mainView: 'workspace',
           activeSessionId: sessionId,
@@ -3968,6 +4119,7 @@ export const useNexStore = create<AppState>((set, get) => ({
           },
           sessionEfforts: nextEfforts,
           streams: { ...prev.streams, [sessionId]: emptyStreamState() },
+          ...(nextBottomMap !== prev.bottomTerminalBySession ? { bottomTerminalBySession: nextBottomMap } : {}),
         };
       });
     } else {
@@ -4253,15 +4405,26 @@ export const useNexStore = create<AppState>((set, get) => ({
     persistComposerDraft(sessionId, '');
     set((s) => {
       const updates: Partial<AppState> = {};
+      const archivedKey = composerDraftKey(sessionId);
       const nextAttachMap = { ...s.composerAttachmentsBySession };
-      delete nextAttachMap[composerDraftKey(sessionId)];
+      delete nextAttachMap[archivedKey];
       if (s.activeSessionId === sessionId) {
         persistActiveSessionId('');
+        const nextBottomMap = saveBottomTerminalForSession(s.bottomTerminalBySession, archivedKey, {
+          showBottomPanel: s.showBottomPanel,
+          bottomTerminals: s.bottomTerminals,
+          activeBottomTermId: s.activeBottomTermId,
+        });
+        const restoredBottom = nextBottomMap[COMPOSER_DRAFT_NEW_KEY] || EMPTY_BOTTOM_TERMINAL_STATE;
         const restoredDraft = wireTextToComposerDisplay(readPersistedComposerDraft(''), s.sessions);
         updates.activeSessionId = '';
         updates.composerText = restoredDraft.text;
         updates.composerSessionRefs = restoredDraft.refMap;
         updates.composerAttachments = nextAttachMap[composerDraftKey('')] || [];
+        updates.bottomTerminalBySession = nextBottomMap;
+        updates.showBottomPanel = restoredBottom.showBottomPanel;
+        updates.bottomTerminals = restoredBottom.bottomTerminals;
+        updates.activeBottomTermId = restoredBottom.activeBottomTermId;
       }
       updates.composerAttachmentsBySession = nextAttachMap;
       if (s.unreadSessionIds[sessionId]) {
@@ -4933,6 +5096,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   spawnBottomTerminal: async () => {
     const rid = get().selectedRunnerId;
     if (!rid || !wsClient.connected) return;
+    const targetSessionKey = composerDraftKey(get().activeSessionId);
     const resp = await wsClient.requestRPC<
       { cols: number; rows: number; title: string; shell?: string },
       { pty_id: string; title: string }
@@ -4944,17 +5108,30 @@ export const useNexStore = create<AppState>((set, get) => ({
     const ptyId = resp.payload?.pty_id;
     if (!ptyId) return;
     const id = `bterm_${ptyId.slice(0, 8)}`;
-    set((s) => ({
-      showBottomPanel: true,
-      bottomTerminals: [...s.bottomTerminals, { id, title: 'Nex', ptyId, createdAt: Date.now() }],
-      activeBottomTermId: id,
-    }));
+    const entry: BottomTerminalEntry = { id, title: 'Nex', ptyId, createdAt: Date.now(), runnerId: rid };
+    set((s) => {
+      if (composerDraftKey(s.activeSessionId) === targetSessionKey) {
+        return {
+          showBottomPanel: true,
+          bottomTerminals: [...s.bottomTerminals, entry],
+          activeBottomTermId: id,
+        };
+      }
+      const prevSaved = s.bottomTerminalBySession[targetSessionKey] || EMPTY_BOTTOM_TERMINAL_STATE;
+      return {
+        bottomTerminalBySession: saveBottomTerminalForSession(s.bottomTerminalBySession, targetSessionKey, {
+          showBottomPanel: true,
+          bottomTerminals: [...prevSaved.bottomTerminals, entry],
+          activeBottomTermId: id,
+        }),
+      };
+    });
   },
 
   closeBottomTerminal: (id) => {
     const term = get().bottomTerminals.find((t) => t.id === id);
     if (term?.ptyId) {
-      wsClient.sendEnvelope('pty.close', { pty_id: term.ptyId }, { runner_id: get().selectedRunnerId });
+      wsClient.sendEnvelope('pty.close', { pty_id: term.ptyId }, { runner_id: term.runnerId || get().selectedRunnerId });
     }
     set((s) => {
       const rem = s.bottomTerminals.filter((t) => t.id !== id);
