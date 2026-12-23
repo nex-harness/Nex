@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.5] - 2026-12-23
+
+### Added
+- **ACP Account & Plan Display**: ACP probe and usage payloads now carry the signed-in `account` and `plan` for each agent — resolved from `agy login --status`, `claude auth status --json`, `codex login status`, and the Grok auth email plus its billing subscription tier (e.g. "SuperGrok") — and the composer ACP usage panel displays them as an identity row (`pkg/acp/probe.go`, `pkg/acp/usage.go`).
+- **ACP Status Auto-Refresh & Loading UI**: opening Model Settings → ACP Agent or switching to an online ACP-capable Runner now automatically refreshes probe status and quota usage (throttled per Runner with a 60s cooldown), with a manual **Refresh** button and inline "Refreshing status & models…" / "Refreshing…" indicators instead of stale empty cards.
+- **README "For Agents" Install Guide**: `README.md` / `README.zh-CN.md` gained a dedicated section with copy-paste Desktop (`nex-app`) and Server (`nex-server`) install steps for macOS, Windows, and Linux — release asset naming, `SHA256SUMS.txt`, systemd/launchd/Windows service registration, health check, and pairing a Runner.
+
+### Changed
+- **README macOS Install**: removed the `xattr -dr com.apple.quarantine` workaround since the macOS app is now notarized.
+
 ## [0.13.4] - 2026-12-19
 
 ### Added
