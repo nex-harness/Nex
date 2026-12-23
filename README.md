@@ -123,7 +123,6 @@ curl -fL -o /tmp/nex.dmg "${RELEASE}/nex-${VER#v}-arm64.dmg"
 hdiutil attach /tmp/nex.dmg -nobrowse -quiet
 cp -R "/Volumes/Nex/Nex.app" /Applications/
 hdiutil detach "/Volumes/Nex" -quiet
-xattr -dr com.apple.quarantine /Applications/Nex.app 2>/dev/null || true # only needed when Gatekeeper blocks an unsigned build
 open -a Nex
 ```
 
