@@ -9429,11 +9429,15 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
         useNexStore.setState({
           activeSessionId: 'sess_online_1',
           selectedRunnerId: 'run_online',
+          selectedProviderId: 'p1',
+          selectedModelId: 'm1',
           composerText: 'online message',
         });
       });
-      await waitFor(() => expect(screen.queryByTestId('runner-offline-banner')).toBeNull());
-      expect((screen.getByTestId('send-btn') as HTMLButtonElement).disabled).toBe(false);
+      await waitFor(() => {
+        expect(screen.queryByTestId('runner-offline-banner')).toBeNull();
+        expect((screen.getByTestId('send-btn') as HTMLButtonElement).disabled).toBe(false);
+      });
     } finally {
       sendSpy.mockRestore();
     }
