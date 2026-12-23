@@ -197,43 +197,10 @@ func (h *Hub) HandleInbound(
 	return h.dispatchUserPrompt(ctx, inst, m, secrets, ev, binding, text, reply)
 }
 
-func (h *Hub) newDefaultBinding(ctx context.Context, inst store.ChannelInstanceRecord, chatKey, chatType string, ev InboundEvent) store.ChannelBindingRecord {
-	runnerID := strings.TrimSpace(inst.Policy.DefaultRunnerID)
-	workspacePath := strings.TrimSpace(inst.Policy.DefaultWorkspacePath)
-	if runnerID == "" {
-		if runners := h.allowedRunnersForInstance(ctx, inst); len(runners) > 0 {
-			// Prefer an online runner if available.
-			selected := runners[0]
-			for _, r := range runners {
-				if h.bridge != nil && h.bridge.IsRunnerOnline(r.ID) {
-					selected = r
-					break
-				}
-			}
-			runnerID = selected.ID
-			if workspacePath == "" {
-				workspacePath = selected.WorkspaceDefault
-			}
-		}
-	} else if workspacePath == "" {
-		if r, err := h.store.GetRunner(ctx, runnerID); err == nil && r != nil {
-			workspacePath = r.WorkspaceDefault
-		}
-	}
-
-	providerID := strings.TrimSpace(inst.Policy.DefaultProviderID)
-	modelID := strings.TrimSpace(inst.Policy.DefaultModelID)
-	if providerID == "" || modelID == "" {
-		if p, mod := h.firstEnabledModel(ctx); p != "" && mod != "" {
-			if providerID == "" {
-				providerID = p
-			}
-			if modelID == "" {
-				modelID = mod
-			}
-		}
-	}
-
+func (h *Hub) newDefaultBinding(_ context.Context, inst store.ChannelInstanceRecord, chatKey, chatType string, ev InboundEvent) store.ChannelBindingRecord {
+	// Leave runner/workspace/model/mode/effort/reply empty on fresh bindings so they dynamically
+	// inherit from inst.Policy.Default* whenever the user updates bot defaults in Settings UI.
+	// Explicit slash commands (/runner, /workspace, /model, /mode, /think, /reply) store chat-level overrides.
 	return store.ChannelBindingRecord{
 		ID:             "bind_" + uuid.NewString(),
 		InstanceID:     inst.ID,
@@ -243,14 +210,87 @@ func (h *Hub) newDefaultBinding(ctx context.Context, inst store.ChannelInstanceR
 		ThreadID:       ev.ThreadID,
 		ProviderUserID: ev.UserID,
 		DisplayName:    ev.DisplayName,
-		RunnerID:       runnerID,
-		WorkspacePath:  workspacePath,
-		ProviderID:     providerID,
-		ModelID:        modelID,
-		PermissionMode: inst.Policy.DefaultPermissionMode,
-		ThinkingEffort: inst.Policy.DefaultThinkingEffort,
-		ReplyMode:      inst.Policy.ReplyMode,
 	}
+}
+
+func (h *Hub) effectiveRunnerID(ctx context.Context, inst store.ChannelInstanceRecord, b *store.ChannelBindingRecord) string {
+	if b != nil && strings.TrimSpace(b.RunnerID) != "" {
+		return strings.TrimSpace(b.RunnerID)
+	}
+	if def := strings.TrimSpace(inst.Policy.DefaultRunnerID); def != "" && isRunnerAllowed(inst.Policy, def) {
+		return def
+	}
+	if runners := h.allowedRunnersForInstance(ctx, inst); len(runners) > 0 {
+		for _, r := range runners {
+			if h.bridge != nil && h.bridge.IsRunnerOnline(r.ID) {
+				return r.ID
+			}
+		}
+		return runners[0].ID
+	}
+	return ""
+}
+
+func (h *Hub) effectiveWorkspacePath(ctx context.Context, inst store.ChannelInstanceRecord, b *store.ChannelBindingRecord, runnerID string) string {
+	if b != nil && strings.TrimSpace(b.WorkspacePath) != "" {
+		return strings.TrimSpace(b.WorkspacePath)
+	}
+	if def := strings.TrimSpace(inst.Policy.DefaultWorkspacePath); def != "" {
+		return def
+	}
+	if runnerID != "" {
+		if r, err := h.store.GetRunner(ctx, runnerID); err == nil && r != nil {
+			return strings.TrimSpace(r.WorkspaceDefault)
+		}
+	}
+	return ""
+}
+
+func (h *Hub) effectiveProviderModel(ctx context.Context, inst store.ChannelInstanceRecord, b *store.ChannelBindingRecord) (providerID, modelID string) {
+	if b != nil && strings.TrimSpace(b.ProviderID) != "" && strings.TrimSpace(b.ModelID) != "" {
+		return strings.TrimSpace(b.ProviderID), strings.TrimSpace(b.ModelID)
+	}
+	if strings.TrimSpace(inst.Policy.DefaultProviderID) != "" && strings.TrimSpace(inst.Policy.DefaultModelID) != "" {
+		return strings.TrimSpace(inst.Policy.DefaultProviderID), strings.TrimSpace(inst.Policy.DefaultModelID)
+	}
+	return h.firstEnabledModel(ctx)
+}
+
+func effectivePermissionMode(inst store.ChannelInstanceRecord, b *store.ChannelBindingRecord) string {
+	mode := ""
+	if b != nil {
+		mode = strings.TrimSpace(b.PermissionMode)
+	}
+	if mode == "" {
+		mode = inst.Policy.DefaultPermissionMode
+	}
+	if mode == "" {
+		mode = "interactive"
+	}
+	if permRank(mode) > permRank(inst.Policy.MaxPermissionMode) {
+		mode = inst.Policy.MaxPermissionMode
+	}
+	return mode
+}
+
+func effectiveThinkingEffort(inst store.ChannelInstanceRecord, b *store.ChannelBindingRecord) string {
+	if b != nil && strings.TrimSpace(b.ThinkingEffort) != "" {
+		return strings.TrimSpace(b.ThinkingEffort)
+	}
+	if strings.TrimSpace(inst.Policy.DefaultThinkingEffort) != "" {
+		return strings.TrimSpace(inst.Policy.DefaultThinkingEffort)
+	}
+	return "off"
+}
+
+func effectiveReplyMode(inst store.ChannelInstanceRecord, b *store.ChannelBindingRecord) string {
+	if b != nil && strings.TrimSpace(b.ReplyMode) != "" {
+		return strings.TrimSpace(b.ReplyMode)
+	}
+	if strings.TrimSpace(inst.Policy.ReplyMode) != "" {
+		return strings.TrimSpace(inst.Policy.ReplyMode)
+	}
+	return "standard"
 }
 
 func (h *Hub) isAuthorizedUserOnInstance(ctx context.Context, instanceID, userID string) bool {
@@ -418,13 +458,14 @@ func (h *Hub) handleRunnerCommand(ctx context.Context, inst store.ChannelInstanc
 		values = append(values, r.ID)
 	}
 	tok := h.registerSelectionToken(inst.ID, binding.ChatKey, "runner", values, nil)
+	currentRunner := h.effectiveRunnerID(ctx, inst, binding)
 	for i, r := range runners {
 		dot := "⚪"
 		if h.bridge != nil && h.bridge.IsRunnerOnline(r.ID) {
 			dot = "🟢"
 		}
 		cur := ""
-		if r.ID == binding.RunnerID {
+		if r.ID == currentRunner {
 			cur = " ✓"
 		}
 		opts = append(opts, SelectionOption{
@@ -459,16 +500,18 @@ func (h *Hub) handleWorkspaceCommand(ctx context.Context, inst store.ChannelInst
 		return nil
 	}
 
-	candidates := h.collectWorkspaceCandidates(ctx, inst, binding.RunnerID)
+	currentRunner := h.effectiveRunnerID(ctx, inst, binding)
+	currentWS := h.effectiveWorkspacePath(ctx, inst, binding, currentRunner)
+	candidates := h.collectWorkspaceCandidates(ctx, inst, currentRunner)
 	if len(candidates) == 0 {
-		reply(fmt.Sprintf("Current workspace: `%s`\nSend `/workspace /path/to/dir` to set it.", binding.WorkspacePath), nil)
+		reply(fmt.Sprintf("Current workspace: `%s`\nSend `/workspace /path/to/dir` to set it.", currentWS), nil)
 		return nil
 	}
 	tok := h.registerSelectionToken(inst.ID, binding.ChatKey, "workspace", candidates, nil)
 	opts := make([]SelectionOption, 0, len(candidates))
 	for i, ws := range candidates {
 		cur := ""
-		if ws == binding.WorkspacePath {
+		if ws == currentWS {
 			cur = " ✓"
 		}
 		opts = append(opts, SelectionOption{
@@ -609,10 +652,11 @@ func (h *Hub) handleModelCommand(ctx context.Context, inst store.ChannelInstance
 		values = append(values, p.ID)
 	}
 	tok := h.registerSelectionToken(inst.ID, binding.ChatKey, "model_provider", values, nil)
+	curProv, _ := h.effectiveProviderModel(ctx, inst, binding)
 	opts := make([]SelectionOption, 0, len(enabledProviders))
 	for i, p := range enabledProviders {
 		cur := ""
-		if p.ID == binding.ProviderID {
+		if p.ID == curProv {
 			cur = " ✓"
 		}
 		opts = append(opts, SelectionOption{
@@ -651,10 +695,11 @@ func (h *Hub) sendModelSelectionForProvider(ctx context.Context, inst store.Chan
 		values = append(values, prov.ID+"/"+mod.ID)
 	}
 	tok := h.registerSelectionToken(inst.ID, binding.ChatKey, "model", values, nil)
+	curProv, curModel := h.effectiveProviderModel(ctx, inst, binding)
 	opts := make([]SelectionOption, 0, len(enabledModels))
 	for i, mod := range enabledModels {
 		cur := ""
-		if prov.ID == binding.ProviderID && mod.ID == binding.ModelID {
+		if prov.ID == curProv && mod.ID == curModel {
 			cur = " ✓"
 		}
 		label := mod.DisplayName
@@ -702,10 +747,11 @@ func (h *Hub) handleModeCommand(ctx context.Context, inst store.ChannelInstanceR
 		return nil
 	}
 	tok := h.registerSelectionToken(inst.ID, binding.ChatKey, "mode", allowed, nil)
+	curMode := effectivePermissionMode(inst, binding)
 	opts := make([]SelectionOption, 0, len(allowed))
 	for i, mode := range allowed {
 		cur := ""
-		if mode == binding.PermissionMode {
+		if mode == curMode {
 			cur = " ✓"
 		}
 		opts = append(opts, SelectionOption{
@@ -742,10 +788,11 @@ func (h *Hub) handleThinkCommand(ctx context.Context, inst store.ChannelInstance
 		return nil
 	}
 	tok := h.registerSelectionToken(inst.ID, binding.ChatKey, "think", levels, nil)
+	curEffort := effectiveThinkingEffort(inst, binding)
 	opts := make([]SelectionOption, 0, len(levels))
 	for i, lv := range levels {
 		cur := ""
-		if lv == binding.ThinkingEffort {
+		if lv == curEffort {
 			cur = " ✓"
 		}
 		opts = append(opts, SelectionOption{
@@ -785,10 +832,11 @@ func (h *Hub) handleReplyCommand(ctx context.Context, inst store.ChannelInstance
 		return nil
 	}
 	tok := h.registerSelectionToken(inst.ID, binding.ChatKey, "reply", modes, nil)
+	curReply := effectiveReplyMode(inst, binding)
 	opts := make([]SelectionOption, 0, len(modes))
 	for i, rm := range modes {
 		cur := ""
-		if rm == binding.ReplyMode {
+		if rm == curReply {
 			cur = " ✓"
 		}
 		opts = append(opts, SelectionOption{
@@ -1154,16 +1202,7 @@ func (h *Hub) dispatchUserPrompt(
 	reply func(string, *SelectionPrompt),
 ) error {
 	// Resolve runner strictly without silently falling back to another runner if offline.
-	runnerID := strings.TrimSpace(binding.RunnerID)
-	if runnerID == "" {
-		if runners := h.allowedRunnersForInstance(ctx, inst); len(runners) > 0 {
-			runnerID = runners[0].ID
-			binding.RunnerID = runnerID
-			if binding.WorkspacePath == "" {
-				binding.WorkspacePath = runners[0].WorkspaceDefault
-			}
-		}
-	}
+	runnerID := h.effectiveRunnerID(ctx, inst, binding)
 	if runnerID == "" {
 		reply("❌ No Runner is selected or available. Use `/runner` to choose one.", nil)
 		return nil
@@ -1176,6 +1215,9 @@ func (h *Hub) dispatchUserPrompt(
 		reply(fmt.Sprintf("⚠️ Target Runner `%s` is currently offline. Bring it online or switch with `/runner`.", runnerID), nil)
 		return nil
 	}
+
+	workspacePath := h.effectiveWorkspacePath(ctx, inst, binding, runnerID)
+	providerID, modelID := h.effectiveProviderModel(ctx, inst, binding)
 
 	// Process attachments (images -> multimodal blocks, audio -> STT transcription, files -> context note).
 	promptText, images, attNotes := h.processInboundAttachments(ctx, inst, m, secrets, ev.Attachments, text)
@@ -1205,17 +1247,8 @@ func (h *Hub) dispatchUserPrompt(
 		binding.ActiveSessionID = sessionID
 	}
 
-	permMode := binding.PermissionMode
-	if permMode == "" {
-		permMode = inst.Policy.DefaultPermissionMode
-	}
-	if permRank(permMode) > permRank(inst.Policy.MaxPermissionMode) {
-		permMode = inst.Policy.MaxPermissionMode
-	}
-	effort := binding.ThinkingEffort
-	if effort == "" {
-		effort = inst.Policy.DefaultThinkingEffort
-	}
+	permMode := effectivePermissionMode(inst, binding)
+	effort := effectiveThinkingEffort(inst, binding)
 
 	if err := h.store.UpsertChannelBinding(ctx, *binding); err != nil {
 		return err
@@ -1238,9 +1271,9 @@ func (h *Hub) dispatchUserPrompt(
 		SessionID:      sessionID,
 		RunnerID:       runnerID,
 		PromptID:       "ch_" + uuid.NewString(),
-		WorkspacePath:  binding.WorkspacePath,
-		ProviderID:     binding.ProviderID,
-		ModelID:        binding.ModelID,
+		WorkspacePath:  workspacePath,
+		ProviderID:     providerID,
+		ModelID:        modelID,
 		ThinkingEffort: ai.ThinkingEffort(effort),
 		PermissionMode: permMode,
 		Text:           promptText,
@@ -1360,6 +1393,7 @@ func (h *Hub) collectWorkspaceCandidates(ctx context.Context, inst store.Channel
 			}
 		}
 	}
+	add(inst.Policy.DefaultWorkspacePath)
 	for _, ws := range inst.Policy.AllowedWorkspaces {
 		if ws != "*" {
 			add(ws)
@@ -1407,21 +1441,23 @@ func (h *Hub) formatHelpText() string {
 }
 
 func (h *Hub) formatStatusText(ctx context.Context, inst store.ChannelInstanceRecord, b *store.ChannelBindingRecord) string {
+	runnerID := h.effectiveRunnerID(ctx, inst, b)
 	runnerDesc := "(none)"
-	if b.RunnerID != "" {
-		name := b.RunnerID
-		if r, err := h.store.GetRunner(ctx, b.RunnerID); err == nil && r != nil && r.Name != "" {
+	if runnerID != "" {
+		name := runnerID
+		if r, err := h.store.GetRunner(ctx, runnerID); err == nil && r != nil && r.Name != "" {
 			name = r.Name
 		}
 		status := "offline"
-		if h.bridge != nil && h.bridge.IsRunnerOnline(b.RunnerID) {
+		if h.bridge != nil && h.bridge.IsRunnerOnline(runnerID) {
 			status = "online"
 		}
 		runnerDesc = fmt.Sprintf("%s (%s)", name, status)
 	}
+	provID, modID := h.effectiveProviderModel(ctx, inst, b)
 	modelDesc := "(default)"
-	if b.ProviderID != "" || b.ModelID != "" {
-		modelDesc = strings.Trim(b.ProviderID+"/"+b.ModelID, "/")
+	if provID != "" || modID != "" {
+		modelDesc = strings.Trim(provID+"/"+modID, "/")
 	}
 	sessDesc := "draft (next message creates a new session)"
 	if b.ActiveSessionID != "" {
@@ -1435,22 +1471,13 @@ func (h *Hub) formatStatusText(ctx context.Context, inst store.ChannelInstanceRe
 		}
 		sessDesc = fmt.Sprintf("%s (`%s`, %s)", title, b.ActiveSessionID, st)
 	}
-	ws := b.WorkspacePath
+	ws := h.effectiveWorkspacePath(ctx, inst, b, runnerID)
 	if ws == "" {
 		ws = "(default)"
 	}
-	mode := b.PermissionMode
-	if mode == "" {
-		mode = inst.Policy.DefaultPermissionMode
-	}
-	effort := b.ThinkingEffort
-	if effort == "" {
-		effort = inst.Policy.DefaultThinkingEffort
-	}
-	rm := b.ReplyMode
-	if rm == "" {
-		rm = inst.Policy.ReplyMode
-	}
+	mode := effectivePermissionMode(inst, b)
+	effort := effectiveThinkingEffort(inst, b)
+	rm := effectiveReplyMode(inst, b)
 	return fmt.Sprintf(
 		"**Nex Channel Status** (%s)\n• Runner: %s\n• Workspace: `%s`\n• Model: `%s`\n• Mode: `%s` | Think: `%s` | Reply: `%s`\n• Session: %s",
 		inst.Name, runnerDesc, ws, modelDesc, mode, effort, rm, sessDesc,

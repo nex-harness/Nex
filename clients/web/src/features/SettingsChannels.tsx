@@ -53,7 +53,7 @@ function statusBadgeMeta(status: string): { key: MessageKey; cls: string } {
 }
 
 export function SettingsChannelsSection({ onFlash }: { onFlash: (msg: string) => void }) {
-  const { locale, runners, openSettings, activeServerUrl } = useNexStore();
+  const { locale, runners, providers, models, sessions, openSettings, activeServerUrl } = useNexStore();
 
   const [drivers, setDrivers] = useState<ChannelDriverInfo[]>([]);
   const [instances, setInstances] = useState<ChannelInstanceView[]>([]);
@@ -70,6 +70,10 @@ export function SettingsChannelsSection({ onFlash }: { onFlash: (msg: string) =>
   const [formMaxMode, setFormMaxMode] = useState('interactive');
   const [formReplyMode, setFormReplyMode] = useState('standard');
   const [formDefaultRunner, setFormDefaultRunner] = useState('');
+  const [formDefaultWorkspace, setFormDefaultWorkspace] = useState('');
+  const [formDefaultProvider, setFormDefaultProvider] = useState('');
+  const [formDefaultModel, setFormDefaultModel] = useState('');
+  const [formDefaultThinking, setFormDefaultThinking] = useState('off');
   const [formRunnerScope, setFormRunnerScope] = useState<'all' | 'specific'>('all');
   const [formAllowedRunners, setFormAllowedRunners] = useState<string[]>([]);
   const [formAllowGroups, setFormAllowGroups] = useState(false);
@@ -127,6 +131,10 @@ export function SettingsChannelsSection({ onFlash }: { onFlash: (msg: string) =>
     setFormMaxMode('interactive');
     setFormReplyMode(drv?.channel?.capabilities?.edit_message ? 'streaming' : 'standard');
     setFormDefaultRunner('');
+    setFormDefaultWorkspace('');
+    setFormDefaultProvider('');
+    setFormDefaultModel('');
+    setFormDefaultThinking('off');
     setFormRunnerScope('all');
     setFormAllowedRunners([]);
     setFormAllowGroups(false);
@@ -142,6 +150,10 @@ export function SettingsChannelsSection({ onFlash }: { onFlash: (msg: string) =>
     setFormMaxMode(inst.policy?.max_permission_mode || 'interactive');
     setFormReplyMode(inst.policy?.reply_mode || 'standard');
     setFormDefaultRunner(inst.policy?.default_runner_id || '');
+    setFormDefaultWorkspace(inst.policy?.default_workspace_path || '');
+    setFormDefaultProvider(inst.policy?.default_provider_id || '');
+    setFormDefaultModel(inst.policy?.default_model_id || '');
+    setFormDefaultThinking(inst.policy?.default_thinking_effort || 'off');
     const allowed = inst.policy?.allowed_runners || ['*'];
     if (allowed.length === 0 || allowed.includes('*')) {
       setFormRunnerScope('all');
@@ -186,6 +198,10 @@ export function SettingsChannelsSection({ onFlash }: { onFlash: (msg: string) =>
         max_permission_mode: formMaxMode,
         default_permission_mode: formMaxMode === 'read_only' ? 'read_only' : 'interactive',
         default_runner_id: formDefaultRunner,
+        default_workspace_path: formDefaultWorkspace.trim(),
+        default_provider_id: formDefaultProvider,
+        default_model_id: formDefaultProvider ? formDefaultModel : '',
+        default_thinking_effort: formDefaultThinking || 'off',
         reply_mode: formReplyMode,
         allow_group_threads: formAllowGroups,
       };
@@ -323,6 +339,36 @@ export function SettingsChannelsSection({ onFlash }: { onFlash: (msg: string) =>
   const buildWebhookURL = (instanceId: string) => {
     const base = (activeServerUrl || (typeof window !== 'undefined' ? window.location.origin : '')).replace(/\/+$/, '');
     return `${base}/api/v1/channels/webhook/${encodeURIComponent(instanceId)}`;
+  };
+
+  const enabledProviders = providers.filter((p) => p.enabled !== false);
+  const providerModels = formDefaultProvider
+    ? models.filter((m) => m.provider_id === formDefaultProvider)
+    : [];
+  const selectedRunnerRecord = runners.find((r) => r.id === formDefaultRunner) || null;
+  const workspaceSuggestions = Array.from(
+    new Set(
+      [
+        selectedRunnerRecord?.workspace_default || '',
+        ...sessions
+          .filter((s) => !formDefaultRunner || s.runner_id === formDefaultRunner)
+          .map((s) => s.workspace_path || ''),
+      ].filter((w) => w.trim() !== ''),
+    ),
+  ).slice(0, 6);
+
+  const handleDefaultProviderChange = (nextProviderId: string) => {
+    setFormDefaultProvider(nextProviderId);
+    if (!nextProviderId) {
+      setFormDefaultModel('');
+      return;
+    }
+    const matching = models.filter((m) => m.provider_id === nextProviderId);
+    if (matching.length > 0 && !matching.some((m) => m.id === formDefaultModel)) {
+      setFormDefaultModel(matching[0].id);
+    } else if (matching.length === 0) {
+      setFormDefaultModel('');
+    }
   };
 
   const renderSchemaField = (field: AppPluginSettingField) => {
@@ -549,6 +595,29 @@ export function SettingsChannelsSection({ onFlash }: { onFlash: (msg: string) =>
                         <p className="mt-1 text-ui-xs text-destructive">
                           {inst.live_error || inst.last_error}
                         </p>
+                      ) : null}
+                      {(inst.policy?.default_workspace_path ||
+                        inst.policy?.default_model_id ||
+                        (inst.policy?.default_thinking_effort && inst.policy.default_thinking_effort !== 'off')) ? (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-foreground-subtle">
+                          {inst.policy?.default_workspace_path ? (
+                            <span className="rounded bg-muted px-1.5 py-0.5 font-mono">
+                              {inst.policy.default_workspace_path}
+                            </span>
+                          ) : null}
+                          {inst.policy?.default_model_id ? (
+                            <span className="rounded bg-muted px-1.5 py-0.5 font-mono">
+                              {inst.policy.default_provider_id
+                                ? `${inst.policy.default_provider_id}/${inst.policy.default_model_id}`
+                                : inst.policy.default_model_id}
+                            </span>
+                          ) : null}
+                          {inst.policy?.default_thinking_effort && inst.policy.default_thinking_effort !== 'off' ? (
+                            <span className="rounded bg-muted px-1.5 py-0.5 font-mono">
+                              think:{inst.policy.default_thinking_effort}
+                            </span>
+                          ) : null}
+                        </div>
                       ) : null}
                     </div>
 
@@ -825,6 +894,108 @@ export function SettingsChannelsSection({ onFlash }: { onFlash: (msg: string) =>
                       </option>
                     ))}
                   </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-ui-sm font-medium text-foreground">
+                    {formatMsg(locale, 'channels.fieldDefaultWorkspace')}
+                  </label>
+                  <input
+                    type="text"
+                    data-testid="channels-default-workspace-input"
+                    className={settingsMonoInputClass}
+                    value={formDefaultWorkspace}
+                    onChange={(e) => setFormDefaultWorkspace(e.target.value)}
+                    placeholder={
+                      selectedRunnerRecord?.workspace_default ||
+                      formatMsg(locale, 'channels.fieldDefaultWorkspacePlaceholder')
+                    }
+                  />
+                  {workspaceSuggestions.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {workspaceSuggestions.map((ws) => (
+                        <button
+                          key={ws}
+                          type="button"
+                          onClick={() => setFormDefaultWorkspace(ws)}
+                          className={`max-w-full truncate rounded-md border px-2 py-0.5 font-mono text-[11px] ${
+                            formDefaultWorkspace === ws
+                              ? 'border-primary bg-primary/10 text-primary'
+                              : 'border-border bg-card text-foreground-subtle hover:text-foreground'
+                          }`}
+                        >
+                          {ws}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <label className="text-ui-sm font-medium text-foreground">
+                      {formatMsg(locale, 'channels.fieldDefaultProvider')}
+                    </label>
+                    <select
+                      data-testid="channels-default-provider-select"
+                      className={settingsSelectClass}
+                      value={formDefaultProvider}
+                      onChange={(e) => handleDefaultProviderChange(e.target.value)}
+                    >
+                      <option value="">{formatMsg(locale, 'channels.fieldDefaultProviderAuto')}</option>
+                      {enabledProviders.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name || p.id}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-ui-sm font-medium text-foreground">
+                      {formatMsg(locale, 'channels.fieldDefaultModel')}
+                    </label>
+                    <select
+                      data-testid="channels-default-model-select"
+                      className={settingsSelectClass}
+                      disabled={!formDefaultProvider}
+                      value={formDefaultModel}
+                      onChange={(e) => setFormDefaultModel(e.target.value)}
+                    >
+                      {!formDefaultProvider ? (
+                        <option value="">{formatMsg(locale, 'channels.fieldDefaultModelAuto')}</option>
+                      ) : providerModels.length === 0 ? (
+                        <option value="">{formatMsg(locale, 'channels.fieldDefaultModelAuto')}</option>
+                      ) : (
+                        providerModels.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.display_name || m.id}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-ui-sm font-medium text-foreground">
+                    {formatMsg(locale, 'channels.fieldDefaultThinking')}
+                  </label>
+                  <select
+                    data-testid="channels-default-thinking-select"
+                    className={settingsSelectClass}
+                    value={formDefaultThinking}
+                    onChange={(e) => setFormDefaultThinking(e.target.value)}
+                  >
+                    <option value="off">{formatMsg(locale, 'channels.thinkOff')}</option>
+                    <option value="low">{formatMsg(locale, 'channels.thinkLow')}</option>
+                    <option value="medium">{formatMsg(locale, 'channels.thinkMedium')}</option>
+                    <option value="high">{formatMsg(locale, 'channels.thinkHigh')}</option>
+                    <option value="xhigh">{formatMsg(locale, 'channels.thinkXHigh')}</option>
+                  </select>
+                  <p className="text-ui-xs text-foreground-subtle">
+                    {formatMsg(locale, 'channels.defaultsHint')}
+                  </p>
                 </div>
 
                 <div className="space-y-2">

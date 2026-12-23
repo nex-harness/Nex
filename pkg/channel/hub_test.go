@@ -535,3 +535,109 @@ func TestChannelPollAndWebSocketTransports(t *testing.T) {
 		t.Fatalf("expected persisted ws last_seq=7, got %+v", wsInst)
 	}
 }
+
+func TestChannelDynamicPolicyDefaultInheritanceAndChatOverrides(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+
+	_ = st.UpsertRunner(ctx, store.RunnerRecord{
+		ID: "runner-1", Name: "Dev Mac", Status: "online", WorkspaceDefault: "/ws/runner-default",
+	})
+
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"message_id": "m_1"})
+	}))
+	defer mockSrv.Close()
+
+	pluginHost := appplugin.NewHost(st, mockSrv.Client())
+	installMockChannelPlugin(t, pluginHost, mockSrv.URL)
+
+	bridge := newMockBridge()
+	hub := NewHub(st, pluginHost, bridge, mockSrv.Client())
+	defer hub.Close()
+
+	inst := store.ChannelInstanceRecord{
+		ID: "bot_defaults", PluginID: "mock-im-driver", Name: "Dev Bot", Enabled: true,
+		Config: map[string]any{"transport": "webhook", "api_base_url": mockSrv.URL},
+		Policy: store.ChannelInstancePolicy{
+			AllowedRunners:        []string{"runner-1"},
+			DefaultRunnerID:       "runner-1",
+			DefaultWorkspacePath:  "/ws/alpha",
+			DefaultProviderID:     "prov_a",
+			DefaultModelID:        "model_a",
+			DefaultThinkingEffort: "high",
+			MaxPermissionMode:     "interactive",
+			DefaultPermissionMode: "interactive",
+			ReplyMode:             "standard",
+		},
+	}
+	if err := st.UpsertChannelInstance(ctx, inst, nil); err != nil {
+		t.Fatalf("upsert instance: %v", err)
+	}
+	_, m, _ := pluginHost.LoadPluginAndManifest(ctx, "mock-im-driver")
+
+	bc, _ := hub.CreateBindCode(ctx, "bot_defaults")
+	_ = hub.HandleInbound(ctx, inst, m, nil, InboundEvent{
+		EventID: "b1", ChatType: "private", ChatID: "u1", UserID: "u1", Text: "/bind " + bc.Code,
+	})
+
+	// 1. Prompt inherits initial bot defaults.
+	_ = hub.HandleInbound(ctx, inst, m, nil, InboundEvent{
+		EventID: "p1", ChatType: "private", ChatID: "u1", UserID: "u1", Text: "first task",
+	})
+	if len(bridge.prompts) != 1 {
+		t.Fatalf("expected 1 prompt, got %d", len(bridge.prompts))
+	}
+	p1 := bridge.prompts[0]
+	if p1.WorkspacePath != "/ws/alpha" || p1.ProviderID != "prov_a" || p1.ModelID != "model_a" || p1.ThinkingEffort != "high" {
+		t.Fatalf("prompt 1 did not inherit bot defaults: %+v", p1)
+	}
+	bridge.emit(p1.SessionID, string(agent.EventAgentEnd), agent.Event{Type: agent.EventAgentEnd})
+
+	// 2. Update bot defaults in store -> already-bound chat dynamically inherits new defaults!
+	inst.Policy.DefaultWorkspacePath = "/ws/beta"
+	inst.Policy.DefaultProviderID = "prov_b"
+	inst.Policy.DefaultModelID = "model_b"
+	inst.Policy.DefaultThinkingEffort = "medium"
+	if err := st.UpsertChannelInstance(ctx, inst, nil); err != nil {
+		t.Fatalf("update instance defaults: %v", err)
+	}
+	_ = hub.HandleInbound(ctx, inst, m, nil, InboundEvent{
+		EventID: "p2", ChatType: "private", ChatID: "u1", UserID: "u1", Text: "second task",
+	})
+	if len(bridge.prompts) != 2 {
+		t.Fatalf("expected 2 prompts, got %d", len(bridge.prompts))
+	}
+	p2 := bridge.prompts[1]
+	if p2.WorkspacePath != "/ws/beta" || p2.ProviderID != "prov_b" || p2.ModelID != "model_b" || p2.ThinkingEffort != "medium" {
+		t.Fatalf("prompt 2 did not dynamically inherit updated bot defaults: %+v", p2)
+	}
+	bridge.emit(p2.SessionID, string(agent.EventAgentEnd), agent.Event{Type: agent.EventAgentEnd})
+
+	// 3. Explicit chat override via /model & /think takes precedence over bot defaults,
+	//    while workspace still inherits from bot defaults!
+	_ = hub.HandleInbound(ctx, inst, m, nil, InboundEvent{
+		EventID: "c1", ChatType: "private", ChatID: "u1", UserID: "u1", Text: "/model prov_custom/model_custom",
+	})
+	_ = hub.HandleInbound(ctx, inst, m, nil, InboundEvent{
+		EventID: "c2", ChatType: "private", ChatID: "u1", UserID: "u1", Text: "/think xhigh",
+	})
+	inst.Policy.DefaultWorkspacePath = "/ws/gamma"
+	inst.Policy.DefaultModelID = "model_ignored"
+	_ = st.UpsertChannelInstance(ctx, inst, nil)
+
+	_ = hub.HandleInbound(ctx, inst, m, nil, InboundEvent{
+		EventID: "p3", ChatType: "private", ChatID: "u1", UserID: "u1", Text: "third task",
+	})
+	if len(bridge.prompts) != 3 {
+		t.Fatalf("expected 3 prompts, got %d", len(bridge.prompts))
+	}
+	p3 := bridge.prompts[2]
+	if p3.WorkspacePath != "/ws/gamma" || p3.ProviderID != "prov_custom" || p3.ModelID != "model_custom" || p3.ThinkingEffort != "xhigh" {
+		t.Fatalf("prompt 3 override/inherit mismatch: %+v", p3)
+	}
+}

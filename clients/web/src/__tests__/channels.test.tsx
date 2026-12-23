@@ -111,6 +111,38 @@ describe('IM Channels settings', () => {
       locale: 'en-US',
       mainView: 'settings',
       settingsSection: 'general',
+      providers: [
+        {
+          id: 'openai',
+          name: 'OpenAI',
+          driver: 'openai_responses',
+          base_url: 'https://api.openai.com/v1',
+          api_key: 'sk-test',
+          proxy_mode: 'direct',
+          enabled: true,
+        },
+      ],
+      models: [
+        {
+          id: 'gpt-5',
+          provider_id: 'openai',
+          display_name: 'GPT-5',
+          source: 'manual',
+          context_window: 200000,
+          max_output_tokens: 16384,
+          supports_vision: true,
+          supports_pdf: false,
+          supports_tools: true,
+          supports_reasoning: true,
+          supports_caching: true,
+          pricing: {
+            input_per_1m: 0,
+            output_per_1m: 0,
+            cache_read_per_1m: 0,
+            cache_write_per_1m: 0,
+          },
+        },
+      ],
       runners: [
         {
           id: 'runner-1',
@@ -152,15 +184,23 @@ describe('IM Channels settings', () => {
       expect(screen.getByText(/alice/)).toBeTruthy();
     });
 
-    // Open Add Bot modal & create a second bot from the same Telegram driver
+    // Open Add Bot modal & create a second bot from the same Telegram driver with default workspace, model, and thinking effort
     fireEvent.click(screen.getByTestId('channels-add-bot-btn'));
     const nameInput = screen.getByPlaceholderText('e.g. Personal Dev Bot');
     fireEvent.change(nameInput, { target: { value: 'Work Telegram Bot' } });
+    fireEvent.change(screen.getByTestId('channels-default-workspace-input'), { target: { value: '/repo/work' } });
+    fireEvent.change(screen.getByTestId('channels-default-provider-select'), { target: { value: 'openai' } });
+    fireEvent.change(screen.getByTestId('channels-default-thinking-select'), { target: { value: 'high' } });
     fireEvent.click(screen.getByText('Save Bot'));
 
     await waitFor(() => {
       expect(createdPayload).not.toBeNull();
       expect(createdPayload?.name).toBe('Work Telegram Bot');
+      const policy = createdPayload?.policy as Record<string, unknown>;
+      expect(policy?.default_workspace_path).toBe('/repo/work');
+      expect(policy?.default_provider_id).toBe('openai');
+      expect(policy?.default_model_id).toBe('gpt-5');
+      expect(policy?.default_thinking_effort).toBe('high');
       expect(screen.getByText('Work Telegram Bot')).toBeTruthy();
     });
   });
