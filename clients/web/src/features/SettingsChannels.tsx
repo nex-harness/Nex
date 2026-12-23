@@ -765,9 +765,14 @@ export function SettingsChannelsSection({ onFlash }: { onFlash: (msg: string) =>
 
       {/* Create / Edit Bot Modal */}
       {modalOpen ? (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4">
-          <div className="max-h-[88vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-border bg-card p-6 shadow-2xl space-y-5">
-            <div className="flex items-center justify-between">
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setModalOpen(false);
+          }}
+        >
+          <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl">
+            <div className="flex items-center justify-between border-b border-border px-6 py-4">
               <h3 className="text-ui-lg font-semibold text-foreground">
                 {editingInstance
                   ? formatMsg(locale, 'channels.modalEditTitle', { name: editingInstance.name })
@@ -782,7 +787,7 @@ export function SettingsChannelsSection({ onFlash }: { onFlash: (msg: string) =>
               </button>
             </div>
 
-            <div className="space-y-4">
+            <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
               {!editingInstance ? (
                 <div className="space-y-1">
                   <label className="text-ui-sm font-medium text-foreground">
@@ -1089,7 +1094,7 @@ export function SettingsChannelsSection({ onFlash }: { onFlash: (msg: string) =>
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2">
+            <div className="flex items-center justify-end gap-2 border-t border-border px-6 py-4">
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
