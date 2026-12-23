@@ -2,6 +2,7 @@ import {
   AlertCircle,
   Check,
   Copy,
+  FolderOpen,
   KeyRound,
   Link2,
   MessageSquare,
@@ -26,6 +27,7 @@ import type {
   ChannelProbeResult,
 } from '../core/types';
 import { formatMsg, type MessageKey } from '../i18n/messages';
+import { DirectoryBrowserModal } from './DirectoryBrowserModal';
 import {
   SectionHeading,
   SettingsGroupCard,
@@ -53,7 +55,7 @@ function statusBadgeMeta(status: string): { key: MessageKey; cls: string } {
 }
 
 export function SettingsChannelsSection({ onFlash }: { onFlash: (msg: string) => void }) {
-  const { locale, runners, providers, models, sessions, openSettings, activeServerUrl } = useNexStore();
+  const { locale, runners, providers, models, sessions, recentWorkspaces, openSettings, activeServerUrl } = useNexStore();
 
   const [drivers, setDrivers] = useState<ChannelDriverInfo[]>([]);
   const [instances, setInstances] = useState<ChannelInstanceView[]>([]);
@@ -77,6 +79,7 @@ export function SettingsChannelsSection({ onFlash }: { onFlash: (msg: string) =>
   const [formRunnerScope, setFormRunnerScope] = useState<'all' | 'specific'>('all');
   const [formAllowedRunners, setFormAllowedRunners] = useState<string[]>([]);
   const [formAllowGroups, setFormAllowGroups] = useState(false);
+  const [dirBrowserOpen, setDirBrowserOpen] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const [testingId, setTestingId] = useState<string | null>(null);
@@ -350,6 +353,9 @@ export function SettingsChannelsSection({ onFlash }: { onFlash: (msg: string) =>
     new Set(
       [
         selectedRunnerRecord?.workspace_default || '',
+        ...recentWorkspaces
+          .filter((w) => !formDefaultRunner || w.runnerId === formDefaultRunner)
+          .map((w) => w.path || ''),
         ...sessions
           .filter((s) => !formDefaultRunner || s.runner_id === formDefaultRunner)
           .map((s) => s.workspace_path || ''),
@@ -759,7 +765,7 @@ export function SettingsChannelsSection({ onFlash }: { onFlash: (msg: string) =>
 
       {/* Create / Edit Bot Modal */}
       {modalOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4">
           <div className="max-h-[88vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-border bg-card p-6 shadow-2xl space-y-5">
             <div className="flex items-center justify-between">
               <h3 className="text-ui-lg font-semibold text-foreground">
@@ -900,17 +906,44 @@ export function SettingsChannelsSection({ onFlash }: { onFlash: (msg: string) =>
                   <label className="text-ui-sm font-medium text-foreground">
                     {formatMsg(locale, 'channels.fieldDefaultWorkspace')}
                   </label>
-                  <input
-                    type="text"
-                    data-testid="channels-default-workspace-input"
-                    className={settingsMonoInputClass}
-                    value={formDefaultWorkspace}
-                    onChange={(e) => setFormDefaultWorkspace(e.target.value)}
-                    placeholder={
-                      selectedRunnerRecord?.workspace_default ||
-                      formatMsg(locale, 'channels.fieldDefaultWorkspacePlaceholder')
-                    }
-                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="channels-choose-workspace-btn"
+                      disabled={runners.length === 0}
+                      onClick={() => setDirBrowserOpen(true)}
+                      className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border border-border bg-input px-3 text-left text-ui-sm transition-colors hover:bg-muted disabled:opacity-50"
+                    >
+                      <FolderOpen className="size-4 shrink-0 text-foreground-subtle" />
+                      {formDefaultWorkspace ? (
+                        <span
+                          data-testid="channels-default-workspace-value"
+                          className="truncate font-mono text-foreground"
+                        >
+                          {formDefaultWorkspace}
+                        </span>
+                      ) : (
+                        <span className="truncate text-foreground-subtlest">
+                          {selectedRunnerRecord?.workspace_default ||
+                            formatMsg(locale, 'channels.fieldDefaultWorkspacePlaceholder')}
+                        </span>
+                      )}
+                      <span className="ml-auto shrink-0 text-ui-xs font-medium text-primary">
+                        {formatMsg(locale, 'dirBrowser.chooseFolder')}
+                      </span>
+                    </button>
+                    {formDefaultWorkspace ? (
+                      <button
+                        type="button"
+                        data-testid="channels-clear-workspace-btn"
+                        aria-label={formatMsg(locale, 'common.close')}
+                        onClick={() => setFormDefaultWorkspace('')}
+                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-foreground-subtle hover:bg-muted hover:text-foreground"
+                      >
+                        <X className="size-4" />
+                      </button>
+                    ) : null}
+                  </div>
                   {workspaceSuggestions.length > 0 ? (
                     <div className="flex flex-wrap gap-1.5">
                       {workspaceSuggestions.map((ws) => (
@@ -1078,6 +1111,20 @@ export function SettingsChannelsSection({ onFlash }: { onFlash: (msg: string) =>
           </div>
         </div>
       ) : null}
+
+      <DirectoryBrowserModal
+        open={dirBrowserOpen}
+        initialRunnerId={formDefaultRunner || runners[0]?.id}
+        initialPath={formDefaultWorkspace || selectedRunnerRecord?.workspace_default || ''}
+        onSelect={(rid, pickedPath) => {
+          if (rid) {
+            setFormDefaultRunner(rid);
+          }
+          setFormDefaultWorkspace(pickedPath);
+          setDirBrowserOpen(false);
+        }}
+        onClose={() => setDirBrowserOpen(false)}
+      />
     </div>
   );
 }
