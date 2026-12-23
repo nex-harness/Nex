@@ -523,6 +523,50 @@ CREATE TABLE IF NOT EXISTS app_plugin_kv (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (plugin_id, key)
 );
+
+CREATE TABLE IF NOT EXISTS channel_instances (
+    id                   TEXT PRIMARY KEY,
+    plugin_id            TEXT NOT NULL,
+    name                 TEXT NOT NULL,
+    enabled              INTEGER NOT NULL DEFAULT 1,
+    config_json          TEXT NOT NULL DEFAULT '{}',
+    secrets_enc_json     TEXT NOT NULL DEFAULT '',
+    policy_json          TEXT NOT NULL DEFAULT '{}',
+    transport_state_json TEXT NOT NULL DEFAULT '{}',
+    last_status          TEXT NOT NULL DEFAULT 'idle',
+    last_error           TEXT NOT NULL DEFAULT '',
+    last_event_at        INTEGER NOT NULL DEFAULT 0,
+    created_at           INTEGER NOT NULL,
+    updated_at           INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_channel_instances_plugin ON channel_instances(plugin_id);
+
+CREATE TABLE IF NOT EXISTS channel_bindings (
+    id                TEXT PRIMARY KEY,
+    instance_id       TEXT NOT NULL REFERENCES channel_instances(id) ON DELETE CASCADE,
+    chat_key          TEXT NOT NULL,
+    chat_type         TEXT NOT NULL DEFAULT 'private',
+    chat_id           TEXT NOT NULL DEFAULT '',
+    thread_id         TEXT NOT NULL DEFAULT '',
+    provider_user_id  TEXT NOT NULL,
+    display_name      TEXT NOT NULL DEFAULT '',
+    active_session_id TEXT NOT NULL DEFAULT '',
+    runner_id         TEXT NOT NULL DEFAULT '',
+    workspace_path    TEXT NOT NULL DEFAULT '',
+    provider_id       TEXT NOT NULL DEFAULT '',
+    model_id          TEXT NOT NULL DEFAULT '',
+    permission_mode   TEXT NOT NULL DEFAULT '',
+    thinking_effort   TEXT NOT NULL DEFAULT '',
+    reply_mode        TEXT NOT NULL DEFAULT '',
+    state_json        TEXT NOT NULL DEFAULT '{}',
+    created_at        INTEGER NOT NULL,
+    updated_at        INTEGER NOT NULL,
+    UNIQUE(instance_id, chat_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_channel_bindings_instance ON channel_bindings(instance_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_channel_bindings_session ON channel_bindings(active_session_id);
 `
 
 const archiveSchemaSQL = `

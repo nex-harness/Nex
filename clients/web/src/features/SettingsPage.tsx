@@ -17,6 +17,7 @@ import {
   GripVertical,
   HardDrive,
   KeyRound,
+  MessageSquare,
   Monitor,
   Moon,
   Package,
@@ -56,6 +57,7 @@ import { HighlightedCode } from './MarkdownRenderer';
 import { ACPAgentsSettingsCard } from './SettingsACP';
 import { ArchivesSettingsSection, UsageAnalyticsSection } from './SettingsAnalyticsArchive';
 import { SettingsAppPlugins } from './SettingsAppPlugins';
+import { SettingsChannelsSection } from './SettingsChannels';
 import {
   AgentsSettingsSection,
   AutomationsSection,
@@ -185,6 +187,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'agents', icon: Bot, titleKey: 'settings.subagents.title', descKey: 'settings.subagents.desc', groupKey: 'settings.group.agentCapabilities' },
   { id: 'memories', icon: Brain, titleKey: 'settings.memories.title', descKey: 'settings.memories.desc', groupKey: 'settings.group.agentCapabilities' },
   { id: 'plugins', icon: Blocks, titleKey: 'settings.plugins.title', descKey: 'settings.plugins.desc', groupKey: 'settings.group.agentCapabilities' },
+  { id: 'channels', icon: MessageSquare, titleKey: 'settings.channels.title', descKey: 'settings.channels.desc', groupKey: 'settings.group.agentCapabilities' },
   { id: 'mcp', icon: Cable, titleKey: 'settings.mcp.title', descKey: 'settings.mcp.desc', groupKey: 'settings.group.agentCapabilities' },
   { id: 'skills', icon: WandSparkles, titleKey: 'settings.skills.title', descKey: 'settings.skills.desc', groupKey: 'settings.group.agentCapabilities' },
   { id: 'websearch', icon: Globe, titleKey: 'settings.webSearch.title', descKey: 'settings.webSearch.desc', groupKey: 'settings.group.agentCapabilities' },
@@ -388,6 +391,7 @@ export function SettingsPage() {
               initialSettingsPluginId={initialSettingsPluginId}
             />
           )}
+          {activeMeta.id === 'channels' && <SettingsChannelsSection onFlash={showFlash} />}
           {activeMeta.id === 'mcp' && <MCPSettingsSection onFlash={showFlash} />}
           {activeMeta.id === 'skills' && (
             <SkillsAndPluginsSection mode="skills" onFlash={showFlash} />

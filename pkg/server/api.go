@@ -208,6 +208,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/app-plugins/install-url", s.handleAppPluginInstallURL)
 	s.mux.HandleFunc("/api/v1/app-plugins/install-hook", s.handleAppPluginInstallHook)
 	s.mux.HandleFunc("/api/v1/app-plugins/", s.handleAppPluginSubroutes)
+	s.mux.HandleFunc("/api/v1/channels/drivers", s.handleChannelDrivers)
+	s.mux.HandleFunc("/api/v1/channels/webhook/", s.handleChannelWebhook)
+	s.mux.HandleFunc("/api/v1/channels", s.handleChannels)
+	s.mux.HandleFunc("/api/v1/channels/", s.handleChannelSubroutes)
 
 	if s.relay != nil {
 		s.relay.Mount(s.mux)

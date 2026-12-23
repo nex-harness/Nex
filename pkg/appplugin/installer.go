@@ -23,8 +23,16 @@ type Host struct {
 	store      *store.Store
 	httpClient *http.Client
 
-	mu       sync.Mutex
-	pluginMu map[string]*sync.Mutex
+	mu            sync.Mutex
+	pluginMu      map[string]*sync.Mutex
+	compiledMu    sync.RWMutex
+	compiledCache map[string]compiledScriptEntry
+}
+
+type compiledScriptEntry struct {
+	modTimeUnixNano int64
+	size            int64
+	code            string
 }
 
 // NewHost constructs a Plugin Host backed by store and httpClient.
@@ -33,10 +41,19 @@ func NewHost(st *store.Store, hc *http.Client) *Host {
 		hc = &http.Client{Timeout: 30 * time.Second}
 	}
 	return &Host{
-		store:      st,
-		httpClient: hc,
-		pluginMu:   make(map[string]*sync.Mutex),
+		store:         st,
+		httpClient:    hc,
+		pluginMu:      make(map[string]*sync.Mutex),
+		compiledCache: make(map[string]compiledScriptEntry),
 	}
+}
+
+// HTTPClient returns the host's configured HTTP client.
+func (h *Host) HTTPClient() *http.Client {
+	if h != nil && h.httpClient != nil {
+		return h.httpClient
+	}
+	return &http.Client{Timeout: 30 * time.Second}
 }
 
 func (h *Host) getPluginMutex(pluginID string) *sync.Mutex {

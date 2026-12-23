@@ -1152,12 +1152,16 @@ func (s *Server) routeClientPrompt(ctx context.Context, cc *clientConn, env prot
 	if p.RunnerID == "" {
 		p.RunnerID = env.RunnerID
 	}
+	_, _ = s.dispatchPromptInternal(ctx, cc, env.ID, p)
+}
+
+func (s *Server) dispatchPromptInternal(ctx context.Context, cc *clientConn, envID string, p protocol.PromptPayload) (string, error) {
 	if p.SessionID == "" {
 		p.SessionID = "sess_" + uuid.NewString()
 	}
 	// Client retries after a reconnect reuse prompt_id; accept each prompt once.
 	if s.promptAlreadyAccepted(p.SessionID, p.PromptID) {
-		return
+		return p.SessionID, nil
 	}
 	title := p.Text
 	if runes := []rune(title); len(runes) > 48 {
@@ -1211,9 +1215,11 @@ func (s *Server) routeClientPrompt(ctx context.Context, cc *clientConn, env prot
 		_, _ = s.store.CreateOrUpdateSession(ctx, *existing)
 	}
 
-	cc.subMu.Lock()
-	cc.subscribed[p.SessionID] = true
-	cc.subMu.Unlock()
+	if cc != nil {
+		cc.subMu.Lock()
+		cc.subscribed[p.SessionID] = true
+		cc.subMu.Unlock()
+	}
 
 	failPromptDispatch := func(dctx context.Context, errMsg string) {
 		s.persistUserMessageEvent(dctx, p.SessionID, p.RunnerID, p.Text, p.Images)
@@ -1243,12 +1249,14 @@ func (s *Server) routeClientPrompt(ctx context.Context, cc *clientConn, env prot
 			s.broadcastSessionEvent(dctx, savedEv.SessionID, outEnv)
 		}
 
-		errEnv, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{
-			"error": errMsg,
-		})
-		errEnv.ReplyTo = env.ID
-		errEnv.SessionID = p.SessionID
-		_ = cc.sendJSON(dctx, errEnv)
+		if cc != nil {
+			errEnv, _ := protocol.NewEnvelope(protocol.TypeError, map[string]string{
+				"error": errMsg,
+			})
+			errEnv.ReplyTo = envID
+			errEnv.SessionID = p.SessionID
+			_ = cc.sendJSON(dctx, errEnv)
+		}
 	}
 
 	dispatch := func(dctx context.Context, rc *runnerConn) {
@@ -1267,7 +1275,7 @@ func (s *Server) routeClientPrompt(ctx context.Context, cc *clientConn, env prot
 				return
 			}
 		}
-		promptEnvID := env.ID
+		promptEnvID := envID
 		if promptEnvID == "" {
 			promptEnvID = "prompt_" + uuid.NewString()
 		}
@@ -1296,7 +1304,7 @@ func (s *Server) routeClientPrompt(ctx context.Context, cc *clientConn, env prot
 	s.mu.RUnlock()
 	if rc != nil {
 		dispatch(ctx, rc)
-		return
+		return p.SessionID, nil
 	}
 
 	// Runner is offline: register a cancelable pending prompt so a client abort can suppress
@@ -1339,6 +1347,7 @@ func (s *Server) routeClientPrompt(ctx context.Context, cc *clientConn, env prot
 		}
 		dispatch(bgCtx, rc)
 	}()
+	return p.SessionID, nil
 }
 
 func (s *Server) sessionLatestEventSeq(ctx context.Context, sessionID string) uint64 {
@@ -2010,6 +2019,16 @@ func (s *Server) forwardBinaryFromRunner(ctx context.Context, runnerID string, f
 }
 
 func (s *Server) broadcastSessionEvent(ctx context.Context, sessionID string, env protocol.Envelope) {
+	if env.Type == protocol.TypeSessionEvent && len(env.Payload) > 0 {
+		var ev store.SessionEvent
+		if json.Unmarshal(env.Payload, &ev) == nil {
+			if ev.SessionID == "" {
+				ev.SessionID = sessionID
+			}
+			s.notifySessionEventSubscribers(sessionID, ev)
+		}
+	}
+
 	// Check if this is a subagent child session; only push full deltas to clients explicitly subscribed to sessionID!
 	isChild := false
 	if sess, err := s.store.GetSession(ctx, sessionID); err == nil && sess.ParentSessionID != "" {

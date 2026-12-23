@@ -83,6 +83,40 @@ type SidecarManifest struct {
 	Transport string   `json:"transport,omitempty"` // "stdio" | "unix" | "mcp"
 }
 
+// ChannelCapabilities describes optional native platform features supported by an im.channel plugin.
+type ChannelCapabilities struct {
+	EditMessage          bool `json:"edit_message,omitempty"`
+	DeleteMessage        bool `json:"delete_message,omitempty"`
+	InlineButtons        bool `json:"inline_buttons,omitempty"`
+	SelectMenu           bool `json:"select_menu,omitempty"`
+	Threads              bool `json:"threads,omitempty"`
+	Typing               bool `json:"typing,omitempty"`
+	Attachments          bool `json:"attachments,omitempty"`
+	MaxTextLen           int  `json:"max_text_len,omitempty"`
+	CallbackDataMaxBytes int  `json:"callback_data_max_bytes,omitempty"`
+}
+
+// ChannelManifest declares transport modes and capabilities for `provides: ["im.channel"]`.
+type ChannelManifest struct {
+	Transports    []string            `json:"transports,omitempty"` // "http_poll" | "websocket" | "webhook"
+	MultiInstance *bool               `json:"multi_instance,omitempty"`
+	Capabilities  ChannelCapabilities `json:"capabilities,omitempty"`
+}
+
+// SupportsTransport reports whether the channel manifest declares the given transport.
+func (c *ChannelManifest) SupportsTransport(t string) bool {
+	if c == nil {
+		return false
+	}
+	want := strings.ToLower(strings.TrimSpace(t))
+	for _, item := range c.Transports {
+		if strings.ToLower(strings.TrimSpace(item)) == want {
+			return true
+		}
+	}
+	return false
+}
+
 // UIManifest declares optional iframe micro-app slots for a plugin.
 type UIManifest struct {
 	Entry       string   `json:"entry"`
@@ -137,6 +171,7 @@ type Manifest struct {
 	Skills         []SkillManifest   `json:"skills,omitempty"`
 	Stream         *StreamManifest   `json:"stream,omitempty"`
 	Sidecar        *SidecarManifest  `json:"sidecar,omitempty"`
+	Channel        *ChannelManifest  `json:"channel,omitempty"`
 }
 
 // ParseManifest parses and validates manifest.json bytes.
@@ -242,6 +277,33 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 			return nil, fmt.Errorf("appplugin: invalid skills[%d].entry path: %w", i, err)
 		}
 		sk.Entry = clean
+	}
+
+	if m.Channel != nil {
+		seenTr := make(map[string]bool, len(m.Channel.Transports))
+		normTr := make([]string, 0, len(m.Channel.Transports))
+		for _, t := range m.Channel.Transports {
+			norm := strings.ToLower(strings.TrimSpace(t))
+			if norm == "" {
+				continue
+			}
+			switch norm {
+			case "http_poll", "websocket", "webhook":
+			default:
+				return nil, fmt.Errorf("appplugin: unsupported channel transport %q", t)
+			}
+			if !seenTr[norm] {
+				seenTr[norm] = true
+				normTr = append(normTr, norm)
+			}
+		}
+		m.Channel.Transports = normTr
+		if m.Channel.Capabilities.MaxTextLen <= 0 {
+			m.Channel.Capabilities.MaxTextLen = 3800
+		}
+		if m.Channel.Capabilities.CallbackDataMaxBytes <= 0 {
+			m.Channel.Capabilities.CallbackDataMaxBytes = 64
+		}
 	}
 
 	targets, err := normalizeAndInferTargets(&m)
