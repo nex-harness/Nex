@@ -101,6 +101,109 @@ Using NAT/E2EE pairing URI generated in **Settings -> Remote Devices**:
 
 ---
 
+## For Agents
+
+If you are an AI agent installing Nex on a user's behalf: pick **Desktop** for the user's own machine (all-in-one: embedded Server + Runner + Web UI), or **Server** for a shared / always-on host (VPS, home lab, remote Linux box). Confirm `sudo`, system service registration, and firewall changes with the user before running them.
+
+All artifacts are published on the [`nex-harness/Nex` releases](https://github.com/nex-harness/Nex/releases) page together with `SHA256SUMS.txt`:
+
+```bash
+VER="$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/nex-harness/Nex/releases/latest | sed 's#.*/tag/##')" # e.g. v0.13.4
+RELEASE="https://github.com/nex-harness/Nex/releases/download/${VER}"
+```
+
+### Desktop (`nex-app`, local all-in-one)
+
+Embeds the control plane, a local Runner, and the Web UI. Data lives in `~/.nex-desktop`; the default workspace is `~/NexWorkspace`. A remote `nex-server` can be attached from the app UI.
+
+**macOS 12+ (Apple Silicon)** — asset `nex-<version>-arm64.dmg` (note: no `v` prefix on the version):
+
+```bash
+curl -fL -o /tmp/nex.dmg "${RELEASE}/nex-${VER#v}-arm64.dmg"
+hdiutil attach /tmp/nex.dmg -nobrowse -quiet
+cp -R "/Volumes/Nex/Nex.app" /Applications/
+hdiutil detach "/Volumes/Nex" -quiet
+xattr -dr com.apple.quarantine /Applications/Nex.app 2>/dev/null || true # only needed when Gatekeeper blocks an unsigned build
+open -a Nex
+```
+
+**Windows x64** — asset `Nex-v<version>-windows-amd64.exe`:
+
+```powershell
+Invoke-WebRequest -Uri "${RELEASE}/Nex-${VER}-windows-amd64.exe" -OutFile "$env:TEMP\Nex.exe"
+Start-Process "$env:TEMP\Nex.exe"
+```
+
+**Linux x64** — pick `nex_<version>_amd64.deb`, `nex-<version>-1.x86_64.rpm`, `nex-<version>-linux-amd64.tar.gz`, or `PKGBUILD`:
+
+```bash
+curl -fLO "${RELEASE}/nex_${VER#v}_amd64.deb"
+sudo apt install "./nex_${VER#v}_amd64.deb"
+nex
+```
+
+The desktop binary also runs headless as an all-in-one workbench: `Nex -open=false -addr 127.0.0.1:18080`.
+
+### Server (`nex-server`, headless control plane)
+
+**Release tarball + `install.sh`** (Linux / macOS; installs to `/opt/nex-v3`, override with `INSTALL_PREFIX`):
+
+```bash
+ARCH=amd64 # or arm64
+curl -fLO "${RELEASE}/nex-server-${VER}-linux-${ARCH}.tar.gz"
+tar -xzf "nex-server-${VER}-linux-${ARCH}.tar.gz"
+sudo "./nex-server-${VER}-linux-${ARCH}/install.sh"
+
+# Linux (systemd):
+sudo cp /opt/nex-v3/config/systemd/nex-v3-server.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now nex-v3-server
+# macOS (launchd):
+mkdir -p ~/Library/LaunchAgents
+cp /opt/nex-v3/config/launchd/com.nex.server.plist ~/Library/LaunchAgents/
+launchctl load -w ~/Library/LaunchAgents/com.nex.server.plist
+```
+
+On Windows use `config/windows/install-server.ps1` from the same tarball.
+
+**Docker**:
+
+```bash
+docker run -d --name nex-server --restart unless-stopped \
+  -p 8080:8080 -v nex-data:/data \
+  -e NEX_PAIRING_TOKEN="<pairing-secret>" \
+  "ghcr.io/nex-harness/nex/nex-server:${VER#v}" # or :latest
+```
+
+Configuration lives in `/opt/nex-v3/config/nex-server.env` (`NEX_ADDR`, `NEX_DATA_DIR`, `NEX_RUNNERS_DIR`, `NEX_PUBLIC_URL`, `NEX_PAIRING_TOKEN`). Every `NEX_*` variable except `NEX_ADDR` / `NEX_DATA_DIR` (which the Docker image supplies via its default `-addr` / `-data-dir` flags) is also read directly from the environment, so it works with `docker run -e`. Setting `NEX_PAIRING_TOKEN` requires Runners to present the token. Verify and open the Web UI:
+
+```bash
+curl -fsS http://127.0.0.1:8080/api/v1/health # {"ok":true,...,"version":"0.13.4"}
+```
+
+### Connect a Runner (after Server install)
+
+The quickest way is the Server-hosted, zero-SSH installer (needs the pairing token when `NEX_PAIRING_TOKEN` is set; for NAT/E2EE pass `pair=<nex://pair?...>` from **Settings -> Remote Devices** instead, and add `admin=1` on Windows for elevated auto-start):
+
+```bash
+# Linux / macOS
+curl -fsSL "http://<server-host>:8080/api/v1/runners/install.sh?token=<PAIRING_TOKEN>" | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm "http://<server-host>:8080/api/v1/runners/install.ps1?token=<PAIRING_TOKEN>" | iex
+```
+
+These download from `/api/v1/runners/binary/<os>/<arch>`, which serves binaries staged in `NEX_RUNNERS_DIR` (filenames like `nex-runner-linux-amd64`). Without staged binaries, download `nex-runner-<version>-<os>-<arch>[.exe]` from the release and run it directly:
+
+```bash
+./nex-runner -name "My-Machine" -server "ws://<server-host>:8080/ws/runner" -token "<PAIRING_TOKEN>"
+./nex-runner -name "My-Machine" -pair "nex://pair?..." # E2EE / NAT traversal
+./nex-runner service install -name "My-Machine" -server "ws://<server-host>:8080/ws/runner" -token "<PAIRING_TOKEN>" # register as an OS service
+```
+
+---
+
 ## Verification & Development
 
 ```bash

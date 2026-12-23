@@ -101,6 +101,109 @@ make build-runners
 
 ---
 
+## For Agents（面向 Agent 的安装说明）
+
+如果你是负责替用户安装 Nex 的 AI Agent：用户自己的电脑选 **桌面端**（all-in-one：内嵌 Server + Runner + Web UI），共享或常驻主机（VPS、家庭服务器、远程 Linux 主机）选 **服务端**。执行 `sudo`、注册系统服务或修改防火墙前，先与用户确认。
+
+所有产物都发布在 [`nex-harness/Nex` Releases](https://github.com/nex-harness/Nex/releases)，并附带 `SHA256SUMS.txt` 校验文件：
+
+```bash
+VER="$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/nex-harness/Nex/releases/latest | sed 's#.*/tag/##')" # 例如 v0.13.4
+RELEASE="https://github.com/nex-harness/Nex/releases/download/${VER}"
+```
+
+### 桌面端（`nex-app`，本地 all-in-one）
+
+内嵌控制面、本地 Runner 与 Web UI（数据目录 `~/.nex-desktop`，默认工作区 `~/NexWorkspace`）；也可在应用内接入远端 `nex-server`。
+
+**macOS 12+（Apple Silicon）** — 产物 `nex-<version>-arm64.dmg`（注意版本号不带 `v` 前缀）：
+
+```bash
+curl -fL -o /tmp/nex.dmg "${RELEASE}/nex-${VER#v}-arm64.dmg"
+hdiutil attach /tmp/nex.dmg -nobrowse -quiet
+cp -R "/Volumes/Nex/Nex.app" /Applications/
+hdiutil detach "/Volumes/Nex" -quiet
+xattr -dr com.apple.quarantine /Applications/Nex.app 2>/dev/null || true # 仅在未签名构建被 Gatekeeper 拦截时需要
+open -a Nex
+```
+
+**Windows x64** — 产物 `Nex-v<version>-windows-amd64.exe`：
+
+```powershell
+Invoke-WebRequest -Uri "${RELEASE}/Nex-${VER}-windows-amd64.exe" -OutFile "$env:TEMP\Nex.exe"
+Start-Process "$env:TEMP\Nex.exe"
+```
+
+**Linux x64** — 可选 `nex_<version>_amd64.deb`、`nex-<version>-1.x86_64.rpm`、`nex-<version>-linux-amd64.tar.gz` 或 `PKGBUILD`：
+
+```bash
+curl -fLO "${RELEASE}/nex_${VER#v}_amd64.deb"
+sudo apt install "./nex_${VER#v}_amd64.deb"
+nex
+```
+
+桌面端二进制同样支持无窗口的 all-in-one 模式：`Nex -open=false -addr 127.0.0.1:18080`。
+
+### 服务端（`nex-server`，无头控制面）
+
+**发布包 + `install.sh`**（Linux / macOS；默认安装到 `/opt/nex-v3`，可用 `INSTALL_PREFIX` 覆盖）：
+
+```bash
+ARCH=amd64 # 或 arm64
+curl -fLO "${RELEASE}/nex-server-${VER}-linux-${ARCH}.tar.gz"
+tar -xzf "nex-server-${VER}-linux-${ARCH}.tar.gz"
+sudo "./nex-server-${VER}-linux-${ARCH}/install.sh"
+
+# Linux（systemd）：
+sudo cp /opt/nex-v3/config/systemd/nex-v3-server.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now nex-v3-server
+# macOS（launchd）：
+mkdir -p ~/Library/LaunchAgents
+cp /opt/nex-v3/config/launchd/com.nex.server.plist ~/Library/LaunchAgents/
+launchctl load -w ~/Library/LaunchAgents/com.nex.server.plist
+```
+
+Windows 使用同一发布包中的 `config/windows/install-server.ps1`。
+
+**Docker**：
+
+```bash
+docker run -d --name nex-server --restart unless-stopped \
+  -p 8080:8080 -v nex-data:/data \
+  -e NEX_PAIRING_TOKEN="<pairing-secret>" \
+  "ghcr.io/nex-harness/nex/nex-server:${VER#v}" # 或 :latest
+```
+
+配置位于 `/opt/nex-v3/config/nex-server.env`（`NEX_ADDR`、`NEX_DATA_DIR`、`NEX_RUNNERS_DIR`、`NEX_PUBLIC_URL`、`NEX_PAIRING_TOKEN`）。除 `NEX_ADDR` / `NEX_DATA_DIR`（Docker 镜像通过默认 `-addr` / `-data-dir` 参数指定）外，其余 `NEX_*` 变量都会直接从环境变量读取，因此可与 `docker run -e` 配合使用。设置 `NEX_PAIRING_TOKEN` 后 Runner 必须携带该 token 才能接入。验证并打开 Web UI：
+
+```bash
+curl -fsS http://127.0.0.1:8080/api/v1/health # {"ok":true,...,"version":"0.13.4"}
+```
+
+### 接入 Runner（服务端安装完成后）
+
+最快捷的方式是使用服务端自带的零 SSH 安装脚本（启用了 `NEX_PAIRING_TOKEN` 时需带 `token`；内网穿透 / E2EE 场景改用 **设置 -> 远程设备** 生成的 `pair=<nex://pair?...>`；Windows 可加 `admin=1` 以管理员托盘自启）：
+
+```bash
+# Linux / macOS
+curl -fsSL "http://<server-host>:8080/api/v1/runners/install.sh?token=<PAIRING_TOKEN>" | sh
+```
+
+```powershell
+# Windows（PowerShell）
+irm "http://<server-host>:8080/api/v1/runners/install.ps1?token=<PAIRING_TOKEN>" | iex
+```
+
+该脚本从 `/api/v1/runners/binary/<os>/<arch>` 下载二进制，对应 `NEX_RUNNERS_DIR` 中预置的 `nex-runner-<os>-<arch>` 文件。若服务端未预置，可直接从 Release 下载 `nex-runner-<version>-<os>-<arch>[.exe]` 并运行：
+
+```bash
+./nex-runner -name "My-Machine" -server "ws://<server-host>:8080/ws/runner" -token "<PAIRING_TOKEN>"
+./nex-runner -name "My-Machine" -pair "nex://pair?..." # E2EE / 内网穿透
+./nex-runner service install -name "My-Machine" -server "ws://<server-host>:8080/ws/runner" -token "<PAIRING_TOKEN>" # 注册为系统服务
+```
+
+---
+
 ## 测试与开发命令
 
 ```bash
