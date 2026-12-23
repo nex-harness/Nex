@@ -42,6 +42,7 @@ const FADE_MASK = {
 };
 
 const TASKS_PER_PROJECT = 4;
+const TASKS_LOAD_MORE_STEP = 10;
 const SIDEBAR_GROUP_MODE_KEY = 'nex.sidebar.group_mode.v1';
 
 function readPersistedGroupMode(): 'project' | 'recent' {
@@ -242,7 +243,7 @@ export function ProjectSidebar() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [selectedRunnerFilter, setSelectedRunnerFilter] = useState<string>('all');
   const [groupMode, setGroupMode] = useState<'project' | 'recent'>(() => readPersistedGroupMode());
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [visibleCountByGroup, setVisibleCountByGroup] = useState<Record<string, number>>({});
   const [groupOpenOverrides, setGroupOpenOverrides] = useState<Record<string, boolean>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
@@ -708,10 +709,19 @@ export function ProjectSidebar() {
   const renderGroup = (group: ProjectGroup, idx: number) => {
     const expanded = isGroupExpanded(group, idx);
     const collapsed = !expanded;
-    const showAll = Boolean(expandedGroups[group.key]);
-    const shown = showAll ? group.sessions : group.sessions.slice(0, TASKS_PER_PROJECT);
-    const remainingCount = group.sessions.length - TASKS_PER_PROJECT;
-    const hasMore = remainingCount > 0;
+    const visibleLimit = visibleCountByGroup[group.key] ?? TASKS_PER_PROJECT;
+    const shown = group.sessions.slice(0, visibleLimit);
+    const remainingCount = Math.max(0, group.sessions.length - visibleLimit);
+    const isExpandedBeyondDefault = visibleLimit > TASKS_PER_PROJECT && group.sessions.length > TASKS_PER_PROJECT;
+
+    const resetGroupVisibleCount = () => {
+      setVisibleCountByGroup((p) => {
+        if (!(group.key in p)) return p;
+        const next = { ...p };
+        delete next[group.key];
+        return next;
+      });
+    };
 
     return (
       <div key={group.key} className="space-y-0.5">
@@ -719,7 +729,10 @@ export function ProjectSidebar() {
           data-testid={`project-group-${group.key}`}
           data-collapsed={collapsed ? 'true' : 'false'}
           className="group flex h-8 cursor-pointer items-center justify-between gap-1.5 rounded-lg px-2 transition-colors hover:bg-hover"
-          onClick={() => setGroupOpenOverrides((p) => ({ ...p, [group.key]: collapsed }))}
+          onClick={() => {
+            setGroupOpenOverrides((p) => ({ ...p, [group.key]: collapsed }));
+            resetGroupVisibleCount();
+          }}
         >
           <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-base text-foreground">
             <ChevronRight
@@ -748,9 +761,12 @@ export function ProjectSidebar() {
             )}
           </span>
           <div className="flex shrink-0 items-center">
-            {collapsed && group.sessions.length > 0 && (
-              <span className="flex items-center gap-1 px-1 text-ui-xs tabular-nums text-foreground-subtlest group-hover:hidden">
-                {group.sessions.some((s) => isSessionAttention(s)) && (
+            {group.sessions.length > 0 && (
+              <span
+                data-testid={`project-group-count-${group.key}`}
+                className="flex items-center gap-1 text-ui-xs tabular-nums text-foreground-subtlest group-hover:hidden"
+              >
+                {collapsed && group.sessions.some((s) => isSessionAttention(s)) && (
                   <span className="size-1.5 rounded-full bg-success animate-pulse" />
                 )}
                 {group.sessions.length}
@@ -763,7 +779,11 @@ export function ProjectSidebar() {
                 e.stopPropagation();
                 handleStartNewSession(group.runnerId, group.workspacePath);
               }}
-              className="flex size-5 shrink-0 items-center justify-center rounded-md text-foreground-subtle opacity-0 transition-all hover:bg-selected hover:text-foreground group-hover:opacity-100"
+              className={`size-5 shrink-0 items-center justify-center rounded-md text-foreground-subtle transition-all hover:bg-selected hover:text-foreground ${
+                group.sessions.length > 0
+                  ? 'hidden group-hover:flex'
+                  : 'flex opacity-0 group-hover:opacity-100'
+              }`}
             >
               <Plus className="size-3.5" />
             </button>
@@ -786,16 +806,43 @@ export function ProjectSidebar() {
                 shown.map((s) => renderSessionRow(s))
               )}
 
-              {hasMore && (
-                <button
-                  type="button"
-                  onClick={() => setExpandedGroups((p) => ({ ...p, [group.key]: !p[group.key] }))}
-                  className="flex h-7 w-full items-center rounded-lg pl-6 pr-2 text-left text-ui-xs text-foreground-subtlest transition-colors hover:text-foreground-subtle"
-                >
-                  {showAll
-                    ? formatMsg(locale, 'sidebar.showLess')
-                    : formatMsg(locale, 'sidebar.showMoreCount', { count: remainingCount })}
-                </button>
+              {(remainingCount > 0 || isExpandedBeyondDefault) && (
+                <div className="flex h-7 items-center justify-between pl-6 pr-2">
+                  {remainingCount > 0 ? (
+                    <button
+                      type="button"
+                      data-testid={`project-load-more-${group.key}`}
+                      onClick={() =>
+                        setVisibleCountByGroup((p) => ({
+                          ...p,
+                          [group.key]: (p[group.key] ?? TASKS_PER_PROJECT) + TASKS_LOAD_MORE_STEP,
+                        }))
+                      }
+                      className="text-left text-ui-xs text-foreground-subtlest transition-colors hover:text-foreground-subtle"
+                    >
+                      {formatMsg(locale, 'sidebar.loadMore')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid={`project-show-less-${group.key}`}
+                      onClick={resetGroupVisibleCount}
+                      className="text-left text-ui-xs text-foreground-subtlest transition-colors hover:text-foreground-subtle"
+                    >
+                      {formatMsg(locale, 'sidebar.showLess')}
+                    </button>
+                  )}
+                  {remainingCount > 0 && isExpandedBeyondDefault && (
+                    <button
+                      type="button"
+                      data-testid={`project-show-less-${group.key}`}
+                      onClick={resetGroupVisibleCount}
+                      className="text-right text-ui-xs text-foreground-subtlest transition-colors hover:text-foreground-subtle"
+                    >
+                      {formatMsg(locale, 'sidebar.showLess')}
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           </div>
