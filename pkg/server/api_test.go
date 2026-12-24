@@ -1013,6 +1013,113 @@ func TestModelsAutoCompactThresholdClampingAndSnapshot(t *testing.T) {
 	}
 }
 
+func TestBackfillExistingModelsPricingAndCompact(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	// Pre-populate legacy DB rows BEFORE constructing Server (simulating upgrade from an older version).
+	if err := st.UpsertProvider(ctx, store.ProviderRecord{
+		ID: "my-proxy", Name: "My Proxy", Driver: ai.DriverOpenAIResponses, BaseURL: "https://proxy.example.com/v1", APIKey: "sk", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertModelsBatch(ctx, []ai.ModelMeta{
+		// 1. Existing default-threshold model under custom provider ID -> must backfill tiers & 24%
+		{
+			ID: "openai/gpt-5.4", ProviderID: "my-proxy", DisplayName: "GPT-5.4", Source: "models.dev",
+			ContextWindow: 1050000, MaxOutputTokens: 128000, AutoCompactThresholdPct: 0,
+			Pricing: ai.ModelPricing{InputPer1M: 2.5, OutputPer1M: 15, CacheReadPer1M: 0.25},
+		},
+		// 2. Existing custom-threshold model (60%) -> keep 60%, backfill tiers
+		{
+			ID: "gpt-5.5", ProviderID: "my-proxy", DisplayName: "GPT-5.5", Source: "custom",
+			ContextWindow: 1050000, MaxOutputTokens: 128000, AutoCompactThresholdPct: 60,
+			Pricing: ai.ModelPricing{InputPer1M: 5, OutputPer1M: 30, CacheReadPer1M: 0.5},
+		},
+		// 3. Existing model explicitly reset to 80% -> must stay 80% across startup & sync
+		{
+			ID: "gpt-5.6", ProviderID: "my-proxy", DisplayName: "GPT-5.6", Source: "custom",
+			ContextWindow: 1050000, MaxOutputTokens: 128000, AutoCompactThresholdPct: 80,
+			Pricing: ai.ModelPricing{InputPer1M: 5, OutputPer1M: 30, CacheReadPer1M: 0.5},
+		},
+		// 4. Existing model with manually narrowed 200k window -> keep 0 (default 80%), do NOT drop to 24%
+		{
+			ID: "gpt-6-sol", ProviderID: "my-proxy", DisplayName: "GPT-6 Sol (200k)", Source: "custom",
+			ContextWindow: 200000, MaxOutputTokens: 64000, AutoCompactThresholdPct: 0,
+			Pricing: ai.ModelPricing{InputPer1M: 2, OutputPer1M: 10, CacheReadPer1M: 0.2},
+		},
+		// 5. Existing model not present in embedded seed -> will be backfilled on live /api/v1/models/sync
+		{
+			ID: "custom-future-1m", ProviderID: "my-proxy", DisplayName: "Future 1M", Source: "models.dev",
+			ContextWindow: 1000000, MaxOutputTokens: 65536, AutoCompactThresholdPct: 0,
+			Pricing: ai.ModelPricing{},
+		},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"openai": {
+				"id": "openai",
+				"models": {
+					"custom-future-1m": {
+						"id": "custom-future-1m",
+						"name": "Future 1M",
+						"limit": {"context": 1000000, "output": 65536},
+						"cost": {
+							"input": 2, "output": 10, "cache_read": 0.2,
+							"tiers": [{"input": 4, "output": 15, "cache_read": 0.4, "tier": {"type": "context", "size": 250000}}]
+						}
+					}
+				}
+			}
+		}`))
+	}))
+	defer upstream.Close()
+
+	// Starting Server runs startup backfill using the embedded seed (no network calls).
+	srv, err := New(Config{Store: st, HTTPClient: upstream.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	m54, err := st.GetModel(ctx, "my-proxy", "openai/gpt-5.4")
+	if err != nil || m54.AutoCompactThresholdPct != 24 || len(m54.Pricing.Tiers) == 0 {
+		t.Fatalf("expected openai/gpt-5.4 backfilled to 24%% with tiers, got %+v err=%v", m54, err)
+	}
+	m55, err := st.GetModel(ctx, "my-proxy", "gpt-5.5")
+	if err != nil || m55.AutoCompactThresholdPct != 60 || len(m55.Pricing.Tiers) == 0 {
+		t.Fatalf("expected gpt-5.5 to keep custom 60%% and backfill tiers, got %+v err=%v", m55, err)
+	}
+	m56, err := st.GetModel(ctx, "my-proxy", "gpt-5.6")
+	if err != nil || m56.AutoCompactThresholdPct != 80 {
+		t.Fatalf("expected gpt-5.6 explicit 80%% preserved, got %+v err=%v", m56, err)
+	}
+	m6, err := st.GetModel(ctx, "my-proxy", "gpt-6-sol")
+	if err != nil || m6.AutoCompactThresholdPct != 0 {
+		t.Fatalf("expected 200k-capped gpt-6-sol to stay default 0, got %+v err=%v", m6, err)
+	}
+
+	// Live /api/v1/models/sync backfills models not in embedded seed too (including zero-pricing models).
+	_ = postJSON(t, ts.URL+"/api/v1/models/sync", map[string]string{"url": upstream.URL + "/api.json"})
+	mf, err := st.GetModel(ctx, "my-proxy", "custom-future-1m")
+	if err != nil || mf.AutoCompactThresholdPct != 23 || len(mf.Pricing.Tiers) != 1 || mf.Pricing.InputPer1M != 2 {
+		t.Fatalf("expected custom-future-1m backfilled via sync to 23%% with pricing+tiers, got %+v err=%v", mf, err)
+	}
+	// Explicit 80% still untouched after sync.
+	m56After, _ := st.GetModel(ctx, "my-proxy", "gpt-5.6")
+	if m56After.AutoCompactThresholdPct != 80 {
+		t.Fatalf("expected gpt-5.6 explicit 80%% preserved after sync, got %+v", m56After)
+	}
+}
+
 func TestWebSearchPreferencesRoundTripAndSnapshot(t *testing.T) {
 	srv, ts, _ := newTestServer(t, http.DefaultClient)
 

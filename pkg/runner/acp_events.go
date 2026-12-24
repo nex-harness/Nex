@@ -2,14 +2,24 @@ package runner
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/harness/tools"
+)
+
+const (
+	maxACPToolOutputBytes     = 24 * 1024
+	maxACPReadOutputBytes     = 4 * 1024
+	maxACPToolDiffBytes       = 32 * 1024
+	maxACPToolArgFieldBytes   = 16 * 1024
+	acpLargeEditArgThreshold  = 4 * 1024
 )
 
 // acpEvents converts ACP `session/update` notifications into Nex Agent Loop events.
@@ -411,12 +421,13 @@ func (a *acpEvents) handleTool(p *acpUpdateParams) {
 	if terminal {
 		st.result.IsError = u.Status == "failed"
 		if !st.result.IsError && st.result.Diff == "" && (st.name == "edit" || st.name == "write") {
-			if diff, adds, dels := acpSynthesizeDiffFromArgs(st.name, st.args); diff != "" {
+			if diff, adds, dels := acpSynthesizeDiffFromArgs(st.name, st.rawInput, st.args); diff != "" {
 				st.result.Diff = diff
 				st.result.Additions = adds
 				st.result.Deletions = dels
 			}
 		}
+		acpCapToolResult(st.name, st.args, &st.result)
 		if st.name == "todo_write" {
 			if todos := acpExtractNormalizedTodos(st.args); len(todos) > 0 {
 				if st.result.Metadata == nil {
@@ -871,6 +882,31 @@ func acpNormalizeToolArgs(canonicalName, title string, rawInput json.RawMessage,
 		}
 	}
 
+	// Prevent massive write/edit file bodies or giant raw arg strings from bloating
+	// persisted SQLite events (rawInput stays in memory for diff synthesis on end).
+	if len(base) > acpLargeEditArgThreshold {
+		if canonicalName == "edit" || canonicalName == "write" {
+			for _, bodyKey := range []string{
+				"content", "Content", "CodeContent",
+				"Target", "Replacement", "Edits", "edits",
+				"old_string", "new_string", "old_text", "new_text",
+				"oldText", "newText", "TargetContent", "ReplacementContent", "ReplacementChunks",
+			} {
+				if _, ok := obj[bodyKey]; ok {
+					delete(obj, bodyKey)
+					mutated = true
+				}
+			}
+		} else {
+			for k, v := range obj {
+				if s, ok := v.(string); ok && len(s) > maxACPToolArgFieldBytes {
+					obj[k] = acpTruncateUTF8HeadTail(s, maxACPToolArgFieldBytes)
+					mutated = true
+				}
+			}
+		}
+	}
+
 	if !mutated {
 		return base
 	}
@@ -885,12 +921,101 @@ func acpNormalizeLF(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
 }
 
-func acpSynthesizeDiffFromArgs(canonicalName string, argsRaw json.RawMessage) (string, int, int) {
+func acpCapToolResult(canonicalName string, argsRaw json.RawMessage, res *tools.Result) {
+	if res == nil {
+		return
+	}
+	if len(res.Diff) > maxACPToolDiffBytes {
+		res.Diff = acpTruncateUTF8Diff(res.Diff, maxACPToolDiffBytes)
+	}
+	if canonicalName == "publish_artifact" || res.Output == "" {
+		return
+	}
+	if !res.IsError && canonicalName == "read" && len(res.Output) > maxACPReadOutputBytes {
+		// ACP CLI already holds the file content in its own context; avoid persisting
+		// tens of kilobytes of file source per read_file call into SQLite.
+		var obj map[string]any
+		if json.Unmarshal(argsRaw, &obj) == nil && acpFirstString(obj, "file_path", "path", "Path") != "" {
+			res.Output = acpTruncateUTF8HeadTail(res.Output, 512)
+			return
+		}
+	}
+	if len(res.Output) > maxACPToolOutputBytes {
+		res.Output = acpTruncateUTF8HeadTail(res.Output, maxACPToolOutputBytes)
+	}
+}
+
+func acpTruncateUTF8Prefix(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= 0 {
+		return ""
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+func acpTruncateUTF8Suffix(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= 0 {
+		return ""
+	}
+	start := len(s) - maxBytes
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
+}
+
+func acpTruncateUTF8HeadTail(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	headLen := maxBytes / 2
+	tailLen := maxBytes - headLen
+	head := acpTruncateUTF8Prefix(s, headLen)
+	tail := acpTruncateUTF8Suffix(s, tailLen)
+	omitted := len(s) - len(head) - len(tail)
+	if omitted <= 0 {
+		return s
+	}
+	return fmt.Sprintf("%s\n\n... [truncated %d bytes] ...\n\n%s", head, omitted, tail)
+}
+
+func acpTruncateUTF8Diff(diff string, maxBytes int) string {
+	if len(diff) <= maxBytes {
+		return diff
+	}
+	head := acpTruncateUTF8Prefix(diff, maxBytes)
+	if nl := strings.LastIndexByte(head, '\n'); nl > maxBytes/2 {
+		head = head[:nl]
+	}
+	omitted := len(diff) - len(head)
+	return fmt.Sprintf("%s\n... [diff truncated: %d bytes omitted]", head, omitted)
+}
+
+func acpSynthesizeDiffFromArgs(canonicalName string, rawInput, normalizedArgs json.RawMessage) (string, int, int) {
+	src := rawInput
+	if len(src) == 0 || string(src) == "null" {
+		src = normalizedArgs
+	}
 	var obj map[string]any
-	if err := json.Unmarshal(argsRaw, &obj); err != nil || obj == nil {
+	if err := json.Unmarshal(src, &obj); err != nil || obj == nil {
 		return "", 0, 0
 	}
 	filePath := acpFirstString(obj, "file_path", "path", "Path", "FilePath", "TargetFile")
+	if filePath == "" && len(normalizedArgs) > 0 {
+		var normObj map[string]any
+		if json.Unmarshal(normalizedArgs, &normObj) == nil && normObj != nil {
+			filePath = acpFirstString(normObj, "file_path", "path", "Path")
+		}
+	}
 	if filePath == "" {
 		filePath = "file"
 	}

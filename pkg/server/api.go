@@ -645,6 +645,8 @@ func (s *Server) handleModelsSync(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	backfilled, _ := s.backfillExistingModelPricingAndCompact(r.Context(), catalog)
+	totalSynced := len(filtered) + backfilled
 	s.BroadcastConfigSync(r.Context())
 	resolvedSourceURL := reqURL
 	if resolvedSourceURL == "" {
@@ -654,8 +656,8 @@ func (s *Server) handleModelsSync(w http.ResponseWriter, r *http.Request) {
 		resolvedSourceURL = ai.DefaultModelsDevURL
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"synced":          len(filtered),
-		"synced_count":    len(filtered),
+		"synced":          totalSynced,
+		"synced_count":    totalSynced,
 		"total_catalog":   len(catalog),
 		"source_url":      resolvedSourceURL,
 		"fallback":        fallback,
@@ -2103,33 +2105,6 @@ func (s *Server) handleMemories(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, saved)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
-	}
-}
-
-// stripClientUnusedEventPayloads removes Runner-only compaction snapshot fields
-// (compacted_messages, pruned_tool_results) from compaction events before sending
-// session history to Web/Desktop clients. Clients only render compaction metadata
-// (before_tokens, after_tokens, summary, etc.), so stripping these avoids transferring
-// tens or hundreds of megabytes on long sessions.
-func stripClientUnusedEventPayloads(evs []store.SessionEvent) {
-	for i := range evs {
-		if evs[i].EventType != "compaction" || len(evs[i].Payload) == 0 {
-			continue
-		}
-		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(evs[i].Payload, &obj); err != nil {
-			continue
-		}
-		_, hasMsgs := obj["compacted_messages"]
-		_, hasPruned := obj["pruned_tool_results"]
-		if !hasMsgs && !hasPruned {
-			continue
-		}
-		delete(obj, "compacted_messages")
-		delete(obj, "pruned_tool_results")
-		if slim, err := json.Marshal(obj); err == nil {
-			evs[i].Payload = slim
-		}
 	}
 }
 

@@ -146,9 +146,10 @@ describe('Tiered pricing & auto-compact threshold display', () => {
       const notice = screen.getByTestId('model-tiered-pricing-notice');
       expect(notice.textContent).toContain('2x');
       fireEvent.click(screen.getByTestId('model-reset-default-compact-btn'));
-      expect(input.value).toBe('');
+      expect(input.value).toBe('80');
+      expect(screen.queryByTestId('model-reset-default-compact-btn')).toBeNull();
 
-      // Once cleared, "Use 24%" button appears and re-applies suggested threshold
+      // Once set to explicit 80%, "Use 24%" button appears and re-applies suggested threshold
       fireEvent.click(screen.getByTestId('model-apply-suggested-compact-btn'));
       expect(input.value).toBe('24');
     } finally {

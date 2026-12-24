@@ -2654,11 +2654,11 @@ function ProvidersAndModelsSection({
                                     {formatMsg(locale, 'settings.applySuggestedCompact', { pct: validSuggested })}
                                   </button>
                                 )}
-                                {newAutoCompactPct.trim() !== '' && (
+                                {newAutoCompactPct.trim() !== '' && curVal !== 80 && (
                                   <button
                                     type="button"
                                     data-testid="model-reset-default-compact-btn"
-                                    onClick={() => setNewAutoCompactPct('')}
+                                    onClick={() => setNewAutoCompactPct('80')}
                                     className="rounded-md border border-border px-2 py-0.5 text-ui-xs text-foreground-subtle hover:bg-hover hover:text-foreground"
                                   >
                                     {formatMsg(locale, 'settings.resetDefaultCompact')}

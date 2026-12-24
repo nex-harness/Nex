@@ -421,6 +421,7 @@ func New(cfg Config) (*Server, error) {
 	if acpCfgs, err := s.loadACPConfigs(ctx); err == nil {
 		s.syncACPSubagentProfiles(ctx, acpCfgs)
 	}
+	_, _ = s.backfillExistingModelPricingAndCompact(ctx, s.localModelsDevCatalog())
 
 	channelHC := cfg.HTTPClient
 	if channelHC == nil {

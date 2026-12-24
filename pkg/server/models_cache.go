@@ -174,8 +174,71 @@ func (s *Server) refreshModelsCatalog(ctx context.Context, endpoint string, pers
 		if persist {
 			s.saveModelsCatalogToDisk(raw)
 		}
+		if updated, bErr := s.backfillExistingModelPricingAndCompact(ctx, parsed); bErr == nil && updated > 0 {
+			s.BroadcastConfigSync(ctx)
+		}
 	}
 	return parsed, nil
+}
+
+// localModelsDevCatalog returns the cached disk/memory catalog or the embedded seed without network I/O.
+func (s *Server) localModelsDevCatalog() []ai.ModelMeta {
+	s.ensureDiskModelsCatalogLoaded()
+	s.modelsCache.mu.RLock()
+	cat := s.modelsCache.catalog
+	s.modelsCache.mu.RUnlock()
+	if len(cat) > 0 {
+		return cat
+	}
+	seed, _ := ai.EmbeddedModelsCatalog()
+	return seed
+}
+
+// backfillExistingModelPricingAndCompact upgrades already-configured models in SQLite
+// by filling missing tiered pricing metadata and applying the tier-aware default
+// auto-compact threshold ONLY when the model is still using the unset default (0).
+// Explicit user values (including an explicit 80%) are never overwritten.
+func (s *Server) backfillExistingModelPricingAndCompact(ctx context.Context, catalog []ai.ModelMeta) (int, error) {
+	if s.store == nil || len(catalog) == 0 {
+		return 0, nil
+	}
+	existing, err := s.store.ListModels(ctx, "")
+	if err != nil || len(existing) == 0 {
+		return 0, err
+	}
+	var updates []ai.ModelMeta
+	for _, m := range existing {
+		meta, ok := ai.LookupModelMetaForProvider(catalog, m.ID, m.ProviderID)
+		if !ok {
+			continue
+		}
+		changed := false
+		if len(m.Pricing.Tiers) == 0 && len(meta.Pricing.Tiers) > 0 {
+			if m.Pricing.InputPer1M == 0 && m.Pricing.OutputPer1M == 0 &&
+				(meta.Pricing.InputPer1M > 0 || meta.Pricing.OutputPer1M > 0) {
+				m.Pricing = meta.Pricing
+			} else {
+				m.Pricing.Tiers = meta.Pricing.Tiers
+			}
+			changed = true
+		}
+		if m.AutoCompactThresholdPct == 0 {
+			if rec := ai.RecommendedAutoCompactThresholdPct(m.ContextWindow, m.Pricing); rec > 0 {
+				m.AutoCompactThresholdPct = rec
+				changed = true
+			}
+		}
+		if changed {
+			updates = append(updates, m)
+		}
+	}
+	if len(updates) == 0 {
+		return 0, nil
+	}
+	if err := s.store.UpsertModelsBatch(ctx, updates, true); err != nil {
+		return 0, err
+	}
+	return len(updates), nil
 }
 
 // getModelsDevCatalog returns the cached models.dev catalog (memory -> disk -> live fetch -> embedded seed).

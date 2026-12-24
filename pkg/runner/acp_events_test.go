@@ -2,6 +2,7 @@ package runner
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/nex-harness/nex/pkg/agent"
@@ -586,5 +587,59 @@ func TestACPEventsUnwrapsCallMCPTool(t *testing.T) {
 	ghEnd := byEnd["c-gh"]
 	if ghEnd.ToolName != "mcp__github__list_issues" {
 		t.Fatalf("third-party call_mcp_tool name = %q, want mcp__github__list_issues", ghEnd.ToolName)
+	}
+}
+
+func TestACPEventsCapsOversizedPayloadsWhilePreservingDiffStats(t *testing.T) {
+	a, evs := collectACPEvents()
+
+	hugeRead := strings.Repeat("package main // line of code\n", 1800) // ~52 KB
+	a.update(updateParams(t, map[string]any{
+		"sessionId": "sess-1",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "c-big-read",
+			"title":         "read_file",
+			"status":        "completed",
+			"rawInput":      map[string]any{"Path": "/ws/big.go"},
+			"content":       []any{map[string]any{"type": "text", "text": hugeRead}},
+		},
+	}))
+
+	hugeContent := strings.Repeat("fmt.Println(\"hello\")\n", 2500) // ~52 KB
+	a.update(updateParams(t, map[string]any{
+		"sessionId": "sess-1",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "c-big-write",
+			"title":         "write_file",
+			"status":        "completed",
+			"rawInput":      map[string]any{"Path": "/ws/generated.go", "Content": hugeContent},
+		},
+	}))
+
+	a.finish()
+
+	byEnd := make(map[string]agent.Event)
+	for _, ev := range *evs {
+		if ev.Type == agent.EventToolExecutionEnd {
+			byEnd[ev.ToolCallID] = ev
+		}
+	}
+
+	readEnd := byEnd["c-big-read"]
+	if readEnd.ToolResult == nil || len(readEnd.ToolResult.Output) > 1024 {
+		t.Fatalf("expected huge read_file output to be capped, got len=%d", len(readEnd.ToolResult.Output))
+	}
+
+	writeEnd := byEnd["c-big-write"]
+	if len(writeEnd.ToolArgs) > 512 {
+		t.Fatalf("expected write_file persisted args to strip huge Content body, got len=%d (%s)", len(writeEnd.ToolArgs), string(writeEnd.ToolArgs))
+	}
+	if writeEnd.ToolResult == nil || writeEnd.ToolResult.Additions != 2500 {
+		t.Fatalf("expected exact additions=2500 synthesized from rawInput, got %+v", writeEnd.ToolResult)
+	}
+	if len(writeEnd.ToolResult.Diff) > maxACPToolDiffBytes+256 {
+		t.Fatalf("expected huge diff to be capped, got len=%d", len(writeEnd.ToolResult.Diff))
 	}
 }

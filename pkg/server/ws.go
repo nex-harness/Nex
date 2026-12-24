@@ -1114,6 +1114,7 @@ func (s *Server) handleClientWS(w http.ResponseWriter, r *http.Request) {
 
 				// Replay missed events > last_seen_seq immediately!
 				if missed, err := s.store.ListSessionEventsAfter(ctx, sub.SessionID, sub.LastSeenSeq); err == nil {
+					stripClientUnusedEventPayloads(missed)
 					for _, mev := range missed {
 						replayEnv, _ := protocol.NewEnvelope(protocol.TypeSessionEvent, mev)
 						replayEnv.SessionID = mev.SessionID
