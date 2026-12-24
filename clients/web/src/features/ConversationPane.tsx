@@ -1381,11 +1381,7 @@ function ThinkingDisclosure({
         className="flex min-h-7 w-full max-w-full items-center gap-2 py-0.5 text-left text-ui-sm text-foreground-subtle transition-colors hover:text-foreground"
       >
         <span className="flex size-4 shrink-0 items-center justify-center">
-          {isStreaming ? (
-            <LoaderCircle className="size-3.5 animate-spin text-foreground-subtlest" />
-          ) : (
-            <Sparkles className="size-3.5 text-foreground-subtlest" />
-          )}
+          <Sparkles className="size-3.5 text-foreground-subtlest" />
         </span>
         <span className={`shrink-0 truncate ${isStreaming ? 'animated-gradient-text' : ''}`}>{headerLabel}</span>
         <ChevronRight className={`size-3.5 shrink-0 text-foreground-subtlest transition-transform ${open ? 'rotate-90' : ''}`} />
@@ -1457,11 +1453,7 @@ function ExploreToolsGroup({
         className="flex min-h-7 w-full max-w-full items-center gap-2 py-0.5 text-left text-ui-sm text-foreground-subtle transition-colors hover:text-foreground"
       >
         <span className="flex size-4 shrink-0 items-center justify-center">
-          {running ? (
-            <LoaderCircle className="size-3.5 animate-spin text-foreground-subtlest" />
-          ) : (
-            <Search className="size-3.5 text-foreground-subtlest" />
-          )}
+          <Search className="size-3.5 text-foreground-subtlest" />
         </span>
         <span className={`shrink-0 ${running ? 'animated-gradient-text' : ''}`}>
           {running ? (activeTool ? toolActivityLabel(activeTool, locale) : formatMsg(locale, 'chat.exploring')) : formatMsg(locale, 'chat.explored')}
@@ -1533,11 +1525,7 @@ function BrowserSessionGroup({
         onClick={() => setManualOpen((prev) => !(prev ?? hasError))}
         className="flex w-full max-w-full items-center gap-2 text-left text-ui-sm text-foreground-subtle transition-colors hover:text-foreground"
       >
-        {running ? (
-          <LoaderCircle className="size-3.5 shrink-0 animate-spin text-foreground-subtlest" />
-        ) : (
-          <Globe className="size-3.5 shrink-0 text-foreground-subtlest" />
-        )}
+        <Globe className="size-3.5 shrink-0 text-foreground-subtlest" />
         <span className={`shrink-0 font-medium ${running ? 'animated-gradient-text' : 'text-foreground-subtle'}`}>
           {formatMsg(locale, running ? 'tool.browsing' : 'tool.browser')}
         </span>
@@ -1672,9 +1660,11 @@ function AssistantTurnTimeline({
               onClick={() => setExpanded((v) => !v)}
               className="group/proc inline-flex max-w-full items-center gap-2 rounded-lg border border-border/80 bg-surface/60 px-2.5 py-1 text-left text-ui-xs text-foreground-subtle transition-colors hover:border-border-hover hover:bg-hover/70 hover:text-foreground"
             >
-              <LoaderCircle className="size-3.5 shrink-0 animate-spin opacity-75" />
+              <Sparkles className="size-3.5 shrink-0 opacity-75" />
               <span className="truncate font-medium">
-                {formatMsg(locale, 'chat.process.workingSteps', { count: completedSummary.stepCount })}
+                {completedSummary.stepCount === 1
+                  ? formatMsg(locale, 'chat.process.completedStep')
+                  : formatMsg(locale, 'chat.process.completedSteps', { count: completedSummary.stepCount })}
               </span>
               {completedSummary.editedFiles > 0 && (
                 <span className="shrink-0 text-foreground-subtlest">
@@ -5108,6 +5098,8 @@ export function ConversationPane() {
   const [pendingJumpId, setPendingJumpId] = useState('');
   const [statusPanelMode, setStatusPanelMode] = useState<StatusPanelMode>('auto');
   const [timelineHeight, setTimelineHeight] = useState(0);
+  const [stageMinHeight, setStageMinHeight] = useState(0);
+  const [stageSessionId, setStageSessionId] = useState('');
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [findMatches, setFindMatches] = useState<Range[]>([]);
@@ -5140,12 +5132,28 @@ export function ConversationPane() {
   const isDraft = currentStream.items.length === 0 && !activeSessionId;
   const items = currentStream.items;
 
+  // Keep the latest turn top-anchored once a session runs (or sends a message) so
+  // live steps expanding & collapsing beneath the latest user prompt never jump
+  // the conversation up and down. Resets automatically when switching to another
+  // idle historical session.
+  useEffect(() => {
+    if (activeSessionId && currentStream.running && stageSessionId !== activeSessionId) {
+      setStageSessionId(activeSessionId);
+    }
+  }, [activeSessionId, currentStream.running, stageSessionId]);
+
+  const isStageActive = Boolean(activeSessionId) && (Boolean(currentStream.running) || stageSessionId === activeSessionId);
+
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const updateHeight = () => {
       if (el.clientHeight > 0) {
         setTimelineHeight(el.clientHeight);
+        const cs = typeof window !== 'undefined' ? window.getComputedStyle(el) : null;
+        const padTop = cs ? parseFloat(cs.paddingTop) || 0 : 0;
+        const padBottom = cs ? parseFloat(cs.paddingBottom) || 0 : 0;
+        setStageMinHeight(Math.max(0, Math.floor(el.clientHeight - padTop - padBottom)));
       }
     };
     updateHeight();
@@ -5153,7 +5161,7 @@ export function ConversationPane() {
     const ro = new ResizeObserver(updateHeight);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [isDraft]);
+  }, [isDraft, findOpen, hasStatusPanel, statusPanelMode, statusPanelAutoCollapsed]);
 
   // Keep the content above the composer anchored while it grows or shrinks
   // (manual drag, expand/collapse, attachment strip): conversations stay
@@ -5330,12 +5338,15 @@ export function ConversationPane() {
     (overrideText?: string, mode?: 'follow_up' | 'steer') => {
       followingRef.current = true;
       setScrolledUp(false);
+      if (activeSessionId) {
+        setStageSessionId(activeSessionId);
+      }
       sendPromptOrSteer(overrideText, mode);
       window.requestAnimationFrame(() => {
         scrollToBottom('smooth');
       });
     },
-    [sendPromptOrSteer, scrollToBottom],
+    [activeSessionId, sendPromptOrSteer, scrollToBottom],
   );
 
   const closeConversationFind = useCallback(() => {
@@ -6059,69 +6070,109 @@ export function ConversationPane() {
                   )}
                 </div>
               )}
-              {visibleItems.map((item, idx) => {
-                const fullIdx = hiddenTurnCount + idx;
-                const canEditTurn = !(lastCompactionIdx >= 0 && fullIdx < lastCompactionIdx);
-                return (
-                  <MemoTurnItem
-                    key={item.id}
-                    item={item}
-                    isLast={fullIdx === items.length - 1}
-                    sessionRunning={Boolean(currentStream.running)}
-                    canEdit={canEditTurn}
-                    locale={locale}
-                    registerRef={registerTurnRef}
-                  />
-                );
-              })}
-              <ChatLoading
-                loading={Boolean(currentStream.running && !isCompacting && !currentStream.pendingApproval && !currentStream.pendingUIPrompt)}
-                startedAt={currentStream.runStartedAt}
-                locale={locale}
-                className="pt-0.5"
-              />
-              {currentStream.workflowSteps && currentStream.workflowSteps.length > 0 && (
-                <div
-                  data-testid="workflow-progress-card"
-                  className="rounded-xl border border-border bg-card/70 px-3.5 py-2.5 text-ui-xs shadow-2xs"
-                >
-                  <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <span className="font-medium text-foreground">
-                      {formatMsg(locale, 'chat.workflowProgressTitle', {
-                        name: currentStream.workflowSteps[currentStream.workflowSteps.length - 1].workflow_name,
-                      })}
-                    </span>
-                    <span className="text-foreground-subtlest tabular-nums">
-                      {currentStream.workflowSteps.filter((s) => s.status === 'completed').length}/
-                      {currentStream.workflowSteps.length}
-                    </span>
-                  </div>
-                  <div className="space-y-1">
-                    {currentStream.workflowSteps.map((step) => (
-                      <div key={`${step.workflow_name}:${step.step_id}`} className="flex items-center justify-between gap-2 text-foreground-subtle">
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span
-                            className={`inline-block size-1.5 shrink-0 rounded-full ${
-                              step.status === 'completed'
-                                ? 'bg-success'
-                                : step.status === 'failed'
-                                  ? 'bg-destructive'
-                                  : 'animate-pulse bg-brand-blue'
-                            }`}
-                          />
-                          <span className="truncate font-mono">{step.step_name}</span>
+              {(() => {
+                let lastUserVisibleIdx = -1;
+                for (let i = visibleItems.length - 1; i >= 0; i--) {
+                  if (visibleItems[i].role === 'user') {
+                    lastUserVisibleIdx = i;
+                    break;
+                  }
+                }
+                const renderItem = (item: ChatTurnItem, idx: number) => {
+                  const fullIdx = hiddenTurnCount + idx;
+                  const canEditTurn = !(lastCompactionIdx >= 0 && fullIdx < lastCompactionIdx);
+                  return (
+                    <MemoTurnItem
+                      key={item.id}
+                      item={item}
+                      isLast={fullIdx === items.length - 1}
+                      sessionRunning={Boolean(currentStream.running)}
+                      canEdit={canEditTurn}
+                      locale={locale}
+                      registerRef={registerTurnRef}
+                    />
+                  );
+                };
+                const tailElements = (
+                  <>
+                    <ChatLoading
+                      loading={Boolean(currentStream.running && !isCompacting && !currentStream.pendingApproval && !currentStream.pendingUIPrompt)}
+                      startedAt={currentStream.runStartedAt}
+                      locale={locale}
+                      className="pt-0.5"
+                    />
+                    {currentStream.workflowSteps && currentStream.workflowSteps.length > 0 && (
+                      <div
+                        data-testid="workflow-progress-card"
+                        className="rounded-xl border border-border bg-card/70 px-3.5 py-2.5 text-ui-xs shadow-2xs"
+                      >
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <span className="font-medium text-foreground">
+                            {formatMsg(locale, 'chat.workflowProgressTitle', {
+                              name: currentStream.workflowSteps[currentStream.workflowSteps.length - 1].workflow_name,
+                            })}
+                          </span>
+                          <span className="text-foreground-subtlest tabular-nums">
+                            {currentStream.workflowSteps.filter((s) => s.status === 'completed').length}/
+                            {currentStream.workflowSteps.length}
+                          </span>
                         </div>
-                        <div className="shrink-0 font-mono text-[11px] text-foreground-subtlest tabular-nums">
-                          {step.duration_ms != null ? `${step.duration_ms}ms` : step.status}
+                        <div className="space-y-1">
+                          {currentStream.workflowSteps.map((step) => (
+                            <div key={`${step.workflow_name}:${step.step_id}`} className="flex items-center justify-between gap-2 text-foreground-subtle">
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <span
+                                  className={`inline-block size-1.5 shrink-0 rounded-full ${
+                                    step.status === 'completed'
+                                      ? 'bg-success'
+                                      : step.status === 'failed'
+                                        ? 'bg-destructive'
+                                        : 'animate-pulse bg-brand-blue'
+                                  }`}
+                                />
+                                <span className="truncate font-mono">{step.step_name}</span>
+                              </div>
+                              <div className="shrink-0 font-mono text-[11px] text-foreground-subtlest tabular-nums">
+                                {step.duration_ms != null ? `${step.duration_ms}ms` : step.status}
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-              {!currentStream.running && currentStream.lastError && (
-                <StreamErrorBanner error={currentStream.lastError} locale={locale} />
-              )}
+                    )}
+                    {!currentStream.running && currentStream.lastError && (
+                      <StreamErrorBanner error={currentStream.lastError} locale={locale} />
+                    )}
+                  </>
+                );
+
+                if (lastUserVisibleIdx < 0) {
+                  return (
+                    <>
+                      {visibleItems.map((item, idx) => renderItem(item, idx))}
+                      {tailElements}
+                    </>
+                  );
+                }
+
+                const shouldReserveStage = isStageActive && stageMinHeight > 0;
+                return (
+                  <>
+                    {visibleItems.slice(0, lastUserVisibleIdx).map((item, idx) => renderItem(item, idx))}
+                    <div
+                      data-testid="latest-turn-stage"
+                      data-stage-active={isStageActive ? 'true' : 'false'}
+                      className="space-y-5"
+                      style={shouldReserveStage ? { minHeight: `${stageMinHeight}px` } : undefined}
+                    >
+                      {visibleItems.slice(lastUserVisibleIdx).map((item, offset) =>
+                        renderItem(item, lastUserVisibleIdx + offset),
+                      )}
+                      {tailElements}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           )}
         </div>

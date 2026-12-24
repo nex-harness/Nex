@@ -103,7 +103,7 @@ describe('Live process visibility preference (show_live_process)', () => {
 
       // Completed thinking + read tool are folded into the running summary pill
       const toggle = screen.getByTestId('turn-process-toggle');
-      expect(toggle.textContent).toContain('执行中 · 已完成 2 步');
+      expect(toggle.textContent).toContain('已完成 2 步');
       expect(screen.queryByTestId('turn-process-expanded')).toBeNull();
       expect(screen.queryByTestId('thinking-header')).toBeNull();
       expect(screen.queryByText(/foo\.ts/)).toBeNull();
@@ -269,6 +269,116 @@ describe('Live process visibility preference (show_live_process)', () => {
       expect(sw.getAttribute('aria-checked')).toBe('true');
     } finally {
       useNexStore.setState({ mainView: 'workspace', preferences: prevPrefs });
+    }
+  });
+
+  it('top-anchors the latest user turn stage while running and keeps it steady after completion, but does not reserve blank space on idle historical sessions', () => {
+    const sidRun = 'sess_stage_running';
+    const sidHist = 'sess_stage_history';
+    const prevPrefs = useNexStore.getState().preferences;
+
+    let runningStream = buildRunningMultiStepStream(sidRun);
+    let histStream = emptyStreamState();
+    histStream = applySessionEvent(histStream, 'run_1', {
+      session_id: sidHist,
+      seq: 1,
+      turn_idx: 1,
+      event_type: 'message_end',
+      payload: { message: { role: 'user', content: [{ type: 'text', text: 'Past prompt' }] } },
+    });
+    histStream = applySessionEvent(histStream, 'run_1', {
+      session_id: sidHist,
+      seq: 2,
+      turn_idx: 1,
+      event_type: 'message_end',
+      payload: { message: { role: 'assistant', content: [{ type: 'text', text: 'Past reply' }] } },
+    });
+    histStream = applySessionEvent(histStream, 'run_1', {
+      session_id: sidHist,
+      seq: 3,
+      turn_idx: 1,
+      event_type: 'agent_end',
+      payload: {},
+    });
+
+    const mkSession = (id: string, status: 'running' | 'idle') => ({
+      id,
+      runner_id: 'run_1',
+      depth: 0,
+      title: id,
+      workspace_path: '/tmp/ws',
+      agent_profile_slug: 'main',
+      model_id: 'm1',
+      provider_id: 'p1',
+      thinking_effort: '',
+      permission_mode: 'interactive' as const,
+      status,
+      latest_context_tokens: 0,
+      context_window_limit: 200000,
+      created_at: 1000,
+      updated_at: 2000,
+      last_active_at: 2000,
+    });
+
+    try {
+      // 1. Opening a completed historical session does NOT activate the stage spacer
+      useNexStore.setState({
+        serverConnectRequired: false,
+        authEnabled: false,
+        authenticated: true,
+        locale: 'zh-CN',
+        mainView: 'workspace',
+        activeSessionId: sidHist,
+        selectedRunnerId: 'run_1',
+        preferences: { ...prevPrefs, expand_thinking: false, show_live_process: false },
+        sessions: [mkSession(sidHist, 'idle'), mkSession(sidRun, 'running')],
+        streams: { [sidHist]: histStream, [sidRun]: runningStream },
+      });
+
+      const { rerender } = render(<App />);
+      const histStage = screen.getByTestId('latest-turn-stage');
+      expect(histStage.getAttribute('data-stage-active')).toBe('false');
+      expect(histStage.style.minHeight).toBe('');
+
+      // 2. Switching to a running session activates top-anchor stage around the latest user turn
+      useNexStore.setState({ activeSessionId: sidRun });
+      rerender(<App />);
+      const runStage = screen.getByTestId('latest-turn-stage');
+      expect(runStage.getAttribute('data-stage-active')).toBe('true');
+      expect(runStage.textContent).toContain('Inspect and test');
+
+      // 3. When the turn completes and folds, stage stays active so layout does not jump
+      runningStream = applySessionEvent(runningStream, 'run_1', {
+        session_id: sidRun,
+        seq: 5,
+        turn_idx: 1,
+        event_type: 'tool_execution_end',
+        payload: { tool_call_id: 'tc_bash_2', tool_name: 'bash', tool_result: { output: 'ok', is_error: false } },
+      });
+      runningStream = applySessionEvent(runningStream, 'run_1', {
+        session_id: sidRun,
+        seq: 6,
+        turn_idx: 1,
+        event_type: 'message_end',
+        payload: { message: { role: 'assistant', content: [{ type: 'text', text: 'Finished cleanly.' }] } },
+      });
+      runningStream = applySessionEvent(runningStream, 'run_1', {
+        session_id: sidRun,
+        seq: 7,
+        turn_idx: 1,
+        event_type: 'agent_end',
+        payload: {},
+      });
+      useNexStore.setState((s) => ({ streams: { ...s.streams, [sidRun]: runningStream } }));
+      rerender(<App />);
+      expect(screen.getByTestId('latest-turn-stage').getAttribute('data-stage-active')).toBe('true');
+
+      // 4. Switching back to an idle historical session immediately clears stage activation
+      useNexStore.setState({ activeSessionId: sidHist });
+      rerender(<App />);
+      expect(screen.getByTestId('latest-turn-stage').getAttribute('data-stage-active')).toBe('false');
+    } finally {
+      useNexStore.setState({ preferences: prevPrefs, streams: {}, sessions: [], activeSessionId: '' });
     }
   });
 });
