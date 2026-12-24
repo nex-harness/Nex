@@ -10,6 +10,7 @@ import {
   CirclePlus,
   CloudOff,
   ExternalLink,
+  FileInput,
   Folder,
   FolderOpen,
   GitBranch,
@@ -21,7 +22,6 @@ import {
   PinOff,
   Plus,
   Search,
-  Upload,
   X,
   Zap,
 } from 'lucide-react';
@@ -1328,7 +1328,7 @@ export function ProjectSidebar() {
             onClick={() => importFileRef.current?.click()}
             className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-foreground-subtle shadow-2xs transition-colors hover:border-border-hover hover:text-foreground"
           >
-            <Upload className="size-3.5" />
+            <FileInput className="size-3.5" />
           </button>
         </div>
 
