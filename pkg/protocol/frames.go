@@ -155,6 +155,10 @@ const (
 	TypeTeamMailboxOp       = "team.mailbox_op"
 	TypeTeamMailboxResult   = "team.mailbox_result"
 
+	// Runner-hosted Plugin Catalog Sources (runner://<runner-id>/<path>)
+	TypePluginCatalogFetch = "plugin.catalog.fetch"
+	TypePluginBundleFetch  = "plugin.bundle.fetch"
+
 	TypeError = "error"
 )
 
@@ -1030,4 +1034,43 @@ func DecodePTYBinaryFrame(frame []byte) (op byte, ptyID string, data []byte, err
 	ptyID = string(idSlice[:end])
 	data = frame[1+PTYIDHeaderLen:]
 	return op, ptyID, data, nil
+}
+
+// PluginCatalogFetchReq asks a connected Runner to inspect a local plugin catalog path or directory.
+type PluginCatalogFetchReq struct {
+	Path        string `json:"path"`
+	KnownSHA256 string `json:"known_sha256,omitempty"`
+}
+
+// PluginCatalogScannedItem represents one plugin discovered by scanning a directory on a Runner.
+type PluginCatalogScannedItem struct {
+	ManifestJSON json.RawMessage `json:"manifest_json"`
+	Path         string          `json:"path"`
+	Filename     string          `json:"filename,omitempty"`
+	SHA256       string          `json:"sha256,omitempty"`
+}
+
+// PluginCatalogFetchResp returns either a 304-like NotModified marker, raw catalog.json bytes, or scanned plugin entries.
+type PluginCatalogFetchResp struct {
+	NotModified bool                       `json:"not_modified,omitempty"`
+	ContentHash string                     `json:"content_hash,omitempty"`
+	Mode        string                     `json:"mode,omitempty"` // "catalog_json" | "dir_scan"
+	BaseDir     string                     `json:"base_dir,omitempty"`
+	CatalogJSON json.RawMessage            `json:"catalog_json,omitempty"`
+	Scanned     []PluginCatalogScannedItem `json:"scanned,omitempty"`
+	Error       string                     `json:"error,omitempty"`
+}
+
+// PluginBundleFetchReq asks a connected Runner to read (or zip) a plugin bundle inside RootPath.
+type PluginBundleFetchReq struct {
+	Path     string `json:"path"`
+	RootPath string `json:"root_path"`
+}
+
+// PluginBundleFetchResp returns base64-encoded .nexapp zip bytes and its SHA-256 digest.
+type PluginBundleFetchResp struct {
+	Filename   string `json:"filename,omitempty"`
+	ArchiveB64 string `json:"archive_b64,omitempty"`
+	SHA256     string `json:"sha256,omitempty"`
+	Error      string `json:"error,omitempty"`
 }

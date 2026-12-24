@@ -1659,6 +1659,19 @@ export interface AppPluginRecord {
   updated_at: number;
 }
 
+export interface PluginCatalogSourceStatus {
+  id: string;
+  name?: string;
+  url: string;
+  enabled: boolean;
+  builtin?: boolean;
+  cached: boolean;
+  item_count: number;
+  last_checked_at: number;
+  last_changed_at: number;
+  error?: string;
+}
+
 export interface PluginCatalogItem {
   id: string;
   name: string;
@@ -1680,6 +1693,9 @@ export interface PluginCatalogItem {
   sha256?: string;
   official: boolean;
   author?: string;
+  source_id?: string;
+  source_name?: string;
+  source_url?: string;
   installed?: boolean;
   installed_version?: string;
   update_available?: boolean;
@@ -1690,5 +1706,8 @@ export interface PluginCatalogResponse {
   community: PluginCatalogItem[];
   updated_at: number;
   source_url?: string;
+  sources?: PluginCatalogSourceStatus[];
+  from_cache?: boolean;
+  has_updates?: boolean;
   error?: string;
 }

@@ -193,6 +193,7 @@ type Server struct {
 	sessionSubMu       sync.RWMutex
 	sessionSubs        map[string]func(sessionID string, ev store.SessionEvent)
 	modelsCache        modelsDevCache
+	pluginCatalogCache pluginCatalogCache
 	releaseCache     releaseManifestCache
 	appUpdateCache   appUpdateCache
 	dlTokensMu       sync.Mutex
@@ -342,6 +343,9 @@ func (s *Server) effectiveAbortFallbackTimeout() time.Duration {
 func New(cfg Config) (*Server, error) {
 	if cfg.Store == nil {
 		return nil, errors.New("server: Store is required")
+	}
+	if strings.TrimSpace(cfg.PluginCatalogURL) == "" {
+		cfg.PluginCatalogURL = strings.TrimSpace(os.Getenv("NEX_PLUGIN_CATALOG_URLS"))
 	}
 	if strings.TrimSpace(cfg.PluginCatalogURL) == "" {
 		cfg.PluginCatalogURL = strings.TrimSpace(os.Getenv("NEX_PLUGIN_CATALOG_URL"))
@@ -887,6 +891,9 @@ func (s *Server) callRunnerRPC(ctx context.Context, runnerID string, env protoco
 	s.mu.RUnlock()
 	if rc == nil {
 		return protocol.Envelope{}, fmt.Errorf("runner %s is offline", runnerID)
+	}
+	if err := rc.waitReady(ctx); err != nil {
+		return protocol.Envelope{}, err
 	}
 	if err := s.checkRunnerCompatible(ctx, runnerID); err != nil {
 		return protocol.Envelope{}, err

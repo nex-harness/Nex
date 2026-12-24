@@ -1,9 +1,12 @@
 import {
   AlertCircle,
   Check,
+  ChevronRight,
   Code2,
+  Database,
   Download,
   FolderInput,
+  Globe,
   KeyRound,
   Play,
   Plus,
@@ -24,6 +27,7 @@ import {
   AppPluginSettingField,
   PluginCatalogItem,
   PluginCatalogResponse,
+  PluginCatalogSourceStatus,
 } from '../core/types';
 import { formatMsg, formatRelativeTimeShort, type MessageKey } from '../i18n/messages';
 import { CodeEditorWithHighlight } from './MarkdownRenderer';
@@ -40,6 +44,8 @@ import {
 
 type PluginCategory = 'all' | 'providers' | 'workflows' | 'hooks' | 'builtin' | 'tools' | 'apps';
 type MarketTab = 'official' | 'community';
+
+const MARKET_PREVIEW_LIMIT = 4;
 
 const HOOK_PRESETS: Array<{
   id: string;
@@ -254,11 +260,24 @@ export function SettingsAppPlugins({
   // Marketplace catalog state
   const [marketTab, setMarketTab] = useState<MarketTab>('official');
   const [marketCategory, setMarketCategory] = useState<PluginCategory>('all');
+  const [marketSourceFilter, setMarketSourceFilter] = useState<string>('all');
   const [marketSearch, setMarketSearch] = useState('');
+  const [marketModalOpen, setMarketModalOpen] = useState(false);
+  const [sourcesModalOpen, setSourcesModalOpen] = useState(false);
   const [catalog, setCatalog] = useState<PluginCatalogResponse | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [installingCatalogId, setInstallingCatalogId] = useState<string | null>(null);
   const [selectedCatalogItem, setSelectedCatalogItem] = useState<PluginCatalogItem | null>(null);
+
+  // Catalog source management state
+  const [newSourceMode, setNewSourceMode] = useState<'url' | 'runner'>('url');
+  const [newSourceRunnerId, setNewSourceRunnerId] = useState('');
+  const [newSourceRunnerPath, setNewSourceRunnerPath] = useState('');
+  const [newSourceName, setNewSourceName] = useState('');
+  const [newSourceUrl, setNewSourceUrl] = useState('');
+  const [addingSource, setAddingSource] = useState(false);
+  const [sourceBusyId, setSourceBusyId] = useState<string | null>(null);
+  const [sourceError, setSourceError] = useState('');
 
   // Installed plugins state
   const [categoryFilter, setCategoryFilter] = useState<PluginCategory>('all');
@@ -300,19 +319,109 @@ export function SettingsAppPlugins({
     }
   }, [initialSettingsPluginId]);
 
-  const fetchCatalog = useCallback(async () => {
+  const fetchCatalog = useCallback(async (forceRefresh = false): Promise<PluginCatalogResponse | null> => {
     setCatalogLoading(true);
     try {
-      const res = await apiFetch<PluginCatalogResponse>('/api/v1/app-plugins/catalog');
+      const endpoint = forceRefresh ? '/api/v1/app-plugins/catalog?refresh=1' : '/api/v1/app-plugins/catalog';
+      const res = await apiFetch<PluginCatalogResponse>(endpoint);
       if (res && typeof res === 'object' && Array.isArray(res.official)) {
         setCatalog(res);
+        return res;
       }
+      return null;
     } catch {
       // Non-fatal: keep existing catalog or empty fallback
+      return null;
     } finally {
       setCatalogLoading(false);
     }
   }, []);
+
+  const handleRefreshCatalog = async () => {
+    const res = await fetchCatalog(true);
+    if (res && !res.error) {
+      onFlash(
+        formatMsg(locale, res.has_updates ? 'appPlugins.marketUpdatedFlash' : 'appPlugins.marketUpToDateFlash'),
+      );
+    }
+  };
+
+  const resolvedRunnerIdForSource =
+    newSourceRunnerId ||
+    runners.find((r) => r.status === 'online')?.id ||
+    runners[0]?.id ||
+    '';
+
+  const handleAddCatalogSource = async () => {
+    let targetUrl = newSourceUrl.trim();
+    if (newSourceMode === 'runner') {
+      const rid = resolvedRunnerIdForSource.trim();
+      const rp = newSourceRunnerPath.trim().replace(/\\/g, '/');
+      if (!rid || !rp) return;
+      targetUrl = rp.startsWith('/') ? `runner://${rid}${rp}` : `runner://${rid}/${rp}`;
+    }
+    if (!targetUrl) return;
+    setAddingSource(true);
+    setSourceError('');
+    try {
+      const res = await apiFetch<{ source?: PluginCatalogSourceStatus }>('/api/v1/app-plugins/catalog/sources', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: newSourceName.trim(),
+          url: targetUrl,
+          enabled: true,
+        }),
+      });
+      setNewSourceName('');
+      setNewSourceUrl('');
+      setNewSourceRunnerPath('');
+      onFlash(
+        formatMsg(locale, 'appPlugins.sourcesAddedFlash', {
+          name: res?.source?.name || targetUrl,
+        }),
+      );
+      await fetchCatalog(false);
+    } catch (e) {
+      setSourceError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAddingSource(false);
+    }
+  };
+
+  const handleToggleCatalogSource = async (src: PluginCatalogSourceStatus) => {
+    setSourceBusyId(src.id);
+    setSourceError('');
+    try {
+      await apiFetch(`/api/v1/app-plugins/catalog/sources/${encodeURIComponent(src.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ enabled: !src.enabled }),
+      });
+      await fetchCatalog(false);
+    } catch (e) {
+      setSourceError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSourceBusyId(null);
+    }
+  };
+
+  const handleDeleteCatalogSource = async (src: PluginCatalogSourceStatus) => {
+    setSourceBusyId(src.id);
+    setSourceError('');
+    try {
+      await apiFetch(`/api/v1/app-plugins/catalog/sources/${encodeURIComponent(src.id)}`, {
+        method: 'DELETE',
+      });
+      if (marketSourceFilter === src.id) {
+        setMarketSourceFilter('all');
+      }
+      onFlash(formatMsg(locale, 'appPlugins.sourcesRemovedFlash'));
+      await fetchCatalog(false);
+    } catch (e) {
+      setSourceError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSourceBusyId(null);
+    }
+  };
 
   useEffect(() => {
     void refreshAppPlugins();
@@ -686,41 +795,173 @@ export function SettingsAppPlugins({
 
   const officialItems = catalog?.official || [];
   const communityItems = catalog?.community || [];
+  const catalogSources = catalog?.sources || [];
+  const enabledCatalogSources = catalogSources.filter((s) => s.enabled);
+  const totalCatalogCount = officialItems.length + communityItems.length;
   const activeCatalogRaw = marketTab === 'official' ? officialItems : communityItems;
   const installedIds = new Set(appPlugins.map((p) => p.id));
   const installedVersions = new Map(appPlugins.map((p) => [p.id, p.version]));
 
+  const activeCatalogAnnotated = activeCatalogRaw.map((item) => {
+    const localVer = installedVersions.get(item.id);
+    const isInstalled = Boolean(item.installed || installedIds.has(item.id));
+    const hasUpdate = Boolean(
+      item.update_available || (isInstalled && localVer && item.version && localVer !== item.version),
+    );
+    return {
+      ...item,
+      installed: isInstalled,
+      installed_version: item.installed_version || localVer,
+      update_available: hasUpdate,
+    };
+  });
+
+  const previewCatalog = activeCatalogAnnotated.slice(0, MARKET_PREVIEW_LIMIT);
+  const remainingPreviewCount = Math.max(0, activeCatalogAnnotated.length - MARKET_PREVIEW_LIMIT);
+
   const normalizedQuery = marketSearch.trim().toLowerCase();
-  const activeCatalog = activeCatalogRaw
-    .map((item) => {
-      const localVer = installedVersions.get(item.id);
-      const isInstalled = Boolean(item.installed || installedIds.has(item.id));
-      const hasUpdate = Boolean(
-        item.update_available || (isInstalled && localVer && item.version && localVer !== item.version),
-      );
-      return {
-        ...item,
-        installed: isInstalled,
-        installed_version: item.installed_version || localVer,
-        update_available: hasUpdate,
-      };
-    })
-    .filter((item) => {
-      if (!matchesCatalogCategory(item, marketCategory)) return false;
-      if (!normalizedQuery) return true;
-      const hay = [
-        item.name,
-        item.id,
-        item.description,
-        ...(item.provides || []),
-        ...(item.workflows || []).map((w) => w.name),
-      ]
-        .join(' ')
-        .toLowerCase();
-      return hay.includes(normalizedQuery);
-    });
+  const modalFilteredCatalog = activeCatalogAnnotated.filter((item) => {
+    if (marketSourceFilter !== 'all' && item.source_id !== marketSourceFilter) return false;
+    if (!matchesCatalogCategory(item, marketCategory)) return false;
+    if (!normalizedQuery) return true;
+    const hay = [
+      item.name,
+      item.id,
+      item.description,
+      item.source_name || '',
+      ...(item.provides || []),
+      ...(item.workflows || []).map((w) => w.name),
+    ]
+      .join(' ')
+      .toLowerCase();
+    return hay.includes(normalizedQuery);
+  });
 
   const filteredPlugins = appPlugins.filter((p) => matchesPluginCategory(p, categoryFilter));
+
+  const renderCatalogCard = (item: PluginCatalogItem, inModal: boolean) => {
+    const busy = installingCatalogId === item.id;
+    const prefix = inModal ? 'app-plugins-modal-catalog' : 'app-plugins-catalog';
+    const dlLower = (item.download_url || '').toLowerCase();
+    const srcLower = (item.source_url || '').toLowerCase();
+    const isLocalItem = dlLower.startsWith('file://') || srcLower.startsWith('file://');
+    const isRunnerItem = dlLower.startsWith('runner://') || srcLower.startsWith('runner://');
+    const isDirectDevItem = isLocalItem || isRunnerItem;
+    const canReinstallDirect = Boolean(isDirectDevItem && item.installed && !item.update_available);
+    const showSourceTag = (enabledCatalogSources.length > 1 || isDirectDevItem) && Boolean(item.source_name);
+    return (
+      <div
+        key={`${inModal ? 'modal' : 'preview'}-${item.id}`}
+        data-testid={`${prefix}-card-${item.id}`}
+        onClick={() => setSelectedCatalogItem(item)}
+        className="flex cursor-pointer flex-col justify-between gap-3 rounded-2xl border border-border bg-card p-5 transition-colors hover:border-border-hover hover:bg-hover/30"
+      >
+        <div className="space-y-2.5">
+          <div className="flex items-start justify-between gap-2.5">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-border bg-surface text-foreground-subtle">
+                <Puzzle className="size-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="truncate text-ui-base font-medium text-foreground">{item.name}</div>
+                <div className="flex items-center gap-1.5 text-ui-xs text-success-surface-fg">
+                  <ShieldCheck className="size-3 shrink-0" />
+                  <span className="truncate">
+                    {formatMsg(
+                      locale,
+                      item.official ? 'appPlugins.marketOfficialBadge' : 'appPlugins.marketCommunityBadge',
+                    )}
+                  </span>
+                  {isLocalItem && (
+                    <span className="rounded border border-border bg-surface px-1 py-0.2 text-[10px] font-medium text-foreground-subtle">
+                      {formatMsg(locale, 'appPlugins.sourcesLocalBadge')}
+                    </span>
+                  )}
+                  {isRunnerItem && (
+                    <span className="rounded border border-border bg-surface px-1 py-0.2 text-[10px] font-medium text-foreground-subtle">
+                      {formatMsg(locale, 'appPlugins.sourcesRunnerBadge')}
+                    </span>
+                  )}
+                  {showSourceTag && (
+                    <span className="truncate rounded border border-border bg-surface px-1 py-0.2 text-[10px] text-foreground-subtlest">
+                      {item.source_name}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              data-testid={`${prefix}-install-${item.id}`}
+              disabled={busy || (item.installed && !item.update_available && !canReinstallDirect) || !item.download_url}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleInstallCatalogItem(item);
+              }}
+              className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-ui-xs font-medium transition-colors ${
+                item.installed && !item.update_available && !canReinstallDirect
+                  ? 'border-border bg-surface text-foreground-subtle'
+                  : 'border-border bg-card text-foreground hover:bg-hover'
+              } disabled:opacity-60`}
+            >
+              {item.installed && !item.update_available && !canReinstallDirect ? (
+                <>
+                  <Check className="size-3 text-success-surface-fg" />
+                  <span>{formatMsg(locale, 'appPlugins.marketInstalled')}</span>
+                </>
+              ) : (
+                <>
+                  <Download className="size-3" />
+                  <span>
+                    {formatMsg(
+                      locale,
+                      busy
+                        ? 'appPlugins.marketInstalling'
+                        : item.update_available
+                          ? 'appPlugins.marketUpdate'
+                          : canReinstallDirect
+                            ? 'appPlugins.marketReinstall'
+                            : 'appPlugins.marketInstall',
+                    )}
+                  </span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {item.description && (
+            <p className="line-clamp-2 text-ui-sm leading-relaxed text-foreground-subtle">{item.description}</p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3 text-ui-xs text-foreground-subtlest">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(item.provides || []).slice(0, 3).map((cap) => (
+              <span
+                key={cap}
+                className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle"
+              >
+                {cap}
+              </span>
+            ))}
+            <span className="font-mono text-ui-xs">v{item.version}</span>
+          </div>
+          <button
+            type="button"
+            data-testid={`${prefix}-detail-${item.id}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              setSelectedCatalogItem(item);
+            }}
+            className="text-ui-xs font-medium text-foreground-subtle hover:text-foreground hover:underline"
+          >
+            {formatMsg(locale, 'appPlugins.marketDetails')}
+          </button>
+        </div>
+      </div>
+    );
+  };
 
   const renderSettingsModalBody = (p: AppPluginRecord) => {
     const schema = p.manifest?.settings_schema || [];
@@ -1109,12 +1350,19 @@ export function SettingsAppPlugins({
     <div data-testid="settings-app-plugins" className="space-y-6">
       <SectionHeading
         title={formatMsg(locale, 'appPlugins.marketTitle')}
-        description={formatMsg(locale, 'appPlugins.marketDesc', {
-          source: catalog?.source_url || 'https://api.nex.xnure.com/v1/plugins',
-        })}
+        description={
+          catalogSources.length > 1
+            ? formatMsg(locale, 'appPlugins.marketSourcesDesc', {
+                enabled: enabledCatalogSources.length,
+                total: catalogSources.length,
+              })
+            : formatMsg(locale, 'appPlugins.marketDesc', {
+                source: catalog?.source_url || 'https://api.nex.xnure.com/v1/plugins',
+              })
+        }
       />
 
-      {/* Marketplace */}
+      {/* Marketplace Preview (shows up to 4 cards inline; rest in Marketplace Modal) */}
       <div data-testid="app-plugins-marketplace" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5 text-ui-xs">
@@ -1145,22 +1393,38 @@ export function SettingsAppPlugins({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-foreground-subtlest" />
-              <input
-                type="text"
-                data-testid="app-plugins-market-search"
-                value={marketSearch}
-                onChange={(e) => setMarketSearch(e.target.value)}
-                placeholder={formatMsg(locale, 'appPlugins.marketSearchPlaceholder')}
-                className="h-8 w-56 rounded-lg border border-border bg-input pl-8 pr-2.5 text-ui-sm text-foreground placeholder-foreground-subtlest focus:outline-none"
-              />
-            </div>
+            {totalCatalogCount > 0 && (
+              <button
+                type="button"
+                data-testid="app-plugins-market-browse-all"
+                onClick={() => setMarketModalOpen(true)}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover"
+              >
+                <span>{formatMsg(locale, 'appPlugins.marketBrowseAll', { count: totalCatalogCount })}</span>
+                <ChevronRight className="size-3.5 text-foreground-subtlest" />
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="app-plugins-manage-sources-btn"
+              onClick={() => {
+                setSourceError('');
+                setSourcesModalOpen(true);
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover"
+            >
+              <Globe className="size-3.5" />
+              <span>
+                {formatMsg(locale, 'appPlugins.marketManageSources', {
+                  count: catalogSources.length || 1,
+                })}
+              </span>
+            </button>
             <button
               type="button"
               data-testid="app-plugins-catalog-refresh"
               disabled={catalogLoading}
-              onClick={() => void fetchCatalog()}
+              onClick={() => void handleRefreshCatalog()}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
             >
               <RefreshCw className={`size-3.5 ${catalogLoading ? 'animate-spin' : ''}`} />
@@ -1169,35 +1433,21 @@ export function SettingsAppPlugins({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {marketCategoryTabs.map((tab) => {
-            const active = marketCategory === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                data-testid={`app-plugins-market-filter-${tab.id}`}
-                onClick={() => setMarketCategory(tab.id)}
-                className={`rounded-lg border px-2.5 py-1 text-ui-xs font-medium transition-colors ${
-                  active
-                    ? 'border-transparent bg-primary text-primary-foreground'
-                    : 'border-border bg-card text-foreground-subtle hover:bg-hover hover:text-foreground'
-                }`}
-              >
-                {formatMsg(locale, tab.labelKey)}
-              </button>
-            );
-          })}
-        </div>
-
         {catalog?.error && (
-          <div className="flex items-center gap-2 rounded-xl border border-border bg-card px-4 py-2.5 text-ui-sm text-foreground-subtle">
-            <AlertCircle className="size-4 shrink-0 text-destructive" />
-            <span>{formatMsg(locale, 'appPlugins.marketError', { error: catalog.error })}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-2.5 text-ui-sm text-foreground-subtle">
+            <div className="flex min-w-0 items-center gap-2">
+              <AlertCircle className="size-4 shrink-0 text-destructive" />
+              <span className="truncate">{formatMsg(locale, 'appPlugins.marketError', { error: catalog.error })}</span>
+            </div>
+            {totalCatalogCount > 0 && (
+              <span className="shrink-0 text-ui-xs text-foreground-subtlest">
+                {formatMsg(locale, 'appPlugins.marketCachedFallbackHint')}
+              </span>
+            )}
           </div>
         )}
 
-        {activeCatalogRaw.length === 0 ? (
+        {activeCatalogAnnotated.length === 0 ? (
           <SettingsGroupCard>
             <div
               data-testid={marketTab === 'community' ? 'app-plugins-community-empty' : 'app-plugins-official-empty'}
@@ -1209,114 +1459,22 @@ export function SettingsAppPlugins({
               )}
             </div>
           </SettingsGroupCard>
-        ) : activeCatalog.length === 0 ? (
-          <SettingsGroupCard>
-            <div className="px-5 py-10 text-center text-ui-sm text-foreground-subtlest">
-              {formatMsg(locale, 'appPlugins.marketEmptySearch')}
-            </div>
-          </SettingsGroupCard>
         ) : (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {activeCatalog.map((item) => {
-              const busy = installingCatalogId === item.id;
-              return (
-                <div
-                  key={item.id}
-                  data-testid={`app-plugins-catalog-card-${item.id}`}
-                  onClick={() => setSelectedCatalogItem(item)}
-                  className="flex cursor-pointer flex-col justify-between gap-3 rounded-2xl border border-border bg-card p-5 transition-colors hover:border-border-hover hover:bg-hover/30"
-                >
-                  <div className="space-y-2.5">
-                    <div className="flex items-start justify-between gap-2.5">
-                      <div className="flex min-w-0 items-center gap-3">
-                        <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-border bg-surface text-foreground-subtle">
-                          <Puzzle className="size-4" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="truncate text-ui-base font-medium text-foreground">{item.name}</div>
-                          <div className="flex items-center gap-1 text-ui-xs text-success-surface-fg">
-                            <ShieldCheck className="size-3 shrink-0" />
-                            <span className="truncate">
-                              {formatMsg(
-                                locale,
-                                item.official ? 'appPlugins.marketOfficialBadge' : 'appPlugins.marketCommunityBadge',
-                              )}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        data-testid={`app-plugins-catalog-install-${item.id}`}
-                        disabled={busy || (item.installed && !item.update_available) || !item.download_url}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void handleInstallCatalogItem(item);
-                        }}
-                        className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border px-2.5 text-ui-xs font-medium transition-colors ${
-                          item.installed && !item.update_available
-                            ? 'border-border bg-surface text-foreground-subtle'
-                            : 'border-border bg-card text-foreground hover:bg-hover'
-                        } disabled:opacity-60`}
-                      >
-                        {item.installed && !item.update_available ? (
-                          <>
-                            <Check className="size-3 text-success-surface-fg" />
-                            <span>{formatMsg(locale, 'appPlugins.marketInstalled')}</span>
-                          </>
-                        ) : (
-                          <>
-                            <Download className="size-3" />
-                            <span>
-                              {formatMsg(
-                                locale,
-                                busy
-                                  ? 'appPlugins.marketInstalling'
-                                  : item.update_available
-                                    ? 'appPlugins.marketUpdate'
-                                    : 'appPlugins.marketInstall',
-                              )}
-                            </span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-
-                    {item.description && (
-                      <p className="line-clamp-2 text-ui-sm leading-relaxed text-foreground-subtle">
-                        {item.description}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3 text-ui-xs text-foreground-subtlest">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {(item.provides || []).slice(0, 3).map((cap) => (
-                        <span
-                          key={cap}
-                          className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle"
-                        >
-                          {cap}
-                        </span>
-                      ))}
-                      <span className="font-mono text-ui-xs">v{item.version}</span>
-                    </div>
-                    <button
-                      type="button"
-                      data-testid={`app-plugins-catalog-detail-${item.id}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelectedCatalogItem(item);
-                      }}
-                      className="text-ui-xs font-medium text-foreground-subtle hover:text-foreground hover:underline"
-                    >
-                      {formatMsg(locale, 'appPlugins.marketDetails')}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {previewCatalog.map((item) => renderCatalogCard(item, false))}
+            </div>
+            {remainingPreviewCount > 0 && (
+              <button
+                type="button"
+                data-testid="app-plugins-market-view-more"
+                onClick={() => setMarketModalOpen(true)}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-border bg-card px-4 py-2.5 text-ui-sm font-medium text-foreground-subtle transition-colors hover:border-border-hover hover:bg-hover hover:text-foreground"
+              >
+                <span>{formatMsg(locale, 'appPlugins.marketViewMore', { count: remainingPreviewCount })}</span>
+                <ChevronRight className="size-4" />
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -1714,11 +1872,447 @@ export function SettingsAppPlugins({
         </div>
       )}
 
+      {/* Full Marketplace Modal */}
+      {marketModalOpen && (
+        <div
+          data-testid="app-plugins-market-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setMarketModalOpen(false)}
+        >
+          <div
+            className="flex max-h-[85vh] w-full max-w-4xl flex-col rounded-2xl border border-border bg-card shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-border px-6 py-4">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-ui-lg font-semibold text-foreground">
+                    {formatMsg(locale, 'appPlugins.marketModalTitle')}
+                  </h3>
+                  {catalog?.from_cache && (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-1.5 py-0.5 text-ui-xs text-foreground-subtle">
+                      <Database className="size-3" />
+                      <span>{formatMsg(locale, 'appPlugins.marketCachedBadge')}</span>
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 text-ui-xs text-foreground-subtle">
+                  {formatMsg(locale, 'appPlugins.marketModalDesc', {
+                    count: totalCatalogCount,
+                    sources: enabledCatalogSources.length || 1,
+                  })}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="app-plugins-market-modal-sources-btn"
+                  onClick={() => {
+                    setSourceError('');
+                    setSourcesModalOpen(true);
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover"
+                >
+                  <Globe className="size-3.5" />
+                  <span>
+                    {formatMsg(locale, 'appPlugins.marketManageSources', {
+                      count: catalogSources.length || 1,
+                    })}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="app-plugins-market-modal-refresh"
+                  disabled={catalogLoading}
+                  onClick={() => void handleRefreshCatalog()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
+                >
+                  <RefreshCw className={`size-3.5 ${catalogLoading ? 'animate-spin' : ''}`} />
+                  <span>
+                    {formatMsg(locale, catalogLoading ? 'appPlugins.marketRefreshing' : 'appPlugins.marketRefresh')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={formatMsg(locale, 'appPlugins.marketClose')}
+                  onClick={() => setMarketModalOpen(false)}
+                  className="rounded-lg p-1 text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground"
+                >
+                  <X className="size-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-2.5 border-b border-border bg-surface/40 px-6 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5 text-ui-xs">
+                  <button
+                    type="button"
+                    data-testid="app-plugins-modal-tab-official"
+                    onClick={() => setMarketTab('official')}
+                    className={`rounded-md px-3 py-1 transition-colors ${
+                      marketTab === 'official'
+                        ? 'bg-card font-medium text-foreground shadow-2xs'
+                        : 'text-foreground-subtle hover:text-foreground'
+                    }`}
+                  >
+                    {formatMsg(locale, 'appPlugins.marketOfficialTab', { count: officialItems.length })}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="app-plugins-modal-tab-community"
+                    onClick={() => setMarketTab('community')}
+                    className={`rounded-md px-3 py-1 transition-colors ${
+                      marketTab === 'community'
+                        ? 'bg-card font-medium text-foreground shadow-2xs'
+                        : 'text-foreground-subtle hover:text-foreground'
+                    }`}
+                  >
+                    {formatMsg(locale, 'appPlugins.marketCommunityTab', { count: communityItems.length })}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {enabledCatalogSources.length > 1 && (
+                    <select
+                      data-testid="app-plugins-market-source-filter"
+                      value={marketSourceFilter}
+                      onChange={(e) => setMarketSourceFilter(e.target.value)}
+                      className={`${settingsSelectClass} h-8 w-auto min-w-[140px] text-ui-xs`}
+                    >
+                      <option value="all">{formatMsg(locale, 'appPlugins.marketSourceAll')}</option>
+                      {enabledCatalogSources.map((src) => (
+                        <option key={src.id} value={src.id}>
+                          {src.name || src.url}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-foreground-subtlest" />
+                    <input
+                      type="text"
+                      data-testid="app-plugins-market-search"
+                      value={marketSearch}
+                      onChange={(e) => setMarketSearch(e.target.value)}
+                      placeholder={formatMsg(locale, 'appPlugins.marketSearchPlaceholder')}
+                      className="h-8 w-56 rounded-lg border border-border bg-input pl-8 pr-2.5 text-ui-sm text-foreground placeholder-foreground-subtlest focus:outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {marketCategoryTabs.map((tab) => {
+                  const active = marketCategory === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      data-testid={`app-plugins-market-filter-${tab.id}`}
+                      onClick={() => setMarketCategory(tab.id)}
+                      className={`rounded-lg border px-2.5 py-1 text-ui-xs font-medium transition-colors ${
+                        active
+                          ? 'border-transparent bg-primary text-primary-foreground'
+                          : 'border-border bg-card text-foreground-subtle hover:bg-hover hover:text-foreground'
+                      }`}
+                    >
+                      {formatMsg(locale, tab.labelKey)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+              {activeCatalogAnnotated.length === 0 ? (
+                <div className="py-12 text-center text-ui-sm text-foreground-subtlest">
+                  {formatMsg(
+                    locale,
+                    marketTab === 'community' ? 'appPlugins.marketEmptyCommunity' : 'appPlugins.marketEmptyOfficial',
+                  )}
+                </div>
+              ) : modalFilteredCatalog.length === 0 ? (
+                <div className="py-12 text-center text-ui-sm text-foreground-subtlest">
+                  {formatMsg(locale, 'appPlugins.marketEmptySearch')}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {modalFilteredCatalog.map((item) => renderCatalogCard(item, true))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Catalog Sources Manager Modal */}
+      {sourcesModalOpen && (
+        <div
+          data-testid="app-plugins-sources-modal"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setSourcesModalOpen(false)}
+        >
+          <div
+            className="flex max-h-[85vh] w-full max-w-2xl flex-col rounded-2xl border border-border bg-card shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-border px-6 py-4">
+              <div>
+                <h3 className="text-ui-lg font-semibold text-foreground">
+                  {formatMsg(locale, 'appPlugins.sourcesModalTitle')}
+                </h3>
+                <p className="mt-0.5 text-ui-xs text-foreground-subtle">
+                  {formatMsg(locale, 'appPlugins.sourcesModalDesc')}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label={formatMsg(locale, 'appPlugins.marketClose')}
+                onClick={() => setSourcesModalOpen(false)}
+                className="rounded-lg p-1 text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-5">
+              <div className="divide-y divide-border rounded-xl border border-border bg-surface/40">
+                {catalogSources.map((src) => {
+                  const busy = sourceBusyId === src.id;
+                  return (
+                    <div
+                      key={src.id}
+                      data-testid={`app-plugins-source-row-${src.id}`}
+                      className="flex items-center justify-between gap-3 px-4 py-3"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="truncate text-ui-sm font-medium text-foreground">
+                            {src.name || src.url}
+                          </span>
+                          {src.builtin && (
+                            <span className="rounded-md border border-border bg-card px-1.5 py-0.5 text-ui-xs text-foreground-subtle">
+                              {formatMsg(locale, 'appPlugins.sourcesBuiltinBadge')}
+                            </span>
+                          )}
+                          {src.url.toLowerCase().startsWith('file://') && (
+                            <span className="rounded-md border border-border bg-card px-1.5 py-0.5 text-ui-xs text-foreground-subtle">
+                              {formatMsg(locale, 'appPlugins.sourcesLocalBadge')}
+                            </span>
+                          )}
+                          {src.url.toLowerCase().startsWith('runner://') && (
+                            <span className="rounded-md border border-border bg-card px-1.5 py-0.5 text-ui-xs text-foreground-subtle">
+                              {formatMsg(locale, 'appPlugins.sourcesRunnerBadge')}
+                            </span>
+                          )}
+                          {src.cached && (
+                            <span className="rounded-md bg-success-surface px-1.5 py-0.5 text-ui-xs text-success-surface-fg">
+                              {formatMsg(locale, 'appPlugins.sourcesItemCount', { count: src.item_count })}
+                            </span>
+                          )}
+                        </div>
+                        <div className="truncate font-mono text-ui-xs text-foreground-subtlest">{src.url}</div>
+                        <div className="flex flex-wrap items-center gap-2 text-ui-xs text-foreground-subtlest">
+                          {src.cached ? (
+                            <>
+                              {src.last_changed_at > 0 && (
+                                <span>
+                                  {formatMsg(locale, 'appPlugins.sourcesLastUpdated', {
+                                    time: formatRelativeTimeShort(src.last_changed_at, locale),
+                                  })}
+                                </span>
+                              )}
+                              {src.last_checked_at > 0 && (
+                                <span>
+                                  ·{' '}
+                                  {formatMsg(locale, 'appPlugins.sourcesLastChecked', {
+                                    time: formatRelativeTimeShort(src.last_checked_at, locale),
+                                  })}
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <span>{formatMsg(locale, 'appPlugins.sourcesNotCached')}</span>
+                          )}
+                        </div>
+                        {src.error && (
+                          <div className="flex items-center gap-1 text-ui-xs text-destructive">
+                            <AlertCircle className="size-3 shrink-0" />
+                            <span className="truncate">{src.error}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        <Toggle
+                          testId={`app-plugins-source-toggle-${src.id}`}
+                          checked={src.enabled}
+                          disabled={busy}
+                          onChange={() => void handleToggleCatalogSource(src)}
+                          label={src.name || src.url}
+                        />
+                        {!src.builtin && (
+                          <button
+                            type="button"
+                            data-testid={`app-plugins-source-delete-${src.id}`}
+                            disabled={busy}
+                            title={formatMsg(locale, 'appPlugins.sourcesRemove')}
+                            onClick={() => void handleDeleteCatalogSource(src)}
+                            className="flex size-8 items-center justify-center rounded-lg text-foreground-subtlest transition-colors hover:bg-destructive/10 hover:text-destructive disabled:opacity-50"
+                          >
+                            <Trash2 className="size-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-3 rounded-xl border border-border p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-ui-xs font-medium text-foreground-subtle">
+                    {formatMsg(locale, 'appPlugins.sourcesAddHeading')}
+                  </span>
+                  <div className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5 text-ui-xs">
+                    <button
+                      type="button"
+                      data-testid="app-plugins-source-mode-url"
+                      onClick={() => setNewSourceMode('url')}
+                      className={`rounded-md px-2.5 py-0.5 transition-colors ${
+                        newSourceMode === 'url'
+                          ? 'bg-card font-medium text-foreground shadow-2xs'
+                          : 'text-foreground-subtle hover:text-foreground'
+                      }`}
+                    >
+                      {formatMsg(locale, 'appPlugins.sourcesModeUrl')}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="app-plugins-source-mode-runner"
+                      onClick={() => setNewSourceMode('runner')}
+                      className={`rounded-md px-2.5 py-0.5 transition-colors ${
+                        newSourceMode === 'runner'
+                          ? 'bg-card font-medium text-foreground shadow-2xs'
+                          : 'text-foreground-subtle hover:text-foreground'
+                      }`}
+                    >
+                      {formatMsg(locale, 'appPlugins.sourcesModeRunner')}
+                    </button>
+                  </div>
+                </div>
+
+                {newSourceMode === 'url' ? (
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <input
+                      data-testid="app-plugins-source-name-input"
+                      value={newSourceName}
+                      onChange={(e) => setNewSourceName(e.target.value)}
+                      placeholder={formatMsg(locale, 'appPlugins.sourcesNamePlaceholder')}
+                      className={settingsInputClass}
+                    />
+                    <input
+                      data-testid="app-plugins-source-url-input"
+                      value={newSourceUrl}
+                      onChange={(e) => setNewSourceUrl(e.target.value)}
+                      placeholder={formatMsg(locale, 'appPlugins.sourcesUrlPlaceholder')}
+                      className={`${settingsMonoInputClass} sm:col-span-2`}
+                    />
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <select
+                        data-testid="app-plugins-source-runner-select"
+                        value={resolvedRunnerIdForSource}
+                        onChange={(e) => setNewSourceRunnerId(e.target.value)}
+                        className={settingsSelectClass}
+                      >
+                        {runners.length === 0 ? (
+                          <option value="">{formatMsg(locale, 'appPlugins.scopeNoRunners')}</option>
+                        ) : (
+                          runners.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.name || r.id} ({r.status === 'online' ? '●' : '○'})
+                            </option>
+                          ))
+                        )}
+                      </select>
+                      <input
+                        data-testid="app-plugins-source-name-input"
+                        value={newSourceName}
+                        onChange={(e) => setNewSourceName(e.target.value)}
+                        placeholder={formatMsg(locale, 'appPlugins.sourcesNamePlaceholder')}
+                        className={settingsInputClass}
+                      />
+                    </div>
+                    <input
+                      data-testid="app-plugins-source-runner-path-input"
+                      value={newSourceRunnerPath}
+                      onChange={(e) => setNewSourceRunnerPath(e.target.value)}
+                      placeholder={formatMsg(locale, 'appPlugins.sourcesRunnerPathPlaceholder')}
+                      className={settingsMonoInputClass}
+                    />
+                  </div>
+                )}
+
+                {sourceError && (
+                  <div className="flex items-center gap-1.5 text-ui-xs text-destructive">
+                    <AlertCircle className="size-3.5 shrink-0" />
+                    <span>{sourceError}</span>
+                  </div>
+                )}
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    data-testid="app-plugins-source-add-btn"
+                    disabled={
+                      addingSource ||
+                      (newSourceMode === 'url'
+                        ? !newSourceUrl.trim()
+                        : !resolvedRunnerIdForSource.trim() || !newSourceRunnerPath.trim())
+                    }
+                    onClick={() => void handleAddCatalogSource()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    <Plus className="size-3.5" />
+                    <span>
+                      {formatMsg(locale, addingSource ? 'appPlugins.sourcesAdding' : 'appPlugins.sourcesAddBtn')}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-border px-6 py-4">
+              <button
+                type="button"
+                data-testid="app-plugins-sources-check-btn"
+                disabled={catalogLoading}
+                onClick={() => void handleRefreshCatalog()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
+              >
+                <RefreshCw className={`size-3.5 ${catalogLoading ? 'animate-spin' : ''}`} />
+                <span>{formatMsg(locale, 'appPlugins.sourcesCheckUpdates')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSourcesModalOpen(false)}
+                className="inline-flex h-8 items-center rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover"
+              >
+                {formatMsg(locale, 'appPlugins.marketClose')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Catalog Plugin Detail Modal */}
       {selectedCatalogItem && (
         <div
           data-testid="app-plugin-detail-modal"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4"
           onClick={() => setSelectedCatalogItem(null)}
         >
           <div
@@ -1815,6 +2409,13 @@ export function SettingsAppPlugins({
                   })}
                 </div>
               )}
+              {(selectedCatalogItem.source_name || selectedCatalogItem.source_url) && (
+                <div className="text-ui-xs text-foreground-subtlest">
+                  {formatMsg(locale, 'appPlugins.marketSourceLabel', {
+                    source: selectedCatalogItem.source_name || selectedCatalogItem.source_url || '',
+                  })}
+                </div>
+              )}
               {(selectedCatalogItem.skills || []).length > 0 && (
                 <div className="text-ui-xs text-foreground-subtlest">
                   {formatMsg(locale, 'appPlugins.bundledSkills', {
@@ -1837,7 +2438,10 @@ export function SettingsAppPlugins({
                 data-testid="app-plugin-detail-install"
                 disabled={
                   installingCatalogId === selectedCatalogItem.id ||
-                  (selectedCatalogItem.installed && !selectedCatalogItem.update_available) ||
+                  (selectedCatalogItem.installed &&
+                    !selectedCatalogItem.update_available &&
+                    !selectedCatalogItem.download_url?.toLowerCase().startsWith('file://') &&
+                    !selectedCatalogItem.download_url?.toLowerCase().startsWith('runner://')) ||
                   !selectedCatalogItem.download_url
                 }
                 onClick={() => void handleInstallCatalogItem(selectedCatalogItem)}
@@ -1849,11 +2453,18 @@ export function SettingsAppPlugins({
                     locale,
                     installingCatalogId === selectedCatalogItem.id
                       ? 'appPlugins.marketInstalling'
-                      : selectedCatalogItem.installed && !selectedCatalogItem.update_available
+                      : selectedCatalogItem.installed &&
+                          !selectedCatalogItem.update_available &&
+                          !selectedCatalogItem.download_url?.toLowerCase().startsWith('file://') &&
+                          !selectedCatalogItem.download_url?.toLowerCase().startsWith('runner://')
                         ? 'appPlugins.marketInstalled'
                         : selectedCatalogItem.update_available
                           ? 'appPlugins.marketUpdate'
-                          : 'appPlugins.marketInstall',
+                          : selectedCatalogItem.installed &&
+                              (selectedCatalogItem.download_url?.toLowerCase().startsWith('file://') ||
+                                selectedCatalogItem.download_url?.toLowerCase().startsWith('runner://'))
+                            ? 'appPlugins.marketReinstall'
+                            : 'appPlugins.marketInstall',
                   )}
                 </span>
               </button>

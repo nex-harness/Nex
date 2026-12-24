@@ -411,3 +411,53 @@ func (s *Store) ListAppPluginKV(ctx context.Context, pluginID string) (map[strin
 	}
 	return out, rows.Err()
 }
+
+const pluginCatalogSourcesKVKey = "plugin_catalog_sources"
+
+// PluginCatalogSource configures a remote plugin marketplace catalog URL.
+type PluginCatalogSource struct {
+	ID        string `json:"id"`
+	Name      string `json:"name,omitempty"`
+	URL       string `json:"url"`
+	Enabled   bool   `json:"enabled"`
+	Builtin   bool   `json:"builtin,omitempty"`
+	CreatedAt int64  `json:"created_at,omitempty"`
+}
+
+// GetPluginCatalogSources loads configured plugin catalog sources from kv_settings.
+// exists is false when the user has not persisted any custom source list yet.
+func (s *Store) GetPluginCatalogSources(ctx context.Context) (sources []PluginCatalogSource, exists bool, err error) {
+	var raw string
+	err = s.mainDB.QueryRowContext(ctx, `SELECT value_json FROM kv_settings WHERE key = ?`, pluginCatalogSourcesKVKey).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	var out []PluginCatalogSource
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, true, err
+	}
+	if out == nil {
+		out = []PluginCatalogSource{}
+	}
+	return out, true, nil
+}
+
+// SavePluginCatalogSources persists the configured plugin catalog sources list into kv_settings.
+func (s *Store) SavePluginCatalogSources(ctx context.Context, sources []PluginCatalogSource) error {
+	if sources == nil {
+		sources = []PluginCatalogSource{}
+	}
+	b, err := json.Marshal(sources)
+	if err != nil {
+		return err
+	}
+	_, err = s.mainDB.ExecContext(ctx, `
+		INSERT INTO kv_settings (key, value_json, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+		pluginCatalogSourcesKVKey, string(b), time.Now().UnixMilli(),
+	)
+	return err
+}
