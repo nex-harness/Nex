@@ -129,4 +129,97 @@ describe('ConversationStatusPanel per-session isolation', () => {
     rerender(<App />);
     expect(screen.getByTestId('conversation-status-panel').getAttribute('data-display-mode')).toBe('mini');
   });
+
+  it('auto-collapses when the task finishes with no running tasks/terminals/subagents (even if expanded during run or todos are partial)', () => {
+    const sid = 'sess_status_finish';
+
+    useNexStore.setState({
+      serverConnectRequired: false,
+      authEnabled: false,
+      authenticated: true,
+      locale: 'zh-CN',
+      mainView: 'workspace',
+      activeSessionId: sid,
+      selectedRunnerId: 'run_1',
+      selectedWorkspacePath: '/tmp/ws-clean',
+      sessions: [mkSession(sid, '/tmp/ws-clean')],
+      streams: {
+        [sid]: {
+          ...emptyStreamState(),
+          running: true,
+          todos: [
+            { content: 'Step 1', status: 'completed' as const },
+            { content: 'Step 2', status: 'in_progress' as const },
+          ],
+        },
+      },
+      gitSummary: { is_git_repo: true, branch: 'main', changed_files: 0, additions: 0, deletions: 0 },
+      bottomTerminals: [],
+      rightTabs: [],
+    });
+
+    const { rerender } = render(<App />);
+
+    // User manually expands while running -> 'panel' / expanded
+    fireEvent.click(screen.getByTestId('status-panel-mini'));
+    expect(screen.getByTestId('conversation-status-panel').getAttribute('data-state')).toBe('expanded');
+
+    // Run ends with no active terminals/subagents/goals and clean git -> collapses automatically
+    useNexStore.setState({
+      streams: {
+        [sid]: {
+          ...emptyStreamState(),
+          running: false,
+          todos: [
+            { content: 'Step 1', status: 'completed' as const },
+            { content: 'Step 2', status: 'pending' as const },
+          ],
+        },
+      },
+    });
+    rerender(<App />);
+
+    const panel = screen.getByTestId('conversation-status-panel');
+    expect(panel.getAttribute('data-state')).toBe('collapsed');
+    // Clean git repo mini capsule should not display misleading "+0 -0"
+    expect(screen.getByTestId('status-panel-mini').textContent).not.toContain('+0');
+
+    // Manual expand after completion still works
+    fireEvent.click(screen.getByTestId('status-panel-mini'));
+    expect(panel.getAttribute('data-state')).toBe('expanded');
+  });
+
+  it('stays expanded when a terminal remains active after the run ends, then collapses once the terminal closes', () => {
+    const sid = 'sess_status_term';
+
+    useNexStore.setState({
+      serverConnectRequired: false,
+      authEnabled: false,
+      authenticated: true,
+      locale: 'zh-CN',
+      mainView: 'workspace',
+      activeSessionId: sid,
+      selectedRunnerId: 'run_1',
+      selectedWorkspacePath: '/tmp/ws-term',
+      sessions: [mkSession(sid, '/tmp/ws-term')],
+      streams: {
+        [sid]: {
+          ...emptyStreamState(),
+          running: false,
+          todos: [{ content: 'Done', status: 'completed' as const }],
+        },
+      },
+      gitSummary: { is_git_repo: true, branch: 'main', changed_files: 0, additions: 0, deletions: 0 },
+      bottomTerminals: [{ id: 'term_1', ptyId: 'pty_1', runnerId: 'run_1', title: 'bash', createdAt: Date.now() }],
+      rightTabs: [],
+    });
+
+    const { rerender } = render(<App />);
+    expect(screen.getByTestId('conversation-status-panel').getAttribute('data-state')).toBe('expanded');
+
+    // Close terminal -> nothing running anymore -> collapses cleanly
+    useNexStore.setState({ bottomTerminals: [] });
+    rerender(<App />);
+    expect(screen.getByTestId('conversation-status-panel').getAttribute('data-state')).toBe('collapsed');
+  });
 });

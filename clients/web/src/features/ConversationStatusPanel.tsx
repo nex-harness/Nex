@@ -97,27 +97,34 @@ function extractBackgroundBashEntries(items: ChatTurnItem[], sessionRunning: boo
   return list;
 }
 
-/** Shared helper: true when StatusPanel auto-collapses into its mini capsule because all todos finished and nothing is actively running. */
+function hasRunningSubagentTool(items: ChatTurnItem[]): boolean {
+  for (const item of items) {
+    for (const tc of item.toolCalls) {
+      if (normalizeToolName(tc.name) === 'subagent' && tc.status === 'running') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Shared helper: true when StatusPanel auto-collapses into its mini capsule because nothing is actively running and there are no uncommitted git changes. */
 export function useConversationStatusPanelAutoCollapsed(): boolean {
   const activeSessionId = useNexStore((s) => s.activeSessionId);
   const stream = useNexStore((s) => (s.activeSessionId ? s.streams[s.activeSessionId] : undefined));
   const childSessionsByParent = useNexStore((s) => s.childSessionsByParent);
   const gitSummary = useNexStore((s) => s.gitSummary);
-  const selectedWorkspacePath = useNexStore((s) => s.selectedWorkspacePath);
   const bottomTerminals = useNexStore((s) => s.bottomTerminals);
   const rightTabs = useNexStore((s) => s.rightTabs);
 
   if (!activeSessionId) return false;
-  const todos = stream?.todos || [];
-  if (todos.length === 0) return false;
-  const allCompleted = todos.every((t) => t.status === 'completed');
-  if (!allCompleted) return false;
   if (stream?.running) return false;
   if (hasGitChanges(gitSummary)) return false;
-  if ((stream?.goals || []).length > 0) return false;
+  if ((stream?.goals || []).some((g) => g.status === 'running')) return false;
   if (bottomTerminals.length > 0 || rightTabs.some((t) => t.kind === 'terminal')) return false;
   if ((stream?.backgroundTasks || []).length > 0) return false;
   if (extractBackgroundBashEntries(stream?.items || [], false).length > 0) return false;
+  if (hasRunningSubagentTool(stream?.items || [])) return false;
   const children = childSessionsByParent[activeSessionId] || [];
   if (children.some((c) => c.status === 'running')) return false;
   return true;
@@ -249,6 +256,10 @@ export function ConversationStatusPanel({
     sessionId: '',
     workspaceKey: '',
     changes: 0,
+  });
+  const prevWorkloadRef = useRef<{ sessionId: string; active: boolean }>({
+    sessionId: '',
+    active: false,
   });
   const terminalSeenRef = useRef<Record<string, number>>({});
   const bashSeenRef = useRef<Record<string, number>>({});
@@ -405,18 +416,35 @@ export function ConversationStatusPanel({
   const completedCount = todos.filter((t) => t.status === 'completed').length;
   const totalCount = todos.length;
   const allTodosCompleted = hasProgress && completedCount === totalCount;
+  const hasRunningGoal = goals.some((g) => g.status === 'running');
+  const hasRunningChild = activeSessionId
+    ? (childSessionsByParent[activeSessionId] || []).some((c) => c.status === 'running')
+    : false;
   const hasActiveWorkload =
     Boolean(stream?.running) ||
-    hasGoal ||
+    hasRunningGoal ||
     hasTerminals ||
     subagents.some((s) => s.tc.status === 'running') ||
-    bgAgentTasks.length > 0;
-  // When all todos are finished and no active workload remains (no running agent/goal/terminal/subagent),
-  // collapse 'auto' mode into the compact mini capsule so finished checklists don't crowd reading.
+    bgAgentTasks.length > 0 ||
+    hasRunningChild;
+  // Once no active workload remains (no running agent, goal, terminal, or subagent) and no
+  // uncommitted git changes are pending, collapse 'auto' mode into the compact mini capsule so
+  // finished checklists / ended subagents / completed goals don't crowd the conversation.
   const effectiveMode: StatusPanelMode =
-    mode === 'auto' && allTodosCompleted && !hasActiveWorkload && !hasGit ? 'mini' : mode;
+    mode === 'auto' && !hasActiveWorkload && !hasGit ? 'mini' : mode;
 
-  const needsTicker = hasGoal || hasTerminals || bgAgentTasks.length > 0;
+  // If the user expanded the panel ('panel') while a task/terminal/subagent was active,
+  // automatically return to 'auto' (collapsed mini capsule) once all active workloads finish.
+  useEffect(() => {
+    const prev = prevWorkloadRef.current;
+    prevWorkloadRef.current = { sessionId: activeSessionId, active: hasActiveWorkload };
+    if (prev.sessionId !== activeSessionId) return;
+    if (prev.active && !hasActiveWorkload && !hasGit && mode === 'panel') {
+      setMode('auto');
+    }
+  }, [activeSessionId, hasActiveWorkload, hasGit, mode, setMode]);
+
+  const needsTicker = hasRunningGoal || hasTerminals || bgAgentTasks.length > 0;
   useEffect(() => {
     if (!needsTicker) return;
     const timer = window.setInterval(() => setTick((v) => v + 1), 1000);
@@ -559,14 +587,22 @@ export function ConversationStatusPanel({
           }`}
         >
           <span className="relative size-3.5 shrink-0">
-            {allTodosCompleted && !gitSummary?.is_git_repo ? (
-              <CheckCircle2 className="absolute inset-0 size-3.5 text-success transition-opacity duration-150 group-hover:opacity-0" />
-            ) : (
+            {hasGit ? (
               <FileDiff className="absolute inset-0 size-3.5 text-foreground-subtle transition-opacity duration-150 group-hover:opacity-0" />
+            ) : allTodosCompleted ? (
+              <CheckCircle2 className="absolute inset-0 size-3.5 text-success transition-opacity duration-150 group-hover:opacity-0" />
+            ) : hasProgress ? (
+              <Circle className="absolute inset-0 size-3.5 text-foreground-subtle transition-opacity duration-150 group-hover:opacity-0" />
+            ) : hasGoal ? (
+              <Target className="absolute inset-0 size-3.5 text-foreground-subtle transition-opacity duration-150 group-hover:opacity-0" />
+            ) : hasAgents ? (
+              <Bot className="absolute inset-0 size-3.5 text-foreground-subtle transition-opacity duration-150 group-hover:opacity-0" />
+            ) : (
+              <Plug className="absolute inset-0 size-3.5 text-foreground-subtle transition-opacity duration-150 group-hover:opacity-0" />
             )}
             <Maximize2 className="absolute inset-0 size-3.5 text-foreground opacity-0 transition-opacity duration-150 group-hover:opacity-100" />
           </span>
-          {gitSummary?.is_git_repo && (
+          {hasGit && (
             <span className="flex items-center gap-1 font-mono text-ui-xs tabular-nums">
               <span className="text-success">+{gitSummary?.additions || 0}</span>
               <span className="text-destructive">-{gitSummary?.deletions || 0}</span>
@@ -579,6 +615,11 @@ export function ConversationStatusPanel({
               }`}
             >
               {completedCount}/{totalCount}
+            </span>
+          )}
+          {!hasGit && totalCount === 0 && hasAgents && (
+            <span className="font-mono text-ui-xs tabular-nums text-foreground-subtle">
+              {subagents.length + bgAgentTasks.length}
             </span>
           )}
           <ChevronDown className="size-3.5 shrink-0 text-foreground-subtlest" />
