@@ -133,6 +133,7 @@ export function WorktreeHeaderControl({ sessionId }: { sessionId: string }) {
   }
 
   const branchLabel = wt?.branch_name || formatMsg(locale, 'worktree.detached');
+  const isCleanMerged = Boolean(wt && wt.status === 'merged' && wt.changed_files === 0);
 
   return (
     <div className="nex-no-drag relative" ref={menuRef}>
@@ -140,10 +141,18 @@ export function WorktreeHeaderControl({ sessionId }: { sessionId: string }) {
         type="button"
         data-testid="session-worktree-pill"
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex h-7 max-w-[200px] items-center gap-1.5 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2 font-mono text-ui-xs font-medium text-violet-700 transition-colors hover:bg-violet-500/15 dark:border-violet-400/35 dark:bg-violet-400/15 dark:text-violet-200 dark:hover:bg-violet-400/22"
+        className="inline-flex h-7 max-w-[230px] items-center gap-1.5 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2 font-mono text-ui-xs font-medium text-violet-700 transition-colors hover:bg-violet-500/15 dark:border-violet-400/35 dark:bg-violet-400/15 dark:text-violet-200 dark:hover:bg-violet-400/22"
       >
         <GitBranch className="size-3 shrink-0" />
         <span className="truncate">{branchLabel}</span>
+        {isCleanMerged && (
+          <span
+            data-testid="session-worktree-merged-tag"
+            className="shrink-0 rounded bg-success/15 px-1 py-px font-sans text-[10px] font-medium text-success"
+          >
+            {formatMsg(locale, 'worktree.statusMerged')}
+          </span>
+        )}
         {wt?.setup_status === 'running' && <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-warning" />}
         {wt?.setup_status === 'failed' && <span className="size-1.5 shrink-0 rounded-full bg-destructive" />}
         <ChevronDown className="size-3 shrink-0 opacity-70" />

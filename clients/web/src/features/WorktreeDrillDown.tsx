@@ -362,12 +362,13 @@ export function WorktreeDrillDown({
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-foreground-subtlest">
                       {wt.base_ref && <span>{formatMsg(locale, 'worktree.fromBase', { base: wt.base_ref })}</span>}
-                      {(wt.additions > 0 || wt.deletions > 0 || wt.changed_files > 0) && (
-                        <span className="font-mono">
-                          <span className="text-success">+{wt.additions}</span>{' '}
-                          <span className="text-destructive">-{wt.deletions}</span>
-                        </span>
-                      )}
+                      {!(wt.status === 'merged' && wt.changed_files === 0) &&
+                        (wt.additions > 0 || wt.deletions > 0 || wt.changed_files > 0) && (
+                          <span className="font-mono">
+                            <span className="text-success">+{wt.additions}</span>{' '}
+                            <span className="text-destructive">-{wt.deletions}</span>
+                          </span>
+                        )}
                       <span>{formatMsg(locale, 'worktree.sessionsCount', { count: wt.session_count || 0 })}</span>
                     </div>
                   </div>

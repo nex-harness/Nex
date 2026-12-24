@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -230,12 +231,14 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 			n.mu.Unlock()
 			sess.Status = "idle"
 			_, _ = n.store.CreateOrUpdateSession(persist, sess)
+			n.reconcileSessionWorktree(persist, sess)
 		}
 		emit(end)
 	}()
 	if lookupErr != nil && !errors.Is(lookupErr, sql.ErrNoRows) {
 		return nil, lookupErr
 	}
+	reanchoredFromDeletedWT := false
 	if old != nil {
 		sess = *old
 		if p.ProviderID == "" {
@@ -247,23 +250,79 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 		if p.WorkspacePath == "" && sess.WorkspacePath != "" {
 			dir = sess.WorkspacePath
 		}
-		if sess.RunnerID != n.cfg.RunnerID || sess.ProviderID != p.ProviderID || filepath.Clean(sess.WorkspacePath) != filepath.Clean(dir) {
+		if sess.RunnerID != n.cfg.RunnerID || sess.ProviderID != p.ProviderID {
 			return nil, errors.New("ACP: start a new session to change execution backend, runner or workspace")
 		}
-		if sess.WorktreeID == "" && strings.TrimSpace(p.WorktreeID) != "" {
+		projPath := strings.TrimSpace(p.ProjectPath)
+		if projPath == "" {
+			projPath = strings.TrimSpace(sess.ProjectPath)
+		}
+		effectiveWTID := strings.TrimSpace(p.WorktreeID)
+		if effectiveWTID == "" {
+			effectiveWTID = strings.TrimSpace(sess.WorktreeID)
+		}
+		// Case 1: The target worktree directory itself was deleted on disk before this turn.
+		if effectiveWTID != "" && dir != "" && projPath != "" {
+			if _, statErr := os.Stat(dir); os.IsNotExist(statErr) {
+				if info, pErr := os.Stat(projPath); pErr == nil && info.IsDir() {
+					if n.cfg.Worktree != nil {
+						n.cfg.Worktree.SyncWorktree(ctx, effectiveWTID, dir, projPath)
+					} else {
+						n.emitWorktreeRemoved(effectiveWTID)
+					}
+					dir = projPath
+					sess.WorktreeID = ""
+					sess.ProjectPath = projPath
+					reanchoredFromDeletedWT = true
+					n.emitSessionUpdated(p.SessionID, "", projPath, projPath)
+				}
+			}
+		}
+		// Case 2: Server/UI already unbound the deleted worktree back to ProjectPath while Runner's local record still points at the missing worktree.
+		if !reanchoredFromDeletedWT && !sameNormalizedPath(sess.WorkspacePath, dir) {
+			if sess.WorktreeID != "" && projPath != "" && sameNormalizedPath(dir, projPath) {
+				if _, statErr := os.Stat(sess.WorkspacePath); os.IsNotExist(statErr) {
+					if info, pErr := os.Stat(projPath); pErr == nil && info.IsDir() {
+						sess.WorktreeID = ""
+						sess.ProjectPath = projPath
+						reanchoredFromDeletedWT = true
+					}
+				}
+			}
+		}
+		if !reanchoredFromDeletedWT && !sameNormalizedPath(sess.WorkspacePath, dir) {
+			return nil, errors.New("ACP: start a new session to change execution backend, runner or workspace")
+		}
+		if !reanchoredFromDeletedWT && sess.WorktreeID == "" && strings.TrimSpace(p.WorktreeID) != "" {
 			sess.WorktreeID = strings.TrimSpace(p.WorktreeID)
 		}
-		if sess.ProjectPath == "" && strings.TrimSpace(p.ProjectPath) != "" {
-			sess.ProjectPath = strings.TrimSpace(p.ProjectPath)
+		if sess.ProjectPath == "" && projPath != "" {
+			sess.ProjectPath = projPath
 		}
 	} else {
 		title, _ := buildUserTurnText(p.Text)
+		wtID := strings.TrimSpace(p.WorktreeID)
+		projPath := strings.TrimSpace(p.ProjectPath)
+		if wtID != "" && dir != "" && projPath != "" {
+			if _, statErr := os.Stat(dir); os.IsNotExist(statErr) {
+				if info, pErr := os.Stat(projPath); pErr == nil && info.IsDir() {
+					if n.cfg.Worktree != nil {
+						n.cfg.Worktree.SyncWorktree(ctx, wtID, dir, projPath)
+					} else {
+						n.emitWorktreeRemoved(wtID)
+					}
+					dir = projPath
+					wtID = ""
+					n.emitSessionUpdated(p.SessionID, "", projPath, projPath)
+				}
+			}
+		}
 		sess = store.SessionRecord{
 			ID:               p.SessionID,
 			RunnerID:         n.cfg.RunnerID,
 			Title:            title,
-			WorktreeID:       strings.TrimSpace(p.WorktreeID),
-			ProjectPath:      strings.TrimSpace(p.ProjectPath),
+			WorktreeID:       wtID,
+			ProjectPath:      projPath,
 			AgentProfileSlug: p.AgentProfileSlug,
 		}
 	}
@@ -288,10 +347,30 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 	if err != nil {
 		return nil, err
 	}
-	if raw != "" && (json.Unmarshal([]byte(raw), &binding) != nil || old == nil || binding.Provider != p.ProviderID || binding.Workspace != cwd || binding.SessionID == "") {
-		return nil, errors.New("ACP: invalid session binding, start a new conversation")
+	if raw != "" {
+		if json.Unmarshal([]byte(raw), &binding) != nil || old == nil || binding.Provider != p.ProviderID || binding.SessionID == "" {
+			return nil, errors.New("ACP: invalid session binding, start a new conversation")
+		}
+		if !sameNormalizedPath(binding.Workspace, cwd) {
+			// When the previous worktree bound to this ACP session no longer exists on disk
+			// and the session has fallen back to its parent ProjectPath, start a fresh ACP
+			// backend session anchored in cwd instead of failing on a dead directory.
+			canReanchor := binding.Workspace != "" &&
+				(reanchoredFromDeletedWT || (sess.ProjectPath != "" && sameNormalizedPath(cwd, sess.ProjectPath)))
+			if canReanchor {
+				if _, statErr := os.Stat(binding.Workspace); os.IsNotExist(statErr) {
+					reanchoredFromDeletedWT = true
+					binding.SessionID = ""
+					binding.Workspace = cwd
+					sess.WorktreeID = ""
+				}
+			}
+			if !reanchoredFromDeletedWT {
+				return nil, errors.New("ACP: invalid session binding, start a new conversation")
+			}
+		}
 	}
-	if old != nil && binding.SessionID == "" {
+	if old != nil && binding.SessionID == "" && !reanchoredFromDeletedWT {
 		// Subagent launchers (local RunChildSession and remote handleIncomingTeamSpawn)
 		// pre-register the child session record (Depth > 0) before the first turn runs,
 		// so a brand-new child with zero recorded events is allowed to start a new ACP session.
@@ -320,6 +399,11 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 	sess, err = n.store.CreateOrUpdateSession(ctx, sess)
 	if err != nil {
 		return nil, err
+	}
+	if reanchoredFromDeletedWT {
+		if bound, bErr := n.store.BindSessionWorktree(ctx, sess.ID, "", cwd, sess.ProjectPath); bErr == nil && bound != nil {
+			sess = *bound
+		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -398,10 +482,18 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 	}
 	r.setEffectivePermissionMode(acpToolPermissionMode(launchCmd, wantACPMode, acpReportedMode(result)))
 	done()
+	reanchorNotified := false
 	for {
 		blocks, err := acpContent(msg, caps.Image)
 		if err != nil {
 			return nil, err
+		}
+		if reanchoredFromDeletedWT && !reanchorNotified {
+			reanchorNotified = true
+			blocks = append(blocks, map[string]any{
+				"type": "text",
+				"text": fmt.Sprintf("<system-reminder>\nThe previous isolated Git worktree for this conversation was deleted on disk. This ACP session has been re-anchored to the main repository workspace (%s).\n</system-reminder>", cwd),
+			})
 		}
 		if slices.Contains(cfg.Tools, "sessions") {
 			if reminder := tools.BuildReferencedSessionReminder(ctx, &runnerSessionLookup{node: n}, msg.PlainText()); reminder != "" {

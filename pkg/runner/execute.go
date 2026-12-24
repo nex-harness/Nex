@@ -401,6 +401,44 @@ func (n *Node) ExecutePrompt(
 		return n.executeACPPrompt(parentCtx, p, workDir, triggerSource, hasUI, sessRec, lookupErr)
 	}
 
+	// If a worktree bound to this session was deleted externally on disk before this turn,
+	// gracefully fall back to the parent repository path and notify Server/UI.
+	if workDir != "" {
+		if _, statErr := os.Stat(workDir); os.IsNotExist(statErr) {
+			effectiveWTID := strings.TrimSpace(p.WorktreeID)
+			if effectiveWTID == "" && sessRec != nil {
+				effectiveWTID = strings.TrimSpace(sessRec.WorktreeID)
+			}
+			fallbackProj := strings.TrimSpace(p.ProjectPath)
+			if fallbackProj == "" && sessRec != nil {
+				fallbackProj = strings.TrimSpace(sessRec.ProjectPath)
+			}
+			if effectiveWTID != "" && fallbackProj != "" {
+				if info, pErr := os.Stat(fallbackProj); pErr == nil && info.IsDir() {
+					if n.cfg.Worktree != nil {
+						n.cfg.Worktree.SyncWorktree(parentCtx, effectiveWTID, workDir, fallbackProj)
+					} else {
+						n.emitWorktreeRemoved(effectiveWTID)
+					}
+					workDir = fallbackProj
+					p.WorkspacePath = fallbackProj
+					p.WorktreeID = ""
+					p.ProjectPath = fallbackProj
+					if sessRec != nil {
+						if bound, bErr := n.store.BindSessionWorktree(parentCtx, sessRec.ID, "", fallbackProj, fallbackProj); bErr == nil && bound != nil {
+							sessRec = bound
+						} else {
+							sessRec.WorktreeID = ""
+							sessRec.WorkspacePath = fallbackProj
+							sessRec.ProjectPath = fallbackProj
+						}
+					}
+					n.emitSessionUpdated(p.SessionID, "", fallbackProj, fallbackProj)
+				}
+			}
+		}
+	}
+
 	prov, provID, modelID, modelMeta, err := n.resolveProviderAndModel(parentCtx, p.ProviderID, p.ModelID)
 	if err != nil {
 		if p.SessionID != "" {
@@ -1115,6 +1153,7 @@ func (n *Node) ExecutePrompt(
 			}
 		}
 		_, _ = n.store.CreateOrUpdateSession(context.Background(), *sessRec)
+		n.reconcileSessionWorktree(context.Background(), *sessRec)
 	}()
 
 	var blocks []ai.ContentBlock

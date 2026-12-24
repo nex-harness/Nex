@@ -286,4 +286,30 @@ func TestWorktreeServerAPIsAndConfigSnapshot(t *testing.T) {
 	if _, err := os.Stat(acpToWT.Worktree.WorktreePath); err != nil {
 		t.Fatalf("worktree directory should remain intact when preserve_session=true: %v", err)
 	}
+
+	// 4. External worktree deletion on disk (e.g. via chat shell `git worktree remove`) is cleaned up
+	//    on GET /api/v1/worktrees?reconcile=1, dropping it from the list and unbinding bound sessions.
+	runGitCmd("worktree", "remove", "--force", acpToWT.Worktree.WorktreePath)
+	reqReconcile, _ := http.NewRequest(
+		http.MethodGet,
+		ts.URL+"/api/v1/worktrees?runner_id=run_wt&repo_root_path="+repoDir+"&reconcile=1",
+		nil,
+	)
+	reqReconcile.Header.Set("Authorization", "Bearer tok_wt")
+	respReconcile, err := http.DefaultClient.Do(reqReconcile)
+	if err != nil || respReconcile.StatusCode != http.StatusOK {
+		t.Fatalf("reconcile GET /api/v1/worktrees failed: err=%v status=%v", err, respReconcile)
+	}
+	var reconciledList []store.WorktreeRecord
+	_ = json.NewDecoder(respReconcile.Body).Decode(&reconciledList)
+	respReconcile.Body.Close()
+	for _, item := range reconciledList {
+		if item.ID == acpToWT.Worktree.ID {
+			t.Fatalf("externally deleted worktree should not appear after reconcile, got %+v", reconciledList)
+		}
+	}
+	unboundAfterReconcile, err := st.GetSession(ctx, "sess_acp_wt")
+	if err != nil || unboundAfterReconcile.WorktreeID != "" || (unboundAfterReconcile.WorkspacePath != repoDir && unboundAfterReconcile.WorkspacePath != acpToWT.Worktree.RepoRootPath) {
+		t.Fatalf("expected session unbound back to repo root after reconcile, got %+v err=%v", unboundAfterReconcile, err)
+	}
 }

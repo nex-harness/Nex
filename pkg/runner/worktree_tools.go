@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/nex-harness/nex/pkg/harness/tools"
 	"github.com/nex-harness/nex/pkg/harness/worktree"
 	"github.com/nex-harness/nex/pkg/protocol"
+	"github.com/nex-harness/nex/pkg/store"
 )
 
 type sessionWorktreeState struct {
@@ -38,17 +41,106 @@ func (s *sessionWorktreeState) persistAndNotify(ctx context.Context, wtID, wtPat
 	if s.node.store != nil {
 		_, _ = s.node.store.BindSessionWorktree(ctx, s.sessionID, wtID, wtPath, projPath)
 	}
+	s.node.emitSessionUpdated(s.sessionID, wtID, wtPath, projPath)
+}
+
+func (n *Node) emitSessionUpdated(sessionID, wtID, workspacePath, projectPath string) {
+	if n == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
 	env, err := protocol.NewEnvelope(protocol.TypeSessionUpdated, protocol.SessionUpdatedPayload{
-		SessionID:     s.sessionID,
-		RunnerID:      s.node.cfg.RunnerID,
-		WorkspacePath: wtPath,
+		SessionID:     sessionID,
+		RunnerID:      n.cfg.RunnerID,
+		WorkspacePath: workspacePath,
 		WorktreeID:    wtID,
-		ProjectPath:   projPath,
+		ProjectPath:   projectPath,
 	})
 	if err == nil {
-		env.SessionID = s.sessionID
-		env.RunnerID = s.node.cfg.RunnerID
-		_ = s.node.sendEnvelope(context.Background(), env)
+		env.SessionID = sessionID
+		env.RunnerID = n.cfg.RunnerID
+		_ = n.sendEnvelope(context.Background(), env)
+	}
+}
+
+func (n *Node) emitWorktreeRemoved(wtID string) {
+	if n == nil || strings.TrimSpace(wtID) == "" {
+		return
+	}
+	env, err := protocol.NewEnvelope(protocol.TypeWorktreeEvent, protocol.WorktreeEventPayload{
+		Kind:       "removed",
+		WorktreeID: strings.TrimSpace(wtID),
+		RunnerID:   n.cfg.RunnerID,
+	})
+	if err == nil {
+		env.RunnerID = n.cfg.RunnerID
+		_ = n.sendEnvelope(context.Background(), env)
+	}
+}
+
+func sameNormalizedPath(a, b string) bool {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return false
+	}
+	if absA, err := filepath.Abs(a); err == nil {
+		a = absA
+	}
+	if absB, err := filepath.Abs(b); err == nil {
+		b = absB
+	}
+	if realA, err := filepath.EvalSymlinks(a); err == nil {
+		a = realA
+	}
+	if realB, err := filepath.EvalSymlinks(b); err == nil {
+		b = realB
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
+// reconcileSessionWorktree inspects the session's bound worktree (and any other cached
+// worktrees of the same repository) right after a turn ends, propagating deletions,
+// file diffs, commits, and merges immediately to Server and Web UI.
+func (n *Node) reconcileSessionWorktree(ctx context.Context, sess store.SessionRecord) {
+	if n == nil {
+		return
+	}
+	wtID := strings.TrimSpace(sess.WorktreeID)
+	wtPath := strings.TrimSpace(sess.WorkspacePath)
+	projPath := strings.TrimSpace(sess.ProjectPath)
+
+	if wtID != "" {
+		removed := false
+		if n.cfg.Worktree != nil {
+			removed, _ = n.cfg.Worktree.SyncWorktree(ctx, wtID, wtPath, projPath)
+		} else if wtPath != "" {
+			if _, statErr := os.Stat(wtPath); os.IsNotExist(statErr) {
+				removed = true
+				n.emitWorktreeRemoved(wtID)
+			}
+		}
+		if removed {
+			fallback := projPath
+			if fallback == "" {
+				fallback = n.cfg.WorkspaceDefault
+			}
+			if fallback != "" {
+				if n.store != nil {
+					_, _ = n.store.BindSessionWorktree(ctx, sess.ID, "", fallback, fallback)
+				}
+				n.emitSessionUpdated(sess.ID, "", fallback, fallback)
+			}
+		}
+	}
+
+	if n.cfg.Worktree != nil {
+		repoForSweep := projPath
+		if repoForSweep == "" {
+			repoForSweep = wtPath
+		}
+		if repoForSweep != "" {
+			n.cfg.Worktree.SweepMissingForRepo(ctx, repoForSweep)
+		}
 	}
 }
 

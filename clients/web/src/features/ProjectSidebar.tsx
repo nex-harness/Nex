@@ -596,6 +596,9 @@ export function ProjectSidebar() {
       : sess.worktree_id
         ? sess.worktree_id
         : '';
+    const wtIsCleanMerged = Boolean(
+      sessWorktree && sessWorktree.status === 'merged' && sessWorktree.changed_files === 0,
+    );
 
     const rowSurfaceClass = active
       ? 'bg-card font-medium text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-border/80'
@@ -640,11 +643,18 @@ export function ProjectSidebar() {
               >
                 <GitBranch className="size-2.5 shrink-0" />
                 <span className="truncate">{wtBranchLabel}</span>
-                {sessWorktree && (sessWorktree.additions > 0 || sessWorktree.deletions > 0) && (
-                  <span className="shrink-0">
-                    <span className="text-success">+{sessWorktree.additions}</span>{' '}
-                    <span className="text-destructive">-{sessWorktree.deletions}</span>
+                {wtIsCleanMerged ? (
+                  <span className="shrink-0 font-sans text-success">
+                    {formatMsg(locale, 'worktree.statusMerged')}
                   </span>
+                ) : (
+                  sessWorktree &&
+                  (sessWorktree.additions > 0 || sessWorktree.deletions > 0) && (
+                    <span className="shrink-0">
+                      <span className="text-success">+{sessWorktree.additions}</span>{' '}
+                      <span className="text-destructive">-{sessWorktree.deletions}</span>
+                    </span>
+                  )
                 )}
               </span>
             )}

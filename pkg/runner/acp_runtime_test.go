@@ -768,3 +768,85 @@ func TestACPRealPayloadsGrokAndAgy(t *testing.T) {
 		t.Fatalf("unexpected agy token metrics: %+v", agyTel)
 	}
 }
+
+func TestACPRuntimeReanchorsWhenWorktreeDeleted(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	binDir := t.TempDir()
+	writeACPFakeCLI(t, binDir)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+filepath.Dir(py))
+
+	repoDir := t.TempDir()
+	wtDir := t.TempDir()
+	otherLiveDir := t.TempDir()
+	n, err := NewNode(Config{RunnerID: "run_test", DataDir: t.TempDir(), WorkspaceDefault: repoDir})
+	if err != nil {
+		t.Fatalf("NewNode: %v", err)
+	}
+	defer n.store.Close()
+
+	ctx := context.Background()
+	n.syncACPAgents(ctx, []acp.Config{{RunnerID: "run_test", AgentID: "grok", Enabled: true}})
+
+	// 1. Start ACP session inside wtDir.
+	if _, err := n.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID:     "sess_acp_del_wt",
+		ProviderID:    "acp:grok",
+		ModelID:       "default",
+		WorkspacePath: wtDir,
+		WorktreeID:    "wt_del_1",
+		ProjectPath:   repoDir,
+		Text:          "work inside worktree",
+	}, "chat", true); err != nil {
+		t.Fatalf("initial ACP worktree turn failed: %v", err)
+	}
+
+	// 2. Delete wtDir on disk (simulating shell `git worktree remove` or UI delete).
+	if err := os.RemoveAll(wtDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Follow-up prompt still carrying the deleted wtDir automatically falls back & re-anchors to repoDir.
+	if _, err := n.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID:     "sess_acp_del_wt",
+		ProviderID:    "acp:grok",
+		ModelID:       "default",
+		WorkspacePath: wtDir,
+		WorktreeID:    "wt_del_1",
+		ProjectPath:   repoDir,
+		Text:          "continue after delete",
+	}, "chat", true); err != nil {
+		t.Fatalf("follow-up after deleted worktree failed: %v", err)
+	}
+
+	wantRepoAbs, _ := filepath.Abs(repoDir)
+	rec, err := n.store.GetSession(ctx, "sess_acp_del_wt")
+	if err != nil || rec == nil || rec.WorktreeID != "" || !sameNormalizedPath(rec.WorkspacePath, wantRepoAbs) {
+		t.Fatalf("expected session re-anchored to repoDir with empty worktree_id, got %+v err=%v", rec, err)
+	}
+
+	// 4. Subsequent follow-up in repoDir resumes cleanly.
+	if _, err := n.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID:     "sess_acp_del_wt",
+		ProviderID:    "acp:grok",
+		ModelID:       "default",
+		WorkspacePath: repoDir,
+		ProjectPath:   repoDir,
+		Text:          "third turn in repo",
+	}, "chat", true); err != nil {
+		t.Fatalf("third turn after re-anchor failed: %v", err)
+	}
+
+	// 5. Switching to another LIVE directory must still fail closed.
+	if _, err := n.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID:     "sess_acp_del_wt",
+		ProviderID:    "acp:grok",
+		ModelID:       "default",
+		WorkspacePath: otherLiveDir,
+		Text:          "unauthorized workspace switch",
+	}, "chat", true); err == nil || !strings.Contains(err.Error(), "change execution backend, runner or workspace") {
+		t.Fatalf("expected fail-closed error switching to another live dir, got %v", err)
+	}
+}
