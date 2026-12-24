@@ -1606,6 +1606,22 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
       mainView: 'settings',
       settingsSection: 'plugins',
       appPlugins: [],
+      runners: [
+        {
+          id: 'dev-mac',
+          name: 'Dev MacBook',
+          hostname: 'dev-mac.local',
+          os: 'darwin',
+          arch: 'arm64',
+          shell: '/bin/zsh',
+          version: '0.14.0',
+          tags: [],
+          status: 'online',
+          last_seen_at: Date.now(),
+          synced_config_rev: 1,
+          workspace_default: '/Users/dev',
+        },
+      ],
     });
     render(<SettingsPage />);
 
@@ -1785,6 +1801,194 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
     fireEvent.click(screen.getByTestId('app-plugin-hook-save-safety-guard'));
     await waitFor(() => {
       expect(hookPuts.length).toBe(1);
+    });
+  });
+
+  it('shows compact 4-card marketplace preview, opens full modal on view-more, and manages multiple catalog sources', async () => {
+    const refreshCalls: string[] = [];
+    const addedSources: Array<{ name?: string; url: string }> = [];
+    const deletedSourceIds: string[] = [];
+
+    let sources = [
+      {
+        id: 'official',
+        name: 'Nex Official',
+        url: 'https://api.nex.xnure.com/v1/plugins',
+        enabled: true,
+        builtin: true,
+        cached: true,
+        item_count: 5,
+        last_checked_at: Date.now() - 60_000,
+        last_changed_at: Date.now() - 120_000,
+      },
+      {
+        id: 'src-mirror',
+        name: 'Team Mirror',
+        url: 'https://mirror.example.com/v1/plugins',
+        enabled: true,
+        builtin: false,
+        cached: true,
+        item_count: 1,
+        last_checked_at: Date.now() - 60_000,
+        last_changed_at: Date.now() - 120_000,
+      },
+    ];
+
+    const makeItem = (idx: number, sourceId = 'official', sourceName = 'Nex Official') => ({
+      id: `plugin-${idx}`,
+      name: `Plugin ${idx}`,
+      version: '1.0.0',
+      description: `Description for plugin ${idx}`,
+      runtime: 'declarative',
+      provides: ['ai.provider'],
+      download_url: `https://example.com/plugin-${idx}.nexapp`,
+      official: true,
+      author: 'Nex',
+      source_id: sourceId,
+      source_name: sourceName,
+    });
+
+    const sixItems = [
+      makeItem(1),
+      makeItem(2),
+      makeItem(3),
+      makeItem(4),
+      makeItem(5),
+      makeItem(6, 'src-mirror', 'Team Mirror'),
+    ];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+      const okJson = (d: unknown, status = 200) =>
+        new Response(JSON.stringify(d), { status, headers: { 'Content-Type': 'application/json' } });
+
+      if (url.includes('/api/v1/app-plugins/catalog/sources') && method === 'POST') {
+        const body = JSON.parse(String(init?.body || '{}'));
+        addedSources.push(body);
+        const created = {
+          id: 'src-custom-1',
+          name: body.name || 'Custom',
+          url: body.url,
+          enabled: true,
+          builtin: false,
+          cached: true,
+          item_count: 0,
+          last_checked_at: Date.now(),
+          last_changed_at: Date.now(),
+        };
+        sources = [...sources, created];
+        return okJson({ source: created, sources }, 201);
+      }
+      if (url.includes('/api/v1/app-plugins/catalog/sources/') && method === 'DELETE') {
+        const id = url.split('/').pop() || '';
+        deletedSourceIds.push(id);
+        sources = sources.filter((s) => s.id !== id);
+        return okJson({ ok: true, sources });
+      }
+      if (url.includes('/api/v1/app-plugins/catalog')) {
+        refreshCalls.push(url);
+        return okJson({
+          official: sixItems,
+          community: [],
+          updated_at: 1797340000,
+          source_url: sources[0]?.url,
+          sources,
+          from_cache: !url.includes('refresh=1'),
+          has_updates: false,
+        });
+      }
+      if (url.endsWith('/api/v1/app-plugins') && method === 'GET') {
+        return okJson([]);
+      }
+      return okJson([]);
+    });
+
+    useNexStore.setState({
+      mainView: 'settings',
+      settingsSection: 'plugins',
+      appPlugins: [],
+      runners: [
+        {
+          id: 'dev-mac',
+          name: 'Dev MacBook',
+          hostname: 'dev-mac.local',
+          os: 'darwin',
+          arch: 'arm64',
+          shell: '/bin/zsh',
+          version: '0.14.0',
+          tags: [],
+          status: 'online',
+          last_seen_at: Date.now(),
+          synced_config_rev: 1,
+          workspace_default: '/Users/dev',
+        },
+      ],
+    });
+    render(<SettingsPage />);
+
+    // Preview shows only 4 cards inline, hiding plugin-5 and plugin-6 behind "View more"
+    await waitFor(() => {
+      expect(screen.getByTestId('app-plugins-catalog-card-plugin-1')).toBeTruthy();
+      expect(screen.getByTestId('app-plugins-catalog-card-plugin-4')).toBeTruthy();
+    });
+    expect(screen.queryByTestId('app-plugins-catalog-card-plugin-5')).toBeNull();
+    expect(screen.queryByTestId('app-plugins-catalog-card-plugin-6')).toBeNull();
+    expect(screen.getByTestId('app-plugins-market-view-more')).toBeTruthy();
+
+    // Clicking View more opens the full Marketplace Modal showing all 6 plugins
+    fireEvent.click(screen.getByTestId('app-plugins-market-view-more'));
+    expect(screen.getByTestId('app-plugins-market-modal')).toBeTruthy();
+    expect(screen.getByTestId('app-plugins-modal-catalog-card-plugin-5')).toBeTruthy();
+    expect(screen.getByTestId('app-plugins-modal-catalog-card-plugin-6')).toBeTruthy();
+
+    // Filter by source inside Marketplace Modal
+    fireEvent.change(screen.getByTestId('app-plugins-market-source-filter'), {
+      target: { value: 'src-mirror' },
+    });
+    expect(screen.queryByTestId('app-plugins-modal-catalog-card-plugin-1')).toBeNull();
+    expect(screen.getByTestId('app-plugins-modal-catalog-card-plugin-6')).toBeTruthy();
+
+    // Clicking Refresh sends ?refresh=1
+    fireEvent.click(screen.getByTestId('app-plugins-market-modal-refresh'));
+    await waitFor(() => {
+      expect(refreshCalls.some((u) => u.includes('/api/v1/app-plugins/catalog?refresh=1'))).toBe(true);
+    });
+
+    // Open Sources manager modal, add a new URL source, and delete an existing custom source
+    fireEvent.click(screen.getByTestId('app-plugins-market-modal-sources-btn'));
+    expect(screen.getByTestId('app-plugins-sources-modal')).toBeTruthy();
+    expect(screen.getByTestId('app-plugins-source-row-official')).toBeTruthy();
+    expect(screen.getByTestId('app-plugins-source-row-src-mirror')).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId('app-plugins-source-name-input'), {
+      target: { value: 'Community Feed' },
+    });
+    fireEvent.change(screen.getByTestId('app-plugins-source-url-input'), {
+      target: { value: 'https://community.example.com/plugins.json' },
+    });
+    fireEvent.click(screen.getByTestId('app-plugins-source-add-btn'));
+
+    await waitFor(() => {
+      expect(addedSources.length).toBe(1);
+      expect(addedSources[0].url).toBe('https://community.example.com/plugins.json');
+      expect(screen.getByTestId('app-plugins-source-row-src-custom-1')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId('app-plugins-source-delete-src-mirror'));
+    await waitFor(() => {
+      expect(deletedSourceIds).toContain('src-mirror');
+    });
+
+    // Switch to Runner Path mode and add a runner:// source
+    fireEvent.click(screen.getByTestId('app-plugins-source-mode-runner'));
+    fireEvent.change(screen.getByTestId('app-plugins-source-runner-path-input'), {
+      target: { value: '~/Developer/Projects/nex-plugins' },
+    });
+    fireEvent.click(screen.getByTestId('app-plugins-source-add-btn'));
+
+    await waitFor(() => {
+      expect(addedSources.some((s) => s.url === 'runner://dev-mac/~/Developer/Projects/nex-plugins')).toBe(true);
     });
   });
 });

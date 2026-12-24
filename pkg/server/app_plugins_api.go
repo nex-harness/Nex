@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nex-harness/nex/pkg/appplugin"
+	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/store"
 )
 
@@ -41,17 +43,23 @@ type pluginCatalogItem struct {
 	SHA256           string           `json:"sha256,omitempty"`
 	Official         bool             `json:"official"`
 	Author           string           `json:"author,omitempty"`
+	SourceID         string           `json:"source_id,omitempty"`
+	SourceName       string           `json:"source_name,omitempty"`
+	SourceURL        string           `json:"source_url,omitempty"`
 	Installed        bool             `json:"installed"`
 	InstalledVersion string           `json:"installed_version,omitempty"`
 	UpdateAvailable  bool             `json:"update_available"`
 }
 
 type pluginCatalogResponse struct {
-	Official  []pluginCatalogItem `json:"official"`
-	Community []pluginCatalogItem `json:"community"`
-	UpdatedAt int64               `json:"updated_at"`
-	SourceURL string              `json:"source_url"`
-	Error     string              `json:"error,omitempty"`
+	Official   []pluginCatalogItem         `json:"official"`
+	Community  []pluginCatalogItem         `json:"community"`
+	UpdatedAt  int64                       `json:"updated_at"`
+	SourceURL  string                      `json:"source_url"`
+	Sources    []pluginCatalogSourceStatus `json:"sources,omitempty"`
+	FromCache  bool                        `json:"from_cache"`
+	HasUpdates bool                        `json:"has_updates"`
+	Error      string                      `json:"error,omitempty"`
 }
 
 func annotateCatalogItems(items []pluginCatalogItem, installedByID map[string]store.AppPluginRecord, officialDefault bool) []pluginCatalogItem {
@@ -86,75 +94,197 @@ func (s *Server) handleAppPluginCatalog(w http.ResponseWriter, r *http.Request) 
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	q := r.URL.Query()
+	forceRefresh := q.Get("refresh") == "1" || strings.EqualFold(q.Get("refresh"), "true") || q.Get("force") == "1"
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	installedList, _ := s.store.ListAppPlugins(ctx)
-	installedByID := make(map[string]store.AppPluginRecord, len(installedList))
-	for _, rec := range installedList {
-		installedByID[rec.ID] = rec
-	}
-
-	catalogURL := strings.TrimSpace(s.cfg.PluginCatalogURL)
-	if catalogURL == "" {
-		catalogURL = defaultPluginCatalogURL
-	}
-	respPayload := pluginCatalogResponse{
-		Official:  []pluginCatalogItem{},
-		Community: []pluginCatalogItem{},
-		SourceURL: catalogURL,
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, catalogURL, nil)
-	if err != nil {
-		respPayload.Error = err.Error()
-		writeJSON(w, http.StatusOK, respPayload)
-		return
-	}
-	req.Header.Set("Accept", "application/json")
-	hc := s.client
-	if hc == nil {
-		hc = &http.Client{Timeout: 10 * time.Second}
-	}
-	upResp, err := hc.Do(req)
-	if err != nil {
-		respPayload.Error = err.Error()
-		writeJSON(w, http.StatusOK, respPayload)
-		return
-	}
-	defer upResp.Body.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(upResp.Body, 4<<20))
-	if err != nil {
-		respPayload.Error = err.Error()
-		writeJSON(w, http.StatusOK, respPayload)
-		return
-	}
-	if upResp.StatusCode < 200 || upResp.StatusCode >= 300 {
-		respPayload.Error = fmt.Sprintf("catalog upstream returned HTTP %d", upResp.StatusCode)
-		writeJSON(w, http.StatusOK, respPayload)
-		return
-	}
-
-	var decoded struct {
-		Official  []pluginCatalogItem `json:"official"`
-		Community []pluginCatalogItem `json:"community"`
-		Plugins   []pluginCatalogItem `json:"plugins"`
-		UpdatedAt int64               `json:"updated_at"`
-	}
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		respPayload.Error = err.Error()
-		writeJSON(w, http.StatusOK, respPayload)
-		return
-	}
-	officialSrc := decoded.Official
-	if len(officialSrc) == 0 && len(decoded.Plugins) > 0 {
-		officialSrc = decoded.Plugins
-	}
-	respPayload.Official = annotateCatalogItems(officialSrc, installedByID, true)
-	respPayload.Community = annotateCatalogItems(decoded.Community, installedByID, false)
-	respPayload.UpdatedAt = decoded.UpdatedAt
+	respPayload := s.loadMergedPluginCatalog(ctx, forceRefresh)
 	writeJSON(w, http.StatusOK, respPayload)
+}
+
+func (s *Server) handleAppPluginCatalogSources(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	switch r.Method {
+	case http.MethodGet:
+		sources := s.resolvePluginCatalogSources(ctx)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"sources": s.buildSourceStatuses(sources),
+		})
+
+	case http.MethodPost:
+		var body struct {
+			Name    string `json:"name"`
+			URL     string `json:"url"`
+			Enabled *bool  `json:"enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		normURL, err := normalizeCatalogSourceURL(body.URL)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		sources := s.resolvePluginCatalogSources(ctx)
+		for _, existing := range sources {
+			if existing.URL == normURL {
+				writeErr(w, http.StatusConflict, errors.New("catalog source url already exists"))
+				return
+			}
+		}
+		enabled := true
+		if body.Enabled != nil {
+			enabled = *body.Enabled
+		}
+		name := strings.TrimSpace(body.Name)
+		if name == "" {
+			name = defaultSourceNameForURL(normURL, false)
+		}
+		sum := sha256.Sum256([]byte(normURL))
+		newSrc := store.PluginCatalogSource{
+			ID:        "src-" + hex.EncodeToString(sum[:6]),
+			Name:      name,
+			URL:       normURL,
+			Enabled:   enabled,
+			Builtin:   false,
+			CreatedAt: time.Now().UnixMilli(),
+		}
+		sources = append(sources, newSrc)
+		if err := s.store.SavePluginCatalogSources(ctx, sources); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		if newSrc.Enabled {
+			fetchCtx, cancel := context.WithTimeout(ctx, pluginCatalogFetchTimeout)
+			_, _, _ = s.fetchCatalogSourceConditional(fetchCtx, newSrc)
+			cancel()
+		}
+		statuses := s.buildSourceStatuses(sources)
+		var createdStatus *pluginCatalogSourceStatus
+		for i := range statuses {
+			if statuses[i].ID == newSrc.ID {
+				createdStatus = &statuses[i]
+				break
+			}
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"source":  createdStatus,
+			"sources": statuses,
+		})
+
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleAppPluginCatalogSourceSubroutes(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimPrefix(r.URL.Path, "/api/v1/app-plugins/catalog/sources/")
+	id = strings.Trim(id, "/")
+	if id == "" || strings.Contains(id, "/") {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	ctx := r.Context()
+	sources := s.resolvePluginCatalogSources(ctx)
+	idx := -1
+	for i := range sources {
+		if sources[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		writeErr(w, http.StatusNotFound, errors.New("catalog source not found"))
+		return
+	}
+
+	switch r.Method {
+	case http.MethodPut:
+		var body struct {
+			Name    *string `json:"name"`
+			URL     *string `json:"url"`
+			Enabled *bool   `json:"enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		oldURL := sources[idx].URL
+		urlChanged := false
+		if body.URL != nil {
+			if sources[idx].Builtin {
+				writeErr(w, http.StatusBadRequest, errors.New("builtin catalog source url cannot be modified"))
+				return
+			}
+			normURL, err := normalizeCatalogSourceURL(*body.URL)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+			for j, other := range sources {
+				if j != idx && other.URL == normURL {
+					writeErr(w, http.StatusConflict, errors.New("catalog source url already exists"))
+					return
+				}
+			}
+			if normURL != oldURL {
+				sources[idx].URL = normURL
+				urlChanged = true
+			}
+		}
+		if body.Name != nil {
+			trimmed := strings.TrimSpace(*body.Name)
+			if trimmed == "" {
+				trimmed = defaultSourceNameForURL(sources[idx].URL, sources[idx].Builtin)
+			}
+			sources[idx].Name = trimmed
+		}
+		wasEnabled := sources[idx].Enabled
+		if body.Enabled != nil {
+			sources[idx].Enabled = *body.Enabled
+		}
+		if err := s.store.SavePluginCatalogSources(ctx, sources); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		if urlChanged {
+			s.deletePluginCatalogCacheEntry(oldURL)
+		}
+		if sources[idx].Enabled && (!wasEnabled || urlChanged) {
+			fetchCtx, cancel := context.WithTimeout(ctx, pluginCatalogFetchTimeout)
+			_, _, _ = s.fetchCatalogSourceConditional(fetchCtx, sources[idx])
+			cancel()
+		}
+		statuses := s.buildSourceStatuses(sources)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"source":  statuses[idx],
+			"sources": statuses,
+		})
+
+	case http.MethodDelete:
+		if sources[idx].Builtin {
+			writeErr(w, http.StatusBadRequest, errors.New("builtin catalog source cannot be deleted"))
+			return
+		}
+		removedURL := sources[idx].URL
+		next := make([]store.PluginCatalogSource, 0, len(sources)-1)
+		next = append(next, sources[:idx]...)
+		next = append(next, sources[idx+1:]...)
+		if err := s.store.SavePluginCatalogSources(ctx, next); err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		s.deletePluginCatalogCacheEntry(removedURL)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"sources": s.buildSourceStatuses(next),
+		})
+
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
 }
 
 func (s *Server) handleAppPluginInstallURL(w http.ResponseWriter, r *http.Request) {
@@ -173,6 +303,160 @@ func (s *Server) handleAppPluginInstallURL(w http.ResponseWriter, r *http.Reques
 	rawURL := strings.TrimSpace(body.URL)
 	if rawURL == "" {
 		writeErr(w, http.StatusBadRequest, errors.New("url is required"))
+		return
+	}
+	if isRunnerCatalogSourceURL(rawURL) {
+		runnerID, remotePath, err := parseRunnerCatalogURL(rawURL)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		roots := s.runnerCatalogSourceRoots(r.Context(), runnerID)
+		if len(roots) == 0 {
+			writeErr(w, http.StatusForbidden, errors.New("runner plugin path must belong to an enabled runner catalog source"))
+			return
+		}
+		if !s.isRunnerOnline(runnerID) {
+			writeErr(w, http.StatusBadGateway, fmt.Errorf("runner %s is offline", runnerID))
+			return
+		}
+		// Pick the matching root (preferring exact prefix match; fall back to any configured root so Runner expands ~).
+		orderedRoots := make([]string, 0, len(roots))
+		for _, rt := range roots {
+			cleanRt := strings.TrimRight(rt, "/")
+			if remotePath == cleanRt || strings.HasPrefix(remotePath, cleanRt+"/") {
+				orderedRoots = append([]string{rt}, orderedRoots...)
+			} else {
+				orderedRoots = append(orderedRoots, rt)
+			}
+		}
+
+		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+		defer cancel()
+
+		var fetched *protocol.PluginBundleFetchResp
+		var lastErr error
+		for _, rt := range orderedRoots {
+			reqEnv, eErr := protocol.NewEnvelope(protocol.TypePluginBundleFetch, protocol.PluginBundleFetchReq{
+				Path:     remotePath,
+				RootPath: rt,
+			})
+			if eErr != nil {
+				lastErr = eErr
+				continue
+			}
+			reqEnv.RunnerID = runnerID
+			reply, rpcErr := s.callRunnerRPC(ctx, runnerID, reqEnv, 35*time.Second)
+			if rpcErr != nil {
+				lastErr = rpcErr
+				break
+			}
+			var resp protocol.PluginBundleFetchResp
+			if uErr := json.Unmarshal(reply.Payload, &resp); uErr != nil {
+				lastErr = uErr
+				break
+			}
+			if resp.Error != "" {
+				lastErr = errors.New(resp.Error)
+				continue
+			}
+			fetched = &resp
+			break
+		}
+		if fetched == nil {
+			status := http.StatusBadGateway
+			if lastErr != nil && strings.Contains(strings.ToLower(lastErr.Error()), "outside configured") {
+				status = http.StatusForbidden
+			}
+			if lastErr == nil {
+				lastErr = errors.New("failed to fetch plugin bundle from runner")
+			}
+			writeErr(w, status, lastErr)
+			return
+		}
+		archiveBytes, decErr := base64.StdEncoding.DecodeString(fetched.ArchiveB64)
+		if decErr != nil {
+			writeErr(w, http.StatusBadGateway, fmt.Errorf("invalid bundle payload from runner: %w", decErr))
+			return
+		}
+		if expected := strings.ToLower(strings.TrimSpace(body.SHA256)); expected != "" {
+			sum := sha256.Sum256(archiveBytes)
+			got := hex.EncodeToString(sum[:])
+			if got != expected {
+				writeErr(w, http.StatusBadRequest, fmt.Errorf("sha256 mismatch: got %s, want %s", got, expected))
+				return
+			}
+		}
+		label := strings.TrimSpace(fetched.Filename)
+		if label == "" {
+			label = path.Base(remotePath)
+		}
+		rec, err := s.appPluginHost.InstallFromArchive(r.Context(), archiveBytes, label)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		s.reconcileProviderPlugin(r.Context(), rec.ID)
+		s.BroadcastConfigSync(r.Context())
+		writeJSON(w, http.StatusCreated, rec)
+		return
+	}
+	if isLocalCatalogSourceURL(rawURL) {
+		localPath, err := localPathFromFileURL(rawURL)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		allowed := false
+		for _, root := range s.localCatalogSourceRoots(r.Context()) {
+			if isPathWithinDir(root, localPath) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			writeErr(w, http.StatusForbidden, errors.New("local plugin path must be inside an enabled local catalog source"))
+			return
+		}
+		info, statErr := os.Stat(localPath)
+		if statErr != nil {
+			writeErr(w, http.StatusBadRequest, statErr)
+			return
+		}
+		var rec *store.AppPluginRecord
+		if info.IsDir() {
+			rec, err = s.appPluginHost.InstallFromDir(r.Context(), localPath)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+		} else {
+			if info.Size() > 64<<20 {
+				writeErr(w, http.StatusBadRequest, errors.New("plugin archive exceeds 64MB limit"))
+				return
+			}
+			archiveBytes, rErr := os.ReadFile(localPath)
+			if rErr != nil {
+				writeErr(w, http.StatusBadRequest, rErr)
+				return
+			}
+			if expected := strings.ToLower(strings.TrimSpace(body.SHA256)); expected != "" {
+				sum := sha256.Sum256(archiveBytes)
+				got := hex.EncodeToString(sum[:])
+				if got != expected {
+					writeErr(w, http.StatusBadRequest, fmt.Errorf("sha256 mismatch: got %s, want %s", got, expected))
+					return
+				}
+			}
+			rec, err = s.appPluginHost.InstallFromArchive(r.Context(), archiveBytes, filepath.Base(localPath))
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		s.reconcileProviderPlugin(r.Context(), rec.ID)
+		s.BroadcastConfigSync(r.Context())
+		writeJSON(w, http.StatusCreated, rec)
 		return
 	}
 	parsed, err := url.Parse(rawURL)

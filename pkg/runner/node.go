@@ -2081,6 +2081,12 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 			_ = n.sendEnvelope(ctx, reply)
 		}()
 
+	case protocol.TypePluginCatalogFetch:
+		go n.handlePluginCatalogFetch(ctx, env)
+
+	case protocol.TypePluginBundleFetch:
+		go n.handlePluginBundleFetch(ctx, env)
+
 	case protocol.TypeRunnerRestart:
 		go func() {
 			reply, _ := protocol.NewEnvelope(protocol.TypeRunnerRestart, map[string]any{"ok": true})

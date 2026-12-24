@@ -1034,3 +1034,517 @@ func TestAppPluginHookInstallSourceAndStartupMigration(t *testing.T) {
 		t.Fatalf("expected updated source_ts with turn_end, got %q", srcOut2.SourceTS)
 	}
 }
+
+func TestAppPluginCatalogMultiSourceAndConditionalCache(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	src1Hits := 0
+	src1Version := "1.0.0"
+	src1ETag := `"v1"`
+	src1Fail := false
+
+	src1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		src1Hits++
+		fail := src1Fail
+		etag := src1ETag
+		ver := src1Version
+		mu.Unlock()
+
+		if fail {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if etag != "" && r.Header.Get("If-None-Match") == etag {
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if etag != "" {
+			w.Header().Set("ETag", etag)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"official": []map[string]any{
+				{
+					"id":           "plugin-alpha",
+					"name":         "Alpha",
+					"version":      ver,
+					"description":  "Alpha from primary",
+					"runtime":      "declarative",
+					"download_url": "https://example.com/alpha.nexapp",
+					"official":     true,
+				},
+				{
+					"id":           "plugin-shared",
+					"name":         "Shared",
+					"version":      "1.0.0",
+					"description":  "Shared v1",
+					"runtime":      "declarative",
+					"download_url": "https://example.com/shared-v1.nexapp",
+					"official":     true,
+				},
+			},
+			"community":  []any{},
+			"updated_at": 1797340001,
+		})
+	}))
+	defer src1.Close()
+
+	src2Hits := 0
+	src2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		src2Hits++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		// No ETag: tests SHA-256 body-diff caching.
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"official": []map[string]any{
+				{
+					"id":           "plugin-shared",
+					"name":         "Shared Newer",
+					"version":      "1.2.0",
+					"description":  "Newer shared plugin from mirror",
+					"runtime":      "declarative",
+					"download_url": "https://mirror.example.com/shared-v1.2.nexapp",
+					"official":     true,
+				},
+			},
+			"community": []map[string]any{
+				{
+					"id":           "plugin-beta",
+					"name":         "Beta",
+					"version":      "0.3.0",
+					"description":  "Beta community plugin",
+					"runtime":      "js",
+					"download_url": "https://mirror.example.com/beta.nexapp",
+					"official":     false,
+				},
+			},
+			"updated_at": 1797340002,
+		})
+	}))
+	defer src2.Close()
+
+	dataDir := t.TempDir()
+	st, err := store.Open(dataDir)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	srv, err := New(Config{
+		Store:            st,
+		PluginCatalogURL: src1.URL + "/v1/plugins",
+		HTTPClient:       src1.Client(),
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer srv.Close()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Cold fetch populates cache from src1.
+	r1, err := http.Get(ts.URL + "/api/v1/app-plugins/catalog")
+	if err != nil || r1.StatusCode != http.StatusOK {
+		t.Fatalf("GET catalog 1: resp=%v err=%v", r1, err)
+	}
+	var cat1 pluginCatalogResponse
+	_ = json.NewDecoder(r1.Body).Decode(&cat1)
+	r1.Body.Close()
+	if len(cat1.Official) != 2 || !cat1.HasUpdates || len(cat1.Sources) != 1 || !cat1.Sources[0].Cached {
+		t.Fatalf("unexpected cold catalog: %+v", cat1)
+	}
+
+	// 2. Subsequent normal GET serves from cache without hitting upstream again.
+	r2, err := http.Get(ts.URL + "/api/v1/app-plugins/catalog")
+	if err != nil || r2.StatusCode != http.StatusOK {
+		t.Fatalf("GET catalog 2: resp=%v err=%v", r2, err)
+	}
+	var cat2 pluginCatalogResponse
+	_ = json.NewDecoder(r2.Body).Decode(&cat2)
+	r2.Body.Close()
+	mu.Lock()
+	hitsAfterCache := src1Hits
+	mu.Unlock()
+	if hitsAfterCache != 1 || !cat2.FromCache || cat2.HasUpdates {
+		t.Fatalf("expected cache hit with 1 upstream request, got hits=%d from_cache=%v has_updates=%v", hitsAfterCache, cat2.FromCache, cat2.HasUpdates)
+	}
+
+	// 3. Add a second custom source via POST /catalog/sources.
+	addBody, _ := json.Marshal(map[string]any{
+		"name": "Mirror Registry",
+		"url":  src2.URL + "/v1/plugins",
+	})
+	addResp, err := http.Post(ts.URL+"/api/v1/app-plugins/catalog/sources", "application/json", bytes.NewReader(addBody))
+	if err != nil || addResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST catalog source: resp=%v err=%v", addResp, err)
+	}
+	var addOut struct {
+		Source  pluginCatalogSourceStatus   `json:"source"`
+		Sources []pluginCatalogSourceStatus `json:"sources"`
+	}
+	_ = json.NewDecoder(addResp.Body).Decode(&addOut)
+	addResp.Body.Close()
+	if addOut.Source.ID == "" || len(addOut.Sources) != 2 || !addOut.Source.Cached {
+		t.Fatalf("unexpected add source response: %+v", addOut)
+	}
+
+	// Duplicate URL is rejected with 409.
+	dupResp, err := http.Post(ts.URL+"/api/v1/app-plugins/catalog/sources", "application/json", bytes.NewReader(addBody))
+	if err != nil || dupResp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 on duplicate source url, got resp=%v err=%v", dupResp, err)
+	}
+	dupResp.Body.Close()
+
+	// 4. Merged catalog contains both sources and keeps newer version (1.2.0) of plugin-shared.
+	r3, err := http.Get(ts.URL + "/api/v1/app-plugins/catalog")
+	if err != nil || r3.StatusCode != http.StatusOK {
+		t.Fatalf("GET merged catalog: resp=%v err=%v", r3, err)
+	}
+	var cat3 pluginCatalogResponse
+	_ = json.NewDecoder(r3.Body).Decode(&cat3)
+	r3.Body.Close()
+	if len(cat3.Official) != 2 || len(cat3.Community) != 1 || cat3.Community[0].ID != "plugin-beta" {
+		t.Fatalf("unexpected merged catalog: official=%+v community=%+v", cat3.Official, cat3.Community)
+	}
+	for _, it := range cat3.Official {
+		if it.ID == "plugin-shared" && it.Version != "1.2.0" {
+			t.Fatalf("expected plugin-shared to resolve to newer v1.2.0, got %s", it.Version)
+		}
+	}
+
+	// 5. Refresh when unchanged: src1 returns 304 (ETag), src2 returns same body (SHA-256 match) -> has_updates=false!
+	r4, err := http.Get(ts.URL + "/api/v1/app-plugins/catalog?refresh=1")
+	if err != nil || r4.StatusCode != http.StatusOK {
+		t.Fatalf("GET catalog refresh unchanged: resp=%v err=%v", r4, err)
+	}
+	var cat4 pluginCatalogResponse
+	_ = json.NewDecoder(r4.Body).Decode(&cat4)
+	r4.Body.Close()
+	if cat4.HasUpdates {
+		t.Fatalf("expected has_updates=false when upstream unchanged, got %+v", cat4)
+	}
+
+	// 6. Upstream publishes new version on src1 -> refresh detects change and updates cache!
+	mu.Lock()
+	src1Version = "1.1.0"
+	src1ETag = `"v2"`
+	mu.Unlock()
+
+	r5, err := http.Get(ts.URL + "/api/v1/app-plugins/catalog?refresh=1")
+	if err != nil || r5.StatusCode != http.StatusOK {
+		t.Fatalf("GET catalog refresh updated: resp=%v err=%v", r5, err)
+	}
+	var cat5 pluginCatalogResponse
+	_ = json.NewDecoder(r5.Body).Decode(&cat5)
+	r5.Body.Close()
+	if !cat5.HasUpdates {
+		t.Fatalf("expected has_updates=true when upstream published new version")
+	}
+	foundAlpha11 := false
+	for _, it := range cat5.Official {
+		if it.ID == "plugin-alpha" && it.Version == "1.1.0" {
+			foundAlpha11 = true
+		}
+	}
+	if !foundAlpha11 {
+		t.Fatalf("expected plugin-alpha updated to v1.1.0, got %+v", cat5.Official)
+	}
+
+	// 7. When src1 fails on refresh, cached items are still preserved!
+	mu.Lock()
+	src1Fail = true
+	mu.Unlock()
+	r6, err := http.Get(ts.URL + "/api/v1/app-plugins/catalog?refresh=1")
+	if err != nil || r6.StatusCode != http.StatusOK {
+		t.Fatalf("GET catalog refresh on failure: resp=%v err=%v", r6, err)
+	}
+	var cat6 pluginCatalogResponse
+	_ = json.NewDecoder(r6.Body).Decode(&cat6)
+	r6.Body.Close()
+	if len(cat6.Official) != 2 || cat6.Error == "" {
+		t.Fatalf("expected cached official items preserved alongside error, got official=%d err=%q", len(cat6.Official), cat6.Error)
+	}
+
+	// 8. Disk cache & sources survive Server restart without re-fetching upstream.
+	mu.Lock()
+	hitsBeforeRestart1 := src1Hits
+	hitsBeforeRestart2 := src2Hits
+	mu.Unlock()
+
+	srv2, err := New(Config{
+		Store:            st,
+		PluginCatalogURL: src1.URL + "/v1/plugins",
+		HTTPClient:       src1.Client(),
+	})
+	if err != nil {
+		t.Fatalf("new server 2: %v", err)
+	}
+	defer srv2.Close()
+	ts2 := httptest.NewServer(srv2.Handler())
+	defer ts2.Close()
+
+	r7, err := http.Get(ts2.URL + "/api/v1/app-plugins/catalog")
+	if err != nil || r7.StatusCode != http.StatusOK {
+		t.Fatalf("GET catalog after restart: resp=%v err=%v", r7, err)
+	}
+	var cat7 pluginCatalogResponse
+	_ = json.NewDecoder(r7.Body).Decode(&cat7)
+	r7.Body.Close()
+	mu.Lock()
+	hitsAfterRestart1 := src1Hits
+	hitsAfterRestart2 := src2Hits
+	mu.Unlock()
+	if hitsAfterRestart1 != hitsBeforeRestart1 || hitsAfterRestart2 != hitsBeforeRestart2 {
+		t.Fatalf("expected restart to serve persisted disk cache with zero upstream hits")
+	}
+	if len(cat7.Official) != 2 || len(cat7.Community) != 1 || len(cat7.Sources) != 2 {
+		t.Fatalf("expected persisted sources and cached items after restart, got %+v", cat7)
+	}
+
+	// 9. Disabling and deleting custom source works; deleting builtin source returns 400.
+	disableBody, _ := json.Marshal(map[string]any{"enabled": false})
+	putReq, _ := http.NewRequest(http.MethodPut, ts2.URL+"/api/v1/app-plugins/catalog/sources/"+addOut.Source.ID, bytes.NewReader(disableBody))
+	putReq.Header.Set("Content-Type", "application/json")
+	putResp, err := http.DefaultClient.Do(putReq)
+	if err != nil || putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT disable source: resp=%v err=%v", putResp, err)
+	}
+	putResp.Body.Close()
+
+	r8, _ := http.Get(ts2.URL + "/api/v1/app-plugins/catalog")
+	var cat8 pluginCatalogResponse
+	_ = json.NewDecoder(r8.Body).Decode(&cat8)
+	r8.Body.Close()
+	if len(cat8.Community) != 0 {
+		t.Fatalf("expected disabled source items excluded, got community=%+v", cat8.Community)
+	}
+
+	delBuiltinReq, _ := http.NewRequest(http.MethodDelete, ts2.URL+"/api/v1/app-plugins/catalog/sources/official", nil)
+	delBuiltinResp, err := http.DefaultClient.Do(delBuiltinReq)
+	if err != nil || delBuiltinResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when deleting builtin source, got resp=%v err=%v", delBuiltinResp, err)
+	}
+	delBuiltinResp.Body.Close()
+
+	delCustomReq, _ := http.NewRequest(http.MethodDelete, ts2.URL+"/api/v1/app-plugins/catalog/sources/"+addOut.Source.ID, nil)
+	delCustomResp, err := http.DefaultClient.Do(delCustomReq)
+	if err != nil || delCustomResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE custom source failed: resp=%v err=%v", delCustomResp, err)
+	}
+	delCustomResp.Body.Close()
+}
+
+func TestAppPluginCatalogLocalNexPluginsSource(t *testing.T) {
+	t.Parallel()
+
+	// Build a local nex-plugins repo layout: <repo>/dist/catalog.json + <repo>/dist/*.nexapp
+	repoRoot := t.TempDir()
+	distDir := filepath.Join(repoRoot, "dist")
+	if err := os.MkdirAll(distDir, 0o755); err != nil {
+		t.Fatalf("mkdir dist: %v", err)
+	}
+
+	makeArchive := func(version string) ([]byte, string) {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		mf, _ := zw.Create("manifest.json")
+		_, _ = mf.Write([]byte(fmt.Sprintf(`{
+			"id": "nex-plugin-local-demo",
+			"name": "Local Demo",
+			"version": %q,
+			"description": "Built locally from nex-plugins",
+			"runtime": "declarative",
+			"targets": ["server", "ui"],
+			"provides": ["ai.provider"],
+			"permissions": ["ai:provider", "secrets"],
+			"provider": {
+				"driver": "openai_chat",
+				"base_url": "https://api.example.com/v1",
+				"auth_mode": "api_key",
+				"models": [{"id": "demo-chat", "display_name": "Demo Chat"}]
+			}
+		}`, version)))
+		_ = zw.Close()
+		b := buf.Bytes()
+		sum := sha256.Sum256(b)
+		return b, hex.EncodeToString(sum[:])
+	}
+
+	archiveV1, shaV1 := makeArchive("0.1.0")
+	archivePath := filepath.Join(distDir, "nex-plugin-local-demo.nexapp")
+	if err := os.WriteFile(archivePath, archiveV1, 0o600); err != nil {
+		t.Fatalf("write nexapp: %v", err)
+	}
+
+	writeCatalog := func(version, sha string) {
+		payload := map[string]any{
+			"version":      1,
+			"generated_at": time.Now().Unix(),
+			"plugins": []map[string]any{
+				{
+					"id":          "nex-plugin-local-demo",
+					"name":        "Local Demo",
+					"version":     version,
+					"description": "Built locally from nex-plugins",
+					"runtime":     "declarative",
+					"targets":     []string{"server", "ui"},
+					"provides":    []string{"ai.provider"},
+					"permissions": []string{"ai:provider", "secrets"},
+					"filename":    "nex-plugin-local-demo.nexapp",
+					"sha256":      sha,
+					"official":    true,
+					"author":      "Nex Official",
+				},
+			},
+		}
+		raw, _ := json.MarshalIndent(payload, "", "  ")
+		if err := os.WriteFile(filepath.Join(distDir, "catalog.json"), raw, 0o600); err != nil {
+			t.Fatalf("write catalog.json: %v", err)
+		}
+	}
+	writeCatalog("0.1.0", shaV1)
+
+	// Also prepare an unpacked raw plugins directory (no catalog.json) for auto-scan test.
+	rawPluginsDir := t.TempDir()
+	rawPluginSub := filepath.Join(rawPluginsDir, "my-raw-plugin")
+	if err := os.MkdirAll(rawPluginSub, 0o755); err != nil {
+		t.Fatalf("mkdir raw plugin: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(rawPluginSub, "manifest.json"), []byte(`{
+		"id": "my-raw-plugin",
+		"name": "Raw Dir Plugin",
+		"version": "0.2.0",
+		"description": "Scanned directly from folder",
+		"runtime": "declarative",
+		"provides": ["agent.tool"]
+	}`), 0o600); err != nil {
+		t.Fatalf("write raw manifest: %v", err)
+	}
+
+	// Unrelated secret file outside any configured local source (must be blocked by install-url).
+	outsideFile := filepath.Join(t.TempDir(), "outside.nexapp")
+	_ = os.WriteFile(outsideFile, archiveV1, 0o600)
+
+	// Remote mock source returning empty list so only local sources provide items.
+	remoteEmpty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"official":[],"community":[],"updated_at":1}`))
+	}))
+	defer remoteEmpty.Close()
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	srv, err := New(Config{
+		Store:            st,
+		PluginCatalogURL: remoteEmpty.URL + "/v1/plugins",
+		HTTPClient:       remoteEmpty.Client(),
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer srv.Close()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Add local nex-plugins repo root by bare filesystem path.
+	addBody, _ := json.Marshal(map[string]any{
+		"name": "Local nex-plugins",
+		"url":  repoRoot,
+	})
+	addResp, err := http.Post(ts.URL+"/api/v1/app-plugins/catalog/sources", "application/json", bytes.NewReader(addBody))
+	if err != nil || addResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST local repo source: resp=%v err=%v", addResp, err)
+	}
+	addResp.Body.Close()
+
+	// 2. Add raw directory source (auto-scans manifest.json without catalog.json).
+	addRawBody, _ := json.Marshal(map[string]any{
+		"url": rawPluginsDir,
+	})
+	addRawResp, err := http.Post(ts.URL+"/api/v1/app-plugins/catalog/sources", "application/json", bytes.NewReader(addRawBody))
+	if err != nil || addRawResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST raw dir source: resp=%v err=%v", addRawResp, err)
+	}
+	addRawResp.Body.Close()
+
+	// 3. Catalog resolves filename -> file://.../dist/nex-plugin-local-demo.nexapp and scans my-raw-plugin.
+	catResp, err := http.Get(ts.URL + "/api/v1/app-plugins/catalog")
+	if err != nil || catResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET catalog: resp=%v err=%v", catResp, err)
+	}
+	var cat pluginCatalogResponse
+	_ = json.NewDecoder(catResp.Body).Decode(&cat)
+	catResp.Body.Close()
+
+	if len(cat.Official) != 1 || cat.Official[0].ID != "nex-plugin-local-demo" || !strings.HasPrefix(cat.Official[0].DownloadURL, "file://") {
+		t.Fatalf("expected resolved local official plugin with file:// download_url, got %+v", cat.Official)
+	}
+	if len(cat.Community) != 1 || cat.Community[0].ID != "my-raw-plugin" || !strings.HasPrefix(cat.Community[0].DownloadURL, "file://") {
+		t.Fatalf("expected auto-scanned raw dir plugin in community, got %+v", cat.Community)
+	}
+
+	// 4. Installing a file:// path OUTSIDE configured local sources is rejected with 403.
+	outsideReq, _ := json.Marshal(map[string]string{
+		"url": fileURLForLocalPath(outsideFile),
+	})
+	outsideResp, err := http.Post(ts.URL+"/api/v1/app-plugins/install-url", "application/json", bytes.NewReader(outsideReq))
+	if err != nil || outsideResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for outside file:// path, got resp=%v err=%v", outsideResp, err)
+	}
+	outsideResp.Body.Close()
+
+	// 5. Installing local .nexapp from dist/ via install-url succeeds and materializes provider!
+	instBody, _ := json.Marshal(map[string]string{
+		"url":    cat.Official[0].DownloadURL,
+		"sha256": cat.Official[0].SHA256,
+	})
+	instResp, err := http.Post(ts.URL+"/api/v1/app-plugins/install-url", "application/json", bytes.NewReader(instBody))
+	if err != nil || instResp.StatusCode != http.StatusCreated {
+		t.Fatalf("install local nexapp failed: resp=%v err=%v", instResp, err)
+	}
+	instResp.Body.Close()
+	if prov, pErr := st.GetProvider(context.Background(), "plugin:nex-plugin-local-demo"); pErr != nil || prov == nil {
+		t.Fatalf("expected provider plugin:nex-plugin-local-demo materialized, got prov=%+v err=%v", prov, pErr)
+	}
+
+	// 6. Installing auto-scanned local directory plugin via install-url succeeds!
+	instDirBody, _ := json.Marshal(map[string]string{
+		"url": cat.Community[0].DownloadURL,
+	})
+	instDirResp, err := http.Post(ts.URL+"/api/v1/app-plugins/install-url", "application/json", bytes.NewReader(instDirBody))
+	if err != nil || instDirResp.StatusCode != http.StatusCreated {
+		t.Fatalf("install local dir plugin failed: resp=%v err=%v", instDirResp, err)
+	}
+	instDirResp.Body.Close()
+
+	// 7. Refresh unchanged -> has_updates=false; rebuild dist/ with v0.2.0 -> refresh returns has_updates=true!
+	ref1, _ := http.Get(ts.URL + "/api/v1/app-plugins/catalog?refresh=1")
+	var catRef1 pluginCatalogResponse
+	_ = json.NewDecoder(ref1.Body).Decode(&catRef1)
+	ref1.Body.Close()
+	if catRef1.HasUpdates {
+		t.Fatalf("expected has_updates=false when local dist unchanged")
+	}
+
+	archiveV2, shaV2 := makeArchive("0.2.0")
+	_ = os.WriteFile(archivePath, archiveV2, 0o600)
+	writeCatalog("0.2.0", shaV2)
+
+	ref2, _ := http.Get(ts.URL + "/api/v1/app-plugins/catalog?refresh=1")
+	var catRef2 pluginCatalogResponse
+	_ = json.NewDecoder(ref2.Body).Decode(&catRef2)
+	ref2.Body.Close()
+	if !catRef2.HasUpdates || len(catRef2.Official) != 1 || catRef2.Official[0].Version != "0.2.0" || !catRef2.Official[0].UpdateAvailable {
+		t.Fatalf("expected rebuilt v0.2.0 detected with update_available=true, got %+v", catRef2)
+	}
+}
