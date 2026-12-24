@@ -8,7 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nex-harness/nex/pkg/acp"
 	"github.com/nex-harness/nex/pkg/ai"
+	"github.com/nex-harness/nex/pkg/protocol"
 )
 
 func (s *Server) handleImageTest(w http.ResponseWriter, r *http.Request) {
@@ -17,10 +19,11 @@ func (s *Server) handleImageTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Driver  string `json:"driver"`
-		BaseURL string `json:"base_url"`
-		APIKey  string `json:"api_key"`
-		ModelID string `json:"model_id"`
+		Driver   string `json:"driver"`
+		BaseURL  string `json:"base_url"`
+		APIKey   string `json:"api_key"`
+		ModelID  string `json:"model_id"`
+		RunnerID string `json:"runner_id,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
@@ -29,6 +32,42 @@ func (s *Server) handleImageTest(w http.ResponseWriter, r *http.Request) {
 	modelID := strings.TrimSpace(req.ModelID)
 	if modelID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "model_id is required"})
+		return
+	}
+
+	if strings.EqualFold(strings.TrimSpace(req.Driver), "acp_image") || func() bool { _, ok := acp.AgentFromImageModel(modelID); return ok }() {
+		agentID, ok := acp.AgentFromImageModel(modelID)
+		if !ok {
+			agentID = strings.ToLower(strings.TrimSpace(modelID))
+		}
+		if !acp.ValidAgent(agentID) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": fmt.Sprintf("invalid ACP agent %q", modelID)})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+		defer cancel()
+		start := time.Now()
+		res, runnerID, err := s.dispatchACPImageGen(ctx, "", req.RunnerID, protocol.ACPImageGenPayload{
+			AgentID: agentID,
+			Prompt:  "A minimal 1-color blue square icon",
+			Count:   1,
+		}, 120*time.Second)
+		elapsed := time.Since(start).Milliseconds()
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":         false,
+				"latency_ms": elapsed,
+				"error":      err.Error(),
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"latency_ms": elapsed,
+			"images":     len(res.Images),
+			"model":      acp.ImageModelID(agentID),
+			"runner_id":  runnerID,
+		})
 		return
 	}
 

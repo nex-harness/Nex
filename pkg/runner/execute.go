@@ -562,7 +562,7 @@ func (n *Node) ExecutePrompt(
 		)
 	}
 	if _, _, imgErr := n.resolveImageProvider(parentCtx, ""); imgErr == nil {
-		candidateTools = append(candidateTools, tools.NewGenerateImageTool(n.resolveImageProvider))
+		candidateTools = append(candidateTools, tools.NewGenerateImageToolWithModels(n.resolveImageProvider, n.listAvailableImageModels(parentCtx)))
 	}
 	if n.cfg.Browser != nil && n.cfg.Browser.Enabled() && n.IsBuiltinPluginEnabled(appplugin.BuiltinBrowserUseID, true) {
 		candidateTools = append(candidateTools, n.cfg.Browser.SessionTool(sessRec.ID, workDir))

@@ -75,7 +75,7 @@ func (n *Node) startACPMCP(ctx context.Context, sess store.SessionRecord, cfg ac
 	}
 	if slices.Contains(cfg.Tools, "image") {
 		if _, _, err := n.resolveImageProvider(ctx, ""); err == nil {
-			candidates = append(candidates, tools.NewGenerateImageTool(n.resolveImageProvider))
+			candidates = append(candidates, tools.NewGenerateImageToolWithModels(n.resolveImageProvider, n.listAvailableImageModels(ctx)))
 		}
 	}
 	if slices.Contains(cfg.Tools, "browser") && n.cfg.Browser != nil && n.cfg.Browser.Enabled() {

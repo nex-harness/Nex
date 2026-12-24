@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -241,6 +243,9 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 
 		case protocol.TypeMCPRemoteCall:
 			go s.handleRunnerRemoteMCPCall(ctx, rc, env)
+
+		case protocol.TypeACPImageGen:
+			go s.handleRunnerACPImageGen(ctx, rc, env)
 
 		case protocol.TypeMemorySync:
 			go s.handleRunnerMemorySync(ctx, env)
@@ -825,6 +830,94 @@ func (s *Server) handleRunnerRemoteMCPCall(ctx context.Context, rc *runnerConn, 
 	replyEnv, _ := protocol.NewEnvelope(protocol.TypeMCPRemoteResult, respPayload)
 	replyEnv.ReplyTo = env.ID
 	_ = rc.sendJSON(ctx, replyEnv)
+}
+
+const acpImageRelayTimeout = 175 * time.Second
+
+// handleRunnerACPImageGen relays a cross-runner ACP image generation request to an online
+// Runner that has the requested ACP agent enabled.
+func (s *Server) handleRunnerACPImageGen(ctx context.Context, rc *runnerConn, env protocol.Envelope) {
+	var req protocol.ACPImageGenPayload
+	var res protocol.ACPImageGenResult
+	if err := json.Unmarshal(env.Payload, &req); err != nil {
+		res.Error = "invalid acp.image.gen payload: " + err.Error()
+	} else {
+		out, _, err := s.dispatchACPImageGen(ctx, rc.id, "", req, acpImageRelayTimeout)
+		if err != nil {
+			res.Error = err.Error()
+		} else {
+			res = out
+		}
+	}
+	replyEnv, _ := protocol.NewEnvelope(protocol.TypeACPImageGen, res)
+	replyEnv.ReplyTo = env.ID
+	_ = rc.sendJSON(ctx, replyEnv)
+}
+
+func (s *Server) dispatchACPImageGen(
+	ctx context.Context,
+	excludeRunnerID string,
+	preferredRunnerID string,
+	req protocol.ACPImageGenPayload,
+	timeout time.Duration,
+) (protocol.ACPImageGenResult, string, error) {
+	agentID := strings.ToLower(strings.TrimSpace(req.AgentID))
+	if agentID == "" {
+		return protocol.ACPImageGenResult{}, "", fmt.Errorf("agent_id is required")
+	}
+	req.AgentID = agentID
+
+	avail := s.acpAvailability(ctx)
+	var candidates []string
+	pref := strings.TrimSpace(preferredRunnerID)
+	if pref != "" {
+		if ids, ok := avail[pref]; ok && slices.Contains(ids, agentID) && s.runnerSupportsACP(pref) == nil {
+			candidates = append(candidates, pref)
+		}
+	}
+	var others []string
+	for rid, ids := range avail {
+		if rid == pref || (excludeRunnerID != "" && rid == excludeRunnerID) {
+			continue
+		}
+		if !slices.Contains(ids, agentID) {
+			continue
+		}
+		if s.runnerSupportsACP(rid) != nil {
+			continue
+		}
+		others = append(others, rid)
+	}
+	sort.Strings(others)
+	candidates = append(candidates, others...)
+
+	if len(candidates) == 0 {
+		return protocol.ACPImageGenResult{}, "", fmt.Errorf("ACP image agent %q has no online runner available", agentID)
+	}
+
+	var lastErr error
+	for _, rid := range candidates {
+		fwdEnv, err := protocol.NewEnvelope(protocol.TypeACPImageGen, req)
+		if err != nil {
+			return protocol.ACPImageGenResult{}, "", err
+		}
+		fwdEnv.RunnerID = rid
+		reply, err := s.callRunnerRPC(ctx, rid, fwdEnv, timeout)
+		if err != nil {
+			lastErr = fmt.Errorf("runner %s: %w", rid, err)
+			continue
+		}
+		var out protocol.ACPImageGenResult
+		if err := json.Unmarshal(reply.Payload, &out); err != nil {
+			lastErr = fmt.Errorf("runner %s: invalid response: %w", rid, err)
+			continue
+		}
+		if out.Error != "" {
+			return out, rid, fmt.Errorf("%s", out.Error)
+		}
+		return out, rid, nil
+	}
+	return protocol.ACPImageGenResult{}, "", lastErr
 }
 
 // mcpRelayCallTimeout bounds a cross-runner MCP call (runner A -> Server -> runner B); kept below the

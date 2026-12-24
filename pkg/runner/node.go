@@ -1578,6 +1578,7 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 		prefs.ImageProviders = ms.ImageProviders
 		prefs.ActiveImageProviderID = ms.ActiveImageProviderID
 		prefs.ActiveImageModelID = ms.ActiveImageModelID
+		prefs.ImageACPAgents = ms.ImageACPAgents
 		prefs.ClassifierMode = ms.ClassifierMode
 		prefs.ClassifierDriver = ms.ClassifierDriver
 		prefs.ClassifierProviderID = ms.ClassifierProviderID
@@ -2140,6 +2141,9 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 
 	case protocol.TypeACPUsage:
 		go n.handleACPUsage(ctx, env)
+
+	case protocol.TypeACPImageGen:
+		go n.handleACPImageGen(ctx, env)
 
 	case protocol.TypeMCPProbe:
 		go func() {

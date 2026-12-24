@@ -802,6 +802,7 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 			ImageProviders:             prefs.ImageProviders,
 			ActiveImageProviderID:      prefs.ActiveImageProviderID,
 			ActiveImageModelID:         prefs.ActiveImageModelID,
+			ImageACPAgents:             prefs.ImageACPAgents,
 			ClassifierMode:             prefs.ClassifierMode,
 			ClassifierDriver:           prefs.ClassifierDriver,
 			ClassifierProviderID:       prefs.ClassifierProviderID,
