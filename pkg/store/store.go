@@ -224,6 +224,7 @@ type UserPreferences struct {
 	PinnedProjects               []string                    `json:"pinned_projects,omitempty"`               // pinned sidebar project keys (runner_id::workspace_path)
 	ProviderOrder                []string                    `json:"provider_order,omitempty"`                // custom chat provider display order (provider IDs)
 	ModelOrder                   map[string][]string         `json:"model_order,omitempty"`                   // custom per-provider model display order (provider ID -> model IDs)
+	ModelEfforts                 map[string]string           `json:"model_efforts,omitempty"`                 // remembered per-model thinking effort ("providerID::modelID" -> effort|"off")
 	AutoArchiveAfterDays         int                         `json:"auto_archive_after_days"`                 // 0 = disabled
 	CronAutoArchiveAfterDays     int                         `json:"cron_auto_archive_after_days"`            // Shorter retention for sess_cron_* runs (default 7 days; 0 = disabled)
 	MemoryAutoExtract            bool                        `json:"memory_auto_extract"`                     // Background auto-extract after turns

@@ -37,6 +37,11 @@ func TestStoreBlobsRegistriesArchiveAndStats(t *testing.T) {
 	prefs.GoalVerifierModelID = "claude-sonnet-4-5"
 	prefs.ProviderOrder = []string{"openai", "anthropic"}
 	prefs.ModelOrder = map[string][]string{"anthropic": {"claude-opus-4", "claude-sonnet-4-5"}}
+	prefs.ModelEfforts = map[string]string{
+		"anthropic::claude-opus-4": "max",
+		"acp:agy::gemini-neon":     "high",
+		"openai::gpt-5-mini":       "off",
+	}
 	if err := st.SaveUserPreferences(ctx, prefs); err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +51,10 @@ func TestStoreBlobsRegistriesArchiveAndStats(t *testing.T) {
 		gotPrefs.GoalMaxConsecutiveNoProgress != 3 ||
 		gotPrefs.GoalVerifierProviderID != "anthropic" || gotPrefs.GoalVerifierModelID != "claude-sonnet-4-5" ||
 		len(gotPrefs.ProviderOrder) != 2 || gotPrefs.ProviderOrder[0] != "openai" ||
-		len(gotPrefs.ModelOrder["anthropic"]) != 2 || gotPrefs.ModelOrder["anthropic"][0] != "claude-opus-4" {
+		len(gotPrefs.ModelOrder["anthropic"]) != 2 || gotPrefs.ModelOrder["anthropic"][0] != "claude-opus-4" ||
+		gotPrefs.ModelEfforts["anthropic::claude-opus-4"] != "max" ||
+		gotPrefs.ModelEfforts["acp:agy::gemini-neon"] != "high" ||
+		gotPrefs.ModelEfforts["openai::gpt-5-mini"] != "off" {
 		t.Fatalf("prefs mismatch: %+v err=%v", gotPrefs, err)
 	}
 

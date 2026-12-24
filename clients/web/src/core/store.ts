@@ -277,6 +277,7 @@ const FOLLOW_UP_QUEUES_STORAGE_KEY = 'nex.follow_up_queues.v1';
 const PENDING_PROMPTS_STORAGE_KEY = 'nex.pending_prompts.v1';
 const PENDING_PROMPT_TTL_MS = 10 * 60 * 1000;
 const SESSION_EFFORTS_STORAGE_KEY = 'nex.sessionEfforts';
+const MODEL_EFFORTS_STORAGE_KEY = 'nex.modelEfforts.v1';
 const DEFAULT_NEW_SESSION_EFFORT: ThinkingEffort = 'high';
 
 function encodeStoredEffort(effort: ThinkingEffort): string {
@@ -332,6 +333,63 @@ function persistSessionEfforts(next: Record<string, ThinkingEffort>): void {
     encoded[sid] = encodeStoredEffort(eff);
   }
   safeStorageSet(SESSION_EFFORTS_STORAGE_KEY, JSON.stringify(encoded));
+}
+
+function modelEffortKey(providerId?: string, modelId?: string): string {
+  if (!providerId || !modelId) return '';
+  return `${providerId}::${modelId}`;
+}
+
+function decodeModelEffortsMap(raw?: Record<string, string> | null): Record<string, ThinkingEffort> {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: Record<string, ThinkingEffort> = {};
+  for (const [key, val] of Object.entries(raw)) {
+    if (!key) continue;
+    const dec = decodeStoredEffort(val);
+    if (dec !== undefined) out[key] = dec;
+  }
+  return out;
+}
+
+function encodeModelEffortsMap(efforts: Record<string, ThinkingEffort>): Record<string, string> {
+  const encoded: Record<string, string> = {};
+  for (const [key, eff] of Object.entries(efforts)) {
+    if (!key) continue;
+    encoded[key] = encodeStoredEffort(eff);
+  }
+  return encoded;
+}
+
+function readStoredModelEfforts(): Record<string, ThinkingEffort> {
+  try {
+    const raw = safeStorageGet(MODEL_EFFORTS_STORAGE_KEY);
+    if (!raw) return {};
+    return decodeModelEffortsMap(JSON.parse(raw) as Record<string, string>);
+  } catch {
+    return {};
+  }
+}
+
+function persistModelEfforts(next: Record<string, ThinkingEffort>): void {
+  safeStorageSet(MODEL_EFFORTS_STORAGE_KEY, JSON.stringify(encodeModelEffortsMap(next)));
+}
+
+function resolveModelEffort(
+  modelEfforts: Record<string, ThinkingEffort>,
+  providerId: string,
+  modelId: string,
+  modelMeta: ModelMeta | undefined,
+  fallback: ThinkingEffort,
+): ThinkingEffort {
+  const key = modelEffortKey(providerId, modelId);
+  if (key && Object.prototype.hasOwnProperty.call(modelEfforts, key)) {
+    const saved = modelEfforts[key];
+    return modelMeta ? resolveEffectiveEffort(modelMeta, saved) : saved;
+  }
+  if (modelMeta && modelMeta.supports_reasoning) {
+    return resolveEffectiveEffort(modelMeta, fallback);
+  }
+  return fallback;
 }
 
 function resolveSessionEffort(
@@ -1003,6 +1061,7 @@ export interface AppState {
   draftThinkingEffort: ThinkingEffort;
   sessionModels: Record<string, { providerId: string; modelId: string }>;
   sessionEfforts: Record<string, ThinkingEffort>;
+  modelEfforts: Record<string, ThinkingEffort>;
   hiddenModelKeys: Record<string, boolean>;
   providerOrder: string[];
   modelOrder: Record<string, string[]>;
@@ -1547,6 +1606,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   })(),
   sessionModels: {},
   sessionEfforts: readStoredSessionEfforts(),
+  modelEfforts: readStoredModelEfforts(),
   hiddenModelKeys: (() => {
     try {
       const raw = safeStorageGet('nex.hiddenModels');
@@ -1573,6 +1633,12 @@ export const useNexStore = create<AppState>((set, get) => ({
     }
   })(),
   thinkingEffort: (() => {
+    const dm = readStoredDraftModel();
+    const me = readStoredModelEfforts();
+    const mk = modelEffortKey(dm.providerId, dm.modelId);
+    if (mk && Object.prototype.hasOwnProperty.call(me, mk)) {
+      return me[mk];
+    }
     const saved = decodeStoredEffort(safeStorageGet(DRAFT_EFFORT_STORAGE_KEY));
     return saved !== undefined ? saved : DEFAULT_NEW_SESSION_EFFORT;
   })(),
@@ -1866,6 +1932,14 @@ export const useNexStore = create<AppState>((set, get) => ({
     const nextModelId = keepCurrent
       ? cur.selectedModelId
       : providerModels[0]?.id || fallbackAll[0]?.id || '';
+    const nextModelMeta = catalog.find((m) => m.provider_id === providerId && m.id === nextModelId);
+    const nextEffort = resolveModelEffort(
+      cur.modelEfforts,
+      providerId,
+      nextModelId,
+      nextModelMeta,
+      cur.thinkingEffort,
+    );
     if (!cur.activeSessionId) {
       const nextAcpMode = isACP(providerId) && providerId !== cur.selectedProviderId ? '' : cur.acpMode;
       if (nextAcpMode !== cur.acpMode) safeStorageRemove(DRAFT_ACP_MODE_STORAGE_KEY);
@@ -1875,29 +1949,50 @@ export const useNexStore = create<AppState>((set, get) => ({
         selectedModelId: nextModelId,
         draftProviderId: providerId,
         draftModelId: nextModelId,
+        thinkingEffort: nextEffort,
+        draftThinkingEffort: nextEffort,
         acpMode: nextAcpMode,
       });
       return;
     }
     const sid = cur.activeSessionId;
     const hasSession = cur.sessions.some((sess) => sess.id === sid);
-    set((s) => ({
-      selectedProviderId: providerId,
-      selectedModelId: nextModelId,
-      sessionModels: {
-        ...s.sessionModels,
-        [sid]: { providerId, modelId: nextModelId },
-      },
-      sessions: hasSession
-        ? s.sessions.map((sess) =>
-            sess.id === sid ? { ...sess, provider_id: providerId, model_id: nextModelId } : sess,
-          )
-        : s.sessions,
-    }));
+    const effortChanged = nextEffort !== cur.thinkingEffort;
+    const encodedEffort = encodeStoredEffort(nextEffort);
+    set((s) => {
+      const nextEfforts = effortChanged ? { ...s.sessionEfforts, [sid]: nextEffort } : s.sessionEfforts;
+      if (effortChanged) persistSessionEfforts(nextEfforts);
+      return {
+        selectedProviderId: providerId,
+        selectedModelId: nextModelId,
+        thinkingEffort: nextEffort,
+        sessionEfforts: nextEfforts,
+        sessionModels: {
+          ...s.sessionModels,
+          [sid]: { providerId, modelId: nextModelId },
+        },
+        sessions: hasSession
+          ? s.sessions.map((sess) =>
+              sess.id === sid
+                ? {
+                    ...sess,
+                    provider_id: providerId,
+                    model_id: nextModelId,
+                    ...(effortChanged ? { thinking_effort: encodedEffort } : {}),
+                  }
+                : sess,
+            )
+          : s.sessions,
+      };
+    });
     if (hasSession) {
       void apiFetch(`/api/v1/sessions/${encodeURIComponent(sid)}`, {
         method: 'PATCH',
-        body: JSON.stringify({ provider_id: providerId, model_id: nextModelId }),
+        body: JSON.stringify({
+          provider_id: providerId,
+          model_id: nextModelId,
+          ...(effortChanged ? { thinking_effort: encodedEffort } : {}),
+        }),
       }).catch(() => {});
     }
   },
@@ -1908,6 +2003,15 @@ export const useNexStore = create<AppState>((set, get) => ({
       : undefined;
     const lockedProvider = activeSess?.provider_id || cur.selectedProviderId;
     if (cur.activeSessionId && changesRuntime(lockedProvider, providerId)) return;
+    const catalog = isACP(providerId) ? acpCatalog(cur.acpAgents, cur.selectedRunnerId).models : cur.models;
+    const nextModelMeta = catalog.find((m) => m.provider_id === providerId && m.id === modelId);
+    const nextEffort = resolveModelEffort(
+      cur.modelEfforts,
+      providerId,
+      modelId,
+      nextModelMeta,
+      cur.thinkingEffort,
+    );
     if (!cur.activeSessionId) {
       persistDraftModel(providerId, modelId);
       set({
@@ -1915,26 +2019,49 @@ export const useNexStore = create<AppState>((set, get) => ({
         selectedModelId: modelId,
         draftProviderId: providerId,
         draftModelId: modelId,
+        thinkingEffort: nextEffort,
+        draftThinkingEffort: nextEffort,
       });
       return;
     }
     const sid = cur.activeSessionId;
     const hasSession = cur.sessions.some((sess) => sess.id === sid);
-    set((s) => ({
-      selectedProviderId: providerId,
-      selectedModelId: modelId,
-      sessionModels: {
-        ...s.sessionModels,
-        [sid]: { providerId, modelId },
-      },
-      sessions: hasSession
-        ? s.sessions.map((sess) => (sess.id === sid ? { ...sess, provider_id: providerId, model_id: modelId } : sess))
-        : s.sessions,
-    }));
+    const effortChanged = nextEffort !== cur.thinkingEffort;
+    const encodedEffort = encodeStoredEffort(nextEffort);
+    set((s) => {
+      const nextEfforts = effortChanged ? { ...s.sessionEfforts, [sid]: nextEffort } : s.sessionEfforts;
+      if (effortChanged) persistSessionEfforts(nextEfforts);
+      return {
+        selectedProviderId: providerId,
+        selectedModelId: modelId,
+        thinkingEffort: nextEffort,
+        sessionEfforts: nextEfforts,
+        sessionModels: {
+          ...s.sessionModels,
+          [sid]: { providerId, modelId },
+        },
+        sessions: hasSession
+          ? s.sessions.map((sess) =>
+              sess.id === sid
+                ? {
+                    ...sess,
+                    provider_id: providerId,
+                    model_id: modelId,
+                    ...(effortChanged ? { thinking_effort: encodedEffort } : {}),
+                  }
+                : sess,
+            )
+          : s.sessions,
+      };
+    });
     if (hasSession) {
       void apiFetch(`/api/v1/sessions/${encodeURIComponent(sid)}`, {
         method: 'PATCH',
-        body: JSON.stringify({ provider_id: providerId, model_id: modelId }),
+        body: JSON.stringify({
+          provider_id: providerId,
+          model_id: modelId,
+          ...(effortChanged ? { thinking_effort: encodedEffort } : {}),
+        }),
       }).catch(() => {});
     }
   },
@@ -1961,9 +2088,29 @@ export const useNexStore = create<AppState>((set, get) => ({
   setThinkingEffort: (effort) => {
     const cur = get();
     const encoded = encodeStoredEffort(effort);
+    const mKey = modelEffortKey(cur.selectedProviderId, cur.selectedModelId);
+    let nextModelEfforts = cur.modelEfforts;
+    let nextPrefs = cur.preferences;
+    if (mKey) {
+      nextModelEfforts = { ...cur.modelEfforts, [mKey]: effort };
+      persistModelEfforts(nextModelEfforts);
+      nextPrefs = {
+        ...cur.preferences,
+        model_efforts: encodeModelEffortsMap(nextModelEfforts),
+      };
+      void apiFetch('/api/v1/preferences', {
+        method: 'PUT',
+        body: JSON.stringify(nextPrefs),
+      }).catch(() => {});
+    }
     if (!cur.activeSessionId) {
       safeStorageSet(DRAFT_EFFORT_STORAGE_KEY, encoded);
-      set({ thinkingEffort: effort, draftThinkingEffort: effort });
+      set({
+        thinkingEffort: effort,
+        draftThinkingEffort: effort,
+        modelEfforts: nextModelEfforts,
+        preferences: nextPrefs,
+      });
       return;
     }
     const sid = cur.activeSessionId;
@@ -1974,6 +2121,8 @@ export const useNexStore = create<AppState>((set, get) => ({
       return {
         thinkingEffort: effort,
         sessionEfforts: nextEfforts,
+        modelEfforts: nextModelEfforts,
+        preferences: nextPrefs,
         sessions: hasSession
           ? s.sessions.map((sess) => (sess.id === sid ? { ...sess, thinking_effort: encoded } : sess))
           : s.sessions,
@@ -3539,9 +3688,29 @@ export const useNexStore = create<AppState>((set, get) => ({
           ? { providerId: customModel.provider_id, modelId: customModel.id }
           : { providerId: '', modelId: '' };
 
+      const loadedPrefs = prefs || DEFAULT_PREFS;
+      const serverModelEfforts = decodeModelEffortsMap(loadedPrefs.model_efforts);
+      const nextModelEfforts =
+        Object.keys(serverModelEfforts).length > 0
+          ? { ...state.modelEfforts, ...serverModelEfforts }
+          : state.modelEfforts;
+      if (nextModelEfforts !== state.modelEfforts) {
+        persistModelEfforts(nextModelEfforts);
+      }
+
+      const draftCatalog = isACP(resolvedDraft.providerId) ? acpModelsForRunner : loadedModels;
+      const draftModelMeta = draftCatalog.find(
+        (m) => m.provider_id === resolvedDraft.providerId && m.id === resolvedDraft.modelId,
+      );
       let nextProviderId = resolvedDraft.providerId;
       let nextModelId = resolvedDraft.modelId;
-      let nextThinkingEffort = state.draftThinkingEffort;
+      let nextThinkingEffort = resolveModelEffort(
+        nextModelEfforts,
+        resolvedDraft.providerId,
+        resolvedDraft.modelId,
+        draftModelMeta,
+        state.draftThinkingEffort,
+      );
       let nextPermissionMode = readDraftPermissionMode();
       if (state.activeSessionId) {
         const bound = state.sessionModels[state.activeSessionId];
@@ -3552,11 +3721,22 @@ export const useNexStore = create<AppState>((set, get) => ({
         const resolvedSess = resolveCatalogModel(loadedModels, rawProv, rawMod, sessAcpModels);
         nextProviderId = resolvedSess.providerId;
         nextModelId = resolvedSess.modelId;
+        const sessModelCatalog = isACP(nextProviderId) ? sessAcpModels : loadedModels;
+        const sessModelMeta = sessModelCatalog.find(
+          (m) => m.provider_id === nextProviderId && m.id === nextModelId,
+        );
+        const sessFallbackEffort = resolveModelEffort(
+          nextModelEfforts,
+          nextProviderId,
+          nextModelId,
+          sessModelMeta,
+          state.thinkingEffort,
+        );
         nextThinkingEffort = resolveSessionEffort(
           state.activeSessionId,
           state.sessionEfforts,
           sessMeta,
-          state.thinkingEffort,
+          sessFallbackEffort,
         );
         nextPermissionMode = resolveSessionPermissionMode(sessMeta, state.permissionMode);
       }
@@ -3584,7 +3764,6 @@ export const useNexStore = create<AppState>((set, get) => ({
           ? wireTextToComposerDisplay(state.composerText, mergedSessions)
           : null;
 
-      const loadedPrefs = prefs || DEFAULT_PREFS;
       const nextProviderOrder =
         Array.isArray(loadedPrefs.provider_order) && loadedPrefs.provider_order.length > 0
           ? loadedPrefs.provider_order
@@ -3610,6 +3789,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         preferences: loadedPrefs,
         providerOrder: nextProviderOrder,
         modelOrder: nextModelOrder,
+        modelEfforts: nextModelEfforts,
         sessions: mergedSessions,
         childSessionsByParent,
         archivedSessions: archives || [],
@@ -3762,7 +3942,24 @@ export const useNexStore = create<AppState>((set, get) => ({
         delete nextUnread[sessionId];
         persistUnreadSessions(nextUnread);
       }
-      const nextEffort = resolveSessionEffort(sessionId, s.sessionEfforts, metaBefore);
+      const beforeCatalog = isACP(resolvedBefore.providerId)
+        ? acpCatalog(s.acpAgents, metaBefore?.runner_id || s.selectedRunnerId).models
+        : s.models;
+      const beforeModelMeta = beforeCatalog.find(
+        (m) => m.provider_id === resolvedBefore.providerId && m.id === resolvedBefore.modelId,
+      );
+      const nextEffort = resolveSessionEffort(
+        sessionId,
+        s.sessionEfforts,
+        metaBefore,
+        resolveModelEffort(
+          s.modelEfforts,
+          resolvedBefore.providerId,
+          resolvedBefore.modelId,
+          beforeModelMeta,
+          DEFAULT_NEW_SESSION_EFFORT,
+        ),
+      );
       const nextPerm = resolveSessionPermissionMode(metaBefore, s.permissionMode);
       const prevKey = composerDraftKey(s.activeSessionId);
       const nextKey = composerDraftKey(sessionId);
@@ -3943,7 +4140,24 @@ export const useNexStore = create<AppState>((set, get) => ({
         latestMeta?.provider_id || bound?.providerId,
         latestMeta?.model_id || bound?.modelId,
       );
-      const resolvedEffort = resolveSessionEffort(sessionId, s.sessionEfforts, latestMeta);
+      const latestCatalog = isACP(resolvedModel.providerId)
+        ? acpCatalog(s.acpAgents, latestMeta?.runner_id || s.selectedRunnerId).models
+        : s.models;
+      const latestModelMeta = latestCatalog.find(
+        (m) => m.provider_id === resolvedModel.providerId && m.id === resolvedModel.modelId,
+      );
+      const resolvedEffort = resolveSessionEffort(
+        sessionId,
+        s.sessionEfforts,
+        latestMeta,
+        resolveModelEffort(
+          s.modelEfforts,
+          resolvedModel.providerId,
+          resolvedModel.modelId,
+          latestModelMeta,
+          DEFAULT_NEW_SESSION_EFFORT,
+        ),
+      );
       const resolvedPerm = resolveSessionPermissionMode(latestMeta, s.permissionMode);
       return {
         selectedRunnerId: runnerId || s.selectedRunnerId,
@@ -4075,6 +4289,19 @@ export const useNexStore = create<AppState>((set, get) => ({
               activeBottomTermId: s.activeBottomTermId,
             };
       const restoredDraft = wireTextToComposerDisplay(readPersistedComposerDraft(''), s.sessions);
+      const draftModelCatalog = isACP(resolvedDraft.providerId)
+        ? acpCatalog(s.acpAgents, runnerId || s.selectedRunnerId).models
+        : s.models;
+      const draftModelMeta = draftModelCatalog.find(
+        (m) => m.provider_id === resolvedDraft.providerId && m.id === resolvedDraft.modelId,
+      );
+      const nextDraftEffort = resolveModelEffort(
+        s.modelEfforts,
+        resolvedDraft.providerId,
+        resolvedDraft.modelId,
+        draftModelMeta,
+        s.draftThinkingEffort,
+      );
       return {
         mainView: 'workspace',
         activeSessionId: '',
@@ -4088,7 +4315,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         draftModelId: resolvedDraft.modelId,
         selectedProviderId: resolvedDraft.providerId,
         selectedModelId: resolvedDraft.modelId,
-        thinkingEffort: s.draftThinkingEffort,
+        thinkingEffort: nextDraftEffort,
         permissionMode: s.defaultPermissionMode,
         sidePaneBySession: pruneSidePaneCache(savedSidePaneBySession, nextKey),
         sidePaneVisible: finalSidePane.sidePaneVisible,
