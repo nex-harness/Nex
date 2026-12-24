@@ -8,6 +8,9 @@ import { ConversationPane } from '../features/ConversationPane';
 import { ProjectSidebar } from '../features/ProjectSidebar';
 import { SettingsPage } from '../features/SettingsPage';
 
+const ORIG_START_NEW_SESSION = useNexStore.getState().startNewSession;
+const ORIG_TOGGLE_PIN_SESSION = useNexStore.getState().togglePinSession;
+
 function makeRunner(id: string, name: string): RunnerRecord {
   return {
     id,
@@ -66,6 +69,8 @@ afterEach(() => {
     activeSessionId: '',
     quickSearchOpen: false,
     pinnedSessionIds: {},
+    startNewSession: ORIG_START_NEW_SESSION,
+    togglePinSession: ORIG_TOGGLE_PIN_SESSION,
     preferences: {
       ...useNexStore.getState().preferences,
       accent_color: 'cobalt',
@@ -224,39 +229,82 @@ describe('UI hierarchy, accent themes, and multi-dimensional navigation', () => 
     expect(startNewSpy).toHaveBeenCalledWith('run_m4', '/Users/dev/Nex-v3');
   });
 
-  it('renders DraftQuickResumeStrip prioritizing awaiting/running sessions and allows jumping in', () => {
-    const selectSpy = vi.fn().mockResolvedValue(undefined);
+  it('keeps draft view clean without duplicate running cards or starter chips and excludes worktree paths from workspace selection', () => {
     const now = Date.now();
+    const wtPath = '/Users/tylinux/.nex-runner/data/worktrees/nex-v3-ff5dbe5a/wt_d806116c';
+    const repoRoot = '/Users/tylinux/Developer/Projects/Nex-v3';
+    const wt: WorktreeRecord = {
+      id: 'wt_d806116c',
+      runner_id: 'run_m4',
+      repo_root_path: repoRoot,
+      worktree_path: wtPath,
+      name: 'memory',
+      branch_mode: 'branch',
+      branch_name: 'nex/memory',
+      base_ref: 'origin/main',
+      origin: 'user',
+      status: 'ready',
+      keep_policy: 'auto',
+      setup_status: 'ok',
+      changed_files: 0,
+      additions: 0,
+      deletions: 0,
+      ahead_count: 0,
+      behind_count: 0,
+      session_count: 1,
+      created_at: now,
+      updated_at: now,
+      last_used_at: now,
+    };
 
     useNexStore.setState({
       locale: 'zh-CN',
-      activeSessionId: '',
+      activeSessionId: 'sess_in_wt',
       selectedRunnerId: 'run_m4',
-      selectedWorkspacePath: '/Users/dev/Nex-v3',
+      selectedWorkspacePath: wtPath,
+      recentWorkspaces: [
+        { runnerId: 'run_m4', path: wtPath },
+        { runnerId: 'run_m4', path: repoRoot },
+      ],
       runners: [makeRunner('run_m4', 'M4')],
+      worktrees: [wt],
       sessions: [
-        makeSession({ id: 'sess_recent', title: 'Recent Idle', last_active_at: now }),
         makeSession({
-          id: 'sess_running',
-          title: 'Running Task',
+          id: 'sess_in_wt',
+          title: 'Working in worktree',
+          workspace_path: wtPath,
+          project_path: repoRoot,
+          worktree_id: wt.id,
           status: 'running',
-          last_active_at: now - 60_000,
+          last_active_at: now,
         }),
       ],
       streams: {
-        sess_running: { ...emptyStreamState(), running: true },
+        sess_in_wt: { ...emptyStreamState(), running: true },
       },
-      selectSession: selectSpy,
     });
+
+    // Starting a new task from inside a worktree session must resolve back to the canonical project repo
+    useNexStore.getState().startNewSession();
+    expect(useNexStore.getState().selectedWorkspacePath).toBe(repoRoot);
 
     render(<ConversationPane />);
 
-    expect(screen.getByTestId('draft-quick-resume')).toBeTruthy();
-    const cards = screen.getAllByTestId(/^draft-resume-card-/);
-    expect(cards[0].getAttribute('data-testid')).toBe('draft-resume-card-sess_running');
+    // No duplicate active/recent strip and no 4 starter chips
+    expect(screen.queryByTestId('draft-quick-resume')).toBeNull();
+    expect(screen.queryByText('周报总结')).toBeNull();
+    expect(screen.queryByText('排查报错')).toBeNull();
 
-    fireEvent.click(cards[0]);
-    expect(selectSpy).toHaveBeenCalledWith('sess_running');
+    // Workspace selector shows parent repo, never wt_d806116c
+    const projectBtn = screen.getByTestId('project-select-btn');
+    expect(projectBtn.textContent).toContain('Nex-v3');
+    expect(projectBtn.textContent).not.toContain('wt_d806116c');
+
+    // Workspace dropdown excludes all worktree checkout paths
+    fireEvent.click(projectBtn);
+    const menu = screen.getByTestId('composer-project-menu');
+    expect(menu.textContent).toContain('Nex-v3');
+    expect(menu.textContent).not.toContain('wt_d806116c');
   });
 
   it('keeps running indicator cleanly on left and floats unpin on the right for pinned running sessions', () => {

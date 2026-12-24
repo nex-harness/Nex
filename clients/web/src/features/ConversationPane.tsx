@@ -1,5 +1,4 @@
 import {
-  Activity,
   AlertCircle,
   AlertTriangle,
   Archive,
@@ -8,8 +7,6 @@ import {
   AtSign,
   BookOpen,
   Bot,
-  Bug,
-  CalendarDays,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -25,10 +22,8 @@ import {
   FileText,
   Folder,
   FolderPlus,
-  FolderTree,
   Gauge,
   GitBranch,
-  GitPullRequest,
   Globe,
   Hand,
   Hash,
@@ -59,7 +54,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type PointerEvent as ReactPointerEvent, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clampEffortIndex, formatEffortLabel, resolveEffortLevels } from '../core/effort';
 import { acpCatalog, acpModeTone, acpSupportsUsage, acpUsageKey, changesRuntime, isACP, localizeACPMode, resolveACPMode, runnerSupportsACP } from '../core/acp';
 import { emptyStreamState } from '../core/reducer';
@@ -84,7 +79,8 @@ import {
   resolveToolDiffInfo,
 } from '../core/toolNormalization';
 import { ChatTurnItem, ThinkingEffort, ToolCallCard, WorkflowRecord } from '../core/types';
-import { formatMsg, formatRelativeTimeShort, type LocaleCode, type MessageKey } from '../i18n/messages';
+import { formatMsg, type LocaleCode, type MessageKey } from '../i18n/messages';
+import { resolveCanonicalProjectPath } from './runnerWorkspaces';
 import { AboutModal } from './AboutModal';
 import { ACPUsagePanel } from './ACPUsagePanel';
 import { ChatLoading } from './ChatLoading';
@@ -1872,13 +1868,6 @@ function RollingLabel({ text, className = '' }: { text: string; className?: stri
   );
 }
 
-const CHIPS: Array<{ icon: typeof CalendarDays; labelKey: MessageKey; promptKey: MessageKey }> = [
-  { icon: CalendarDays, labelKey: 'chat.chip.weekly.label', promptKey: 'chat.chip.weekly.prompt' },
-  { icon: Bug, labelKey: 'chat.chip.bug.label', promptKey: 'chat.chip.bug.prompt' },
-  { icon: GitPullRequest, labelKey: 'chat.chip.review.label', promptKey: 'chat.chip.review.prompt' },
-  { icon: FolderTree, labelKey: 'chat.chip.arch.label', promptKey: 'chat.chip.arch.prompt' },
-];
-
 const PROMPT_TEMPLATE_KEYS: MessageKey[] = [
   'chat.template.overview',
   'chat.template.review',
@@ -2380,14 +2369,17 @@ function Composer({
     ? activeModel.display_name || activeModel.id
     : formatMsg(locale, external ? 'composer.acp.unavailable' : 'chat.model.selectModel');
 
-  // Deduplicated known workspaces (runner defaults + recent chosen folders + session folders)
+  const worktrees = useNexStore((s) => s.worktrees);
+
+  // Deduplicated known project workspaces (runner defaults + recent chosen folders + session projects; worktree checkouts excluded)
   const knownProjects = useMemo(() => {
     const items: Array<{ key: string; runnerId: string; runnerName: string; path: string; folderName: string; isDefault?: boolean }> = [];
     const seen = new Set<string>();
     const runnerMap = new Map(runners.map((r) => [r.id, r]));
+    const lookupOpts = { worktrees, sessions };
 
     const add = (runnerId: string, path: string, isDefault = false) => {
-      const cleanPath = (path || '').trim();
+      const cleanPath = resolveCanonicalProjectPath(path, runnerId, lookupOpts);
       if (!runnerId || !cleanPath) return;
       const key = `${runnerId}::${cleanPath}`;
       if (seen.has(key)) return;
@@ -2410,10 +2402,11 @@ function Composer({
       if (r.workspace_default) add(r.id, r.workspace_default, true);
     }
     for (const sess of sessions) {
-      if (sess.runner_id && sess.workspace_path) add(sess.runner_id, sess.workspace_path);
+      const projPath = sess.project_path || sess.workspace_path;
+      if (sess.runner_id && projPath) add(sess.runner_id, projPath);
     }
     return items;
-  }, [runners, recentWorkspaces, sessions]);
+  }, [runners, recentWorkspaces, sessions, worktrees]);
 
   const filteredProjects = useMemo(() => {
     const q = projectSearch.trim().toLowerCase();
@@ -2451,8 +2444,12 @@ function Composer({
       activeRunner.status === 'online' &&
       (activeRunner.incompatible || activeRunner.update_status === 'update_required'),
   );
+  const displayWorkspacePath =
+    resolveCanonicalProjectPath(selectedWorkspacePath, selectedRunnerId, { worktrees, sessions }) ||
+    activeRunner?.workspace_default ||
+    '';
   const projectFolderLabel =
-    (selectedWorkspacePath.split(/[\\/]/).filter(Boolean).pop() || '') ||
+    (displayWorkspacePath.split(/[\\/]/).filter(Boolean).pop() || '') ||
     activeRunner?.name ||
     (formatMsg(locale, 'chat.selectProject'));
   const showRunnerPrefixInProject =
@@ -4236,7 +4233,7 @@ function Composer({
               type="button"
               data-testid="project-select-btn"
               onClick={() => setOpenMenu((m) => (m === 'runner' ? null : 'runner'))}
-              title={selectedWorkspacePath || projectLabel}
+              title={displayWorkspacePath || projectLabel}
               className="flex min-w-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-ui-sm text-foreground transition-colors hover:bg-hover"
             >
               <Folder className="size-3.5 shrink-0 text-accent/80" />
@@ -5084,199 +5081,6 @@ export function computeTurnTickLayout(
     gapPx,
     totalHeightPx: count * slotHeightPx + Math.max(0, count - 1) * gapPx,
   };
-}
-
-const DRAFT_QUICK_RESUME_KEY = 'nex.draft.quick_resume_collapsed.v1';
-
-function readDraftQuickResumeCollapsed(): boolean {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      return window.localStorage.getItem(DRAFT_QUICK_RESUME_KEY) === '1';
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return false;
-}
-
-function DraftQuickResumeStrip() {
-  const locale = useNexStore((s) => s.locale);
-  const sessions = useNexStore((s) => s.sessions);
-  const runners = useNexStore((s) => s.runners);
-  const streams = useNexStore((s) => s.streams);
-  const unreadSessionIds = useNexStore((s) => s.unreadSessionIds);
-  const worktrees = useNexStore((s) => s.worktrees);
-  const runnerBadgeStyle = useNexStore((s) => s.preferences.runner_badge_style || 'tinted');
-  const selectSession = useNexStore((s) => s.selectSession);
-
-  const [collapsed, setCollapsed] = useState<boolean>(() => readDraftQuickResumeCollapsed());
-
-  const toggleCollapsed = () => {
-    setCollapsed((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage?.setItem(DRAFT_QUICK_RESUME_KEY, next ? '1' : '0');
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  };
-
-  const runnerById = useMemo(() => {
-    const map = new Map<string, (typeof runners)[number]>();
-    for (const r of runners) map.set(r.id, r);
-    return map;
-  }, [runners]);
-
-  const ranked = useMemo(() => {
-    const entries = sessions
-      .filter((s) => {
-        const st = streams[s.id];
-        const running = st ? st.running : s.status === 'running';
-        return !(s.id.startsWith('sess_cron_') && !running);
-      })
-      .map((s) => {
-        const st = streams[s.id];
-        const awaiting = Boolean(st?.pendingUIPrompt || st?.pendingApproval);
-        const running = st ? st.running : s.status === 'running';
-        const unread = Boolean(unreadSessionIds[s.id]);
-        const isErr = s.status === 'error';
-        const priority = awaiting ? 4 : running ? 3 : unread ? 2 : isErr ? 1 : 0;
-        const ts = s.last_active_at || s.updated_at || s.created_at || 0;
-        return { session: s, awaiting, running, unread, isErr, priority, ts };
-      })
-      .sort((a, b) => {
-        if (b.priority !== a.priority) return b.priority - a.priority;
-        return b.ts - a.ts;
-      });
-    return entries;
-  }, [sessions, streams, unreadSessionIds]);
-
-  if (ranked.length === 0) return null;
-
-  const activeCount = ranked.filter((r) => r.awaiting || r.running || r.unread).length;
-  const visible = ranked.slice(0, 4);
-
-  return (
-    <div
-      data-testid="draft-quick-resume"
-      className="mt-7 w-full max-w-4xl"
-    >
-      <div className="mb-2 flex items-center justify-between px-1">
-        <div className="flex items-center gap-2 text-ui-xs font-medium text-foreground-subtle">
-          <Activity className={`size-3.5 ${activeCount > 0 ? 'text-accent' : 'text-foreground-subtlest'}`} />
-          <span>{formatMsg(locale, 'draft.quickResumeTitle')}</span>
-          {activeCount > 0 && (
-            <span className="rounded-full bg-accent-soft px-1.5 py-px text-[10px] font-semibold tabular-nums text-accent">
-              {formatMsg(locale, 'draft.quickResumeActiveCount', { count: activeCount })}
-            </span>
-          )}
-        </div>
-        <button
-          type="button"
-          data-testid="draft-quick-resume-toggle"
-          onClick={toggleCollapsed}
-          className="rounded-md px-1.5 py-0.5 text-ui-xs text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground-subtle"
-        >
-          {formatMsg(locale, collapsed ? 'draft.quickResumeShow' : 'draft.quickResumeHide')}
-        </button>
-      </div>
-
-      {!collapsed && (
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {visible.map(({ session, awaiting, running, unread, isErr }) => {
-            const runnerObj = runnerById.get(session.runner_id);
-            const runnerName = runnerObj?.name || runnerObj?.hostname || session.runner_id;
-            const runnerTint = getRunnerTint(
-              session.runner_id,
-              runnerObj?.status,
-              runnerBadgeStyle,
-              runnerObj?.color,
-            );
-            const wsLeaf = (session.project_path || session.workspace_path || '').split(/[\\/]/).filter(Boolean).pop() || '';
-            const wt = session.worktree_id
-              ? worktrees.find((w) => w.id === session.worktree_id && w.status !== 'removed')
-              : undefined;
-            const cardTone = awaiting
-              ? 'border-warning/35 bg-warning-surface/35 hover:border-warning/55 hover:bg-warning-surface/55'
-              : running
-                ? 'border-accent-border/70 bg-accent-soft/35 hover:border-accent-border hover:bg-accent-soft/55'
-                : 'border-border bg-card hover:border-border-hover hover:bg-card-selected/60';
-
-            return (
-              <button
-                key={session.id}
-                type="button"
-                data-testid={`draft-resume-card-${session.id}`}
-                onClick={() => void selectSession(session.id)}
-                className={`group flex min-w-0 flex-col justify-between gap-1.5 rounded-xl border px-3 py-2.5 text-left shadow-2xs transition-all ${cardTone}`}
-              >
-                <div className="flex min-w-0 items-center gap-2">
-                  {running ? (
-                    <span className="nex-running-dots shrink-0 text-accent">
-                      <span />
-                      <span />
-                      <span />
-                      <span />
-                    </span>
-                  ) : awaiting ? (
-                    <span className="size-2 shrink-0 animate-pulse rounded-full bg-amber-500 ring-2 ring-amber-500/25" />
-                  ) : unread ? (
-                    <span className="size-2 shrink-0 rounded-full bg-accent ring-2 ring-accent/20" />
-                  ) : isErr ? (
-                    <span className="size-2 shrink-0 rounded-full bg-destructive" />
-                  ) : (
-                    <MessageSquare className="size-3.5 shrink-0 text-foreground-subtlest group-hover:text-foreground-subtle" />
-                  )}
-                  <span className="min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground">
-                    {session.title || session.id}
-                  </span>
-                  {awaiting && (
-                    <span className="shrink-0 rounded bg-warning-surface px-1.5 py-0.5 text-[10px] font-medium leading-none text-warning-surface-fg">
-                      {formatMsg(locale, 'sidebar.statusAwaiting')}
-                    </span>
-                  )}
-                  {!awaiting && running && (
-                    <span className="shrink-0 rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium leading-none text-accent">
-                      {formatMsg(locale, 'sidebar.statusRunning')}
-                    </span>
-                  )}
-                  {!awaiting && !running && (
-                    <span className="shrink-0 text-[11px] tabular-nums text-foreground-subtlest">
-                      {formatRelativeTimeShort(session.last_active_at || session.updated_at, locale)}
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-foreground-subtlest">
-                  {runnerName && (
-                    <span
-                      className={`inline-flex max-w-[90px] shrink-0 items-center rounded px-1.5 py-px text-[10px] font-medium leading-tight ${runnerTint.badge}`}
-                    >
-                      <span className="truncate">{runnerName}</span>
-                    </span>
-                  )}
-                  {wsLeaf && (
-                    <span className="inline-flex min-w-0 items-center gap-1 truncate">
-                      <Folder className="size-3 shrink-0 opacity-70" />
-                      <span className="truncate">{wsLeaf}</span>
-                    </span>
-                  )}
-                  {wt?.branch_name && (
-                    <span className="inline-flex max-w-[110px] shrink-0 items-center gap-0.5 rounded bg-violet-500/10 px-1 py-px font-mono text-[10px] text-violet-700 dark:bg-violet-400/15 dark:text-violet-300">
-                      <GitBranch className="size-2.5 shrink-0" />
-                      <span className="truncate">{wt.branch_name}</span>
-                    </span>
-                  )}
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
 }
 
 export function ConversationPane() {
@@ -6255,30 +6059,6 @@ export function ConversationPane() {
                   composerText={composerText}
                 />
               )}
-
-              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                {CHIPS.map((chip, index) => {
-                  const Icon = chip.icon;
-                  const chipLabel = formatMsg(locale, chip.labelKey);
-                  const chipPrompt = formatMsg(locale, chip.promptKey);
-                  return (
-                    <button
-                      key={chip.labelKey}
-                      type="button"
-                      style={{ '--nex-draft-prompt-waterfall-delay': `${index * 45}ms` } as CSSProperties}
-                      onClick={() => {
-                        setComposerText(chipPrompt);
-                      }}
-                      className="nex-draft-prompt-waterfall flex h-8 items-center gap-2 rounded-xl border border-border bg-card px-3.5 text-ui-sm text-foreground-subtle shadow-2xs transition-all duration-150 hover:-translate-y-px hover:border-accent-border hover:text-foreground hover:shadow-xs active:translate-y-0"
-                    >
-                      <Icon className="size-3.5 shrink-0 text-accent/80" />
-                      <span>{chipLabel}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <DraftQuickResumeStrip />
             </div>
           ) : (
             <div ref={contentRef} className="mx-auto max-w-4xl space-y-5">

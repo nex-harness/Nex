@@ -1,6 +1,7 @@
 import { applyDocumentLocale, detectBrowserLocale, formatMsg, type LocaleCode } from '../i18n/messages';
 import { create } from 'zustand';
 import { hostBridge, type HostInfo, type TransportStatus } from '../host/bridge';
+import { resolveCanonicalProjectPath } from '../features/runnerWorkspaces';
 import { resolveEffectiveEffort } from './effort';
 import { terminalShellOpenParam } from './terminalPrefs';
 import {
@@ -1870,7 +1871,14 @@ export const useNexStore = create<AppState>((set, get) => ({
       return;
     }
     const r = cur.runners.find((it) => it.id === id);
-    const resolvedPath = workspacePath ?? r?.workspace_default ?? '';
+    const rawResolved = workspacePath ?? r?.workspace_default ?? '';
+    const canonicalPath = resolveCanonicalProjectPath(rawResolved, id, {
+      worktrees: cur.worktrees,
+      sessions: cur.sessions,
+    });
+    const resolvedPath = !cur.activeSessionId
+      ? canonicalPath || r?.workspace_default || ''
+      : rawResolved;
     const isProviderAllowedForRunner = (providerId: string): boolean => {
       if (!id) return true;
       if (isACP(providerId)) {
@@ -1903,9 +1911,13 @@ export const useNexStore = create<AppState>((set, get) => ({
     }
     set((s) => {
       let nextRecent = s.recentWorkspaces;
-      if (id && resolvedPath) {
-        const filtered = s.recentWorkspaces.filter((item) => !(item.runnerId === id && item.path === resolvedPath));
-        nextRecent = [{ runnerId: id, path: resolvedPath }, ...filtered].slice(0, 12);
+      const recentPath = resolveCanonicalProjectPath(resolvedPath, id, {
+        worktrees: s.worktrees,
+        sessions: s.sessions,
+      });
+      if (id && recentPath) {
+        const filtered = s.recentWorkspaces.filter((item) => !(item.runnerId === id && item.path === recentPath));
+        nextRecent = [{ runnerId: id, path: recentPath }, ...filtered].slice(0, 12);
         safeStorageSet('nex.recentWorkspaces', JSON.stringify(nextRecent));
       }
       return {
@@ -3782,6 +3794,32 @@ export const useNexStore = create<AppState>((set, get) => ({
         safeStorageSet('nex.modelOrder', JSON.stringify(nextModelOrder));
       }
 
+      const loadedWorktrees = worktrees || [];
+      const cleanedRecent: Array<{ runnerId: string; path: string }> = [];
+      const seenRecent = new Set<string>();
+      for (const rw of state.recentWorkspaces) {
+        const cp = resolveCanonicalProjectPath(rw.path, rw.runnerId, {
+          worktrees: loadedWorktrees,
+          sessions: mergedSessions,
+        });
+        if (!cp) continue;
+        const rk = `${rw.runnerId}::${cp}`;
+        if (seenRecent.has(rk)) continue;
+        seenRecent.add(rk);
+        cleanedRecent.push({ runnerId: rw.runnerId, path: cp });
+      }
+      if (cleanedRecent.length !== state.recentWorkspaces.length) {
+        safeStorageSet('nex.recentWorkspaces', JSON.stringify(cleanedRecent));
+      }
+      const nextWorkspacePath = !state.activeSessionId
+        ? resolveCanonicalProjectPath(state.selectedWorkspacePath, nextRunner, {
+            worktrees: loadedWorktrees,
+            sessions: mergedSessions,
+          }) ||
+          chosenRunnerObj?.workspace_default ||
+          ''
+        : state.selectedWorkspacePath || chosenRunnerObj?.workspace_default || '';
+
       return {
         runners: runners || [],
         providers: providers || [],
@@ -3796,10 +3834,11 @@ export const useNexStore = create<AppState>((set, get) => ({
         sessions: mergedSessions,
         childSessionsByParent,
         archivedSessions: archives || [],
-        worktrees: worktrees || [],
+        worktrees: loadedWorktrees,
         todaySummary,
         selectedRunnerId: nextRunner,
-        selectedWorkspacePath: state.selectedWorkspacePath || chosenRunnerObj?.workspace_default || '',
+        selectedWorkspacePath: nextWorkspacePath,
+        recentWorkspaces: cleanedRecent,
         draftProviderId: resolvedDraft.providerId,
         draftModelId: resolvedDraft.modelId,
         selectedProviderId: nextProviderId,
@@ -4305,6 +4344,19 @@ export const useNexStore = create<AppState>((set, get) => ({
         draftModelMeta,
         s.draftThinkingEffort,
       );
+      const activeSessObj = s.activeSessionId ? s.sessions.find((it) => it.id === s.activeSessionId) : undefined;
+      const nextRunnerObj = s.runners.find((r) => r.id === nextRunnerId);
+      const rawNextWorkspace =
+        workspacePath !== undefined
+          ? workspacePath
+          : activeSessObj?.project_path || s.selectedWorkspacePath;
+      const canonicalNextWorkspace =
+        resolveCanonicalProjectPath(rawNextWorkspace, nextRunnerId, {
+          worktrees: s.worktrees,
+          sessions: s.sessions,
+        }) ||
+        nextRunnerObj?.workspace_default ||
+        '';
       return {
         mainView: 'workspace',
         activeSessionId: '',
@@ -4313,7 +4365,12 @@ export const useNexStore = create<AppState>((set, get) => ({
         composerAttachments: s.composerAttachmentsBySession[nextKey] || [],
         editingMessage: null,
         selectedRunnerId: runnerId || s.selectedRunnerId,
-        selectedWorkspacePath: workspacePath !== undefined ? workspacePath : s.selectedWorkspacePath,
+        selectedWorkspacePath: canonicalNextWorkspace,
+        draftWorktreeMode: 'local',
+        draftWorktreeId: '',
+        draftWorktreeName: '',
+        draftWorktreeBaseRef: '',
+        draftWorktreeCarryDirty: false,
         draftProviderId: resolvedDraft.providerId,
         draftModelId: resolvedDraft.modelId,
         selectedProviderId: resolvedDraft.providerId,
@@ -6351,7 +6408,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     get().startNewSession(wt.runner_id, wt.repo_root_path);
     set({
       selectedRunnerId: wt.runner_id,
-      selectedWorkspacePath: wt.worktree_path,
+      selectedWorkspacePath: wt.repo_root_path,
       draftWorktreeMode: 'worktree',
       draftWorktreeId: wt.id,
       draftWorktreeName: wt.name,
