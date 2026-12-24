@@ -258,4 +258,39 @@ describe('UI hierarchy, accent themes, and multi-dimensional navigation', () => 
     fireEvent.click(cards[0]);
     expect(selectSpy).toHaveBeenCalledWith('sess_running');
   });
+
+  it('keeps running indicator cleanly on left and floats unpin on the right for pinned running sessions', () => {
+    const togglePinSpy = vi.fn();
+    useNexStore.setState({
+      locale: 'zh-CN',
+      mainView: 'workspace',
+      runners: [makeRunner('run_m4', 'M4')],
+      pinnedSessionIds: { sess_pinned_run: true },
+      sessions: [
+        makeSession({
+          id: 'sess_pinned_run',
+          title: 'Pinned Running Session',
+          status: 'running',
+        }),
+      ],
+      streams: {
+        sess_pinned_run: { ...emptyStreamState(), running: true },
+      },
+      togglePinSession: togglePinSpy,
+    });
+
+    render(<ProjectSidebar />);
+
+    const row = screen.getByTestId('session-row-sess_pinned_run');
+    const dot = screen.getByTestId('session-status-dot-sess_pinned_run');
+    expect(dot.getAttribute('data-status')).toBe('running');
+    // Leading status container holds only the running dot (no overlapping Pin svg)
+    expect(dot.parentElement?.querySelector('svg')).toBeNull();
+
+    // Unpin action lives in the right-side hover toolbar, aligned with normal pin action
+    const unpinBtn = screen.getByTestId('session-unpin-sess_pinned_run');
+    expect(row.contains(unpinBtn)).toBe(true);
+    fireEvent.click(unpinBtn);
+    expect(togglePinSpy).toHaveBeenCalledWith('sess_pinned_run');
+  });
 });

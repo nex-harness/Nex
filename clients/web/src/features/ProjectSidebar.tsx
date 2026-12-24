@@ -18,6 +18,7 @@ import {
   PanelLeftClose,
   Pencil,
   Pin,
+  PinOff,
   Plus,
   Search,
   Upload,
@@ -156,14 +157,9 @@ function SessionStatusDot({
 function PinnedLeadingSlot({ sessionId, status }: { sessionId: string; status: string }) {
   const indicator = useSessionIndicator(sessionId, status);
   if (indicator === 'idle') {
-    return <Pin className="size-3.5" />;
+    return <Pin className="size-3.5 text-accent/80" />;
   }
-  return (
-    <>
-      <SessionStatusDot sessionId={sessionId} status={status} className="group-hover:hidden" />
-      <Pin className="hidden size-3.5 group-hover:block" />
-    </>
-  );
+  return <SessionStatusDot sessionId={sessionId} status={status} />;
 }
 
 export function ProjectSidebar() {
@@ -741,17 +737,33 @@ export function ProjectSidebar() {
     if (editingId === sess.id) return renderEditingRow(sess);
 
     const active = mainView === 'workspace' && sess.id === activeSessionId;
+    const st = streams[sess.id];
+    const indicator: SessionIndicatorState = st?.pendingUIPrompt || st?.pendingApproval
+      ? 'awaiting'
+      : (st ? st.running : sess.status === 'running')
+        ? 'running'
+        : sess.status === 'error'
+          ? 'error'
+          : unreadSessionIds[sess.id]
+            ? 'unread'
+            : 'idle';
+
+    const rowSurfaceClass = active
+      ? 'bg-card font-medium text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-border/80'
+      : indicator === 'awaiting'
+        ? 'bg-warning-surface/55 text-foreground hover:bg-warning-surface/80'
+        : indicator === 'running'
+          ? 'bg-accent-soft/45 text-foreground hover:bg-accent-soft/75'
+          : indicator === 'unread'
+            ? 'font-medium text-foreground hover:bg-hover'
+            : 'text-foreground-subtle hover:bg-hover hover:text-foreground';
 
     return (
       <div
         key={sess.id}
         data-testid={`session-row-${sess.id}`}
         onClick={() => handleSelectSession(sess.id)}
-        className={`group relative flex h-8 cursor-pointer items-center justify-between gap-2 rounded-lg px-2 transition-all ${
-          active
-            ? 'bg-card font-medium text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-border/80'
-            : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
-        }`}
+        className={`group relative flex h-8 cursor-pointer items-center justify-between gap-2 rounded-lg px-2 transition-all ${rowSurfaceClass}`}
       >
         {active && (
           <span
@@ -760,25 +772,68 @@ export function ProjectSidebar() {
           />
         )}
         <span className="flex min-w-0 flex-1 items-center gap-2">
-          <button
-            type="button"
-            title={formatMsg(locale, 'taskList.unpin')}
-            onClick={(e) => {
-              e.stopPropagation();
-              togglePinSession(sess.id);
-            }}
-            className="flex size-4 shrink-0 items-center justify-center text-accent/80 transition-colors hover:text-accent"
-          >
+          <span className="flex size-4 shrink-0 items-center justify-center">
             <PinnedLeadingSlot sessionId={sess.id} status={sess.status} />
-          </button>
+          </span>
           <span className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ui-sm" style={FADE_MASK}>
             {sess.title}
           </span>
         </span>
 
-        <span className="flex shrink-0 items-center text-ui-xs tabular-nums text-foreground-subtlest">
-          {formatRelativeTimeShort(sess.last_active_at || sess.updated_at, locale)}
+        <span className="flex shrink-0 items-center gap-1.5 text-ui-xs tabular-nums text-foreground-subtlest">
+          {indicator === 'awaiting' && (
+            <span className="rounded bg-warning-surface px-1.5 py-0.5 text-[10px] font-medium leading-none text-warning-surface-fg group-hover:hidden">
+              {formatMsg(locale, 'sidebar.statusAwaiting')}
+            </span>
+          )}
+          {indicator === 'error' && (
+            <span className="rounded bg-destructive-surface px-1.5 py-0.5 text-[10px] font-medium leading-none text-destructive-surface-fg group-hover:hidden">
+              {formatMsg(locale, 'sidebar.statusError')}
+            </span>
+          )}
+          {indicator !== 'awaiting' && indicator !== 'error' && (
+            <span className="group-hover:hidden">
+              {formatRelativeTimeShort(sess.last_active_at || sess.updated_at, locale)}
+            </span>
+          )}
         </span>
+
+        <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
+          <button
+            type="button"
+            data-testid={`session-unpin-${sess.id}`}
+            title={formatMsg(locale, 'taskList.unpin')}
+            onClick={(e) => {
+              e.stopPropagation();
+              togglePinSession(sess.id);
+            }}
+            className="flex size-5 items-center justify-center rounded-md text-accent/80 transition-colors hover:bg-selected hover:text-accent"
+          >
+            <PinOff className="size-3" />
+          </button>
+          <button
+            type="button"
+            title={formatMsg(locale, 'taskList.rename')}
+            onClick={(e) => {
+              e.stopPropagation();
+              startRename(sess);
+            }}
+            className="flex size-5 items-center justify-center rounded-md text-foreground-subtle transition-colors hover:bg-selected hover:text-foreground"
+          >
+            <Pencil className="size-3" />
+          </button>
+          <button
+            type="button"
+            title={formatMsg(locale, 'taskList.archive')}
+            onClick={(e) => {
+              e.stopPropagation();
+              void archiveSession(sess.id);
+            }}
+            className="flex size-5 items-center justify-center rounded-md text-foreground-subtle transition-colors hover:bg-selected hover:text-foreground"
+          >
+            <Archive className="size-3" />
+          </button>
+        </div>
       </div>
     );
   };
