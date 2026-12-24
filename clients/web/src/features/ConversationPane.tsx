@@ -2026,6 +2026,8 @@ function Composer({
   selectedRunnerId,
   selectedWorkspacePath,
   activeModelLimit,
+  activeModelAutoCompactPct,
+  activeModelPricing,
   setComposerText,
   setSelectedRunner,
   setSelectedProvider,
@@ -2048,6 +2050,8 @@ function Composer({
   selectedRunnerId: string;
   selectedWorkspacePath: string;
   activeModelLimit: number;
+  activeModelAutoCompactPct?: number;
+  activeModelPricing?: ReturnType<typeof useNexStore.getState>['models'][number]['pricing'];
   setComposerText: (text: string) => void;
   setSelectedRunner: (id: string, workspacePath?: string) => void;
   setSelectedProvider: (providerId: string) => void;
@@ -3589,6 +3593,8 @@ function Composer({
           lastCompactedAt={stream.lastCompactedAt}
           sessionTitle={activeSessionTitle}
           contextLimit={activeModelLimit}
+          autoCompactThresholdPct={activeModelAutoCompactPct}
+          pricing={activeModelPricing}
         />}
 
         <div className="min-w-0 shrink">
@@ -5959,6 +5965,8 @@ export function ConversationPane() {
                   selectedRunnerId={selectedRunnerId}
                   selectedWorkspacePath={selectedWorkspacePath}
                   activeModelLimit={activeModelMeta?.context_window || 200000}
+                  activeModelAutoCompactPct={activeModelMeta?.auto_compact_threshold_pct}
+                  activeModelPricing={activeModelMeta?.pricing}
                   setComposerText={setComposerText}
                   setSelectedRunner={setSelectedRunner}
                   setSelectedProvider={setSelectedProvider}
@@ -6369,6 +6377,8 @@ export function ConversationPane() {
               selectedRunnerId={selectedRunnerId}
               selectedWorkspacePath={selectedWorkspacePath}
               activeModelLimit={activeModelMeta?.context_window || 200000}
+              activeModelAutoCompactPct={activeModelMeta?.auto_compact_threshold_pct}
+              activeModelPricing={activeModelMeta?.pricing}
               setComposerText={setComposerText}
               setSelectedRunner={setSelectedRunner}
               setSelectedProvider={setSelectedProvider}

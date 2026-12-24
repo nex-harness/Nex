@@ -15,11 +15,11 @@ import (
 )
 
 // Property (4642153): For ALL int percentages (negative, 0, in-range, >100),
-// EffectiveAutoCompactThresholdPct ∈ [30, 95] and
-// EffectiveMicrocompactThresholdPct ∈ [20, EffectiveAutoCompactThresholdPct - 15].
+// EffectiveAutoCompactThresholdPct ∈ [10, 95] and
+// EffectiveMicrocompactThresholdPct is strictly < EffectiveAutoCompactThresholdPct and monotonic.
 func TestProperty_CompactThresholdClamping(t *testing.T) {
 	rng := rand.New(rand.NewSource(11))
-	inputs := []int{-1000, -1, 0, 1, 19, 20, 29, 30, 31, 50, 80, 95, 96, 100, 99999}
+	inputs := []int{-1000, -1, 0, 1, 9, 10, 18, 19, 20, 24, 29, 30, 31, 50, 75, 80, 95, 96, 100, 99999}
 	for i := 0; i < 200; i++ {
 		inputs = append(inputs, rng.Intn(400)-150)
 	}
@@ -30,23 +30,41 @@ func TestProperty_CompactThresholdClamping(t *testing.T) {
 			t.Fatalf("pct=%d: auto=%d out of [%d,%d]", pct, auto, MinAutoCompactThresholdPct, MaxAutoCompactThresholdPct)
 		}
 		expectedMicro := auto - 15
-		if expectedMicro < 20 {
-			expectedMicro = 20
+		if prop := (auto * 7) / 10; prop > expectedMicro {
+			expectedMicro = prop
+		}
+		if expectedMicro < 5 {
+			expectedMicro = 5
+		}
+		if expectedMicro >= auto {
+			expectedMicro = auto - 1
 		}
 		if micro != expectedMicro {
 			t.Fatalf("pct=%d: micro=%d != expected %d (auto=%d)", pct, micro, expectedMicro, auto)
+		}
+		if micro >= auto {
+			t.Fatalf("pct=%d: micro=%d must be strictly < auto=%d", pct, micro, auto)
 		}
 		if pct <= 0 && auto != DefaultAutoCompactThresholdPct {
 			t.Fatalf("pct=%d: expected default %d, got %d", pct, DefaultAutoCompactThresholdPct, auto)
 		}
 		// Monotonicity: ShouldAutoCompact => ShouldMicrocompact for any positive contextWindow.
-		for _, cw := range []int{1000, 128000, 200000} {
-			for _, est := range []int{0, cw / 5, cw / 2, (cw * 8) / 10, cw, cw * 2} {
+		for _, cw := range []int{1000, 128000, 200000, 1050000} {
+			for _, est := range []int{0, cw / 10, cw / 5, cw / 4, cw / 2, (cw * 8) / 10, cw, cw * 2} {
 				if ShouldAutoCompact(est, cw, pct) && !ShouldMicrocompact(est, cw, pct) {
 					t.Fatalf("pct=%d cw=%d est=%d: ShouldAutoCompact true while ShouldMicrocompact false", pct, cw, est)
 				}
 			}
 		}
+	}
+	// Verify EffectiveMicrocompactThresholdPct is monotonically non-decreasing across [10, 95].
+	prevMicro := 0
+	for p := MinAutoCompactThresholdPct; p <= MaxAutoCompactThresholdPct; p++ {
+		m := EffectiveMicrocompactThresholdPct(p)
+		if m < prevMicro {
+			t.Fatalf("microcompact threshold decreased at pct=%d: %d < %d", p, m, prevMicro)
+		}
+		prevMicro = m
 	}
 }
 

@@ -2,7 +2,7 @@ import { Activity } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { apiFetchText, formatCompactTokens } from '../core/protocol';
 import { useNexStore } from '../core/store';
-import { TurnTelemetry } from '../core/types';
+import { ModelPricing, TurnTelemetry } from '../core/types';
 import { formatMsg, type MessageKey } from '../i18n/messages';
 import { ContextInspectorModal, ModelTrajectoryModal } from './ModelTrajectoryModal';
 
@@ -20,18 +20,42 @@ const CATEGORY_META: Array<{ key: string; meta: CategoryMeta }> = [
   { key: 'meta_context', meta: { labelKey: 'chat.contextUsage.metaUserContext', colorVar: 'var(--color-ctx-6)' } },
 ];
 
+function formatMultiplier(ratio: number): string {
+  const rounded = Math.round(ratio * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
+function findPrimaryPricingCliff(pricing?: ModelPricing, limit?: number): { tokens: number; multiplier: string } | null {
+  if (!pricing?.tiers?.length) return null;
+  for (const t of pricing.tiers) {
+    if (t.context_over_tokens <= 0) continue;
+    if (limit && limit > 0 && t.context_over_tokens >= limit) continue;
+    const inRatio = pricing.input_per_1m > 0 ? t.input_per_1m / pricing.input_per_1m : 0;
+    const outRatio = pricing.output_per_1m > 0 ? t.output_per_1m / pricing.output_per_1m : 0;
+    const ratio = Math.max(inRatio, outRatio);
+    if (t.context_over_tokens >= 150_000 && ratio >= 1.5) {
+      return { tokens: t.context_over_tokens, multiplier: formatMultiplier(inRatio >= 1.5 ? inRatio : ratio) };
+    }
+  }
+  return null;
+}
+
 export function ContextWindowsButton({
   telemetry,
   turnTelemetries = [],
   lastCompactedAt,
   sessionTitle,
   contextLimit,
+  autoCompactThresholdPct,
+  pricing,
 }: {
   telemetry: TurnTelemetry | null;
   turnTelemetries?: TurnTelemetry[];
   lastCompactedAt?: number;
   sessionTitle?: string;
   contextLimit: number;
+  autoCompactThresholdPct?: number;
+  pricing?: ModelPricing;
 }) {
   const locale = useNexStore((s) => s.locale);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -70,6 +94,17 @@ export function ContextWindowsButton({
   const used = telemetry?.total_context_tokens || 0;
   const limit = telemetry?.context_window || contextLimit || 200000;
   const pct = limit > 0 ? Math.min(100, Number(((used * 100) / limit).toFixed(1))) : 0;
+  const effectiveCompactPct =
+    autoCompactThresholdPct && autoCompactThresholdPct > 0
+      ? Math.min(95, Math.max(10, Math.round(autoCompactThresholdPct)))
+      : 80;
+  const compactTokens = Math.round((limit * effectiveCompactPct) / 100);
+  const nearCompact = used > 0 && pct >= effectiveCompactPct * 0.85;
+  const pricingCliff = findPrimaryPricingCliff(pricing, limit);
+  const compactSummary = formatMsg(locale, 'chat.contextUsage.autoCompactSummary', {
+    pct: effectiveCompactPct,
+    tokens: formatCompactTokens(compactTokens),
+  });
 
   const allTelemetries =
     turnTelemetries.length > 0 ? turnTelemetries : telemetry ? [telemetry] : [];
@@ -141,7 +176,7 @@ export function ContextWindowsButton({
         onClick={() => setOpen((v) => !v)}
         title={`${formatMsg(locale, 'chat.contextUsage.title')}: ${formatCompactTokens(used)} / ${formatCompactTokens(
           limit,
-        )} (${pct}%)`}
+        )} (${pct}%) · ${compactSummary}`}
         className={`flex size-7 items-center justify-center rounded-lg transition-colors hover:bg-hover hover:text-foreground ${
           open ? 'bg-hover text-foreground' : 'text-foreground-subtle'
         }`}
@@ -152,7 +187,7 @@ export function ContextWindowsButton({
             cx={center}
             cy={center}
             r={radius}
-            stroke="var(--color-brand-blue)"
+            stroke={nearCompact ? 'var(--color-warning)' : 'var(--color-brand-blue)'}
             strokeWidth="1.6"
             fill="none"
             strokeDasharray={circ}
@@ -174,12 +209,39 @@ export function ContextWindowsButton({
             </span>
           </div>
 
-          <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-surface">
-            <div className="h-full rounded-full bg-brand-blue transition-all" style={{ width: `${Math.max(pct, 2)}%` }} />
+          <div className="relative mt-2.5 h-1.5 w-full rounded-full bg-surface">
+            <div
+              className={`h-full rounded-full transition-all ${nearCompact ? 'bg-warning' : 'bg-brand-blue'}`}
+              style={{ width: `${Math.max(pct, 2)}%` }}
+            />
+            <span
+              data-testid="context-compact-marker"
+              title={compactSummary}
+              className="pointer-events-none absolute -top-0.5 h-2.5 w-0.5 -translate-x-1/2 rounded-full bg-foreground-subtle/75"
+              style={{ left: `${effectiveCompactPct}%` }}
+            />
+          </div>
+
+          <div
+            data-testid="context-compact-threshold"
+            className="mt-2 flex items-center justify-between gap-2 text-ui-xs tabular-nums text-foreground-subtle"
+          >
+            <span>{compactSummary}</span>
+            {pricingCliff && (
+              <span
+                data-testid="context-tiered-pricing-hint"
+                className="shrink-0 rounded bg-surface px-1.5 py-0.5 font-mono text-ui-2xs text-foreground-subtlest"
+              >
+                {formatMsg(locale, 'chat.contextUsage.tieredPricingHint', {
+                  tokens: formatCompactTokens(pricingCliff.tokens),
+                  multiplier: pricingCliff.multiplier,
+                })}
+              </span>
+            )}
           </div>
 
           {telemetry && (
-            <div className="mt-2 flex items-center justify-between text-ui-xs tabular-nums text-foreground-subtle">
+            <div className="mt-1 flex items-center justify-between text-ui-xs tabular-nums text-foreground-subtle">
               <span>
                 {formatMsg(locale, 'chat.contextUsage.cacheHitRate')}: {telemetry.cache_hit_rate_pct.toFixed(1)}%
               </span>

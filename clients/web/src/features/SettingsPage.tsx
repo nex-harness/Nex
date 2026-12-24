@@ -1689,6 +1689,9 @@ function ProvidersAndModelsSection({
         if (!newModelName.trim()) setNewModelName(res.meta.display_name || id);
         if (res.meta.context_window > 0) setNewCtxWin(res.meta.context_window);
         if (res.meta.max_output_tokens > 0) setNewMaxOut(res.meta.max_output_tokens);
+        if (!newAutoCompactPct.trim() && res.meta.auto_compact_threshold_pct && res.meta.auto_compact_threshold_pct > 0) {
+          setNewAutoCompactPct(String(res.meta.auto_compact_threshold_pct));
+        }
         setNewSupportsVision(Boolean(res.meta.supports_vision));
         setNewSupportsPDF(Boolean(res.meta.supports_pdf));
         setNewSupportsTools(res.meta.supports_tools ?? true);
@@ -1930,7 +1933,7 @@ function ProvidersAndModelsSection({
     const parsedAutoCompactPct = Number(rawAutoCompactPct);
     const autoCompactThresholdPct =
       rawAutoCompactPct && Number.isFinite(parsedAutoCompactPct) && parsedAutoCompactPct > 0
-        ? Math.min(95, Math.max(30, Math.round(parsedAutoCompactPct)))
+        ? Math.min(95, Math.max(10, Math.round(parsedAutoCompactPct)))
         : 0;
     await apiFetch('/api/v1/models', {
       method: 'POST',
@@ -2580,7 +2583,7 @@ function ProvidersAndModelsSection({
                             </span>
                             <input
                               type="number"
-                              min={30}
+                              min={10}
                               max={95}
                               placeholder="80"
                               title={formatMsg(locale, 'settings.autoCompactThresholdHint')}
@@ -2591,6 +2594,80 @@ function ProvidersAndModelsSection({
                             />
                           </label>
                         </div>
+                        {(() => {
+                          const metaForTier = lookedUpMeta || editingModel;
+                          const tiers = metaForTier?.pricing?.tiers;
+                          if (!tiers || tiers.length === 0) return null;
+                          const baseIn = metaForTier.pricing.input_per_1m || 0;
+                          const baseOut = metaForTier.pricing.output_per_1m || 0;
+                          const firstQualifying = tiers.find((t) => {
+                            if (t.context_over_tokens <= 0 || t.context_over_tokens >= newCtxWin) return false;
+                            const inR = baseIn > 0 ? t.input_per_1m / baseIn : 0;
+                            const outR = baseOut > 0 ? t.output_per_1m / baseOut : 0;
+                            return t.context_over_tokens >= 150_000 && Math.max(inR, outR) >= 1.5;
+                          });
+                          const shownTier = firstQualifying || tiers[0];
+                          if (!shownTier || shownTier.context_over_tokens <= 0) return null;
+                          const inRatio = baseIn > 0 ? shownTier.input_per_1m / baseIn : 0;
+                          const outRatio = baseOut > 0 ? shownTier.output_per_1m / baseOut : 0;
+                          const rawRatio = inRatio >= 1.5 ? inRatio : Math.max(inRatio, outRatio);
+                          if (rawRatio < 1.1) return null;
+                          const mult = Number.isInteger(Math.round(rawRatio * 10) / 10)
+                            ? String(Math.round(rawRatio * 10) / 10)
+                            : (Math.round(rawRatio * 10) / 10).toFixed(1);
+                          const suggestedPct =
+                            firstQualifying && newCtxWin >= 400_000
+                              ? Math.max(
+                                  10,
+                                  Math.floor(((firstQualifying.context_over_tokens * 0.95) * 100) / newCtxWin),
+                                )
+                              : 0;
+                          const validSuggested = suggestedPct > 0 && suggestedPct < 80 ? suggestedPct : 0;
+                          const compactTokens = validSuggested > 0 ? Math.round((newCtxWin * validSuggested) / 100) : 0;
+                          const curVal = Number(newAutoCompactPct.trim());
+                          return (
+                            <div
+                              data-testid="model-tiered-pricing-notice"
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface/60 px-2.5 py-2 text-ui-xs text-foreground-subtle"
+                            >
+                              <span className="min-w-0 flex-1">
+                                {validSuggested > 0
+                                  ? formatMsg(locale, 'settings.tieredPricingNotice', {
+                                      tokens: contextLabel(shownTier.context_over_tokens),
+                                      multiplier: mult,
+                                      pct: validSuggested,
+                                      compactTokens: contextLabel(compactTokens),
+                                    })
+                                  : formatMsg(locale, 'settings.tieredPricingInfoOnly', {
+                                      tokens: contextLabel(shownTier.context_over_tokens),
+                                      multiplier: mult,
+                                    })}
+                              </span>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                {validSuggested > 0 && curVal !== validSuggested && (
+                                  <button
+                                    type="button"
+                                    data-testid="model-apply-suggested-compact-btn"
+                                    onClick={() => setNewAutoCompactPct(String(validSuggested))}
+                                    className="rounded-md bg-primary/10 px-2 py-0.5 text-ui-xs font-medium text-primary hover:bg-primary/20"
+                                  >
+                                    {formatMsg(locale, 'settings.applySuggestedCompact', { pct: validSuggested })}
+                                  </button>
+                                )}
+                                {newAutoCompactPct.trim() !== '' && (
+                                  <button
+                                    type="button"
+                                    data-testid="model-reset-default-compact-btn"
+                                    onClick={() => setNewAutoCompactPct('')}
+                                    className="rounded-md border border-border px-2 py-0.5 text-ui-xs text-foreground-subtle hover:bg-hover hover:text-foreground"
+                                  >
+                                    {formatMsg(locale, 'settings.resetDefaultCompact')}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })()}
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1 text-ui-xs text-foreground">
                           <label className="flex items-center gap-1.5">
                             <input
@@ -2759,6 +2836,17 @@ function ProvidersAndModelsSection({
                               {m.display_name && m.display_name !== m.id ? m.display_name : m.id}
                             </span>
                             <ModelBadge>{contextLabel(m.context_window)}</ModelBadge>
+                            {m.auto_compact_threshold_pct &&
+                            m.auto_compact_threshold_pct > 0 &&
+                            m.auto_compact_threshold_pct !== 80 ? (
+                              <ModelBadge>
+                                <span data-testid={`model-compact-badge-${m.id}`}>
+                                  {formatMsg(locale, 'settings.compactBadge', {
+                                    pct: m.auto_compact_threshold_pct,
+                                  })}
+                                </span>
+                              </ModelBadge>
+                            ) : null}
                             {m.supports_vision ? <ModelBadge>Vision</ModelBadge> : null}
                             {m.supports_reasoning ? <ModelBadge>Reasoning</ModelBadge> : null}
                           </div>

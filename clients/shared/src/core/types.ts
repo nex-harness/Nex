@@ -95,11 +95,20 @@ export interface ProviderRecord {
   enabled: boolean;
 }
 
+export interface PricingTier {
+  context_over_tokens: number;
+  input_per_1m: number;
+  output_per_1m: number;
+  cache_read_per_1m?: number;
+  cache_write_per_1m?: number;
+}
+
 export interface ModelPricing {
   input_per_1m: number;
   output_per_1m: number;
   cache_read_per_1m: number;
   cache_write_per_1m: number;
+  tiers?: PricingTier[];
 }
 
 export type ThinkingEffort = '' | 'minimal' | 'low' | 'medium' | 'on' | 'high' | 'xhigh' | 'max' | (string & {});

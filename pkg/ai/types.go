@@ -293,12 +293,57 @@ type Provider interface {
 	Stream(ctx context.Context, req *StreamRequest) (<-chan StreamEvent, error)
 }
 
+// PricingTier stores context-threshold tiered USD pricing per 1,000,000 tokens
+// (aligned with models.dev cost.tiers / cost.context_over_200k).
+// When total prompt tokens exceed ContextOverTokens, this tier's rates apply.
+type PricingTier struct {
+	ContextOverTokens int     `json:"context_over_tokens"`
+	InputPer1M        float64 `json:"input_per_1m"`
+	OutputPer1M       float64 `json:"output_per_1m"`
+	CacheReadPer1M    float64 `json:"cache_read_per_1m,omitempty"`
+	CacheWritePer1M   float64 `json:"cache_write_per_1m,omitempty"`
+}
+
 // ModelPricing stores USD cost per 1,000,000 tokens (aligned with models.dev).
 type ModelPricing struct {
-	InputPer1M      float64 `json:"input_per_1m"`
-	OutputPer1M     float64 `json:"output_per_1m"`
-	CacheReadPer1M  float64 `json:"cache_read_per_1m"`
-	CacheWritePer1M float64 `json:"cache_write_per_1m"`
+	InputPer1M      float64       `json:"input_per_1m"`
+	OutputPer1M     float64       `json:"output_per_1m"`
+	CacheReadPer1M  float64       `json:"cache_read_per_1m"`
+	CacheWritePer1M float64       `json:"cache_write_per_1m"`
+	Tiers           []PricingTier `json:"tiers,omitempty"`
+}
+
+// EffectivePricing returns the active pricing tier for a request with promptTokens total input tokens.
+func EffectivePricing(p ModelPricing, promptTokens int) ModelPricing {
+	if len(p.Tiers) == 0 || promptTokens <= 0 {
+		return p
+	}
+	var matched *PricingTier
+	for i := range p.Tiers {
+		t := &p.Tiers[i]
+		if t.ContextOverTokens > 0 && promptTokens > t.ContextOverTokens {
+			if matched == nil || t.ContextOverTokens > matched.ContextOverTokens {
+				matched = t
+			}
+		}
+	}
+	if matched == nil {
+		return p
+	}
+	eff := p
+	if matched.InputPer1M > 0 {
+		eff.InputPer1M = matched.InputPer1M
+	}
+	if matched.OutputPer1M > 0 {
+		eff.OutputPer1M = matched.OutputPer1M
+	}
+	if matched.CacheReadPer1M > 0 {
+		eff.CacheReadPer1M = matched.CacheReadPer1M
+	}
+	if matched.CacheWritePer1M > 0 {
+		eff.CacheWritePer1M = matched.CacheWritePer1M
+	}
+	return eff
 }
 
 // CostEstimate holds calculated USD spend and prompt-cache savings.
@@ -307,15 +352,19 @@ type CostEstimate struct {
 	CacheSavedUSD    float64 `json:"cache_saved_usd"`
 }
 
-// CalculateCost computes exact USD cost and cache savings from Usage and ModelPricing.
+// CalculateCost computes exact USD cost and cache savings from Usage and ModelPricing,
+// applying context-length pricing tiers when configured.
 func CalculateCost(u Usage, p ModelPricing) CostEstimate {
-	inCost := float64(u.InputTokens) / 1_000_000.0 * p.InputPer1M
-	outCost := float64(u.OutputTokens) / 1_000_000.0 * p.OutputPer1M
-	cReadCost := float64(u.CacheReadTokens) / 1_000_000.0 * p.CacheReadPer1M
-	cWriteCost := float64(u.CacheWriteTokens) / 1_000_000.0 * p.CacheWritePer1M
+	totalPrompt := u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
+	eff := EffectivePricing(p, totalPrompt)
+
+	inCost := float64(u.InputTokens) / 1_000_000.0 * eff.InputPer1M
+	outCost := float64(u.OutputTokens) / 1_000_000.0 * eff.OutputPer1M
+	cReadCost := float64(u.CacheReadTokens) / 1_000_000.0 * eff.CacheReadPer1M
+	cWriteCost := float64(u.CacheWriteTokens) / 1_000_000.0 * eff.CacheWritePer1M
 
 	actual := inCost + outCost + cReadCost + cWriteCost
-	withoutCache := float64(u.InputTokens+u.CacheReadTokens+u.CacheWriteTokens)/1_000_000.0*p.InputPer1M + outCost
+	withoutCache := float64(totalPrompt)/1_000_000.0*eff.InputPer1M + outCost
 	saved := withoutCache - actual
 	if saved < 0 {
 		saved = 0

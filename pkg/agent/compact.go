@@ -23,11 +23,12 @@ const (
 	// DefaultAutoCompactThresholdPct is the default ZCode-aligned auto-compaction trigger (80% of context window).
 	DefaultAutoCompactThresholdPct = 80
 	// MinAutoCompactThresholdPct and MaxAutoCompactThresholdPct clamp user-configured thresholds.
-	MinAutoCompactThresholdPct = 30
+	// 10% allows 1M-context models to stay beneath 150k–272k tiered pricing cliffs.
+	MinAutoCompactThresholdPct = 10
 	MaxAutoCompactThresholdPct = 95
 )
 
-// EffectiveAutoCompactThresholdPct resolves a per-model percentage (0 => default 80%), clamped to [30, 95].
+// EffectiveAutoCompactThresholdPct resolves a per-model percentage (0 => default 80%), clamped to [10, 95].
 func EffectiveAutoCompactThresholdPct(pct int) int {
 	if pct <= 0 {
 		return DefaultAutoCompactThresholdPct
@@ -42,12 +43,20 @@ func EffectiveAutoCompactThresholdPct(pct int) int {
 }
 
 // EffectiveMicrocompactThresholdPct derives Tier 1 zero-LLM microcompact threshold relative to Tier 2.
-// Defaults to 65% when auto-compact is at 80% (15 percentage points earlier), clamped to >= 20%.
+// Uses max(autoPct - 15, autoPct * 7 / 10) clamped to >= 5%, which equals 65% at default 80%,
+// 35% at 50%, and stays strictly monotonic and below Tier 2 for low thresholds (e.g. 24% -> 16%, 18% -> 12%).
 func EffectiveMicrocompactThresholdPct(autoPct int) int {
 	eff := EffectiveAutoCompactThresholdPct(autoPct)
 	micro := eff - 15
-	if micro < 20 {
-		micro = 20
+	prop := (eff * 7) / 10
+	if prop > micro {
+		micro = prop
+	}
+	if micro < 5 {
+		micro = 5
+	}
+	if micro >= eff {
+		micro = eff - 1
 	}
 	return micro
 }

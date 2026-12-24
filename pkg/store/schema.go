@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS models (
     cost_output_per_1m      REAL NOT NULL DEFAULT 0,
     cost_cache_read_per_1m  REAL NOT NULL DEFAULT 0,
     cost_cache_write_per_1m REAL NOT NULL DEFAULT 0,
+    pricing_tiers_json      TEXT NOT NULL DEFAULT '',
     enabled                 INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (provider_id, id)
 );

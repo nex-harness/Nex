@@ -393,6 +393,117 @@ func TestModelsCatalogAndPricing(t *testing.T) {
 	}
 }
 
+func TestTieredPricingParsingCostAndRecommendedCompact(t *testing.T) {
+	raw := []byte(`{
+		"openai": {
+			"id": "openai",
+			"models": {
+				"gpt-5.4": {
+					"id": "gpt-5.4",
+					"name": "GPT-5.4",
+					"reasoning": true,
+					"limit": { "context": 1050000, "output": 128000 },
+					"cost": {
+						"input": 2.5, "output": 15, "cache_read": 0.25,
+						"tiers": [{ "input": 5, "output": 22.5, "cache_read": 0.5, "tier": { "type": "context", "size": 272000 } }]
+					}
+				}
+			}
+		},
+		"google": {
+			"id": "google",
+			"models": {
+				"gemini-legacy-tier": {
+					"id": "gemini-legacy-tier",
+					"name": "Gemini Legacy Tier",
+					"limit": { "context": 1048576, "output": 65536 },
+					"cost": {
+						"input": 2, "output": 12, "cache_read": 0.2,
+						"context_over_200k": { "input": 4, "output": 18, "cache_read": 0.4 }
+					}
+				}
+			}
+		},
+		"anthropic": {
+			"id": "anthropic",
+			"models": {
+				"claude-haiku-small-tier": {
+					"id": "claude-haiku-small-tier",
+					"name": "Claude Haiku Small Tier",
+					"limit": { "context": 1000000, "output": 64000 },
+					"cost": {
+						"input": 0.1, "output": 0.5,
+						"tiers": [{ "input": 0.5, "output": 2.5, "tier": { "type": "context", "size": 100000 } }]
+					}
+				}
+			}
+		},
+		"alibaba": {
+			"id": "alibaba",
+			"models": {
+				"qwen-multi-tier": {
+					"id": "qwen-multi-tier",
+					"name": "Qwen Multi Tier",
+					"limit": { "context": 1000000, "output": 65536 },
+					"cost": {
+						"input": 0.3, "output": 1.5,
+						"tiers": [
+							{ "input": 0.5, "output": 2.5, "tier": { "type": "context", "size": 32000 } },
+							{ "input": 1.6, "output": 9.6, "tier": { "type": "context", "size": 256000 } }
+						]
+					}
+				}
+			}
+		}
+	}`)
+
+	catalog, err := ParseModelsDevJSON(raw)
+	if err != nil {
+		t.Fatalf("ParseModelsDevJSON failed: %v", err)
+	}
+
+	gpt, ok := LookupModelMeta(catalog, "gpt-5.4")
+	if !ok || len(gpt.Pricing.Tiers) != 1 || gpt.Pricing.Tiers[0].ContextOverTokens != 272000 {
+		t.Fatalf("expected gpt-5.4 272k tier, got %+v", gpt)
+	}
+	if gpt.AutoCompactThresholdPct != 24 {
+		t.Fatalf("expected gpt-5.4 recommended auto-compact 24%%, got %d%%", gpt.AutoCompactThresholdPct)
+	}
+
+	// Below 272k -> base rates ($2.5/1M input, $0.25/1M cache_read, $15/1M output)
+	below := CalculateCost(Usage{InputTokens: 100_000, CacheReadTokens: 100_000, OutputTokens: 10_000}, gpt.Pricing)
+	wantBelow := 0.25 + 0.025 + 0.15
+	if math.Abs(below.EstimatedCostUSD-wantBelow) > 1e-6 {
+		t.Fatalf("below-tier cost mismatch: got %.6f want %.6f", below.EstimatedCostUSD, wantBelow)
+	}
+	// Above 272k (totalPrompt = 300k > 272k) -> tier rates ($5/1M input, $0.5/1M cache_read, $22.5/1M output)
+	above := CalculateCost(Usage{InputTokens: 100_000, CacheReadTokens: 200_000, OutputTokens: 10_000}, gpt.Pricing)
+	wantAbove := 0.50 + 0.10 + 0.225
+	if math.Abs(above.EstimatedCostUSD-wantAbove) > 1e-6 {
+		t.Fatalf("above-tier cost mismatch: got %.6f want %.6f", above.EstimatedCostUSD, wantAbove)
+	}
+
+	gem, ok := LookupModelMeta(catalog, "gemini-legacy-tier")
+	if !ok || len(gem.Pricing.Tiers) != 1 || gem.Pricing.Tiers[0].ContextOverTokens != 200000 {
+		t.Fatalf("expected legacy context_over_200k tier fallback, got %+v", gem)
+	}
+	if gem.AutoCompactThresholdPct != 18 {
+		t.Fatalf("expected gemini 1M 200k-tier recommended auto-compact 18%%, got %d%%", gem.AutoCompactThresholdPct)
+	}
+
+	// Low tier (< 150k) must NOT lower default auto-compact
+	haiku, ok := LookupModelMeta(catalog, "claude-haiku-small-tier")
+	if !ok || haiku.AutoCompactThresholdPct != 0 {
+		t.Fatalf("expected 100k tier to stay default 0, got %+v", haiku)
+	}
+
+	// Multi-tier skips 32k (< 150k) and anchors to 256k -> 24%
+	qwen, ok := LookupModelMeta(catalog, "qwen-multi-tier")
+	if !ok || qwen.AutoCompactThresholdPct != 24 {
+		t.Fatalf("expected qwen multi-tier to skip 32k and recommend 24%% for 256k, got %+v", qwen)
+	}
+}
+
 func TestOpenAIResponsesToolResultImageSerialization(t *testing.T) {
 	var captured map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

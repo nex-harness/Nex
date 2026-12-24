@@ -964,19 +964,25 @@ func TestModelsAutoCompactThresholdClampingAndSnapshot(t *testing.T) {
 		in   int
 		want int
 	}{
-		{id: "m_low", in: 10, want: 30},
+		{id: "m_low", in: 5, want: 10},
+		{id: "m_tiered", in: 24, want: 24},
 		{id: "m_high", in: 99, want: 95},
 		{id: "m_neg", in: -5, want: 0},
 		{id: "m_custom", in: 55, want: 55},
 	}
 
 	for _, tc := range cases {
+		tiers := []ai.PricingTier(nil)
+		if tc.id == "m_tiered" {
+			tiers = []ai.PricingTier{{ContextOverTokens: 272000, InputPer1M: 5, OutputPer1M: 22.5, CacheReadPer1M: 0.5}}
+		}
 		raw := postJSON(t, ts.URL+"/api/v1/models", ai.ModelMeta{
 			ID:                      tc.id,
 			ProviderID:              "p_compact",
 			DisplayName:             tc.id,
-			ContextWindow:           200000,
+			ContextWindow:           1050000,
 			AutoCompactThresholdPct: tc.in,
+			Pricing:                 ai.ModelPricing{InputPer1M: 2.5, OutputPer1M: 15, CacheReadPer1M: 0.25, Tiers: tiers},
 		})
 		var saved ai.ModelMeta
 		if err := json.Unmarshal(raw, &saved); err != nil {
@@ -991,16 +997,19 @@ func TestModelsAutoCompactThresholdClampingAndSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotByID := map[string]int{}
+	gotByID := map[string]ai.ModelMeta{}
 	for _, m := range snap.Models {
 		if m.ProviderID == "p_compact" {
-			gotByID[m.ID] = m.AutoCompactThresholdPct
+			gotByID[m.ID] = m
 		}
 	}
 	for _, tc := range cases {
-		if gotByID[tc.id] != tc.want {
-			t.Fatalf("snapshot model %s: expected AutoCompactThresholdPct=%d, got %d", tc.id, tc.want, gotByID[tc.id])
+		if gotByID[tc.id].AutoCompactThresholdPct != tc.want {
+			t.Fatalf("snapshot model %s: expected AutoCompactThresholdPct=%d, got %d", tc.id, tc.want, gotByID[tc.id].AutoCompactThresholdPct)
 		}
+	}
+	if len(gotByID["m_tiered"].Pricing.Tiers) != 1 || gotByID["m_tiered"].Pricing.Tiers[0].ContextOverTokens != 272000 {
+		t.Fatalf("expected snapshot model m_tiered pricing tiers preserved, got %+v", gotByID["m_tiered"].Pricing)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"sort"
@@ -213,8 +214,54 @@ func EmbeddedModelsCatalog() ([]ModelMeta, error) {
 		if len(out[i].ReasoningLevels) == 0 {
 			out[i].ReasoningLevels = DefaultReasoningLevels(out[i])
 		}
+		if out[i].AutoCompactThresholdPct == 0 {
+			out[i].AutoCompactThresholdPct = RecommendedAutoCompactThresholdPct(out[i].ContextWindow, out[i].Pricing)
+		}
 	}
 	return out, nil
+}
+
+const (
+	// TieredCompactMinContextWindow limits tier-driven default compaction recommendations
+	// to large-context models where the standard 80% threshold far exceeds the pricing cliff.
+	TieredCompactMinContextWindow = 400_000
+	// TieredCompactMinTierTokens skips low first tiers (e.g. 32k/100k) that would cause
+	// frequent compaction loops on normal coding-agent prompts.
+	TieredCompactMinTierTokens = 150_000
+	// TieredCompactMinMultiplier requires a meaningful price jump (>= 1.5x input or output).
+	TieredCompactMinMultiplier = 1.5
+	// TieredCompactHeadroomRatio targets ~95% of the pricing cliff so compaction triggers
+	// before crossing into the higher-priced tier.
+	TieredCompactHeadroomRatio = 0.95
+)
+
+// RecommendedAutoCompactThresholdPct derives a safe default auto-compact percentage
+// for large-window models with a significant context-length pricing cliff.
+// Returns 0 when the model should keep the global default (80%).
+func RecommendedAutoCompactThresholdPct(contextWindow int, pricing ModelPricing) int {
+	if contextWindow < TieredCompactMinContextWindow || len(pricing.Tiers) == 0 {
+		return 0
+	}
+	for _, t := range pricing.Tiers {
+		if t.ContextOverTokens < TieredCompactMinTierTokens || t.ContextOverTokens >= contextWindow {
+			continue
+		}
+		inJump := pricing.InputPer1M > 0 && t.InputPer1M/pricing.InputPer1M >= TieredCompactMinMultiplier
+		outJump := pricing.OutputPer1M > 0 && t.OutputPer1M/pricing.OutputPer1M >= TieredCompactMinMultiplier
+		if !inJump && !outJump {
+			continue
+		}
+		targetTokens := float64(t.ContextOverTokens) * TieredCompactHeadroomRatio
+		pct := int(math.Floor(targetTokens * 100.0 / float64(contextWindow)))
+		if pct >= 80 {
+			return 0
+		}
+		if pct < 10 {
+			pct = 10
+		}
+		return pct
+	}
+	return 0
 }
 
 type modelsDevProvider struct {
@@ -230,6 +277,24 @@ type modelsDevReasoningOption struct {
 	Max    int      `json:"max"`
 }
 
+type modelsDevCostTier struct {
+	Input      float64 `json:"input"`
+	Output     float64 `json:"output"`
+	CacheRead  float64 `json:"cache_read"`
+	CacheWrite float64 `json:"cache_write"`
+	Tier       struct {
+		Type string `json:"type"`
+		Size int    `json:"size"`
+	} `json:"tier"`
+}
+
+type modelsDevLegacyTier struct {
+	Input      float64 `json:"input"`
+	Output     float64 `json:"output"`
+	CacheRead  float64 `json:"cache_read"`
+	CacheWrite float64 `json:"cache_write"`
+}
+
 type modelsDevEntry struct {
 	ID               string                     `json:"id"`
 	Name             string                     `json:"name"`
@@ -241,15 +306,56 @@ type modelsDevEntry struct {
 		Input []string `json:"input"`
 	} `json:"modalities"`
 	Cost struct {
-		Input      float64 `json:"input"`
-		Output     float64 `json:"output"`
-		CacheRead  float64 `json:"cache_read"`
-		CacheWrite float64 `json:"cache_write"`
+		Input           float64              `json:"input"`
+		Output          float64              `json:"output"`
+		CacheRead       float64              `json:"cache_read"`
+		CacheWrite      float64              `json:"cache_write"`
+		Tiers           []modelsDevCostTier  `json:"tiers"`
+		ContextOver200k *modelsDevLegacyTier `json:"context_over_200k"`
 	} `json:"cost"`
 	Limit struct {
 		Context int `json:"context"`
 		Output  int `json:"output"`
 	} `json:"limit"`
+}
+
+func parseModelsDevPricingTiers(tiers []modelsDevCostTier, over200k *modelsDevLegacyTier) []PricingTier {
+	bySize := make(map[int]PricingTier)
+	for _, t := range tiers {
+		if !strings.EqualFold(strings.TrimSpace(t.Tier.Type), "context") || t.Tier.Size <= 0 {
+			continue
+		}
+		if t.Input <= 0 && t.Output <= 0 && t.CacheRead <= 0 && t.CacheWrite <= 0 {
+			continue
+		}
+		bySize[t.Tier.Size] = PricingTier{
+			ContextOverTokens: t.Tier.Size,
+			InputPer1M:        t.Input,
+			OutputPer1M:       t.Output,
+			CacheReadPer1M:    t.CacheRead,
+			CacheWritePer1M:   t.CacheWrite,
+		}
+	}
+	if len(bySize) == 0 && over200k != nil && (over200k.Input > 0 || over200k.Output > 0 || over200k.CacheRead > 0 || over200k.CacheWrite > 0) {
+		bySize[200_000] = PricingTier{
+			ContextOverTokens: 200_000,
+			InputPer1M:        over200k.Input,
+			OutputPer1M:       over200k.Output,
+			CacheReadPer1M:    over200k.CacheRead,
+			CacheWritePer1M:   over200k.CacheWrite,
+		}
+	}
+	if len(bySize) == 0 {
+		return nil
+	}
+	out := make([]PricingTier, 0, len(bySize))
+	for _, t := range bySize {
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].ContextOverTokens < out[j].ContextOverTokens
+	})
+	return out
 }
 
 func parseModelsDevReasoningLevels(opts []modelsDevReasoningOption) []string {
@@ -364,27 +470,30 @@ func ParseModelsDevJSON(raw []byte) ([]ModelMeta, error) {
 			}
 
 			parsedLevels := parseModelsDevReasoningLevels(m.ReasoningOptions)
+			pricing := ModelPricing{
+				InputPer1M:      m.Cost.Input,
+				OutputPer1M:     m.Cost.Output,
+				CacheReadPer1M:  m.Cost.CacheRead,
+				CacheWritePer1M: m.Cost.CacheWrite,
+				Tiers:           parseModelsDevPricingTiers(m.Cost.Tiers, m.Cost.ContextOver200k),
+			}
 			meta := ModelMeta{
-				ID:                mID,
-				ProviderID:        provID,
-				DisplayName:       disp,
-				Source:            "models.dev",
-				ContextWindow:     ctxWin,
-				MaxOutputTokens:   maxOut,
-				SupportsVision:    hasVision,
-				SupportsPDF:       hasPDF,
-				SupportsAudio:     hasAudio,
-				SupportsVideo:     hasVideo,
-				SupportsTools:     m.ToolCall,
-				SupportsReasoning: m.Reasoning || len(parsedLevels) > 0,
-				SupportsCaching:   m.Cost.CacheRead > 0 || m.Cost.CacheWrite > 0,
-				ReasoningLevels:   parsedLevels,
-				Pricing: ModelPricing{
-					InputPer1M:      m.Cost.Input,
-					OutputPer1M:     m.Cost.Output,
-					CacheReadPer1M:  m.Cost.CacheRead,
-					CacheWritePer1M: m.Cost.CacheWrite,
-				},
+				ID:                      mID,
+				ProviderID:              provID,
+				DisplayName:             disp,
+				Source:                  "models.dev",
+				ContextWindow:           ctxWin,
+				MaxOutputTokens:         maxOut,
+				AutoCompactThresholdPct: RecommendedAutoCompactThresholdPct(ctxWin, pricing),
+				SupportsVision:          hasVision,
+				SupportsPDF:             hasPDF,
+				SupportsAudio:           hasAudio,
+				SupportsVideo:           hasVideo,
+				SupportsTools:           m.ToolCall,
+				SupportsReasoning:       m.Reasoning || len(parsedLevels) > 0,
+				SupportsCaching:         m.Cost.CacheRead > 0 || m.Cost.CacheWrite > 0,
+				ReasoningLevels:         parsedLevels,
+				Pricing:                 pricing,
 			}
 			if len(meta.ReasoningLevels) == 0 {
 				meta.ReasoningLevels = DefaultReasoningLevels(meta)
