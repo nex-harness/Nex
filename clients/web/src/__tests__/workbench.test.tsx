@@ -1722,10 +1722,30 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       ],
     });
     rerender(<App />);
-    expect(screen.getByTestId('memory-title-input')).toBeTruthy();
-    expect(screen.getByTestId('memory-auto-extract-toggle')).toBeTruthy();
+    // No permanent inline form on the page; editing/creating uses a modal with Markdown preview.
+    expect(screen.queryByTestId('memory-title-input')).toBeNull();
+    expect(screen.getByTestId('memory-auto-extract-toggle').getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByTestId('memory-auto-dream-toggle').getAttribute('aria-checked')).toBe('true');
     expect(screen.getByTestId('memory-model-select')).toBeTruthy();
     expect(screen.getByText('纯 Go 静态构建')).toBeTruthy();
+
+    // Expand inline Markdown preview on a memory card
+    fireEvent.click(screen.getByTestId('memory-preview-btn-mem_1'));
+    expect(screen.getByTestId('memory-rendered-preview-mem_1')).toBeTruthy();
+
+    // Click edit on mem_1 -> opens modal prefilled with that memory and supports Edit/Preview tabs
+    fireEvent.click(screen.getByTestId('memory-edit-btn-mem_1'));
+    expect((screen.getByTestId('memory-title-input') as HTMLInputElement).value).toBe('纯 Go 静态构建');
+    fireEvent.click(screen.getByTestId('memory-editor-tab-preview'));
+    expect(screen.getByTestId('memory-editor-preview')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('memory-editor-modal')).toBeNull();
+
+    // New memory button opens a clean creation modal
+    fireEvent.click(screen.getByTestId('memory-new-btn'));
+    expect((screen.getByTestId('memory-title-input') as HTMLInputElement).value).toBe('');
+    fireEvent.keyDown(window, { key: 'Escape' });
+
     fireEvent.click(screen.getByTestId('consolidate-memories-btn'));
     await waitFor(() => expect(consolidateSpy).toHaveBeenCalledTimes(1));
   });

@@ -334,7 +334,7 @@ func DefaultUserPreferences() UserPreferences {
 		ShowLiveProcess:              false,
 		AutoArchiveAfterDays:         30,
 		CronAutoArchiveAfterDays:     7,
-		MemoryAutoExtract:            false,
+		MemoryAutoExtract:            true,
 		MemoryAutoDream:              true,
 		MemoryArchiveRetentionDays:   60,
 		MemoryProviderID:             "",

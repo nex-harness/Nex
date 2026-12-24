@@ -2,7 +2,7 @@ import { formatEffortLabel, resolveEffortLevels } from '../core/effort';
 import { acpCatalogAllRunners } from '../core/acp';
 import { formatMsg, type LocaleCode } from '../i18n/messages';
 import type { MessageKey } from '../i18n/locales/en-US';
-import { ChevronRight, History, LoaderCircle, MessageSquarePlus, Pencil, Pin, Play, RefreshCw, RotateCcw, Search, Sparkles, Trash2, X } from 'lucide-react';
+import { ChevronRight, Eye, History, LoaderCircle, MessageSquarePlus, Pencil, Pin, Play, Plus, RotateCcw, Search, Sparkles, Trash2, X } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '../core/protocol';
 import { useNexStore } from '../core/store';
@@ -15,7 +15,7 @@ import type {
   ThinkingEffort,
   UserPreferences,
 } from '../core/types';
-import { CodeEditorWithHighlight, HighlightedCode } from './MarkdownRenderer';
+import { CodeEditorWithHighlight, HighlightedCode, MarkdownRenderer } from './MarkdownRenderer';
 import { MCPManagerSection } from './SettingsMCP';
 import { SkillsManagerSection } from './SettingsSkills';
 import {
@@ -1946,6 +1946,9 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
     consolidateMemories,
   } = useNexStore();
 
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editorMode, setEditorMode] = useState<'edit' | 'preview'>('edit');
+  const [savingMemory, setSavingMemory] = useState(false);
   const [editingId, setEditingId] = useState('');
   const [editingWorkspacePath, setEditingWorkspacePath] = useState('');
   const [editingProjectKey, setEditingProjectKey] = useState('');
@@ -1956,11 +1959,13 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
   const [pinned, setPinned] = useState(false);
   const [anchorsInput, setAnchorsInput] = useState('');
   const [ttlDaysInput, setTtlDaysInput] = useState('');
+
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [cardViewMode, setCardViewMode] = useState<'rendered' | 'raw'>('rendered');
   const [filterStatus, setFilterStatus] = useState<'active' | 'dormant' | 'archived'>('active');
   const [filterScope, setFilterScope] = useState<'all' | 'global' | 'project'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [consolidating, setConsolidating] = useState(false);
-  const [sweeping, setSweeping] = useState(false);
   const [logs, setLogs] = useState<MemoryConsolidationLog[]>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [undoingLogId, setUndoingLogId] = useState('');
@@ -1978,12 +1983,24 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
     void loadConsolidationLogs();
   }, [memories.length]);
 
+  useEffect(() => {
+    if (!modalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [modalOpen]);
+
   const enabledProviderIds = new Set(providers.filter((p) => p.enabled).map((p) => p.id));
   const selectableModels = models.filter((m) => enabledProviderIds.size === 0 || enabledProviderIds.has(m.provider_id));
   const currentMemModelValue =
     preferences.memory_provider_id && preferences.memory_model_id
       ? `${preferences.memory_provider_id}::${preferences.memory_model_id}`
       : '';
+  const autoExtractEnabled = preferences.memory_auto_extract !== false;
   const autoDreamEnabled = preferences.memory_auto_dream !== false;
   const archiveRetentionDays =
     typeof preferences.memory_archive_retention_days === 'number' ? preferences.memory_archive_retention_days : 60;
@@ -2026,40 +2043,33 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
     }
   };
 
-  const runAgingSweep = async () => {
-    if (sweeping) return;
-    setSweeping(true);
-    try {
-      const rep = await apiFetch<{ demoted_dormant: number; archived: number }>('/api/v1/memories/sweep', {
-        method: 'POST',
-      });
-      await refreshRegistries();
-      onFlash(
-        formatMsg(locale, 'capabilities.memorySweepDone', {
-          dormant: rep?.demoted_dormant ?? 0,
-          archived: rep?.archived ?? 0,
-        }),
-      );
-    } catch (err) {
-      onFlash(formatMsg(locale, 'capabilities.consolidationFailed', { v: err instanceof Error ? err.message : String(err) }));
-    } finally {
-      setSweeping(false);
-    }
-  };
-
   const resetForm = () => {
     setEditingId('');
     setEditingWorkspacePath('');
     setEditingProjectKey('');
+    setScope('global');
+    setCategory('preference');
     setTitle('');
     setContent('');
     setPinned(false);
     setAnchorsInput('');
     setTtlDaysInput('');
+    setEditorMode('edit');
+  };
+
+  const closeModal = () => {
+    setModalOpen(false);
+    resetForm();
+  };
+
+  const openCreateModal = () => {
+    resetForm();
+    setModalOpen(true);
   };
 
   const saveMemory = async () => {
-    if (!title.trim() || !content.trim()) return;
+    if (!title.trim() || !content.trim() || savingMemory) return;
+    setSavingMemory(true);
     const anchors = anchorsInput
       .split(',')
       .map((s) => s.trim())
@@ -2087,13 +2097,15 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
           ttl_expires_at: ttlExpiresAt || undefined,
         }),
       });
-      resetForm();
+      closeModal();
       await refreshRegistries();
       onFlash(formatMsg(locale, 'capabilities.memorySavedAndSyncedTo'));
     } catch (err) {
       onFlash(
         formatMsg(locale, 'capabilities.memorySaveFailed', { v: err instanceof Error ? err.message : String(err) }),
       );
+    } finally {
+      setSavingMemory(false);
     }
   };
 
@@ -2116,6 +2128,8 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
     } else {
       setTtlDaysInput('');
     }
+    setEditorMode('edit');
+    setModalOpen(true);
   };
 
   const togglePin = async (m: (typeof memories)[number]) => {
@@ -2136,7 +2150,10 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
     const suffix = hard ? '?hard=true' : '';
     await apiFetch(`/api/v1/memories/${encodeURIComponent(id)}${suffix}`, { method: 'DELETE' });
     if (editingId === id) {
-      resetForm();
+      closeModal();
+    }
+    if (expandedId === id) {
+      setExpandedId(null);
     }
     await refreshRegistries();
   };
@@ -2188,54 +2205,40 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
     );
   });
 
+  const toggleExpand = (id: string) => {
+    setExpandedId((prev) => (prev === id ? null : id));
+  };
+
   return (
     <div className="space-y-6">
-      {/* Memory Engine Automation, Aging & Silent Dream Consolidation Card */}
+      {/* Memory Engine Automation, Model & Consolidation Card */}
       <SettingsGroupCard>
-        <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <div className="text-ui-base font-medium text-foreground">
-              {formatMsg(locale, 'capabilities.backgroundAutoExtraction')}
-            </div>
-            <p className="text-ui-xs text-foreground-subtlest">
-              {formatMsg(locale, 'capabilities.asynchronouslyDistillsDurablePreferencesConventions')}
-            </p>
-          </div>
-          <label className="inline-flex cursor-pointer items-center gap-2 text-ui-sm text-foreground">
-            <input
-              type="checkbox"
-              data-testid="memory-auto-extract-toggle"
-              checked={Boolean(preferences.memory_auto_extract)}
-              onChange={(e) => void saveMemoryPreferences({ memory_auto_extract: e.target.checked })}
-              className="size-4 accent-brand-blue"
-            />
-            <span>{preferences.memory_auto_extract ? formatMsg(locale, 'common.enabled') : formatMsg(locale, 'common.disabled')}</span>
-          </label>
-        </div>
+        <SettingsRow
+          label={formatMsg(locale, 'capabilities.backgroundAutoExtraction')}
+          description={formatMsg(locale, 'capabilities.asynchronouslyDistillsDurablePreferencesConventions')}
+        >
+          <Toggle
+            testId="memory-auto-extract-toggle"
+            checked={autoExtractEnabled}
+            label={formatMsg(locale, 'capabilities.backgroundAutoExtraction')}
+            onChange={(next) => void saveMemoryPreferences({ memory_auto_extract: next })}
+          />
+        </SettingsRow>
 
-        <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border px-5 py-4">
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <div className="text-ui-base font-medium text-foreground">
-              {formatMsg(locale, 'capabilities.silentAutoDream')}
-            </div>
-            <p className="text-ui-xs text-foreground-subtlest">
-              {formatMsg(locale, 'capabilities.silentAutoDreamDesc')}
-            </p>
-          </div>
-          <label className="inline-flex cursor-pointer items-center gap-2 text-ui-sm text-foreground">
-            <input
-              type="checkbox"
-              data-testid="memory-auto-dream-toggle"
-              checked={autoDreamEnabled}
-              onChange={(e) => void saveMemoryPreferences({ memory_auto_dream: e.target.checked })}
-              className="size-4 accent-brand-blue"
-            />
-            <span>{autoDreamEnabled ? formatMsg(locale, 'common.enabled') : formatMsg(locale, 'common.disabled')}</span>
-          </label>
-        </div>
+        <SettingsRow
+          label={formatMsg(locale, 'capabilities.silentAutoDream')}
+          description={formatMsg(locale, 'capabilities.silentAutoDreamDesc')}
+        >
+          <Toggle
+            testId="memory-auto-dream-toggle"
+            checked={autoDreamEnabled}
+            label={formatMsg(locale, 'capabilities.silentAutoDream')}
+            onChange={(next) => void saveMemoryPreferences({ memory_auto_dream: next })}
+          />
+        </SettingsRow>
 
         <div className="flex flex-wrap items-end justify-between gap-4 border-t border-border px-5 py-4">
-          <div className="min-w-[200px] flex-1">
+          <div className="min-w-[240px] flex-1">
             <Field
               label={formatMsg(locale, 'capabilities.dedicatedModelForExtractionConsolidation')}
               description={formatMsg(locale, 'capabilities.optionalFastLowCostModel')}
@@ -2254,7 +2257,7 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
                 }}
                 className={settingsSelectClass}
               >
-                <option value="">{formatMsg(locale, 'capabilities.followActiveSessionModel')}</option>
+                <option value="">{formatMsg(locale, 'capabilities.memoryModelAuto')}</option>
                 {selectableModels.map((m) => (
                   <option key={`${m.provider_id}::${m.id}`} value={`${m.provider_id}::${m.id}`}>
                     {m.display_name || m.id} ({m.provider_id})
@@ -2264,7 +2267,7 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
             </Field>
           </div>
 
-          <div className="w-44">
+          <div className="w-40">
             <Field
               label={formatMsg(locale, 'capabilities.memoryArchiveRetention')}
               description={formatMsg(locale, 'capabilities.memoryArchiveRetentionDesc')}
@@ -2282,16 +2285,7 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
             </Field>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              disabled={sweeping}
-              onClick={() => void runAgingSweep()}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-45"
-            >
-              <RefreshCw className={`size-3.5 text-foreground-subtle ${sweeping ? 'animate-spin' : ''}`} />
-              <span>{formatMsg(locale, 'capabilities.memorySweepNow')}</span>
-            </button>
+          <div className="flex shrink-0 items-center">
             <button
               type="button"
               data-testid="consolidate-memories-btn"
@@ -2319,109 +2313,7 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
         </div>
       </SettingsGroupCard>
 
-      {/* Add / Edit Memory Card */}
-      <SettingsGroupCard>
-        <div className="grid grid-cols-1 gap-4 px-5 py-4 sm:grid-cols-3">
-          <Field label={formatMsg(locale, 'capabilities.scope')}>
-            <select
-              value={scope}
-              onChange={(e) => setScope(e.target.value as 'global' | 'project')}
-              className={settingsSelectClass}
-            >
-              <option value="global">{formatMsg(locale, 'capabilities.globalAllWorkspaces')}</option>
-              <option value="project">{formatMsg(locale, 'capabilities.currentProject')}</option>
-            </select>
-          </Field>
-          <Field label={formatMsg(locale, 'capabilities.category')}>
-            <select
-              value={category}
-              onChange={(e) => setCategory(e.target.value as 'preference' | 'architecture' | 'convention' | 'fact')}
-              className={settingsSelectClass}
-            >
-              <option value="preference">{formatMsg(locale, 'capabilities.preference')}</option>
-              <option value="convention">{formatMsg(locale, 'capabilities.convention')}</option>
-              <option value="architecture">{formatMsg(locale, 'capabilities.architecture')}</option>
-              <option value="fact">{formatMsg(locale, 'capabilities.fact')}</option>
-            </select>
-          </Field>
-          <Field label={formatMsg(locale, 'common.title2')}>
-            <input
-              data-testid="memory-title-input"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder={formatMsg(locale, 'capabilities.eGPreferCgoEnabled')}
-              className={settingsInputClass}
-            />
-          </Field>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 border-t border-border px-5 py-3.5 sm:grid-cols-3">
-          <div className="sm:col-span-2">
-            <Field label={formatMsg(locale, 'capabilities.memoryAnchors')}>
-              <input
-                value={anchorsInput}
-                onChange={(e) => setAnchorsInput(e.target.value)}
-                placeholder={formatMsg(locale, 'capabilities.memoryAnchorsPlaceholder')}
-                className={settingsMonoInputClass}
-              />
-            </Field>
-          </div>
-          <Field label={formatMsg(locale, 'capabilities.memoryTtlDays')}>
-            <input
-              type="number"
-              min={1}
-              value={ttlDaysInput}
-              onChange={(e) => setTtlDaysInput(e.target.value)}
-              placeholder={formatMsg(locale, 'capabilities.memoryTtlPlaceholder')}
-              className={settingsInputClass}
-            />
-          </Field>
-        </div>
-
-        <div className="space-y-3 border-t border-border px-5 py-4">
-          <Field label={formatMsg(locale, 'capabilities.memoryContent')}>
-            <CodeEditorWithHighlight
-              testId="memory-content-editor"
-              rows={4}
-              language="markdown"
-              value={content}
-              onChange={setContent}
-              placeholder={formatMsg(locale, 'capabilities.conciseFactOrPreferenceRecalled')}
-            />
-          </Field>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="inline-flex cursor-pointer items-center gap-2 text-ui-xs text-foreground-subtle">
-              <input
-                type="checkbox"
-                checked={pinned}
-                onChange={(e) => setPinned(e.target.checked)}
-                className="size-3.5 accent-brand-blue"
-              />
-              <span>{formatMsg(locale, 'capabilities.memoryPinLabel')}</span>
-            </label>
-            <div className="flex items-center gap-2">
-              {editingId && (
-                <button
-                  type="button"
-                  onClick={resetForm}
-                  className="h-8 rounded-lg border border-border px-3 text-ui-sm text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
-                >
-                  {formatMsg(locale, 'capabilities.cancelEdit')}
-                </button>
-              )}
-              <SaveButton
-                label={
-                  editingId
-                    ? formatMsg(locale, 'capabilities.updateMemory')
-                    : formatMsg(locale, 'capabilities.saveMemory')
-                }
-                onClick={() => void saveMemory()}
-              />
-            </div>
-          </div>
-        </div>
-      </SettingsGroupCard>
-
+      {/* Saved Memories Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <SectionHeading
@@ -2453,7 +2345,7 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={formatMsg(locale, 'capabilities.filterMemories')}
-              className="h-7 w-44 rounded-lg border border-border bg-input pl-8 pr-2.5 text-ui-xs text-foreground placeholder-foreground-subtlest"
+              className="h-8 w-44 rounded-lg border border-border bg-input pl-8 pr-2.5 text-ui-xs text-foreground placeholder-foreground-subtlest"
             />
           </div>
           <div className="inline-flex rounded-lg border border-border bg-surface p-0.5 text-ui-xs">
@@ -2474,9 +2366,19 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            data-testid="memory-new-btn"
+            onClick={openCreateModal}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 text-ui-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+          >
+            <Plus className="size-3.5" />
+            <span>{formatMsg(locale, 'capabilities.newMemory')}</span>
+          </button>
         </div>
       </div>
 
+      {/* Saved Memories List with Expandable Markdown Preview */}
       <SettingsGroupCard>
         {visibleMemories.length === 0 ? (
           <EmptyRow>
@@ -2488,94 +2390,188 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
             const vitalityPct = Math.round((typeof m.vitality === 'number' ? m.vitality : 1) * 100);
             const isRecoverable = st === 'dormant' || st === 'archived' || st === 'superseded';
             const isArchivedView = filterStatus === 'archived';
+            const isExpanded = expandedId === m.id;
+            const remainingTtlDays =
+              m.ttl_expires_at && m.ttl_expires_at > Date.now()
+                ? Math.max(1, Math.ceil((m.ttl_expires_at - Date.now()) / (24 * 60 * 60 * 1000)))
+                : 0;
+
             return (
-              <div key={m.id} className="flex items-start justify-between gap-3 px-5 py-3.5">
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-ui-base font-medium text-foreground">{m.title}</span>
-                    {m.pinned ? <MetaBadge>{formatMsg(locale, 'capabilities.memoryPinned')}</MetaBadge> : null}
-                    <MetaBadge mono>{m.id}</MetaBadge>
-                    <MetaBadge mono>{m.scope}</MetaBadge>
-                    <MetaBadge mono>{m.category}</MetaBadge>
-                    <MetaBadge mono>{formatMsg(locale, 'capabilities.memoryVitality', { pct: vitalityPct })}</MetaBadge>
-                    {(m.hit_count ?? 0) > 0 ? (
-                      <MetaBadge mono>{formatMsg(locale, 'capabilities.memoryHits', { count: m.hit_count ?? 0 })}</MetaBadge>
-                    ) : null}
-                    {(m.reinforce_count ?? 0) > 0 ? (
-                      <MetaBadge mono>{formatMsg(locale, 'capabilities.memoryReinforced', { count: m.reinforce_count ?? 0 })}</MetaBadge>
-                    ) : null}
-                    {m.stale_reason ? (
-                      <MetaBadge>{formatMsg(locale, 'capabilities.memoryStaleBadge', { reason: m.stale_reason })}</MetaBadge>
-                    ) : null}
-                    {m.superseded_by ? (
-                      <MetaBadge mono>{formatMsg(locale, 'capabilities.memorySupersededBy', { id: m.superseded_by })}</MetaBadge>
-                    ) : null}
-                  </div>
-                  <p className="whitespace-pre-wrap text-ui-sm text-foreground-subtle">{m.content}</p>
-                  {m.project_key || m.workspace_path ? (
-                    <p className="font-mono text-ui-xs text-foreground-subtlest">{m.project_key || m.workspace_path}</p>
-                  ) : null}
-                  {Array.isArray(m.anchors) && m.anchors.length > 0 ? (
-                    <p className="font-mono text-ui-xs text-foreground-subtlest">anchors: {m.anchors.join(', ')}</p>
-                  ) : null}
-                </div>
-                <div className="flex shrink-0 items-center gap-1">
+              <div key={m.id} data-testid={`memory-row-${m.id}`} className="px-5 py-3.5">
+                <div className="flex items-start justify-between gap-3">
                   <button
                     type="button"
-                    onClick={() => void togglePin(m)}
-                    aria-label={
-                      m.pinned
-                        ? formatMsg(locale, 'capabilities.memoryUnpin')
-                        : formatMsg(locale, 'capabilities.memoryPin')
-                    }
-                    title={
-                      m.pinned
-                        ? formatMsg(locale, 'capabilities.memoryUnpin')
-                        : formatMsg(locale, 'capabilities.memoryPin')
-                    }
-                    className={`flex size-7 items-center justify-center rounded-md transition-colors hover:bg-hover ${
-                      m.pinned ? 'text-brand-blue' : 'text-foreground-subtlest hover:text-foreground'
-                    }`}
+                    onClick={() => toggleExpand(m.id)}
+                    className="flex min-w-0 flex-1 items-start gap-2 text-left"
                   >
-                    <Pin className="size-3.5" />
+                    <ChevronRight
+                      className={`mt-1 size-3.5 shrink-0 text-foreground-subtlest transition-transform ${
+                        isExpanded ? 'rotate-90' : ''
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-ui-base font-medium text-foreground">{m.title}</span>
+                        {m.pinned ? <MetaBadge>{formatMsg(locale, 'capabilities.memoryPinned')}</MetaBadge> : null}
+                        <MetaBadge mono>{m.scope}</MetaBadge>
+                        <MetaBadge mono>{m.category}</MetaBadge>
+                        <MetaBadge mono>{formatMsg(locale, 'capabilities.memoryVitality', { pct: vitalityPct })}</MetaBadge>
+                        {(m.hit_count ?? 0) > 0 ? (
+                          <MetaBadge mono>{formatMsg(locale, 'capabilities.memoryHits', { count: m.hit_count ?? 0 })}</MetaBadge>
+                        ) : null}
+                        {(m.reinforce_count ?? 0) > 0 ? (
+                          <MetaBadge mono>{formatMsg(locale, 'capabilities.memoryReinforced', { count: m.reinforce_count ?? 0 })}</MetaBadge>
+                        ) : null}
+                        {remainingTtlDays > 0 ? (
+                          <MetaBadge mono>{formatMsg(locale, 'capabilities.memoryExpiresInDays', { days: remainingTtlDays })}</MetaBadge>
+                        ) : null}
+                        {m.stale_reason ? (
+                          <MetaBadge>{formatMsg(locale, 'capabilities.memoryStaleBadge', { reason: m.stale_reason })}</MetaBadge>
+                        ) : null}
+                        {m.superseded_by ? (
+                          <MetaBadge mono>{formatMsg(locale, 'capabilities.memorySupersededBy', { id: m.superseded_by })}</MetaBadge>
+                        ) : null}
+                      </div>
+                      {!isExpanded ? (
+                        <p className="line-clamp-2 text-ui-sm text-foreground-subtle">{m.content}</p>
+                      ) : null}
+                    </div>
                   </button>
-                  {isRecoverable ? (
+                  <div className="flex shrink-0 items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => void restoreMemory(m.id)}
-                      aria-label={formatMsg(locale, 'capabilities.memoryRestore')}
-                      title={formatMsg(locale, 'capabilities.memoryRestore')}
+                      data-testid={`memory-preview-btn-${m.id}`}
+                      onClick={() => toggleExpand(m.id)}
+                      aria-label={
+                        isExpanded
+                          ? formatMsg(locale, 'capabilities.memoryCollapsePreview')
+                          : formatMsg(locale, 'capabilities.memoryPreviewToggle')
+                      }
+                      title={
+                        isExpanded
+                          ? formatMsg(locale, 'capabilities.memoryCollapsePreview')
+                          : formatMsg(locale, 'capabilities.memoryPreviewToggle')
+                      }
+                      className={`flex size-7 items-center justify-center rounded-md transition-colors hover:bg-hover ${
+                        isExpanded ? 'text-brand-blue' : 'text-foreground-subtlest hover:text-foreground'
+                      }`}
+                    >
+                      <Eye className="size-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void togglePin(m)}
+                      aria-label={
+                        m.pinned
+                          ? formatMsg(locale, 'capabilities.memoryUnpin')
+                          : formatMsg(locale, 'capabilities.memoryPin')
+                      }
+                      title={
+                        m.pinned
+                          ? formatMsg(locale, 'capabilities.memoryUnpin')
+                          : formatMsg(locale, 'capabilities.memoryPin')
+                      }
+                      className={`flex size-7 items-center justify-center rounded-md transition-colors hover:bg-hover ${
+                        m.pinned ? 'text-brand-blue' : 'text-foreground-subtlest hover:text-foreground'
+                      }`}
+                    >
+                      <Pin className="size-3.5" />
+                    </button>
+                    {isRecoverable ? (
+                      <button
+                        type="button"
+                        onClick={() => void restoreMemory(m.id)}
+                        aria-label={formatMsg(locale, 'capabilities.memoryRestore')}
+                        title={formatMsg(locale, 'capabilities.memoryRestore')}
+                        className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground"
+                      >
+                        <RotateCcw className="size-3.5" />
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      data-testid={`memory-edit-btn-${m.id}`}
+                      onClick={() => startEdit(m)}
+                      aria-label={formatMsg(locale, 'capabilities.editMemory')}
+                      title={formatMsg(locale, 'capabilities.editMemory')}
                       className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground"
                     >
-                      <RotateCcw className="size-3.5" />
+                      <Pencil className="size-3.5" />
                     </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    onClick={() => startEdit(m)}
-                    aria-label={formatMsg(locale, 'capabilities.editMemory')}
-                    className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground"
-                  >
-                    <Pencil className="size-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void removeMemory(m.id, isArchivedView)}
-                    aria-label={
-                      isArchivedView
-                        ? formatMsg(locale, 'capabilities.memoryDeletePermanent')
-                        : formatMsg(locale, 'capabilities.deleteMemory')
-                    }
-                    title={
-                      isArchivedView
-                        ? formatMsg(locale, 'capabilities.memoryDeletePermanent')
-                        : formatMsg(locale, 'capabilities.deleteMemory')
-                    }
-                    className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-destructive-surface hover:text-destructive-surface-fg"
-                  >
-                    <Trash2 className="size-4" />
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => void removeMemory(m.id, isArchivedView)}
+                      aria-label={
+                        isArchivedView
+                          ? formatMsg(locale, 'capabilities.memoryDeletePermanent')
+                          : formatMsg(locale, 'capabilities.deleteMemory')
+                      }
+                      title={
+                        isArchivedView
+                          ? formatMsg(locale, 'capabilities.memoryDeletePermanent')
+                          : formatMsg(locale, 'capabilities.deleteMemory')
+                      }
+                      className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-destructive-surface hover:text-destructive-surface-fg"
+                    >
+                      <Trash2 className="size-4" />
+                    </button>
+                  </div>
                 </div>
+
+                {isExpanded ? (
+                  <div className="mt-3 space-y-2.5 border-t border-border/60 pt-3 pl-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-ui-xs text-foreground-subtlest">
+                        <span>{m.id}</span>
+                        {m.project_key || m.workspace_path ? (
+                          <span className="break-all">{m.project_key || m.workspace_path}</span>
+                        ) : null}
+                        {Array.isArray(m.anchors) && m.anchors.length > 0 ? (
+                          <span className="break-all">anchors: {m.anchors.join(', ')}</span>
+                        ) : null}
+                      </div>
+                      <div className="inline-flex rounded-lg border border-border bg-surface p-0.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setCardViewMode('rendered')}
+                          className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
+                            cardViewMode === 'rendered'
+                              ? 'bg-popover text-foreground shadow-xs'
+                              : 'text-foreground-subtle hover:text-foreground'
+                          }`}
+                        >
+                          {formatMsg(locale, 'capabilities.memoryRenderedView')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCardViewMode('raw')}
+                          className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
+                            cardViewMode === 'raw'
+                              ? 'bg-popover text-foreground shadow-xs'
+                              : 'text-foreground-subtle hover:text-foreground'
+                          }`}
+                        >
+                          {formatMsg(locale, 'capabilities.memoryRawView')}
+                        </button>
+                      </div>
+                    </div>
+
+                    {cardViewMode === 'rendered' ? (
+                      <div
+                        data-testid={`memory-rendered-preview-${m.id}`}
+                        className="max-h-96 overflow-y-auto rounded-lg border border-border bg-surface/60 px-4 py-3 text-ui-sm"
+                      >
+                        <MarkdownRenderer content={m.content} streaming={false} />
+                      </div>
+                    ) : (
+                      <HighlightedCode
+                        code={m.content}
+                        language="markdown"
+                        className="max-h-96 text-ui-xs"
+                      />
+                    )}
+                  </div>
+                ) : null}
               </div>
             );
           })
@@ -2639,6 +2635,188 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
           </div>
         ) : null}
       </SettingsGroupCard>
+
+      {/* Create / Edit Memory Modal with Markdown Editor & Preview */}
+      {modalOpen && (
+        <div
+          data-testid="memory-editor-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          onClick={closeModal}
+        >
+          <div
+            className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border bg-popover shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-border px-5 py-3.5">
+              <div className="flex items-center gap-2">
+                <h3 className="text-ui-base font-semibold text-foreground">
+                  {editingId
+                    ? formatMsg(locale, 'capabilities.editMemory')
+                    : formatMsg(locale, 'capabilities.newMemory')}
+                </h3>
+                {editingId ? <MetaBadge mono>{editingId}</MetaBadge> : null}
+              </div>
+              <button
+                type="button"
+                onClick={closeModal}
+                aria-label={formatMsg(locale, 'common.close')}
+                className="flex size-7 items-center justify-center rounded-md text-foreground-subtle hover:bg-hover hover:text-foreground"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4 overflow-y-auto px-5 py-4">
+              <Field label={formatMsg(locale, 'common.title2')}>
+                <input
+                  data-testid="memory-title-input"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder={formatMsg(locale, 'capabilities.eGPreferCgoEnabled')}
+                  className={settingsInputClass}
+                />
+              </Field>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Field label={formatMsg(locale, 'capabilities.scope')}>
+                  <select
+                    value={scope}
+                    onChange={(e) => setScope(e.target.value as 'global' | 'project')}
+                    className={settingsSelectClass}
+                  >
+                    <option value="global">{formatMsg(locale, 'capabilities.globalAllWorkspaces')}</option>
+                    <option value="project">{formatMsg(locale, 'capabilities.currentProject')}</option>
+                  </select>
+                </Field>
+                <Field label={formatMsg(locale, 'capabilities.category')}>
+                  <select
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value as 'preference' | 'architecture' | 'convention' | 'fact')}
+                    className={settingsSelectClass}
+                  >
+                    <option value="preference">{formatMsg(locale, 'capabilities.preference')}</option>
+                    <option value="convention">{formatMsg(locale, 'capabilities.convention')}</option>
+                    <option value="architecture">{formatMsg(locale, 'capabilities.architecture')}</option>
+                    <option value="fact">{formatMsg(locale, 'capabilities.fact')}</option>
+                  </select>
+                </Field>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-ui-xs text-foreground-subtle">
+                    {formatMsg(locale, 'capabilities.memoryContent')}
+                  </span>
+                  <div className="inline-flex rounded-lg border border-border bg-surface p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      data-testid="memory-editor-tab-edit"
+                      onClick={() => setEditorMode('edit')}
+                      className={`rounded-md px-2.5 py-0.5 font-medium transition-colors ${
+                        editorMode === 'edit'
+                          ? 'bg-popover text-foreground shadow-xs'
+                          : 'text-foreground-subtle hover:text-foreground'
+                      }`}
+                    >
+                      {formatMsg(locale, 'capabilities.memoryEditorTabEdit')}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="memory-editor-tab-preview"
+                      onClick={() => setEditorMode('preview')}
+                      className={`rounded-md px-2.5 py-0.5 font-medium transition-colors ${
+                        editorMode === 'preview'
+                          ? 'bg-popover text-foreground shadow-xs'
+                          : 'text-foreground-subtle hover:text-foreground'
+                      }`}
+                    >
+                      {formatMsg(locale, 'capabilities.memoryEditorTabPreview')}
+                    </button>
+                  </div>
+                </div>
+
+                {editorMode === 'edit' ? (
+                  <CodeEditorWithHighlight
+                    testId="memory-content-editor"
+                    rows={8}
+                    language="markdown"
+                    value={content}
+                    onChange={setContent}
+                    placeholder={formatMsg(locale, 'capabilities.conciseFactOrPreferenceRecalled')}
+                  />
+                ) : (
+                  <div
+                    data-testid="memory-editor-preview"
+                    className="min-h-[192px] max-h-80 overflow-y-auto rounded-lg border border-border bg-surface/60 px-4 py-3 text-ui-sm"
+                  >
+                    {content.trim() ? (
+                      <MarkdownRenderer content={content} streaming={false} />
+                    ) : (
+                      <p className="text-foreground-subtlest">
+                        {formatMsg(locale, 'capabilities.memoryPreviewEmpty')}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="sm:col-span-2">
+                  <Field label={formatMsg(locale, 'capabilities.memoryAnchors')}>
+                    <input
+                      value={anchorsInput}
+                      onChange={(e) => setAnchorsInput(e.target.value)}
+                      placeholder={formatMsg(locale, 'capabilities.memoryAnchorsPlaceholder')}
+                      className={settingsMonoInputClass}
+                    />
+                  </Field>
+                </div>
+                <Field label={formatMsg(locale, 'capabilities.memoryTtlDays')}>
+                  <input
+                    type="number"
+                    min={1}
+                    value={ttlDaysInput}
+                    onChange={(e) => setTtlDaysInput(e.target.value)}
+                    placeholder={formatMsg(locale, 'capabilities.memoryTtlPlaceholder')}
+                    className={settingsInputClass}
+                  />
+                </Field>
+              </div>
+
+              <label className="inline-flex cursor-pointer items-center gap-2 text-ui-xs text-foreground-subtle">
+                <input
+                  type="checkbox"
+                  checked={pinned}
+                  onChange={(e) => setPinned(e.target.checked)}
+                  className="size-3.5 accent-brand-blue"
+                />
+                <span>{formatMsg(locale, 'capabilities.memoryPinLabel')}</span>
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
+              <button
+                type="button"
+                onClick={closeModal}
+                className="h-8 rounded-lg border border-border px-3.5 text-ui-sm text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+              >
+                {formatMsg(locale, 'common.cancel')}
+              </button>
+              <button
+                type="button"
+                data-testid="memory-save-btn"
+                disabled={savingMemory || !title.trim() || !content.trim()}
+                onClick={() => void saveMemory()}
+                className="h-8 rounded-lg bg-primary px-3.5 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {editingId
+                  ? formatMsg(locale, 'capabilities.updateMemory')
+                  : formatMsg(locale, 'capabilities.saveMemory')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
