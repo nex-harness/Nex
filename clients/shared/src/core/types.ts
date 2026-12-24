@@ -314,6 +314,56 @@ export interface DiscoveredSkill {
   workspace_overrides?: Record<string, boolean>;
 }
 
+export type ExternalSessionSource = 'claude' | 'codex' | 'pi' | 'zcode';
+
+export interface ExternalDiscoveredSession {
+  id: string;
+  source: ExternalSessionSource;
+  file_path: string;
+  title: string;
+  workspace_path?: string;
+  model?: string;
+  message_count: number;
+  created_at: number;
+  updated_at: number;
+  file_size: number;
+  archived?: boolean;
+}
+
+export interface ExternalSkill {
+  name: string;
+  dir_name: string;
+  description: string;
+  agent: 'claude' | 'codex' | 'pi' | 'zcode' | 'agents' | 'cursor' | 'gemini' | 'opencode' | string;
+  source_scope: 'user' | 'workspace' | string;
+  source_kind: string;
+  source_path: string;
+  file_path: string;
+  is_dir: boolean;
+  has_scripts?: boolean;
+  has_references?: boolean;
+  has_assets?: boolean;
+  exists_in_global: boolean;
+  exists_in_workspace: boolean;
+}
+
+export interface ImportedSkillOutcome {
+  name: string;
+  source_path: string;
+  target_path?: string;
+  status: 'imported' | 'skipped' | 'error';
+  reason?: string;
+}
+
+export interface ImportSkillsResult {
+  target_scope: string;
+  target_dir: string;
+  imported_count: number;
+  skipped_count: number;
+  failed_count: number;
+  items: ImportedSkillOutcome[];
+}
+
 export interface WorkflowRecord {
   id: string;
   name: string;

@@ -81,8 +81,12 @@ const (
 	TypeStorageOptimizeReply = "storage.optimize_reply"
 	TypeMCPRemoteCall        = "mcp.remote_call"
 	TypeMCPRemoteResult      = "mcp.remote_result"
-	TypeSkillsDiscover       = "skills.discover"
-	TypeMCPDiscover          = "mcp.discover"
+	TypeSkillsDiscover           = "skills.discover"
+	TypeSkillsExternalDiscover   = "skills.external_discover"
+	TypeSkillsImport             = "skills.import"
+	TypeExternalSessionsDiscover = "sessions.external_discover"
+	TypeExternalSessionRead      = "sessions.external_read"
+	TypeMCPDiscover              = "mcp.discover"
 	TypeACPProbe             = "acp.probe"
 	TypeACPLogin             = "acp.login"
 	TypeACPInstall           = "acp.install"
@@ -922,6 +926,40 @@ type MCPRemoteResultPayload struct {
 // SkillsDiscoverPayload asks a Runner to scan its user & workspace skill directories.
 type SkillsDiscoverPayload struct {
 	WorkspacePath string `json:"workspace_path,omitempty"`
+}
+
+// SkillsExternalDiscoverPayload asks a Runner to scan external agent skill directories
+// (Claude, Codex, Pi, .agents, Cursor, Gemini, OpenCode).
+type SkillsExternalDiscoverPayload struct {
+	WorkspacePath string `json:"workspace_path,omitempty"`
+}
+
+// SkillImportItemPayload identifies one external skill to copy into Nex.
+type SkillImportItemPayload struct {
+	SourcePath string `json:"source_path"`
+	TargetName string `json:"target_name,omitempty"`
+}
+
+// SkillsImportPayload asks a Runner to copy selected external agent skills into
+// ~/.nex/skills (global) or <workspace>/.nex/skills (workspace).
+type SkillsImportPayload struct {
+	TargetScope   string                   `json:"target_scope"` // "global" | "workspace"
+	WorkspacePath string                   `json:"workspace_path,omitempty"`
+	Overwrite     bool                     `json:"overwrite,omitempty"`
+	Items         []SkillImportItemPayload `json:"items"`
+}
+
+// ExternalSessionsDiscoverPayload asks a Runner to scan local Claude, Codex, and Pi session logs.
+type ExternalSessionsDiscoverPayload struct {
+	Source        string `json:"source,omitempty"` // "" | "all" | "claude" | "codex" | "pi"
+	WorkspacePath string `json:"workspace_path,omitempty"`
+	Limit         int    `json:"limit,omitempty"`
+}
+
+// ExternalSessionReadPayload asks a Runner to read and convert one external agent session file.
+type ExternalSessionReadPayload struct {
+	Source   string `json:"source,omitempty"`
+	FilePath string `json:"file_path"`
 }
 
 // MCPDiscoverPayload asks a Runner to scan its workspace (.mcp.json) and user (~/.nex/mcp.json) MCP configs.

@@ -100,6 +100,146 @@ func (s *Server) handleSkillsDiscover(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleSkillsExternalDiscover scans external coding agent skills directories (Claude, Codex, Pi,
+// .agents, Cursor, Gemini, OpenCode) on the selected Runner (or local host fallback).
+func (s *Server) handleSkillsExternalDiscover(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	runnerID := strings.TrimSpace(r.URL.Query().Get("runner_id"))
+	workspacePath := strings.TrimSpace(r.URL.Query().Get("workspace_path"))
+
+	targetRunner := runnerID
+	if targetRunner == "" {
+		targetRunner = s.firstOnlineRunnerID()
+	}
+
+	var discovered []skills.ExternalSkill
+	usedRunner := ""
+	if targetRunner != "" && s.isRunnerOnline(targetRunner) {
+		if env, eErr := protocol.NewEnvelope(protocol.TypeSkillsExternalDiscover, protocol.SkillsExternalDiscoverPayload{
+			WorkspacePath: workspacePath,
+		}); eErr == nil {
+			env.RunnerID = targetRunner
+			if reply, rErr := s.callRunnerRPC(r.Context(), targetRunner, env, 10*time.Second); rErr == nil && reply.Type != protocol.TypeError {
+				if json.Unmarshal(reply.Payload, &discovered) == nil {
+					usedRunner = targetRunner
+				}
+			}
+		}
+	}
+
+	if usedRunner == "" {
+		discovered = skills.DiscoverExternal(skills.DiscoverExternalOptions{
+			WorkspacePath: workspacePath,
+		})
+	}
+	if discovered == nil {
+		discovered = []skills.ExternalSkill{}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"skills":         discovered,
+		"runner_id":      usedRunner,
+		"workspace_path": store.NormalizeWorkspaceKey(workspacePath),
+	})
+}
+
+// handleSkillsImport copies selected skills from external coding agent directories into
+// Nex's global (~/.nex/skills) or project (<workspace>/.nex/skills) skills directory.
+func (s *Server) handleSkillsImport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		RunnerID      string                   `json:"runner_id"`
+		TargetScope   string                   `json:"target_scope"` // "global" | "workspace"
+		WorkspacePath string                   `json:"workspace_path"`
+		Overwrite     bool                     `json:"overwrite"`
+		Items         []skills.ImportSkillItem `json:"items"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid skills import payload: %w", err))
+		return
+	}
+	if len(body.Items) == 0 {
+		writeErr(w, http.StatusBadRequest, errors.New("at least one skill item is required"))
+		return
+	}
+
+	targetRunner := strings.TrimSpace(body.RunnerID)
+	if targetRunner == "" {
+		targetRunner = s.firstOnlineRunnerID()
+	}
+
+	var (
+		res        skills.ImportSkillsResult
+		usedRunner string
+	)
+	if targetRunner != "" && s.isRunnerOnline(targetRunner) {
+		protoItems := make([]protocol.SkillImportItemPayload, 0, len(body.Items))
+		for _, it := range body.Items {
+			protoItems = append(protoItems, protocol.SkillImportItemPayload{
+				SourcePath: it.SourcePath,
+				TargetName: it.TargetName,
+			})
+		}
+		env, err := protocol.NewEnvelope(protocol.TypeSkillsImport, protocol.SkillsImportPayload{
+			TargetScope:   body.TargetScope,
+			WorkspacePath: body.WorkspacePath,
+			Overwrite:     body.Overwrite,
+			Items:         protoItems,
+		})
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		env.RunnerID = targetRunner
+		reply, err := s.callRunnerRPC(r.Context(), targetRunner, env, 20*time.Second)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, fmt.Errorf("runner skill import failed: %w", err))
+			return
+		}
+		if reply.Type == protocol.TypeError {
+			var errPayload struct {
+				Error string `json:"error"`
+			}
+			_ = json.Unmarshal(reply.Payload, &errPayload)
+			msg := strings.TrimSpace(errPayload.Error)
+			if msg == "" {
+				msg = "runner rejected skill import"
+			}
+			writeErr(w, http.StatusBadRequest, errors.New(msg))
+			return
+		}
+		if err := json.Unmarshal(reply.Payload, &res); err != nil {
+			writeErr(w, http.StatusInternalServerError, fmt.Errorf("decode skill import result: %w", err))
+			return
+		}
+		usedRunner = targetRunner
+	} else {
+		var err error
+		res, err = skills.ImportExternalSkills(skills.ImportSkillsOptions{
+			WorkspacePath: body.WorkspacePath,
+			TargetScope:   body.TargetScope,
+			Overwrite:     body.Overwrite,
+			Items:         body.Items,
+		})
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"runner_id": usedRunner,
+		"result":    res,
+	})
+}
+
 // handleMCPDiscover scans the selected Runner (or local host fallback) for workspace (.mcp.json)
 // and user (~/.nex/mcp.json, ~/.claude/mcp.json) MCP server definitions.
 func (s *Server) handleMCPDiscover(w http.ResponseWriter, r *http.Request) {
