@@ -146,6 +146,7 @@ export interface UserPreferences {
   font_family: string;
   mono_font_family: string;
   expand_thinking: boolean;
+  show_live_process?: boolean;
   runner_badge_style?: 'tinted' | 'neutral';
   runner_order?: string[];
   pinned_runner_ids?: string[];

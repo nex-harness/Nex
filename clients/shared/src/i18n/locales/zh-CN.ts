@@ -1049,6 +1049,8 @@ export const zhCN = {
   "settings.interfaceFontSize": "界面字号",
   "settings.adjustInterfaceTextBetween12px": "在 12px ~ 18px 间调整界面文字大小，图标与布局尺寸不受影响。",
   "settings.expandThinkingByDefault": "默认展开思考过程",
+  "settings.showLiveProcess": "对话过程中展开思考与调用过程",
+  "settings.showLiveProcessDesc": "关闭时仅展示当前正在进行的步骤，已完成步骤实时收起并可手动展开；开启时对话未完成前全部展开，完成后收起。",
   "settings.runnerBadgeStyle": "设备标签风格",
   "settings.runnerBadgeStyleDesc": "选择侧边栏设备筛选标签与项目设备标签的配色风格。",
   "settings.terminalTheme": "终端配色方案",

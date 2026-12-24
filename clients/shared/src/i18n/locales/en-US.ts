@@ -1047,6 +1047,8 @@ export const enUS = {
   "settings.interfaceFontSize": "Interface font size",
   "settings.adjustInterfaceTextBetween12px": "Adjust interface text between 12px and 18px. Icons and layout stay intact.",
   "settings.expandThinkingByDefault": "Expand thinking by default",
+  "settings.showLiveProcess": "Expand thinking & tool steps while running",
+  "settings.showLiveProcessDesc": "When off, only the active step is shown live and completed steps fold into the summary pill; when on, all steps stay expanded until the turn finishes.",
   "settings.runnerBadgeStyle": "Device badge style",
   "settings.runnerBadgeStyleDesc": "Choose whether sidebar device chips and badges use soft per-device colors or minimal neutral borders.",
   "settings.terminalTheme": "Terminal color scheme",

@@ -842,6 +842,7 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
   const [sansFont, setSansFont] = useState(preferences.font_family);
   const [monoFont, setMonoFont] = useState(preferences.mono_font_family);
   const [expandThinking, setExpandThinking] = useState(preferences.expand_thinking);
+  const [showLiveProcess, setShowLiveProcess] = useState(Boolean(preferences.show_live_process));
   const [runnerBadgeStyle, setRunnerBadgeStyle] = useState<'tinted' | 'neutral'>(
     preferences.runner_badge_style || 'tinted',
   );
@@ -863,6 +864,7 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
     setSansFont(preferences.font_family);
     setMonoFont(preferences.mono_font_family);
     setExpandThinking(preferences.expand_thinking);
+    setShowLiveProcess(Boolean(preferences.show_live_process));
     setRunnerBadgeStyle(preferences.runner_badge_style || 'tinted');
     const termPrefs = resolveTerminalPrefs(preferences);
     setTerminalFontSize(termPrefs.fontSize);
@@ -883,6 +885,16 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
     }).catch(() => {});
   };
 
+  const toggleShowLiveProcess = async (next: boolean) => {
+    setShowLiveProcess(next);
+    const nextPrefs: UserPreferences = { ...preferences, show_live_process: next };
+    useNexStore.setState({ preferences: nextPrefs });
+    await apiFetch('/api/v1/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(nextPrefs),
+    }).catch(() => {});
+  };
+
   const saveAppearance = async () => {
     setSaving(true);
     try {
@@ -894,6 +906,7 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
           font_family: sansFont.trim() || preferences.font_family,
           mono_font_family: monoFont.trim() || preferences.mono_font_family,
           expand_thinking: expandThinking,
+          show_live_process: showLiveProcess,
           runner_badge_style: runnerBadgeStyle,
           terminal_font_size: resolveTerminalFontSize(terminalFontSize),
           terminal_cursor_style: terminalCursorStyle,
@@ -1025,6 +1038,18 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
               </button>
             ))}
           </div>
+        </SettingsRow>
+
+        <SettingsRow
+          label={formatMsg(locale, 'settings.showLiveProcess')}
+          description={formatMsg(locale, 'settings.showLiveProcessDesc')}
+        >
+          <Toggle
+            testId="appearance-show-live-process-toggle"
+            checked={showLiveProcess}
+            onChange={(v) => void toggleShowLiveProcess(v)}
+            label={formatMsg(locale, 'settings.showLiveProcess')}
+          />
         </SettingsRow>
 
         <SettingsRow

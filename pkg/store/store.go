@@ -215,6 +215,7 @@ type UserPreferences struct {
 	FontFamily                   string                      `json:"font_family"`                             // UI body font
 	MonoFontFamily               string                      `json:"mono_font_family"`                        // Code & terminal font
 	ExpandThinking               bool                        `json:"expand_thinking"`                         // Auto-expand thinking blocks
+	ShowLiveProcess              bool                        `json:"show_live_process"`                       // Expand all intermediate thinking & tool steps while a turn is running
 	RunnerBadgeStyle             string                      `json:"runner_badge_style,omitempty"`            // "tinted" | "neutral"
 	RunnerOrder                  []string                    `json:"runner_order,omitempty"`                  // custom sidebar runner order (runner IDs)
 	PinnedRunnerIDs              []string                    `json:"pinned_runner_ids,omitempty"`             // pinned sidebar filter runner IDs (when > 3 runners)
@@ -325,6 +326,7 @@ func DefaultUserPreferences() UserPreferences {
 		FontFamily:                   "Inter, system-ui, sans-serif",
 		MonoFontFamily:               "JetBrains Mono, Menlo, monospace",
 		ExpandThinking:               false,
+		ShowLiveProcess:              false,
 		AutoArchiveAfterDays:         30,
 		CronAutoArchiveAfterDays:     7,
 		MemoryAutoExtract:            false,

@@ -6094,6 +6094,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       'tool',
     ]);
 
+    const prevPrefs = useNexStore.getState().preferences;
     useNexStore.setState({
       serverConnectRequired: false,
       authEnabled: false,
@@ -6102,6 +6103,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       mainView: 'workspace',
       activeSessionId: sid,
       selectedRunnerId: 'run_mac',
+      preferences: { ...prevPrefs, show_live_process: true },
       sessions: [
         {
           id: sid,
@@ -6116,28 +6118,32 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       streams: { [sid]: stream },
     });
 
-    render(<App />);
-    const timeline = screen.getByTestId('assistant-timeline');
-    // 1. Completed thinking block is collapsed by default, click to inspect
-    expect(screen.queryByTestId('thinking-body')).toBeNull();
-    fireEvent.click(screen.getByTestId('thinking-header'));
-    expect(screen.getByTestId('thinking-body').textContent).toContain('Checking step 1');
+    try {
+      render(<App />);
+      const timeline = screen.getByTestId('assistant-timeline');
+      // 1. Completed thinking block is collapsed by default, click to inspect
+      expect(screen.queryByTestId('thinking-body')).toBeNull();
+      fireEvent.click(screen.getByTestId('thinking-header'));
+      expect(screen.getByTestId('thinking-body').textContent).toContain('Checking step 1');
 
-    // 2. Interim user-facing prose is always visible outside any collapse
-    expect(screen.getByTestId('assistant-prose').textContent).toContain('机制基本都收集齐了。');
+      // 2. Interim user-facing prose is always visible outside any collapse
+      expect(screen.getByTestId('assistant-prose').textContent).toContain('机制基本都收集齐了。');
 
-    // 3. Consecutive read + grep coalesce into a single explore group
-    expect(screen.queryByTestId('explore-group-body')).toBeNull();
-    fireEvent.click(screen.getByTestId('explore-group-header'));
-    expect(screen.getByTestId('explore-group-body').textContent).toContain('a.go');
+      // 3. Consecutive read + grep coalesce into a single explore group
+      expect(screen.queryByTestId('explore-group-body')).toBeNull();
+      fireEvent.click(screen.getByTestId('explore-group-header'));
+      expect(screen.getByTestId('explore-group-body').textContent).toContain('a.go');
 
-    // 4. Side-effecting bash tool stays surfaced directly in the timeline
-    expect(timeline.textContent).toContain('go test ./...');
+      // 4. Side-effecting bash tool stays surfaced directly in the timeline
+      expect(timeline.textContent).toContain('go test ./...');
 
-    // 5. Consecutive browser calls coalesce into a single BrowserSessionGroup with screenshot thumbnail
-    const browserGroup = screen.getByTestId('browser-session-group');
-    expect(browserGroup.textContent).toContain('http://127.0.0.1:8080');
-    expect(within(browserGroup).getByTestId('tool-image-0')).toBeTruthy();
+      // 5. Consecutive browser calls coalesce into a single BrowserSessionGroup with screenshot thumbnail
+      const browserGroup = screen.getByTestId('browser-session-group');
+      expect(browserGroup.textContent).toContain('http://127.0.0.1:8080');
+      expect(within(browserGroup).getByTestId('tool-image-0')).toBeTruthy();
+    } finally {
+      useNexStore.setState({ preferences: prevPrefs });
+    }
   });
 
   it('transitions ExploreToolsGroup and BrowserSessionGroup from 1 tool to 2 tools live without React hook order errors (#310)', () => {
@@ -6172,9 +6178,11 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       payload: { tool_call_id: 'tc_r1', tool_name: 'read', tool_result: { output: 'ok', is_error: false } },
     });
 
+    const prevPrefs = useNexStore.getState().preferences;
     useNexStore.setState({
       mainView: 'workspace',
       activeSessionId: sid,
+      preferences: { ...prevPrefs, show_live_process: true },
       sessions: [
         {
           id: sid,
@@ -6197,74 +6205,78 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       streams: { [sid]: stream },
     });
 
-    const { rerender } = render(<App />);
+    try {
+      const { rerender } = render(<App />);
 
-    // Grow ExploreToolsGroup from 1 -> 2 tools in-place (same node key).
-    stream = applySessionEvent(stream, 'run_mac', {
-      session_id: sid,
-      seq: 4,
-      turn_idx: 1,
-      event_type: 'message_end',
-      payload: {
-        message: {
-          role: 'assistant',
-          content: [{ type: 'tool_call', tool_call_id: 'tc_r2', tool_name: 'grep', arguments: { pattern: 'foo' } }],
+      // Grow ExploreToolsGroup from 1 -> 2 tools in-place (same node key).
+      stream = applySessionEvent(stream, 'run_mac', {
+        session_id: sid,
+        seq: 4,
+        turn_idx: 1,
+        event_type: 'message_end',
+        payload: {
+          message: {
+            role: 'assistant',
+            content: [{ type: 'tool_call', tool_call_id: 'tc_r2', tool_name: 'grep', arguments: { pattern: 'foo' } }],
+          },
         },
-      },
-    });
-    stream = applySessionEvent(stream, 'run_mac', {
-      session_id: sid,
-      seq: 5,
-      turn_idx: 1,
-      event_type: 'tool_execution_end',
-      payload: { tool_call_id: 'tc_r2', tool_name: 'grep', tool_result: { output: 'match', is_error: false } },
-    });
-    useNexStore.setState((s) => ({ streams: { ...s.streams, [sid]: stream } }));
-    rerender(<App />);
-    expect(screen.getByTestId('explore-group')).toBeTruthy();
+      });
+      stream = applySessionEvent(stream, 'run_mac', {
+        session_id: sid,
+        seq: 5,
+        turn_idx: 1,
+        event_type: 'tool_execution_end',
+        payload: { tool_call_id: 'tc_r2', tool_name: 'grep', tool_result: { output: 'match', is_error: false } },
+      });
+      useNexStore.setState((s) => ({ streams: { ...s.streams, [sid]: stream } }));
+      rerender(<App />);
+      expect(screen.getByTestId('explore-group')).toBeTruthy();
 
-    // Now render 1 browser call, then grow the same BrowserSessionGroup from 1 -> 2 calls live.
-    stream = applySessionEvent(stream, 'run_mac', {
-      session_id: sid,
-      seq: 6,
-      turn_idx: 1,
-      event_type: 'message_end',
-      payload: {
-        message: {
-          role: 'assistant',
-          content: [
-            { type: 'tool_call', tool_call_id: 'tc_b1', tool_name: 'browser', arguments: { action: 'open', url: 'https://example.com' } },
-          ],
+      // Now render 1 browser call, then grow the same BrowserSessionGroup from 1 -> 2 calls live.
+      stream = applySessionEvent(stream, 'run_mac', {
+        session_id: sid,
+        seq: 6,
+        turn_idx: 1,
+        event_type: 'message_end',
+        payload: {
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'tool_call', tool_call_id: 'tc_b1', tool_name: 'browser', arguments: { action: 'open', url: 'https://example.com' } },
+            ],
+          },
         },
-      },
-    });
-    stream = applySessionEvent(stream, 'run_mac', {
-      session_id: sid,
-      seq: 7,
-      turn_idx: 1,
-      event_type: 'tool_execution_end',
-      payload: { tool_call_id: 'tc_b1', tool_name: 'browser', tool_result: { output: 'opened', is_error: false } },
-    });
-    useNexStore.setState((s) => ({ streams: { ...s.streams, [sid]: stream } }));
-    rerender(<App />);
+      });
+      stream = applySessionEvent(stream, 'run_mac', {
+        session_id: sid,
+        seq: 7,
+        turn_idx: 1,
+        event_type: 'tool_execution_end',
+        payload: { tool_call_id: 'tc_b1', tool_name: 'browser', tool_result: { output: 'opened', is_error: false } },
+      });
+      useNexStore.setState((s) => ({ streams: { ...s.streams, [sid]: stream } }));
+      rerender(<App />);
 
-    stream = applySessionEvent(stream, 'run_mac', {
-      session_id: sid,
-      seq: 8,
-      turn_idx: 1,
-      event_type: 'message_end',
-      payload: {
-        message: {
-          role: 'assistant',
-          content: [{ type: 'tool_call', tool_call_id: 'tc_b2', tool_name: 'browser', arguments: { action: 'snapshot' } }],
+      stream = applySessionEvent(stream, 'run_mac', {
+        session_id: sid,
+        seq: 8,
+        turn_idx: 1,
+        event_type: 'message_end',
+        payload: {
+          message: {
+            role: 'assistant',
+            content: [{ type: 'tool_call', tool_call_id: 'tc_b2', tool_name: 'browser', arguments: { action: 'snapshot' } }],
+          },
         },
-      },
-    });
-    useNexStore.setState((s) => ({ streams: { ...s.streams, [sid]: stream } }));
-    rerender(<App />);
+      });
+      useNexStore.setState((s) => ({ streams: { ...s.streams, [sid]: stream } }));
+      rerender(<App />);
 
-    const browserGroup = screen.getByTestId('browser-session-group');
-    expect(browserGroup.textContent).toContain('https://example.com');
+      const browserGroup = screen.getByTestId('browser-session-group');
+      expect(browserGroup.textContent).toContain('https://example.com');
+    } finally {
+      useNexStore.setState({ preferences: prevPrefs });
+    }
   });
 
   it('auto-collapses historical multi-turn process steps into a summary pill while keeping final prose visible', () => {

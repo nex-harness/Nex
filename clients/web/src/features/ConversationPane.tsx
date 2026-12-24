@@ -93,7 +93,13 @@ import {
 } from './ConversationStatusPanel';
 import { DirectoryBrowserModal } from './DirectoryBrowserModal';
 import { MarkdownRenderer } from './MarkdownRenderer';
-import { buildTurnTimeline, partitionTurnTimeline, type TurnTimelineNode } from './turnTimeline';
+import {
+  buildTurnTimeline,
+  isTimelineNodeActive,
+  partitionTurnTimeline,
+  summarizeTimelineNodes,
+  type TurnTimelineNode,
+} from './turnTimeline';
 import { VoiceInputButton } from './VoiceInputButton';
 import { WorktreeDraftBar, WorktreeHeaderControl } from './WorktreeControls';
 
@@ -1561,24 +1567,98 @@ function AssistantTurnTimeline({
   item,
   locale,
   expandThinking,
+  showLiveProcess,
   sessionRunning,
 }: {
   item: ChatTurnItem;
   locale: LocaleCode;
   expandThinking: boolean;
+  showLiveProcess: boolean;
   sessionRunning: boolean;
 }) {
+  const isRunning = Boolean(item.streaming) || sessionRunning;
   const nodes = useMemo(() => buildTurnTimeline(item), [item]);
   const partitioned = useMemo(
-    () => partitionTurnTimeline(nodes, { streaming: Boolean(item.streaming) }),
-    [nodes, item.streaming],
+    () => partitionTurnTimeline(nodes, { streaming: isRunning }),
+    [nodes, isRunning],
   );
   const [expanded, setExpanded] = useState(false);
 
   if (nodes.length === 0) return null;
 
   const { processNodes, finalNodes, summary, canCollapseProcess } = partitioned;
-  const isRunning = Boolean(item.streaming) || sessionRunning;
+
+  // Compact live mode (default when showLiveProcess is off and expandThinking is off):
+  // fold completed intermediate steps into the collapsible summary pill while keeping
+  // only the currently active step(s) and any streaming final answer visible live.
+  if (isRunning && !showLiveProcess && !expandThinking) {
+    const completedLiveNodes = processNodes.filter((n) => !isTimelineNodeActive(n));
+    const activeLiveNodes = processNodes.filter((n) => isTimelineNodeActive(n));
+    const completedSummary = summarizeTimelineNodes(completedLiveNodes, {
+      running: true,
+      hasFinalNodes: finalNodes.length > 0,
+    });
+    const showCompletedPill = completedLiveNodes.length > 0 && completedSummary.stepCount > 0;
+
+    return (
+      <div className="min-w-0 w-full space-y-2.5" data-testid="assistant-timeline">
+        {showCompletedPill && (
+          <div className="min-w-0" data-testid="turn-process-summary">
+            <button
+              type="button"
+              data-testid="turn-process-toggle"
+              onClick={() => setExpanded((v) => !v)}
+              className="group/proc inline-flex max-w-full items-center gap-2 rounded-lg border border-border/80 bg-surface/60 px-2.5 py-1 text-left text-ui-xs text-foreground-subtle transition-colors hover:border-border-hover hover:bg-hover/70 hover:text-foreground"
+            >
+              <LoaderCircle className="size-3.5 shrink-0 animate-spin opacity-75" />
+              <span className="truncate font-medium">
+                {formatMsg(locale, 'chat.process.workingSteps', { count: completedSummary.stepCount })}
+              </span>
+              {completedSummary.editedFiles > 0 && (
+                <span className="shrink-0 text-foreground-subtlest">
+                  ·{' '}
+                  {completedSummary.editedFiles === 1
+                    ? formatMsg(locale, 'chat.process.editedFile')
+                    : formatMsg(locale, 'chat.process.editedFiles', { count: completedSummary.editedFiles })}
+                </span>
+              )}
+              {(completedSummary.additions > 0 || completedSummary.deletions > 0) && (
+                <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px]">
+                  {completedSummary.additions > 0 && (
+                    <span className="text-diff-added-fg">+{completedSummary.additions}</span>
+                  )}
+                  {completedSummary.deletions > 0 && (
+                    <span className="text-diff-removed-fg">-{completedSummary.deletions}</span>
+                  )}
+                </span>
+              )}
+              {completedSummary.thinkingSec > 0 && completedSummary.toolCount > 0 && (
+                <span className="shrink-0 text-foreground-subtlest tabular-nums">· {completedSummary.thinkingSec}s</span>
+              )}
+              <ChevronRight
+                className={`size-3.5 shrink-0 text-foreground-subtlest transition-transform duration-200 ${
+                  expanded ? 'rotate-90' : ''
+                }`}
+              />
+            </button>
+
+            {expanded && (
+              <div
+                data-testid="turn-process-expanded"
+                className="mt-2 space-y-2.5 border-l border-border/80 pl-3"
+              >
+                {completedLiveNodes.map((node) => renderWebTimelineNode(node, locale, false))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeLiveNodes.map((node) => renderWebTimelineNode(node, locale, false))}
+        {finalNodes.map((node) => renderWebTimelineNode(node, locale, false))}
+      </div>
+    );
+  }
+
   // Once a turn finishes executing, collapse its intermediate process steps (including
   // process thumbnails) into a clean one-line summary pill so the final answer takes focus.
   const shouldCollapseProcess =
@@ -4667,6 +4747,7 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
   const forkSession = useNexStore((s) => s.forkSession);
   const rewindSessionFiles = useNexStore((s) => s.rewindSessionFiles);
   const expandThinking = useNexStore((s) => s.preferences.expand_thinking);
+  const showLiveProcess = useNexStore((s) => Boolean(s.preferences.show_live_process));
   const hasExitPlanCall = item.toolCalls.some((tc) => tc.name === 'exit_plan_mode');
   const hasFileMutations = item.toolCalls.some((tc) => tc.name === 'write' || tc.name === 'edit');
   const rewindBeforeSeq = item.startSeq || item.seq || 0;
@@ -4702,6 +4783,7 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
             item={item}
             locale={locale}
             expandThinking={Boolean(expandThinking)}
+            showLiveProcess={showLiveProcess}
             sessionRunning={Boolean(isLast && sessionRunning)}
           />
 

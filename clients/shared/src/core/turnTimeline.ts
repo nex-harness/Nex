@@ -247,6 +247,74 @@ function filePathFromTool(tc: ToolCallCard): string {
   }
 }
 
+export function isTimelineNodeActive(node: TurnTimelineNode): boolean {
+  if (node.kind === 'thinking') return Boolean(node.streaming);
+  if (node.kind === 'text') return Boolean(node.streaming);
+  if (node.kind === 'tool') return node.tool.status === 'running';
+  return node.tools.some((t) => t.status === 'running');
+}
+
+export function summarizeTimelineNodes(
+  nodes: TurnTimelineNode[],
+  options?: { running?: boolean; hasFinalNodes?: boolean },
+): TurnProcessSummary {
+  let toolCount = 0;
+  let thinkingCount = 0;
+  let thinkingMs = 0;
+  let additions = 0;
+  let deletions = 0;
+  let errorCount = 0;
+  let lastToolErrored = false;
+  const running = Boolean(options?.running);
+  const editedFileSet = new Set<string>();
+  const pinnedImages: TurnProcessImage[] = [];
+
+  for (const node of nodes) {
+    if (node.kind === 'thinking') {
+      thinkingCount += 1;
+      if (node.startedAt && node.endedAt && node.endedAt >= node.startedAt) {
+        thinkingMs += node.endedAt - node.startedAt;
+      }
+      continue;
+    }
+    const tools = collectNodeTools(node);
+    for (const tc of tools) {
+      toolCount += 1;
+      lastToolErrored = tc.status === 'error';
+      if (tc.status === 'error') errorCount += 1;
+      if (tc.additions) additions += tc.additions;
+      if (tc.deletions) deletions += tc.deletions;
+      if (tc.name === 'edit' || tc.name === 'write' || tc.additions || tc.deletions) {
+        const fp = filePathFromTool(tc);
+        if (fp) editedFileSet.add(fp);
+      }
+      if (tc.images && tc.images.length > 0) {
+        for (const img of tc.images) {
+          const src = imageSrcFromAttachment(img);
+          if (src) pinnedImages.push({ src, toolName: tc.name });
+        }
+      }
+    }
+  }
+
+  const hasError = !running && !options?.hasFinalNodes && lastToolErrored && errorCount > 0;
+  const stepCount = toolCount + thinkingCount;
+  const thinkingSec = thinkingMs > 0 ? Math.max(1, Math.round(thinkingMs / 1000)) : 0;
+
+  return {
+    stepCount,
+    toolCount,
+    thinkingCount,
+    thinkingSec,
+    editedFiles: editedFileSet.size,
+    additions,
+    deletions,
+    hasError,
+    running,
+    pinnedImages,
+  };
+}
+
 /**
  * Splits a turn's chronological timeline into:
  * - `processNodes`: thinking, tool executions, and interim prose leading up to the final response
@@ -296,67 +364,15 @@ export function partitionTurnTimeline(
     finalNodes = [];
   }
 
-  let toolCount = 0;
-  let thinkingCount = 0;
-  let thinkingMs = 0;
-  let additions = 0;
-  let deletions = 0;
-  let errorCount = 0;
-  let lastToolErrored = false;
-  const running = Boolean(options?.streaming);
-  const editedFileSet = new Set<string>();
-  const pinnedImages: TurnProcessImage[] = [];
-
-  for (const node of processNodes) {
-    if (node.kind === 'thinking') {
-      thinkingCount += 1;
-      if (node.startedAt && node.endedAt && node.endedAt >= node.startedAt) {
-        thinkingMs += node.endedAt - node.startedAt;
-      }
-      continue;
-    }
-    const tools = collectNodeTools(node);
-    for (const tc of tools) {
-      toolCount += 1;
-      lastToolErrored = tc.status === 'error';
-      if (tc.status === 'error') errorCount += 1;
-      if (tc.additions) additions += tc.additions;
-      if (tc.deletions) deletions += tc.deletions;
-      if (tc.name === 'edit' || tc.name === 'write' || tc.additions || tc.deletions) {
-        const fp = filePathFromTool(tc);
-        if (fp) editedFileSet.add(fp);
-      }
-      if (tc.images && tc.images.length > 0) {
-        for (const img of tc.images) {
-          const src = imageSrcFromAttachment(img);
-          if (src) pinnedImages.push({ src, toolName: tc.name });
-        }
-      }
-    }
-  }
-
-  // Only flag the summary pill as an error if the turn actually ended in error without
-  // recovering into a final answer (mid-turn retries that recovered are normal work).
-  const hasError = !running && finalNodes.length === 0 && lastToolErrored && errorCount > 0;
-
-  const stepCount = toolCount + thinkingCount;
-  const thinkingSec = thinkingMs > 0 ? Math.max(1, Math.round(thinkingMs / 1000)) : 0;
+  const summary = summarizeTimelineNodes(processNodes, {
+    running: Boolean(options?.streaming),
+    hasFinalNodes: finalNodes.length > 0,
+  });
 
   return {
     processNodes,
     finalNodes,
-    summary: {
-      stepCount,
-      toolCount,
-      thinkingCount,
-      thinkingSec,
-      editedFiles: editedFileSet.size,
-      additions,
-      deletions,
-      hasError,
-      running,
-      pinnedImages,
-    },
-    canCollapseProcess: processNodes.length > 0 && stepCount > 0,
+    summary,
+    canCollapseProcess: processNodes.length > 0 && summary.stepCount > 0,
   };
 }

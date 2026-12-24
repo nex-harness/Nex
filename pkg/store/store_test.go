@@ -24,11 +24,12 @@ func TestStoreBlobsRegistriesArchiveAndStats(t *testing.T) {
 
 	// 1. Preferences & Config Revision
 	prefs := DefaultUserPreferences()
-	if prefs.GoalMaxRounds != 8 || prefs.GoalMaxTurnsPerRound != 40 || prefs.GoalMaxConsecutiveNoProgress != 2 {
-		t.Fatalf("unexpected default goal preferences: %+v", prefs)
+	if prefs.GoalMaxRounds != 8 || prefs.GoalMaxTurnsPerRound != 40 || prefs.GoalMaxConsecutiveNoProgress != 2 || prefs.ShowLiveProcess {
+		t.Fatalf("unexpected default goal/display preferences: %+v", prefs)
 	}
 	prefs.AutoArchiveAfterDays = 14
 	prefs.Theme = "light"
+	prefs.ShowLiveProcess = true
 	prefs.GoalMaxRounds = 12
 	prefs.GoalMaxTurnsPerRound = 50
 	prefs.GoalMaxConsecutiveNoProgress = 3
@@ -40,7 +41,7 @@ func TestStoreBlobsRegistriesArchiveAndStats(t *testing.T) {
 		t.Fatal(err)
 	}
 	gotPrefs, err := st.GetUserPreferences(ctx)
-	if err != nil || gotPrefs.AutoArchiveAfterDays != 14 || gotPrefs.Theme != "light" ||
+	if err != nil || gotPrefs.AutoArchiveAfterDays != 14 || gotPrefs.Theme != "light" || !gotPrefs.ShowLiveProcess ||
 		gotPrefs.GoalMaxRounds != 12 || gotPrefs.GoalMaxTurnsPerRound != 50 ||
 		gotPrefs.GoalMaxConsecutiveNoProgress != 3 ||
 		gotPrefs.GoalVerifierProviderID != "anthropic" || gotPrefs.GoalVerifierModelID != "claude-sonnet-4-5" ||

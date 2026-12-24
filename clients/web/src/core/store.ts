@@ -1354,6 +1354,7 @@ const DEFAULT_PREFS: UserPreferences = {
   font_family: 'Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif',
   mono_font_family: 'JetBrains Mono, SFMono-Regular, Menlo, monospace',
   expand_thinking: false,
+  show_live_process: false,
   auto_archive_after_days: 30,
   notify_enabled: true,
   notify_on_complete: true,
