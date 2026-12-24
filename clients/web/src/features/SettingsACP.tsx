@@ -1181,17 +1181,8 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
             <>
               {/* Section header + Refresh All + Add Agent */}
               <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
-                <div className="flex items-center gap-2 text-ui-xs font-medium text-foreground-subtlest">
+                <div className="text-ui-xs font-medium text-foreground-subtlest">
                   <span>{formatMsg(locale, 'settings.acp.agentsSectionTitle')}</span>
-                  {anyRunnerRefreshing && (
-                    <span
-                      data-testid="acp-runner-refreshing-badge"
-                      className="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-[11px] font-normal text-foreground-subtle"
-                    >
-                      <LoaderCircle className="size-3 animate-spin text-primary" />
-                      <span>{formatMsg(locale, 'settings.acp.refreshingAll')}</span>
-                    </span>
-                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   {configuredAgents.length > 0 && (
@@ -1553,24 +1544,8 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
                             </div>
                           </div>
                         ) : (
-                          <div className="relative mt-3 overflow-hidden rounded-xl border border-border bg-card p-3">
-                            {isProbing && (
-                              <div className="absolute inset-x-0 top-0 h-0.5 overflow-hidden bg-tag/60">
-                                <div className="h-full w-full animate-pulse bg-primary/70" />
-                              </div>
-                            )}
-
-                            {isProbing && (
-                              <div
-                                data-testid={`acp-probe-loading-${agentId}`}
-                                className="mb-2.5 flex items-center gap-1.5 text-ui-xs font-medium text-primary"
-                              >
-                                <LoaderCircle className="size-3.5 shrink-0 animate-spin" />
-                                <span>{formatMsg(locale, 'settings.acp.refreshingStatus')}</span>
-                              </div>
-                            )}
-
-                            <div className={`space-y-2.5 transition-opacity ${isProbing ? 'opacity-60' : ''}`}>
+                          <div className="mt-3 rounded-xl border border-border bg-card p-3">
+                            <div className="space-y-2.5">
                               {protocolMismatch && (
                                 <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-surface px-3 py-2 text-ui-xs text-warning-surface-fg">
                                   <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
@@ -1732,38 +1707,19 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
                         {/* Usage / account quota */}
                         <div
                           data-testid={`acp-usage-section-${agentId}`}
-                          className="relative mt-3 space-y-2.5 overflow-hidden rounded-xl border border-border bg-card p-3"
+                          className="mt-3 space-y-2.5 rounded-xl border border-border bg-card p-3"
                         >
-                          {isRefreshingUsage && (
-                            <div className="absolute inset-x-0 top-0 h-0.5 overflow-hidden bg-tag/60">
-                              <div className="h-full w-full animate-pulse bg-primary/70" />
-                            </div>
-                          )}
-
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex flex-wrap items-center gap-1.5 text-ui-xs font-medium text-foreground-subtle">
-                              {isRefreshingUsage ? (
-                                <LoaderCircle className="size-3.5 shrink-0 animate-spin text-primary" />
-                              ) : (
-                                <Gauge className="size-3.5 shrink-0" />
-                              )}
+                              <Gauge className="size-3.5 shrink-0" />
                               <span>{formatMsg(locale, 'settings.acp.usageTitle')}</span>
-                              {isRefreshingUsage ? (
-                                <span
-                                  data-testid={`acp-usage-loading-${agentId}`}
-                                  className="font-normal text-primary"
-                                >
-                                  · {formatMsg(locale, 'settings.acp.usageRefreshing')}
+                              {usage?.fetched_at && (
+                                <span className="font-normal text-foreground-subtlest">
+                                  ·{' '}
+                                  {formatMsg(locale, 'settings.acp.usageUpdatedAt', {
+                                    time: formatUsageTime(usage.fetched_at, locale),
+                                  })}
                                 </span>
-                              ) : (
-                                usage?.fetched_at && (
-                                  <span className="font-normal text-foreground-subtlest">
-                                    ·{' '}
-                                    {formatMsg(locale, 'settings.acp.usageUpdatedAt', {
-                                      time: formatUsageTime(usage.fetched_at, locale),
-                                    })}
-                                  </span>
-                                )
                               )}
                             </div>
                             <button
@@ -1810,7 +1766,7 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
                           )}
 
                           {usage && usage.supported && usage.groups.length > 0 && (
-                            <div className={`space-y-2 transition-opacity ${isRefreshingUsage ? 'opacity-60' : ''}`}>
+                            <div className="space-y-2">
                               {usage.groups.map((group) => (
                                 <div key={group.name}>
                                   <div className="text-ui-xs font-medium text-foreground">
@@ -1874,11 +1830,7 @@ export const ACPAgentsSettingsCard: React.FC<ACPAgentsSettingsCardProps> = ({
                           )}
 
                           {usage && usage.supported && usage.groups.length === 0 && usage.raw_text && (
-                            <pre
-                              className={`max-h-32 overflow-auto whitespace-pre-wrap rounded-lg bg-surface/50 px-2.5 py-2 font-mono text-ui-xs text-foreground-subtle transition-opacity ${
-                                isRefreshingUsage ? 'opacity-60' : ''
-                              }`}
-                            >
+                            <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded-lg bg-surface/50 px-2.5 py-2 font-mono text-ui-xs text-foreground-subtle">
                               {usage.raw_text}
                             </pre>
                           )}

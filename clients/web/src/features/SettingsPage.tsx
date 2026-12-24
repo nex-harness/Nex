@@ -35,7 +35,7 @@ import {
   Workflow,
   type LucideIcon,
 } from 'lucide-react';
-import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch } from '../core/protocol';
 import { useNexStore } from '../core/store';
 import {
@@ -55,6 +55,7 @@ import { ModelMeta, ProviderRecord, SettingsSectionId, UserPreferences } from '.
 import { hostBridge } from '../host/bridge';
 import { formatMsg, type LocaleCode, type MessageKey, SUPPORTED_LOCALES } from '../i18n/messages';
 import { HighlightedCode } from './MarkdownRenderer';
+import { MagpieDetectBanner } from './MagpieDetectBanner';
 import { ACPAgentsSettingsCard } from './SettingsACP';
 import { ArchivesSettingsSection, UsageAnalyticsSection } from './SettingsAnalyticsArchive';
 import { SettingsAppPlugins } from './SettingsAppPlugins';
@@ -217,6 +218,7 @@ export function SettingsPage() {
   const { settingsSection, openSettings, closeSettings, locale } = useNexStore();
   const [navFilter, setNavFilter] = useState('');
   const [flashMsg, setFlashMsg] = useState('');
+  const flashTimerRef = useRef<number | null>(null);
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1440,
   );
@@ -229,11 +231,25 @@ export function SettingsPage() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+      }
+    };
+  }, []);
+
   const isCompact = viewportWidth < 768;
 
   const showFlash = (msg: string) => {
     setFlashMsg(msg);
-    setTimeout(() => setFlashMsg(''), 3000);
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+    }
+    flashTimerRef.current = window.setTimeout(() => {
+      flashTimerRef.current = null;
+      setFlashMsg('');
+    }, 3000);
   };
 
   const resolvedSection: SettingsSectionId =
@@ -370,7 +386,11 @@ export function SettingsPage() {
           </header>
 
           {flashMsg ? (
-            <div className="nex-toast-in fixed right-6 top-6 z-50 rounded-xl border border-border bg-card px-4 py-2.5 text-ui-sm font-medium text-foreground shadow-lg">
+            <div
+              data-testid="settings-flash-toast"
+              role="status"
+              className="nex-toast-in fixed right-6 top-6 z-[70] rounded-xl border border-border bg-card px-4 py-2.5 text-ui-sm font-medium text-foreground shadow-lg"
+            >
               {flashMsg}
             </div>
           ) : null}
@@ -1590,6 +1610,8 @@ function ProvidersAndModelsSection({
   const [testingModelId, setTestingModelId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, { ok: boolean; msg: string }>>({});
   const [deletingModelKeys, setDeletingModelKeys] = useState<Record<string, boolean>>({});
+  const [clearModelsConfirmOpen, setClearModelsConfirmOpen] = useState(false);
+  const [clearingAllModels, setClearingAllModels] = useState(false);
   const modelKey = (providerId: string, modelId: string) => `${providerId}::${modelId}`;
   const [draggingProviderId, setDraggingProviderId] = useState<string | null>(null);
   const [dragOverProviderId, setDragOverProviderId] = useState<string | null>(null);
@@ -1996,6 +2018,35 @@ function ProvidersAndModelsSection({
     }
   };
 
+  const clearAllProviderModels = async () => {
+    if (!draft?.id || clearingAllModels) return;
+    const providerId = draft.id;
+    const count = providerModels.length;
+    setClearingAllModels(true);
+    try {
+      const res = await apiFetch<{ deleted?: number }>(
+        `/api/v1/models?provider_id=${encodeURIComponent(providerId)}`,
+        { method: 'DELETE' },
+      );
+      setTestResults({});
+      setDeletingModelKeys((prev) => {
+        const next: Record<string, boolean> = {};
+        const prefix = `${providerId}::`;
+        for (const [k, v] of Object.entries(prev)) {
+          if (!k.startsWith(prefix)) next[k] = v;
+        }
+        return next;
+      });
+      setClearModelsConfirmOpen(false);
+      await refreshInitialData();
+      onFlash(formatMsg(locale, 'settings.clearedModels', { count: res?.deleted ?? count }));
+    } catch (e) {
+      onFlash((e as Error).message);
+    } finally {
+      setClearingAllModels(false);
+    }
+  };
+
   const providerModels = (() => {
     if (!draft) return [];
     const base = models.filter(
@@ -2085,6 +2136,11 @@ function ProvidersAndModelsSection({
         <VoiceInputSettingsCard onFlash={onFlash} />
       ) : (
       <>
+      <MagpieDetectBanner
+        variant="settings"
+        onFlash={onFlash}
+        onAdded={(provider) => setDraft(toDraft(provider))}
+      />
       <div className="mt-4 grid grid-cols-1 overflow-hidden rounded-2xl border border-border bg-card md:grid-cols-[220px_minmax(0,1fr)]">
         {/* Left: custom providers */}
         <div className="space-y-1 border-b border-border p-3 md:border-r md:border-b-0">
@@ -2384,7 +2440,7 @@ function ProvidersAndModelsSection({
                   <span className="text-ui-sm font-medium text-foreground">
                     {formatMsg(locale, 'settings.modelList')}
                   </span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => void fetchFromV1Models()}
@@ -2401,8 +2457,69 @@ function ProvidersAndModelsSection({
                       <Plus className="size-3" />
                       <span>{formatMsg(locale, 'settings.addModelManually')}</span>
                     </button>
+                    {isSavedDraft && providerModels.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="clear-all-models-btn"
+                        disabled={clearingAllModels}
+                        onClick={() => setClearModelsConfirmOpen(true)}
+                        className="flex h-7 items-center gap-1 rounded-lg border border-border bg-card px-2.5 text-ui-xs text-foreground-subtle transition-colors hover:border-destructive/40 hover:bg-destructive-surface hover:text-destructive-surface-fg disabled:opacity-50"
+                      >
+                        <Trash2 className="size-3" />
+                        <span>{formatMsg(locale, 'settings.clearAllModels')}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
+
+                {clearModelsConfirmOpen && draft && (
+                  <div
+                    className="nex-dialog-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+                    onClick={(e) => {
+                      if (e.target === e.currentTarget && !clearingAllModels) {
+                        setClearModelsConfirmOpen(false);
+                      }
+                    }}
+                  >
+                    <div
+                      role="dialog"
+                      aria-modal="true"
+                      data-testid="confirm-clear-models-modal"
+                      className="nex-dialog-content w-full max-w-sm rounded-2xl border border-border bg-card p-5 shadow-xl"
+                    >
+                      <h3 className="text-ui-lg font-semibold text-foreground">
+                        {formatMsg(locale, 'settings.clearAllModelsTitle')}
+                      </h3>
+                      <p className="mt-2 text-ui-sm leading-relaxed text-foreground-subtle">
+                        {formatMsg(locale, 'settings.clearAllModelsConfirm', {
+                          count: providerModels.length,
+                          provider: draft.name || draft.id,
+                        })}
+                      </p>
+                      <div className="mt-5 flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          disabled={clearingAllModels}
+                          onClick={() => setClearModelsConfirmOpen(false)}
+                          className="h-8 rounded-lg px-3 text-ui-sm text-foreground-subtle hover:bg-hover disabled:opacity-50"
+                        >
+                          {formatMsg(locale, 'common.cancel')}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="confirm-clear-models-btn"
+                          disabled={clearingAllModels}
+                          onClick={() => void clearAllProviderModels()}
+                          className="h-8 rounded-lg bg-destructive px-3.5 text-ui-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                        >
+                          {clearingAllModels
+                            ? formatMsg(locale, 'settings.clearingModels')
+                            : formatMsg(locale, 'settings.clearAllModels')}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {fetchRemoteOpen && (
                   <div className="nex-dialog-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]">
@@ -2980,7 +3097,7 @@ function ProvidersAndModelsSection({
                       <div className="text-ui-sm font-medium text-foreground">
                         {formatMsg(locale, preset.labelKey)}
                       </div>
-                      <div className="mt-0.5 truncate font-mono text-ui-2xs text-foreground-subtlest">
+                      <div className="mt-0.5 truncate font-mono text-ui-xs text-foreground-subtlest">
                         {preset.displayUrl}
                       </div>
                     </div>

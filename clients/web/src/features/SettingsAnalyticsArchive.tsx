@@ -1,9 +1,21 @@
-import { formatMsg } from '../i18n/messages';
-import { ArchiveRestore, BarChart3, Trash2 } from 'lucide-react';
+import { formatMsg, type LocaleCode } from '../i18n/messages';
+import { Archive, ArchiveRestore, BarChart3, Clock, Eye, LoaderCircle, Trash2, Wrench, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { apiFetch, formatCompactTokens } from '../core/protocol';
+import {
+  applySessionEvents,
+  emptyStreamState,
+  sealRunningItems,
+  type RawSessionEventRow,
+} from '../core/reducer';
 import { useNexStore } from '../core/store';
-import { SessionRecord, UsageSummary, UsageTimePoint } from '../core/types';
+import {
+  ChatTurnItem,
+  SessionRecord,
+  UsageSummary,
+  UsageTimePoint,
+} from '../core/types';
+import { MarkdownRenderer } from './MarkdownRenderer';
 import {
   SettingsGroupCard,
   SettingsRow,
@@ -593,6 +605,23 @@ export function UsageAnalyticsSection() {
   );
 }
 
+function formatArchiveDateTime(ms: number | undefined, locale: LocaleCode): string {
+  if (!ms || ms <= 0) return '—';
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '—';
+  try {
+    return d.toLocaleString(locale, {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return d.toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
+
 export function ArchivesSettingsSection({ onFlash }: { onFlash: (msg: string) => void }) {
   const {
     locale,
@@ -601,6 +630,7 @@ export function ArchivesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
     refreshInitialData,
     unarchiveSession,
     deleteArchivedPermanently,
+    deleteAllArchivedPermanently,
   } = useNexStore();
 
   const [autoArchiveEnabled, setAutoArchiveEnabled] = useState(
@@ -610,11 +640,59 @@ export function ArchivesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
     preferences.auto_archive_after_days > 0 ? preferences.auto_archive_after_days : 7,
   );
   const [search, setSearch] = useState('');
-  const [sortOrder, setSortOrder] = useState<'updated' | 'created'>('updated');
+  const [sortOrder, setSortOrder] = useState<'archived' | 'updated' | 'created'>('archived');
+  const [deleteAllConfirmOpen, setDeleteAllConfirmOpen] = useState(false);
+  const [deletingAll, setDeletingAll] = useState(false);
+  const [previewSession, setPreviewSession] = useState<SessionRecord | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState('');
+  const [previewItems, setPreviewItems] = useState<ChatTurnItem[]>([]);
 
-  const sortedSessions = [...archivedSessions].sort((a: SessionRecord, b: SessionRecord) =>
-    sortOrder === 'updated' ? b.last_active_at - a.last_active_at : b.created_at - a.created_at,
-  );
+  useEffect(() => {
+    if (!previewSession) {
+      setPreviewItems([]);
+      setPreviewError('');
+      setPreviewLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setPreviewLoading(true);
+    setPreviewError('');
+    setPreviewItems([]);
+    void apiFetch<RawSessionEventRow[]>(
+      `/api/v1/archives/${encodeURIComponent(previewSession.id)}/events`,
+    )
+      .then((rows) => {
+        if (cancelled) return;
+        const safeRows = Array.isArray(rows) ? rows : [];
+        const reduced = applySessionEvents(
+          emptyStreamState(),
+          previewSession.runner_id || '',
+          safeRows,
+        );
+        setPreviewItems(sealRunningItems(reduced.items));
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setPreviewError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setPreviewLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [previewSession]);
+
+  const sortedSessions = [...archivedSessions].sort((a: SessionRecord, b: SessionRecord) => {
+    if (sortOrder === 'archived') {
+      return (b.archived_at || b.last_active_at || 0) - (a.archived_at || a.last_active_at || 0);
+    }
+    if (sortOrder === 'updated') {
+      return (b.last_active_at || 0) - (a.last_active_at || 0);
+    }
+    return (b.created_at || 0) - (a.created_at || 0);
+  });
   const query = search.trim().toLowerCase();
   const visibleSessions = query
     ? sortedSessions.filter(
@@ -640,6 +718,25 @@ export function ArchivesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
       setDays(targetDays);
     }
     void savePolicy(targetDays);
+  };
+
+  const handleDeleteAllArchived = async () => {
+    if (deletingAll) return;
+    setDeletingAll(true);
+    try {
+      const count = await deleteAllArchivedPermanently();
+      setDeleteAllConfirmOpen(false);
+      setPreviewSession(null);
+      onFlash(
+        formatMsg(locale, 'analytics.allArchivedDeleted', {
+          count: count || archivedSessions.length,
+        }),
+      );
+    } catch (err) {
+      onFlash(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeletingAll(false);
+    }
   };
 
   return (
@@ -693,19 +790,34 @@ export function ArchivesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
         </div>
         <select
           value={sortOrder}
-          onChange={(e) => setSortOrder(e.target.value as 'updated' | 'created')}
+          onChange={(e) => setSortOrder(e.target.value as 'archived' | 'updated' | 'created')}
           aria-label={formatMsg(locale, 'analytics.sortOrder')}
           className={`${settingsSelectClass} h-8 w-full max-w-[180px] text-ui-sm`}
         >
+          <option value="archived">{formatMsg(locale, 'analytics.archivedTime')}</option>
           <option value="updated">{formatMsg(locale, 'analytics.lastUpdated')}</option>
           <option value="created">{formatMsg(locale, 'analytics.created')}</option>
         </select>
       </div>
 
       <div className="space-y-3">
-        <h3 className="text-ui-base font-medium text-foreground">
-          {formatMsg(locale, 'analytics.archivedSessions', { length: visibleSessions.length })}
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-ui-base font-medium text-foreground">
+            {formatMsg(locale, 'analytics.archivedSessions', { length: visibleSessions.length })}
+          </h3>
+          {archivedSessions.length > 0 && (
+            <button
+              type="button"
+              data-testid="archives-delete-all-btn"
+              disabled={deletingAll}
+              onClick={() => setDeleteAllConfirmOpen(true)}
+              className="flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground-subtle transition-colors hover:border-destructive/40 hover:bg-destructive-surface hover:text-destructive-surface-fg disabled:opacity-50"
+            >
+              <Trash2 className="size-3.5" />
+              <span>{formatMsg(locale, 'analytics.deleteAllArchived')}</span>
+            </button>
+          )}
+        </div>
         <SettingsGroupCard>
           {visibleSessions.length === 0 ? (
             <div className="px-5 py-10 text-center text-ui-sm text-foreground-subtlest">
@@ -714,50 +826,309 @@ export function ArchivesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
                 : formatMsg(locale, 'analytics.noArchivedSessionsMatchYour')}
             </div>
           ) : (
-            visibleSessions.map((s) => (
-              <div
-                key={s.id}
-                className="grid grid-cols-1 items-center gap-3 px-5 py-3.5 sm:grid-cols-[minmax(0,1fr)_auto]"
-              >
-                <div className="min-w-0">
-                  <div className="truncate text-ui-base font-medium text-foreground">{s.title}</div>
-                  <div className="mt-0.5 truncate font-mono text-ui-xs text-foreground-subtlest">
-                    Runner: {s.runner_id} · ID: {s.id.slice(0, 18)}
+            <div
+              data-testid="archived-sessions-list"
+              className="max-h-[480px] divide-y divide-border overflow-y-auto"
+            >
+              {visibleSessions.map((s) => (
+                <div
+                  key={s.id}
+                  data-testid={`archive-session-row-${s.id}`}
+                  className="grid grid-cols-1 items-center gap-3 px-5 py-3.5 sm:grid-cols-[minmax(0,1fr)_auto]"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-ui-base font-medium text-foreground">{s.title}</div>
+                    <div className="mt-0.5 truncate font-mono text-ui-xs text-foreground-subtlest">
+                      Runner: {s.runner_id} · ID: {s.id.slice(0, 18)}
+                    </div>
+                    <div
+                      data-testid={`archive-meta-times-${s.id}`}
+                      className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-ui-xs text-foreground-subtle"
+                    >
+                      <span className="inline-flex items-center gap-1 tabular-nums">
+                        <Clock className="size-3 shrink-0 text-foreground-subtlest" />
+                        <span>
+                          {formatMsg(locale, 'analytics.lastActiveAt', {
+                            time: formatArchiveDateTime(s.last_active_at, locale),
+                          })}
+                        </span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 tabular-nums">
+                        <Archive className="size-3 shrink-0 text-foreground-subtlest" />
+                        <span>
+                          {formatMsg(locale, 'analytics.archivedAt', {
+                            time: formatArchiveDateTime(s.archived_at, locale),
+                          })}
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      data-testid={`archive-preview-btn-${s.id}`}
+                      onClick={() => setPreviewSession(s)}
+                      className="flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm text-foreground transition-colors hover:bg-hover"
+                    >
+                      <Eye className="size-3.5" />
+                      <span>{formatMsg(locale, 'analytics.preview')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await unarchiveSession(s.id);
+                        onFlash(
+                          formatMsg(locale, 'analytics.restored', { title: s.title }),
+                        );
+                      }}
+                      className="flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm text-foreground transition-colors hover:bg-hover"
+                    >
+                      <ArchiveRestore className="size-3.5" />
+                      <span>{formatMsg(locale, 'taskList.unarchive')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await deleteArchivedPermanently(s.id);
+                        onFlash(
+                          formatMsg(locale, 'analytics.sessionPermanentlyDeleted'),
+                        );
+                      }}
+                      className="flex h-8 items-center gap-1.5 rounded-lg bg-destructive-surface px-3 text-ui-sm font-medium text-destructive-surface-fg transition-opacity hover:opacity-90"
+                    >
+                      <Trash2 className="size-3.5" />
+                      <span>{formatMsg(locale, 'analytics.permanentlyDelete')}</span>
+                    </button>
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await unarchiveSession(s.id);
-                      onFlash(
-                        formatMsg(locale, 'analytics.restored', { title: s.title }),
-                      );
-                    }}
-                    className="flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm text-foreground transition-colors hover:bg-hover"
-                  >
-                    <ArchiveRestore className="size-3.5" />
-                    <span>{formatMsg(locale, 'taskList.unarchive')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await deleteArchivedPermanently(s.id);
-                      onFlash(
-                        formatMsg(locale, 'analytics.sessionPermanentlyDeleted'),
-                      );
-                    }}
-                    className="flex h-8 items-center gap-1.5 rounded-lg bg-destructive-surface px-3 text-ui-sm font-medium text-destructive-surface-fg transition-opacity hover:opacity-90"
-                  >
-                    <Trash2 className="size-3.5" />
-                    <span>{formatMsg(locale, 'analytics.permanentlyDelete')}</span>
-                  </button>
-                </div>
-              </div>
-            ))
+              ))}
+            </div>
           )}
         </SettingsGroupCard>
       </div>
+
+      {/* Delete-all confirmation modal */}
+      {deleteAllConfirmOpen && (
+        <div
+          className="nex-dialog-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deletingAll) {
+              setDeleteAllConfirmOpen(false);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            data-testid="confirm-delete-all-archives-modal"
+            className="nex-dialog-content w-full max-w-sm rounded-2xl border border-border bg-card p-5 shadow-xl"
+          >
+            <h3 className="text-ui-lg font-semibold text-foreground">
+              {formatMsg(locale, 'analytics.deleteAllArchivedTitle')}
+            </h3>
+            <p className="mt-2 text-ui-sm leading-relaxed text-foreground-subtle">
+              {formatMsg(locale, 'analytics.deleteAllArchivedConfirm', {
+                count: archivedSessions.length,
+              })}
+            </p>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingAll}
+                onClick={() => setDeleteAllConfirmOpen(false)}
+                className="h-8 rounded-lg px-3 text-ui-sm text-foreground-subtle hover:bg-hover disabled:opacity-50"
+              >
+                {formatMsg(locale, 'common.cancel')}
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-delete-all-archives-btn"
+                disabled={deletingAll}
+                onClick={() => void handleDeleteAllArchived()}
+                className="h-8 rounded-lg bg-destructive px-3.5 text-ui-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {deletingAll
+                  ? formatMsg(locale, 'analytics.deletingAllArchived')
+                  : formatMsg(locale, 'analytics.deleteAllArchived')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Archived session content preview modal */}
+      {previewSession && (
+        <div
+          className="nex-dialog-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPreviewSession(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={formatMsg(locale, 'analytics.previewTitle')}
+            data-testid="archive-preview-modal"
+            className="nex-dialog-content flex max-h-[82vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
+              <div className="min-w-0 flex-1">
+                <h3 className="truncate text-ui-lg font-semibold text-foreground">
+                  {previewSession.title}
+                </h3>
+                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-ui-xs text-foreground-subtle">
+                  <span className="font-mono text-foreground-subtlest">
+                    Runner: {previewSession.runner_id}
+                  </span>
+                  {previewSession.model_id && (
+                    <span className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-foreground-subtle">
+                      {previewSession.model_id}
+                    </span>
+                  )}
+                  <span className="tabular-nums">
+                    {formatMsg(locale, 'analytics.lastActiveAt', {
+                      time: formatArchiveDateTime(previewSession.last_active_at, locale),
+                    })}
+                  </span>
+                  <span className="tabular-nums">
+                    {formatMsg(locale, 'analytics.archivedAt', {
+                      time: formatArchiveDateTime(previewSession.archived_at, locale),
+                    })}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="archive-preview-close-btn"
+                aria-label={formatMsg(locale, 'common.close')}
+                onClick={() => setPreviewSession(null)}
+                className="flex size-7 shrink-0 items-center justify-center rounded-lg text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4">
+              {previewLoading ? (
+                <div
+                  data-testid="archive-preview-loading"
+                  className="flex items-center justify-center gap-2 py-12 text-ui-sm text-foreground-subtle"
+                >
+                  <LoaderCircle className="size-4 animate-spin" />
+                  <span>{formatMsg(locale, 'common.loading')}</span>
+                </div>
+              ) : previewError ? (
+                <div
+                  data-testid="archive-preview-error"
+                  className="rounded-xl border border-warning/30 bg-warning-surface px-4 py-3 text-ui-sm text-warning-surface-fg"
+                >
+                  {formatMsg(locale, 'analytics.previewFailed', { error: previewError })}
+                </div>
+              ) : previewItems.length === 0 ? (
+                <div
+                  data-testid="archive-preview-empty"
+                  className="py-12 text-center text-ui-sm text-foreground-subtlest"
+                >
+                  {formatMsg(locale, 'analytics.previewEmpty')}
+                </div>
+              ) : (
+                previewItems.map((item) => {
+                  if (item.role === 'compaction') {
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-center py-1 text-ui-xs text-foreground-subtlest"
+                      >
+                        <span className="rounded-full border border-border bg-surface px-2.5 py-0.5">
+                          {formatMsg(locale, 'chat.compaction.compacted')}
+                        </span>
+                      </div>
+                    );
+                  }
+                  if (item.role === 'user') {
+                    return (
+                      <div
+                        key={item.id}
+                        data-testid="archive-preview-turn-user"
+                        className="rounded-xl border border-border/70 bg-user-bubble px-4 py-3"
+                      >
+                        <div className="mb-1 text-ui-xs font-medium text-foreground-subtlest">
+                          {formatMsg(locale, 'chat.you')}
+                        </div>
+                        <div className="whitespace-pre-wrap break-words text-ui-sm leading-relaxed text-foreground">
+                          {item.text}
+                        </div>
+                      </div>
+                    );
+                  }
+                  const toolCount = item.toolCalls?.length || 0;
+                  return (
+                    <div
+                      key={item.id}
+                      data-testid="archive-preview-turn-assistant"
+                      className="rounded-xl border border-border bg-surface/40 px-4 py-3"
+                    >
+                      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-ui-xs font-medium text-foreground-subtlest">Nex</span>
+                        {toolCount > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-ui-xs text-foreground-subtle">
+                            <Wrench className="size-3 shrink-0" />
+                            <span>
+                              {formatMsg(locale, 'analytics.previewToolsCount', {
+                                count: toolCount,
+                              })}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+                      {item.text ? (
+                        <div className="text-ui-sm leading-relaxed text-foreground">
+                          <MarkdownRenderer content={item.text} />
+                        </div>
+                      ) : toolCount > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {item.toolCalls.map((t) => (
+                            <span
+                              key={t.id}
+                              className="rounded-md border border-border bg-card px-2 py-0.5 font-mono text-ui-xs text-foreground-subtle"
+                            >
+                              {t.name}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
+              <button
+                type="button"
+                data-testid="archive-preview-unarchive-btn"
+                onClick={async () => {
+                  const target = previewSession;
+                  setPreviewSession(null);
+                  await unarchiveSession(target.id);
+                  onFlash(formatMsg(locale, 'analytics.restored', { title: target.title }));
+                }}
+                className="flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm text-foreground transition-colors hover:bg-hover"
+              >
+                <ArchiveRestore className="size-3.5" />
+                <span>{formatMsg(locale, 'taskList.unarchive')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewSession(null)}
+                className="h-8 rounded-lg bg-primary px-3.5 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
+              >
+                {formatMsg(locale, 'common.close')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

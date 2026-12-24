@@ -908,6 +908,7 @@ function insertConcreteRightTab(
 let gitSummaryInFlight: Promise<GitSummary | null> | null = null;
 let gitSummaryInFlightDiffs = false;
 const acpUsageInFlight = new Map<string, Promise<ACPUsageResult | null>>();
+let magpieDetectInFlight: Promise<void> | null = null;
 
 export interface AppState {
   hostInfo: HostInfo | null;
@@ -939,6 +940,17 @@ export interface AppState {
 
   runners: RunnerRecord[];
   providers: ProviderRecord[];
+  magpieDetect: {
+    checked: boolean;
+    available: boolean;
+    base_url: string;
+    name: string;
+    driver: ProviderRecord['driver'];
+    models: string[];
+    model_count: number;
+  } | null;
+  magpieBannerDismissed: boolean;
+  magpieSettingUp: boolean;
   acpAgents: ACPConfig[];
   acpUsageLoading: Record<string, boolean>;
   acpUsageErrors: Record<string, string>;
@@ -1084,6 +1096,15 @@ export interface AppState {
   setAutoDownloadUpdates: (enabled: boolean) => Promise<void>;
   skipAppUpdateVersion: (version: string) => Promise<void>;
   dismissUpdateBanner: () => void;
+  detectLocalMagpie: (opts?: { force?: boolean }) => Promise<void>;
+  setupLocalMagpie: () => Promise<{
+    ok: boolean;
+    addedCount: number;
+    matchedCount: number;
+    provider?: ProviderRecord;
+    error?: string;
+  }>;
+  dismissMagpieBanner: () => void;
   setUpdateDownload: (progress: UpdateDownloadProgress | null) => void;
   setServerRestarting: (restarting: boolean) => void;
 
@@ -1155,6 +1176,7 @@ export interface AppState {
   archiveSession: (sessionId: string) => Promise<void>;
   unarchiveSession: (sessionId: string) => Promise<void>;
   deleteArchivedPermanently: (sessionId: string) => Promise<void>;
+  deleteAllArchivedPermanently: () => Promise<number>;
 
   openSubagentTab: (data: SubagentInspectorData) => void;
   openRightTab: (kind: WorkbenchTabKind, title?: string) => Promise<void>;
@@ -1458,6 +1480,9 @@ export const useNexStore = create<AppState>((set, get) => ({
 
   runners: [],
   providers: [],
+  magpieDetect: null,
+  magpieBannerDismissed: false,
+  magpieSettingUp: false,
   acpAgents: [],
   acpUsageLoading: {},
   acpUsageErrors: {},
@@ -2088,6 +2113,99 @@ export const useNexStore = create<AppState>((set, get) => ({
   setUpdateDownload: (progress) => set({ updateDownload: progress }),
 
   dismissUpdateBanner: () => set({ updateBannerDismissed: true }),
+
+  dismissMagpieBanner: () => set({ magpieBannerDismissed: true }),
+
+  detectLocalMagpie: async (opts) => {
+    const st = get();
+    if (st.providers.length > 0 && !opts?.force) {
+      if (st.magpieDetect !== null) set({ magpieDetect: null });
+      return;
+    }
+    if (!opts?.force && st.magpieDetect?.checked) return;
+    if (magpieDetectInFlight && !opts?.force) return magpieDetectInFlight;
+    const task = (async () => {
+      try {
+        const res = await apiFetch<{
+          available?: boolean;
+          base_url?: string;
+          name?: string;
+          driver?: ProviderRecord['driver'];
+          models?: string[];
+          model_count?: number;
+        }>('/api/v1/providers/magpie/detect');
+        const models = Array.isArray(res?.models)
+          ? res.models.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          : [];
+        const available = Boolean(res && typeof res === 'object' && res.available && models.length > 0);
+        set({
+          magpieDetect: {
+            checked: true,
+            available,
+            base_url: res?.base_url || 'http://127.0.0.1:3425/v1',
+            name: res?.name || 'Magpie',
+            driver: res?.driver || 'openai_responses',
+            models: available ? models : [],
+            model_count: available ? (res?.model_count ?? models.length) : 0,
+          },
+        });
+      } catch {
+        set({
+          magpieDetect: {
+            checked: true,
+            available: false,
+            base_url: 'http://127.0.0.1:3425/v1',
+            name: 'Magpie',
+            driver: 'openai_responses',
+            models: [],
+            model_count: 0,
+          },
+        });
+      } finally {
+        magpieDetectInFlight = null;
+      }
+    })();
+    magpieDetectInFlight = task;
+    return task;
+  },
+
+  setupLocalMagpie: async () => {
+    if (get().magpieSettingUp) {
+      return { ok: false, addedCount: 0, matchedCount: 0 };
+    }
+    set({ magpieSettingUp: true });
+    try {
+      const res = await apiFetch<{
+        provider?: ProviderRecord;
+        models?: ModelMeta[];
+        added_count?: number;
+        matched_count?: number;
+      }>('/api/v1/providers/magpie/setup', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      set({ magpieDetect: null, magpieBannerDismissed: false });
+      await get().refreshInitialData();
+      if (res?.provider?.id) {
+        get().setSelectedProvider(res.provider.id);
+      }
+      return {
+        ok: true,
+        addedCount: res?.added_count ?? res?.models?.length ?? 0,
+        matchedCount: res?.matched_count ?? 0,
+        provider: res?.provider,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        addedCount: 0,
+        matchedCount: 0,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      set({ magpieSettingUp: false });
+    }
+  },
 
   setServerRestarting: (restarting) => set({ serverRestarting: restarting }),
 
@@ -3467,6 +3585,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       return {
         runners: runners || [],
         providers: providers || [],
+        ...((providers || []).length > 0 && state.magpieDetect !== null ? { magpieDetect: null } : {}),
         acpAgents,
         models: loadedModels,
         appPlugins: appPlugins || [],
@@ -4668,6 +4787,12 @@ export const useNexStore = create<AppState>((set, get) => ({
   deleteArchivedPermanently: async (sessionId) => {
     await apiFetch(`/api/v1/archives/${sessionId}`, { method: 'DELETE' });
     await get().refreshInitialData();
+  },
+
+  deleteAllArchivedPermanently: async () => {
+    const res = await apiFetch<{ deleted?: number }>('/api/v1/archives', { method: 'DELETE' });
+    await get().refreshInitialData();
+    return res?.deleted ?? 0;
   },
 
   openSubagentTab: (data) => {

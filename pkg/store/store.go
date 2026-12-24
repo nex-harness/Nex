@@ -752,6 +752,21 @@ func (s *Store) DeleteModel(ctx context.Context, providerID, id string) error {
 	return err
 }
 
+// DeleteModelsByProvider deletes all registered models belonging to a single provider.
+func (s *Store) DeleteModelsByProvider(ctx context.Context, providerID string) (int64, error) {
+	providerID = strings.TrimSpace(providerID)
+	if providerID == "" {
+		return 0, errors.New("provider_id is required")
+	}
+	res, err := s.mainDB.ExecContext(ctx, `DELETE FROM models WHERE provider_id = ?`, providerID)
+	if err != nil {
+		return 0, err
+	}
+	_, _ = s.BumpConfigRev(ctx)
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 func b2i(v bool) int {
 	if v {
 		return 1

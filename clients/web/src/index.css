@@ -148,6 +148,7 @@
   --text-ui-caption: calc(var(--ui-font-size) - 1px);
   --text-ui-sm: calc(var(--ui-font-size) - 2px);
   --text-ui-xs: calc(var(--ui-font-size) - 4px);
+  --text-ui-2xs: max(10px, calc(var(--ui-font-size) - 5px));
 
   --color-shell: var(--color-background-shell);
   --color-background: var(--color-background);

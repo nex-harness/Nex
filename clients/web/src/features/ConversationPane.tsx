@@ -87,6 +87,7 @@ import { formatMsg, type LocaleCode, type MessageKey } from '../i18n/messages';
 import { AboutModal } from './AboutModal';
 import { ACPUsagePanel } from './ACPUsagePanel';
 import { ChatLoading } from './ChatLoading';
+import { MagpieDetectBanner } from './MagpieDetectBanner';
 import {
   applyConversationFindHighlights,
   clearConversationFindHighlights,
@@ -5966,6 +5967,8 @@ export function ConversationPane() {
                 </h1>
               </div>
 
+              <MagpieDetectBanner variant="workspace" />
+
               {currentStream.pendingUIPrompt ? (
                 <InlineQuestionCard key={currentStream.pendingUIPrompt.requestId} prompt={currentStream.pendingUIPrompt} />
               ) : (
@@ -6378,6 +6381,7 @@ export function ConversationPane() {
       {/* Sticky bottom Question Card or Composer (draft mode renders its own centered tray inside the canvas) */}
       {!isDraft && (
         <div className={`shrink-0 px-4 pb-3.5 pt-2 sm:px-8 transition-[padding] duration-200 ease-out ${statusRightReserveClass}`}>
+          <MagpieDetectBanner variant="workspace" />
           {currentStream.pendingUIPrompt ? (
             <InlineQuestionCard key={currentStream.pendingUIPrompt.requestId} prompt={currentStream.pendingUIPrompt} />
           ) : (

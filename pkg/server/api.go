@@ -118,6 +118,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/websearch/status", s.handleWebSearchStatus)
 	s.mux.HandleFunc("/api/v1/instructions/global", s.handleGlobalInstructions)
 	s.mux.HandleFunc("/api/v1/providers", s.handleProviders)
+	s.mux.HandleFunc("/api/v1/providers/magpie/detect", s.handleMagpieDetect)
+	s.mux.HandleFunc("/api/v1/providers/magpie/setup", s.handleMagpieSetup)
 	s.mux.HandleFunc("/api/v1/providers/", s.handleProviderDelete)
 	s.mux.HandleFunc("/api/v1/models", s.handleModels)
 	s.mux.HandleFunc("/api/v1/models/", s.handleModelDelete)
@@ -590,9 +592,210 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 		} else {
 			writeJSON(w, http.StatusOK, map[string]any{"saved": len(batch)})
 		}
+	case http.MethodDelete:
+		provID := strings.TrimSpace(r.URL.Query().Get("provider_id"))
+		if provID == "" {
+			writeErr(w, http.StatusBadRequest, errors.New("provider_id is required"))
+			return
+		}
+		deleted, err := s.store.DeleteModelsByProvider(r.Context(), provID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		s.BroadcastConfigSync(r.Context())
+		writeJSON(w, http.StatusOK, map[string]any{
+			"deleted":     deleted,
+			"provider_id": provID,
+		})
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+const (
+	DefaultMagpieBaseURL = "http://127.0.0.1:3425/v1"
+	DefaultMagpieID      = "magpie"
+	DefaultMagpieName    = "Magpie"
+	DefaultMagpieAPIKey  = "magpie"
+	magpieProbeTimeout   = 2 * time.Second
+)
+
+func (s *Server) magpieBaseURL() string {
+	if u := strings.TrimRight(strings.TrimSpace(s.cfg.MagpieBaseURL), "/"); u != "" {
+		return u
+	}
+	return DefaultMagpieBaseURL
+}
+
+func (s *Server) probeMagpieModels(ctx context.Context) ([]string, error) {
+	base := s.magpieBaseURL()
+	endpoint := base + "/models"
+	if !strings.HasSuffix(base, "/v1") {
+		endpoint = base + "/v1/models"
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, magpieProbeTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", ai.DefaultUserAgent)
+	req.Header.Set("Authorization", "Bearer "+DefaultMagpieAPIKey)
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("magpie /v1/models returned HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(payload.Data))
+	ids := make([]string, 0, len(payload.Data))
+	for _, item := range payload.Data {
+		id := strings.TrimSpace(item.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+func (s *Server) handleMagpieDetect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	baseURL := s.magpieBaseURL()
+	provs, err := s.store.ListProviders(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	hasProviders := len(provs) > 0
+	force := r.URL.Query().Get("force") == "1" || strings.EqualFold(r.URL.Query().Get("force"), "true")
+	if hasProviders && !force {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"available":     false,
+			"has_providers": true,
+			"base_url":      baseURL,
+			"name":          DefaultMagpieName,
+			"driver":        string(ai.DriverOpenAIResponses),
+			"models":        []string{},
+			"model_count":   0,
+		})
+		return
+	}
+	ids, probeErr := s.probeMagpieModels(r.Context())
+	available := probeErr == nil && len(ids) > 0
+	if ids == nil {
+		ids = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"available":     available,
+		"has_providers": hasProviders,
+		"base_url":      baseURL,
+		"name":          DefaultMagpieName,
+		"driver":        string(ai.DriverOpenAIResponses),
+		"models":        ids,
+		"model_count":   len(ids),
+	})
+}
+
+func (s *Server) handleMagpieSetup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	baseURL := s.magpieBaseURL()
+	ids, err := s.probeMagpieModels(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	if len(ids) == 0 {
+		writeErr(w, http.StatusBadGateway, errors.New("no models returned by local Magpie service"))
+		return
+	}
+
+	prov := store.ProviderRecord{
+		ID:        DefaultMagpieID,
+		Name:      DefaultMagpieName,
+		Driver:    ai.DriverOpenAIResponses,
+		BaseURL:   baseURL,
+		APIKey:    DefaultMagpieAPIKey,
+		ProxyMode: "direct",
+		Enabled:   true,
+	}
+	if err := s.store.UpsertProvider(r.Context(), prov); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+
+	catalog := s.getModelsDevCatalog(r.Context())
+	batch := make([]ai.ModelMeta, 0, len(ids))
+	matchedCount := 0
+	for _, id := range ids {
+		meta, ok := ai.LookupModelMetaForProvider(catalog, id, "")
+		if ok {
+			matchedCount++
+			m := meta
+			m.ID = id
+			m.ProviderID = prov.ID
+			if strings.TrimSpace(m.DisplayName) == "" {
+				m.DisplayName = id
+			}
+			m.Source = "models.dev"
+			if m.ContextWindow <= 0 {
+				m.ContextWindow = 128000
+			}
+			if m.MaxOutputTokens <= 0 {
+				m.MaxOutputTokens = 16384
+			}
+			if m.AutoCompactThresholdPct <= 0 {
+				m.AutoCompactThresholdPct = ai.RecommendedAutoCompactThresholdPct(m.ContextWindow, m.Pricing)
+			} else {
+				m.AutoCompactThresholdPct = agent.EffectiveAutoCompactThresholdPct(m.AutoCompactThresholdPct)
+			}
+			m.ReasoningLevels = ai.DefaultReasoningLevels(m)
+			batch = append(batch, m)
+		} else {
+			m := ai.ModelMeta{
+				ID:              id,
+				ProviderID:      prov.ID,
+				DisplayName:     id,
+				Source:          "custom",
+				ContextWindow:   128000,
+				MaxOutputTokens: 16384,
+				SupportsTools:   true,
+			}
+			batch = append(batch, m)
+		}
+	}
+
+	if err := s.store.UpsertModelsBatch(r.Context(), batch, true); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.BroadcastConfigSync(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{
+		"provider":      prov,
+		"models":        batch,
+		"added_count":   len(batch),
+		"matched_count": matchedCount,
+	})
 }
 
 func (s *Server) handleModelsSync(w http.ResponseWriter, r *http.Request) {
@@ -1639,14 +1842,26 @@ func (s *Server) handleSessionSearch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleArchives(w http.ResponseWriter, r *http.Request) {
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-	list, err := s.store.ListArchivedSessions(r.Context(), limit, offset)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
+	switch r.Method {
+	case http.MethodGet:
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		list, err := s.store.ListArchivedSessions(r.Context(), limit, offset)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, list)
+	case http.MethodDelete:
+		deleted, err := s.store.DeleteAllArchivedSessionsPermanently(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
-	writeJSON(w, http.StatusOK, list)
 }
 
 func (s *Server) handleArchiveSubroutes(w http.ResponseWriter, r *http.Request) {

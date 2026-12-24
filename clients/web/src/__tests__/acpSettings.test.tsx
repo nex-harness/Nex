@@ -961,13 +961,16 @@ describe('SettingsACP agents card', () => {
     const container = renderCard(vi.fn());
     await flush();
 
-    // Auto-refresh triggers both probe and usage immediately on mount with visible loading indicators.
+    // Auto-refresh triggers both probe and usage immediately on mount; action buttons
+    // show busy state without spawning redundant duplicate spinners over cached cards.
     expect(findRequests(requests, '/api/v1/acp/probe', 'POST')).toHaveLength(1);
     expect(findRequests(requests, '/api/v1/acp/usage', 'POST')).toHaveLength(1);
-    expect(testId(container, 'acp-runner-refreshing-badge')).toBeTruthy();
-    expect(testId(container, 'acp-probe-loading-agy')).toBeTruthy();
-    expect(testId(container, 'acp-usage-loading-agy')).toBeTruthy();
+    expect(queryTestId(container, 'acp-runner-refreshing-badge')).toBeNull();
+    expect(queryTestId(container, 'acp-probe-loading-agy')).toBeNull();
+    expect(queryTestId(container, 'acp-usage-loading-agy')).toBeNull();
     expect((testId(container, 'acp-refresh-all-btn') as HTMLButtonElement).disabled).toBe(true);
+    expect((testId(container, 'acp-probe-btn-agy') as HTMLButtonElement).disabled).toBe(true);
+    expect((testId(container, 'acp-usage-refresh-agy') as HTMLButtonElement).disabled).toBe(true);
 
     // Resolve live probe & usage responses containing account + plan + refreshed version/quota.
     resolveProbe(
@@ -996,10 +999,10 @@ describe('SettingsACP agents card', () => {
     );
     await flush();
 
-    // Loading indicators clear and updated account, plan, version, and usage render without clobbering.
-    expect(queryTestId(container, 'acp-probe-loading-agy')).toBeNull();
-    expect(queryTestId(container, 'acp-usage-loading-agy')).toBeNull();
-    expect(queryTestId(container, 'acp-runner-refreshing-badge')).toBeNull();
+    // Busy states clear and updated account, plan, version, and usage render without clobbering.
+    expect((testId(container, 'acp-refresh-all-btn') as HTMLButtonElement).disabled).toBe(false);
+    expect((testId(container, 'acp-probe-btn-agy') as HTMLButtonElement).disabled).toBe(false);
+    expect((testId(container, 'acp-usage-refresh-agy') as HTMLButtonElement).disabled).toBe(false);
     expect(testId(container, 'acp-account-agy').textContent).toContain('alice@example.com');
     expect(testId(container, 'acp-plan-agy').textContent).toContain('Google AI Ultra');
     expect(testId(container, 'acp-agent-card-agy').textContent).toContain('1.6.1');

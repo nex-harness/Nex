@@ -1231,3 +1231,243 @@ func TestWebSearchPreferencesRoundTripAndSnapshot(t *testing.T) {
 		t.Fatalf("expected default backend once DeepSeek is disabled: %+v", snap.WebSearchSettings)
 	}
 }
+
+func TestMagpieDetectSetupAndClearProviderModels(t *testing.T) {
+	probeHits := 0
+	magpieSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		probeHits++
+		writeJSON(w, http.StatusOK, map[string]any{
+			"data": []map[string]string{
+				{"id": "auto/claude-sonnet-4-5"},
+				{"id": "gpt-5.2"},
+				{"id": "gpt-5.2"}, // duplicate should be deduped
+				{"id": "local-custom-router-v1"},
+			},
+		})
+	}))
+	defer magpieSrv.Close()
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, err := New(Config{
+		Store:         st,
+		PublicBaseURL: "http://localhost:8080",
+		HTTPClient:    magpieSrv.Client(),
+		MagpieBaseURL: magpieSrv.URL + "/v1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. With no providers configured, detect finds local Magpie and returns deduped models.
+	resp, err := http.Get(ts.URL + "/api/v1/providers/magpie/detect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var detectRes struct {
+		Available    bool     `json:"available"`
+		HasProviders bool     `json:"has_providers"`
+		BaseURL      string   `json:"base_url"`
+		Name         string   `json:"name"`
+		Driver       string   `json:"driver"`
+		Models       []string `json:"models"`
+		ModelCount   int      `json:"model_count"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&detectRes); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("detect status=%d", resp.StatusCode)
+	}
+	if !detectRes.Available || detectRes.HasProviders || detectRes.Name != "Magpie" || detectRes.Driver != string(ai.DriverOpenAIResponses) || detectRes.ModelCount != 3 {
+		t.Fatalf("unexpected detect result: %+v", detectRes)
+	}
+
+	// 2. Setup creates provider "Magpie" and imports all models with auto-completed metadata.
+	raw := postJSON(t, ts.URL+"/api/v1/providers/magpie/setup", map[string]any{})
+	var setupRes struct {
+		Provider     store.ProviderRecord `json:"provider"`
+		Models       []ai.ModelMeta       `json:"models"`
+		AddedCount   int                  `json:"added_count"`
+		MatchedCount int                  `json:"matched_count"`
+	}
+	if err := json.Unmarshal(raw, &setupRes); err != nil {
+		t.Fatal(err)
+	}
+	if setupRes.Provider.ID != "magpie" || setupRes.Provider.Name != "Magpie" || setupRes.Provider.Driver != ai.DriverOpenAIResponses || setupRes.Provider.BaseURL != magpieSrv.URL+"/v1" {
+		t.Fatalf("unexpected magpie provider: %+v", setupRes.Provider)
+	}
+	if setupRes.AddedCount != 3 || setupRes.MatchedCount < 1 {
+		t.Fatalf("expected 3 added models and >=1 catalog match, got added=%d matched=%d", setupRes.AddedCount, setupRes.MatchedCount)
+	}
+	storedModels, err := st.ListModels(context.Background(), "magpie")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(storedModels) != 3 {
+		t.Fatalf("expected 3 stored models for magpie, got %d", len(storedModels))
+	}
+	byID := map[string]ai.ModelMeta{}
+	for _, m := range storedModels {
+		byID[m.ID] = m
+	}
+	if byID["local-custom-router-v1"].ContextWindow != 128000 || !byID["local-custom-router-v1"].SupportsTools {
+		t.Fatalf("unexpected fallback metadata for custom model: %+v", byID["local-custom-router-v1"])
+	}
+
+	// 3. Once a provider exists, detect short-circuits without probing Magpie.
+	hitsBefore := probeHits
+	resp2, err := http.Get(ts.URL + "/api/v1/providers/magpie/detect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var detectAfter struct {
+		Available    bool `json:"available"`
+		HasProviders bool `json:"has_providers"`
+	}
+	if err := json.NewDecoder(resp2.Body).Decode(&detectAfter); err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if detectAfter.Available || !detectAfter.HasProviders || probeHits != hitsBefore {
+		t.Fatalf("expected detect to skip probing when providers exist: %+v (hits %d -> %d)", detectAfter, hitsBefore, probeHits)
+	}
+
+	// 4. Add a second provider with its own model, then DELETE /api/v1/models?provider_id=magpie.
+	_ = postJSON(t, ts.URL+"/api/v1/providers", store.ProviderRecord{
+		ID: "other", Name: "Other", Driver: ai.DriverOpenAIChat, BaseURL: "https://example.com/v1", Enabled: true,
+	})
+	_ = postJSON(t, ts.URL+"/api/v1/models", ai.ModelMeta{
+		ID: "other-model", ProviderID: "other", DisplayName: "Other Model", ContextWindow: 64000, MaxOutputTokens: 4096,
+	})
+
+	// Missing provider_id returns 400.
+	badReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/models", nil)
+	badResp, err := http.DefaultClient.Do(badReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when provider_id missing, got %d", badResp.StatusCode)
+	}
+
+	// Clearing magpie models removes only magpie models and leaves other provider untouched.
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/models?provider_id=magpie", nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var delRes struct {
+		Deleted    int64  `json:"deleted"`
+		ProviderID string `json:"provider_id"`
+	}
+	if err := json.NewDecoder(delResp.Body).Decode(&delRes); err != nil {
+		t.Fatal(err)
+	}
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK || delRes.Deleted != 3 || delRes.ProviderID != "magpie" {
+		t.Fatalf("unexpected bulk delete response: status=%d body=%+v", delResp.StatusCode, delRes)
+	}
+	remainingMagpie, _ := st.ListModels(context.Background(), "magpie")
+	remainingOther, _ := st.ListModels(context.Background(), "other")
+	if len(remainingMagpie) != 0 || len(remainingOther) != 1 {
+		t.Fatalf("expected 0 magpie models and 1 other model, got %d and %d", len(remainingMagpie), len(remainingOther))
+	}
+}
+
+func TestDeleteAllArchivedSessionsEndpoint(t *testing.T) {
+	_, ts, st := newTestServer(t, nil)
+	ctx := context.Background()
+
+	now := time.Now().UnixMilli()
+	for i, sid := range []string{"sess_arch_1", "sess_arch_2"} {
+		if _, err := st.CreateOrUpdateSession(ctx, store.SessionRecord{
+			ID:           sid,
+			RunnerID:     "run_local",
+			Title:        fmt.Sprintf("Archived %d", i+1),
+			Status:       "idle",
+			CreatedAt:    now - 10_000,
+			UpdatedAt:    now - 5_000,
+			LastActiveAt: now - 5_000,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.AppendSessionEvent(ctx, store.SessionEvent{
+			SessionID: sid,
+			EventType: "message_end",
+			Payload:   json.RawMessage(`{"message":{"role":"user","content":[{"type":"text","text":"hello archive"}]}}`),
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.ArchiveSession(ctx, sid); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Verify GET /api/v1/archives returns archived_at and last_active_at.
+	listResp, err := http.Get(ts.URL + "/api/v1/archives")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var archived []store.ArchivedSessionRecord
+	if err := json.NewDecoder(listResp.Body).Decode(&archived); err != nil {
+		t.Fatal(err)
+	}
+	listResp.Body.Close()
+	if len(archived) != 2 {
+		t.Fatalf("expected 2 archived sessions, got %d", len(archived))
+	}
+	if archived[0].ArchivedAt <= 0 || archived[0].LastActiveAt <= 0 {
+		t.Fatalf("expected positive archived_at and last_active_at, got %+v", archived[0])
+	}
+
+	// Verify GET /api/v1/archives/{id}/events returns stored preview events.
+	evResp, err := http.Get(ts.URL + "/api/v1/archives/sess_arch_1/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evs []store.SessionEvent
+	if err := json.NewDecoder(evResp.Body).Decode(&evs); err != nil {
+		t.Fatal(err)
+	}
+	evResp.Body.Close()
+	if len(evs) != 1 || evs[0].EventType != "message_end" {
+		t.Fatalf("expected 1 message_end event for preview, got %+v", evs)
+	}
+
+	// Verify DELETE /api/v1/archives permanently deletes all archived sessions.
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/v1/archives", nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var delRes struct {
+		Deleted int `json:"deleted"`
+	}
+	if err := json.NewDecoder(delResp.Body).Decode(&delRes); err != nil {
+		t.Fatal(err)
+	}
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK || delRes.Deleted != 2 {
+		t.Fatalf("expected 200 with deleted=2, got status=%d body=%+v", delResp.StatusCode, delRes)
+	}
+
+	remaining, err := st.ListArchivedSessions(ctx, 50, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 0 {
+		t.Fatalf("expected 0 archived sessions after delete all, got %d", len(remaining))
+	}
+}

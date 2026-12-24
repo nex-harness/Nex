@@ -330,6 +330,44 @@ func (s *Store) DeleteArchivedSessionPermanently(ctx context.Context, sessionID 
 	return nil
 }
 
+// DeleteAllArchivedSessionsPermanently removes every archived session tree from archive.db
+// and decrements associated CAS blob reference counts.
+func (s *Store) DeleteAllArchivedSessionsPermanently(ctx context.Context) (int, error) {
+	rows, err := s.archiveDB.QueryContext(ctx, `SELECT id FROM sessions WHERE parent_session_id = ''`)
+	if err != nil {
+		return 0, err
+	}
+	var rootIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err == nil && id != "" {
+			rootIDs = append(rootIDs, id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+
+	deleted := 0
+	for _, id := range rootIDs {
+		if err := s.DeleteArchivedSessionPermanently(ctx, id); err != nil {
+			return deleted, err
+		}
+		deleted++
+	}
+
+	// Also clean up any remaining orphaned child rows in archive.db if present.
+	if tx, err := s.archiveDB.BeginTx(ctx, nil); err == nil {
+		_, _ = tx.ExecContext(ctx, `DELETE FROM turn_telemetry`)
+		_, _ = tx.ExecContext(ctx, `DELETE FROM session_events`)
+		_, _ = tx.ExecContext(ctx, `DELETE FROM sessions`)
+		_ = tx.Commit()
+	}
+	_, _ = s.archiveDB.ExecContext(ctx, `PRAGMA incremental_vacuum(64)`)
+	return deleted, nil
+}
+
 // ArchiveIdleSessions automatically archives idle root sessions older than idleThreshold relative to now.
 func (s *Store) ArchiveIdleSessions(ctx context.Context, idleThreshold time.Duration, now time.Time) (int, error) {
 	if idleThreshold <= 0 {
