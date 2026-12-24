@@ -467,19 +467,19 @@ export function WorktreeDraftBar() {
   }
 
   return (
-    <div
-      data-testid="worktree-draft-bar"
-      className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-border/70 bg-card/60 px-2.5 py-1.5 text-ui-xs"
-    >
-      {/* Segmented Local | Worktree toggle */}
-      <div className="inline-flex rounded-lg border border-border bg-background p-0.5">
+    <>
+      {/* Inline segmented Local | Worktree pill inside the draft workspace header strip */}
+      <div
+        data-testid="worktree-draft-bar"
+        className="ml-auto inline-flex shrink-0 items-center rounded-full bg-black/[0.045] p-0.5 text-ui-xs dark:bg-white/[0.07]"
+      >
         <button
           type="button"
           data-testid="worktree-mode-local"
           onClick={() => setDraftWorktreeConfig({ draftWorktreeMode: 'local', draftWorktreeId: '' })}
-          className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-ui-xs transition-colors ${
+          className={`inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-ui-xs transition-all ${
             draftWorktreeMode === 'local'
-              ? 'bg-selected font-medium text-foreground'
+              ? 'bg-background font-medium text-foreground shadow-2xs'
               : 'text-foreground-subtle hover:text-foreground'
           }`}
         >
@@ -490,9 +490,9 @@ export function WorktreeDraftBar() {
           type="button"
           data-testid="worktree-mode-isolated"
           onClick={() => setDraftWorktreeConfig({ draftWorktreeMode: 'worktree' })}
-          className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-ui-xs transition-colors ${
+          className={`inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-ui-xs transition-all ${
             draftWorktreeMode === 'worktree'
-              ? 'bg-primary/15 font-medium text-primary'
+              ? 'bg-background font-medium text-primary shadow-2xs'
               : 'text-foreground-subtle hover:text-foreground'
           }`}
         >
@@ -501,14 +501,18 @@ export function WorktreeDraftBar() {
         </button>
       </div>
 
+      {/* Expanded inline options row inside the same composer header shell when Worktree is active */}
       {draftWorktreeMode === 'worktree' && (
-        <>
+        <div
+          data-testid="worktree-draft-options"
+          className="flex w-full flex-wrap items-center gap-1.5 border-t border-border/40 pt-1.5 text-ui-xs"
+        >
           {existingForRepo.length > 0 && (
             <select
               data-testid="worktree-draft-attach-select"
               value={draftWorktreeId}
               onChange={(e) => setDraftWorktreeConfig({ draftWorktreeId: e.target.value })}
-              className="h-6 max-w-[170px] rounded-md border border-border bg-input px-1.5 text-ui-xs text-foreground"
+              className="h-6 max-w-[170px] rounded-full border border-border/80 bg-background px-2.5 text-ui-xs text-foreground"
             >
               <option value="">+ {formatMsg(locale, 'worktree.createNew')}</option>
               {existingForRepo.map((w) => (
@@ -527,14 +531,14 @@ export function WorktreeDraftBar() {
                 value={draftWorktreeName}
                 onChange={(e) => setDraftWorktreeConfig({ draftWorktreeName: e.target.value })}
                 placeholder={formatMsg(locale, 'worktree.namePlaceholder')}
-                className="h-6 w-40 rounded-md border border-border bg-input px-2 text-ui-xs text-foreground placeholder-foreground-subtlest"
+                className="h-6 w-44 rounded-full border border-border/80 bg-background px-2.5 text-ui-xs text-foreground placeholder-foreground-subtlest"
               />
               {baseChoices.length > 0 && (
                 <select
                   data-testid="worktree-draft-base-select"
                   value={draftWorktreeBaseRef}
                   onChange={(e) => setDraftWorktreeConfig({ draftWorktreeBaseRef: e.target.value })}
-                  className="h-6 max-w-[150px] rounded-md border border-border bg-input px-1.5 font-mono text-ui-xs text-foreground"
+                  className="h-6 max-w-[160px] rounded-full border border-border/80 bg-background px-2.5 font-mono text-ui-xs text-foreground"
                 >
                   {baseChoices.map((b) => (
                     <option key={b} value={b}>
@@ -548,12 +552,12 @@ export function WorktreeDraftBar() {
                 onChange={(e) =>
                   setDraftWorktreeConfig({ draftWorktreeBranchMode: e.target.value as 'branch' | 'detached' | '' })
                 }
-                className="h-6 rounded-md border border-border bg-input px-1.5 text-ui-xs text-foreground"
+                className="h-6 rounded-full border border-border/80 bg-background px-2.5 text-ui-xs text-foreground"
               >
                 <option value="">{formatMsg(locale, 'worktree.branchModeBranch')}</option>
                 <option value="detached">{formatMsg(locale, 'worktree.branchModeDetached')}</option>
               </select>
-              <label className="inline-flex items-center gap-1 text-foreground-subtle">
+              <label className="inline-flex cursor-pointer items-center gap-1 px-1 text-foreground-subtle hover:text-foreground">
                 <input
                   type="checkbox"
                   checked={draftWorktreeCarryDirty}
@@ -564,8 +568,8 @@ export function WorktreeDraftBar() {
               </label>
             </>
           )}
-        </>
+        </div>
       )}
-    </div>
+    </>
   );
 }

@@ -4159,7 +4159,7 @@ function Composer({
         {offlineRunnerBanner}
         {incompatibleRunnerBanner}
         <div className="w-full rounded-2xl bg-black/[0.035] p-1.5 dark:bg-white/[0.04]">
-          <div className="relative flex items-center px-2.5 py-1.5">
+          <div className="relative flex flex-wrap items-center gap-x-2 gap-y-1.5 px-2.5 py-1.5">
             <button
               type="button"
               data-testid="project-select-btn"
@@ -4280,6 +4280,7 @@ function Composer({
                 </option>
               ))}
             </select>
+            <WorktreeDraftBar />
           </div>
 
           <div className="px-1">
@@ -5869,11 +5870,7 @@ export function ConversationPane() {
               {currentStream.pendingUIPrompt ? (
                 <InlineQuestionCard key={currentStream.pendingUIPrompt.requestId} prompt={currentStream.pendingUIPrompt} />
               ) : (
-                <>
-                  <div className="w-full max-w-[740px]">
-                    <WorktreeDraftBar />
-                  </div>
-                  <Composer
+                <Composer
                   isDraft
                   locale={locale}
                   stream={currentStream}
@@ -5896,7 +5893,6 @@ export function ConversationPane() {
                   abortActiveSession={abortActiveSession}
                   composerText={composerText}
                 />
-                </>
               )}
 
               <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
