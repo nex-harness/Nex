@@ -1,11 +1,14 @@
-import { formatMsg } from '../i18n/messages';
+import { formatMsg, formatRelativeTimeShort } from '../i18n/messages';
 import {
+  Activity,
   Archive,
   Blocks,
   Brain,
   CirclePlus,
   Cpu,
   Download,
+  Folder,
+  GitBranch,
   ListTodo,
   LoaderCircle,
   MessageSquare,
@@ -17,16 +20,25 @@ import {
   SquareTerminal,
   Sun,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { getRunnerTint, type RunnerTint } from '../core/runnerColors';
 import { useNexStore } from '../core/store';
 import { SessionSearchHit } from '../core/types';
 
+type PaletteFilter = 'all' | 'active' | 'worktree' | 'project';
+type PaletteStatus = 'awaiting' | 'running' | 'error' | 'unread' | 'idle';
+
 interface PaletteItem {
   id: string;
-  section: 'command' | 'session';
+  section: 'command' | 'session' | 'project';
   title: string;
   subtitle?: string;
   badge?: string;
+  runnerName?: string;
+  runnerTint?: RunnerTint;
+  worktreeBranch?: string;
+  timeLabel?: string;
+  status?: PaletteStatus;
   shortcut?: string;
   keywords?: string;
   icon: typeof Search;
@@ -38,15 +50,42 @@ function leafName(p?: string): string {
   return p.split(/[\\/]/).filter(Boolean).pop() || p;
 }
 
+function highlightQuery(text: string, query: string): ReactNode {
+  const trimmed = query.trim();
+  if (!trimmed) return text;
+  const tokens = trimmed
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (tokens.length === 0) return text;
+  const re = new RegExp(`(${tokens.join('|')})`, 'gi');
+  const parts = text.split(re);
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? (
+      <mark key={idx} className="rounded bg-accent-soft px-0.5 font-semibold text-foreground">
+        {part}
+      </mark>
+    ) : (
+      part
+    ),
+  );
+}
+
 export function CommandPaletteModal() {
   const open = useNexStore((s) => s.quickSearchOpen);
   const setOpen = useNexStore((s) => s.setQuickSearchOpen);
   const locale = useNexStore((s) => s.locale);
   const activeSessionId = useNexStore((s) => s.activeSessionId);
+  const selectedRunnerId = useNexStore((s) => s.selectedRunnerId);
+  const selectedWorkspacePath = useNexStore((s) => s.selectedWorkspacePath);
   const sessions = useNexStore((s) => s.sessions);
+  const streams = useNexStore((s) => s.streams);
+  const unreadSessionIds = useNexStore((s) => s.unreadSessionIds);
+  const worktrees = useNexStore((s) => s.worktrees);
   const runners = useNexStore((s) => s.runners);
   const permissionMode = useNexStore((s) => s.permissionMode);
   const preferences = useNexStore((s) => s.preferences);
+  const runnerBadgeStyle = preferences.runner_badge_style || 'tinted';
 
   const startNewSession = useNexStore((s) => s.startNewSession);
   const selectSession = useNexStore((s) => s.selectSession);
@@ -60,6 +99,7 @@ export function CommandPaletteModal() {
   const openSettings = useNexStore((s) => s.openSettings);
 
   const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<PaletteFilter>('all');
   const [hits, setHits] = useState<SessionSearchHit[]>([]);
   const [searching, setSearching] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
@@ -68,19 +108,69 @@ export function CommandPaletteModal() {
   useEffect(() => {
     if (!open) {
       setQuery('');
+      setFilter('all');
       setActiveIdx(0);
       return;
     }
     window.setTimeout(() => inputRef.current?.focus(), 0);
   }, [open]);
 
-  const runnerNameById = useMemo(() => {
-    const map = new Map<string, string>();
+  const runnerById = useMemo(() => {
+    const map = new Map<string, (typeof runners)[number]>();
     for (const r of runners) {
-      map.set(r.id, r.name || r.hostname || r.id);
+      map.set(r.id, r);
     }
     return map;
   }, [runners]);
+
+  const worktreeById = useMemo(() => {
+    const map = new Map<string, (typeof worktrees)[number]>();
+    for (const w of worktrees) {
+      if (w.status !== 'removed') map.set(w.id, w);
+    }
+    return map;
+  }, [worktrees]);
+
+  const getStatus = (sessionId: string, status: string): PaletteStatus => {
+    const st = streams[sessionId];
+    if (st?.pendingUIPrompt || st?.pendingApproval) return 'awaiting';
+    if (st ? st.running : status === 'running') return 'running';
+    if (status === 'error') return 'error';
+    if (unreadSessionIds[sessionId]) return 'unread';
+    return 'idle';
+  };
+
+  const activeCount = useMemo(() => {
+    return sessions.reduce((acc, s) => {
+      const st = getStatus(s.id, s.status);
+      return acc + (st === 'awaiting' || st === 'running' || st === 'unread' ? 1 : 0);
+    }, 0);
+  }, [sessions, streams, unreadSessionIds]);
+
+  const worktreeCount = useMemo(
+    () => sessions.filter((s) => Boolean(s.worktree_id)).length,
+    [sessions],
+  );
+
+  const currentProjectPath = useMemo(() => {
+    const activeSess = sessions.find((s) => s.id === activeSessionId);
+    return activeSess?.project_path || activeSess?.workspace_path || selectedWorkspacePath || '';
+  }, [sessions, activeSessionId, selectedWorkspacePath]);
+
+  const matchesFilter = (s: (typeof sessions)[number]): boolean => {
+    if (filter === 'active') {
+      const st = getStatus(s.id, s.status);
+      return st === 'awaiting' || st === 'running' || st === 'unread';
+    }
+    if (filter === 'worktree') {
+      return Boolean(s.worktree_id);
+    }
+    if (filter === 'project' && currentProjectPath) {
+      const p = s.project_path || s.workspace_path || '';
+      return p === currentProjectPath;
+    }
+    return true;
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -88,8 +178,9 @@ export function CommandPaletteModal() {
     const trimmed = query.trim();
 
     if (!trimmed) {
+      const scoped = sessions.filter(matchesFilter);
       setHits(
-        sessions.slice(0, 8).map((s) => ({
+        scoped.slice(0, 10).map((s) => ({
           session: s,
           match_type: 'title',
           snippet: s.workspace_path || '',
@@ -102,8 +193,11 @@ export function CommandPaletteModal() {
     const tokens = trimmed.toLowerCase().split(/\s+/).filter(Boolean);
     const localHits: SessionSearchHit[] = sessions
       .filter((s) => {
-        const rName = runnerNameById.get(s.runner_id) || '';
-        const haystack = `${s.title} ${s.workspace_path || ''} ${rName} ${s.runner_id}`.toLowerCase();
+        if (!matchesFilter(s)) return false;
+        const rObj = runnerById.get(s.runner_id);
+        const rName = rObj?.name || rObj?.hostname || '';
+        const wtBranch = s.worktree_id ? worktreeById.get(s.worktree_id)?.branch_name || '' : '';
+        const haystack = `${s.title} ${s.workspace_path || ''} ${s.project_path || ''} ${rName} ${s.runner_id} ${wtBranch}`.toLowerCase();
         return tokens.every((tok) => haystack.includes(tok));
       })
       .slice(0, 12)
@@ -123,6 +217,7 @@ export function CommandPaletteModal() {
         const merged: SessionSearchHit[] = [];
         for (const h of [...localHits, ...res]) {
           if (!h?.session?.id || seen.has(h.session.id)) continue;
+          if (!matchesFilter(h.session)) continue;
           seen.add(h.session.id);
           merged.push(h);
         }
@@ -136,7 +231,51 @@ export function CommandPaletteModal() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, query, sessions, searchSessions, runnerNameById]);
+  }, [open, query, filter, sessions, searchSessions, runnerById, worktreeById, currentProjectPath]);
+
+  const projectItems = useMemo<PaletteItem[]>(() => {
+    const q = query.trim().toLowerCase();
+    if (!q || filter === 'active' || filter === 'worktree') return [];
+    const map = new Map<string, { runnerId: string; path: string; name: string; latestAt: number }>();
+    for (const s of sessions) {
+      const p = s.project_path || s.workspace_path || '';
+      if (!p) continue;
+      const key = `${s.runner_id}::${p}`;
+      const ts = s.last_active_at || s.updated_at || 0;
+      const cur = map.get(key);
+      if (!cur || ts > cur.latestAt) {
+        map.set(key, { runnerId: s.runner_id, path: p, name: leafName(p), latestAt: ts });
+      }
+    }
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return Array.from(map.entries())
+      .filter(([, proj]) => {
+        const rObj = runnerById.get(proj.runnerId);
+        const rName = rObj?.name || rObj?.hostname || proj.runnerId;
+        const haystack = `${proj.name} ${proj.path} ${rName}`.toLowerCase();
+        return tokens.every((tok) => haystack.includes(tok));
+      })
+      .sort((a, b) => b[1].latestAt - a[1].latestAt)
+      .slice(0, 4)
+      .map(([key, proj]) => {
+        const rObj = runnerById.get(proj.runnerId);
+        const rName = rObj?.name || rObj?.hostname || proj.runnerId;
+        const rTint = getRunnerTint(proj.runnerId, rObj?.status, runnerBadgeStyle, rObj?.color);
+        return {
+          id: `proj-${key}`,
+          section: 'project' as const,
+          title: proj.name,
+          subtitle: formatMsg(locale, 'palette.openProjectNewTask', { project: proj.path }),
+          runnerName: rName,
+          runnerTint: rTint,
+          icon: Folder,
+          onSelect: () => {
+            setOpen(false);
+            startNewSession(proj.runnerId, proj.path);
+          },
+        };
+      });
+  }, [query, filter, sessions, runnerById, runnerBadgeStyle, locale, setOpen, startNewSession]);
 
   const commands = useMemo<PaletteItem[]>(() => {
     const closeAnd = (fn: () => void | Promise<void>) => () => {
@@ -263,6 +402,7 @@ export function CommandPaletteModal() {
       },
     );
 
+    if (filter !== 'all') return [];
     const q = query.trim().toLowerCase();
     if (!q) return items.slice(0, 6);
     return items.filter(
@@ -274,6 +414,7 @@ export function CommandPaletteModal() {
   }, [
     activeSessionId,
     exportSessionMarkdown,
+    filter,
     locale,
     openSettings,
     permissionMode,
@@ -290,18 +431,23 @@ export function CommandPaletteModal() {
 
   const sessionItems = useMemo<PaletteItem[]>(() => {
     return hits.map((hit) => {
-      const rName = runnerNameById.get(hit.session.runner_id) || hit.session.runner_id;
-      const wsLeaf = leafName(hit.session.workspace_path);
-      const ctxSubtitle = [rName, wsLeaf].filter(Boolean).join(' · ');
+      const rObj = runnerById.get(hit.session.runner_id);
+      const rName = rObj?.name || rObj?.hostname || hit.session.runner_id;
+      const rTint = getRunnerTint(hit.session.runner_id, rObj?.status, runnerBadgeStyle, rObj?.color);
+      const wsLeaf = leafName(hit.session.project_path || hit.session.workspace_path);
+      const wt = hit.session.worktree_id ? worktreeById.get(hit.session.worktree_id) : undefined;
+      const status = getStatus(hit.session.id, hit.session.status);
       return {
         id: `sess-${hit.session.id}`,
         section: 'session',
         title: hit.session.title || hit.session.id,
-        subtitle: hit.match_type === 'message' && hit.snippet ? hit.snippet : ctxSubtitle,
-        badge:
-          hit.match_type === 'message'
-            ? formatMsg(locale, 'palette.messageMatch')
-            : ctxSubtitle || undefined,
+        subtitle: hit.match_type === 'message' && hit.snippet ? hit.snippet : wsLeaf,
+        badge: hit.match_type === 'message' ? formatMsg(locale, 'palette.messageMatch') : undefined,
+        runnerName: rName,
+        runnerTint: rTint,
+        worktreeBranch: wt?.branch_name || undefined,
+        timeLabel: formatRelativeTimeShort(hit.session.last_active_at || hit.session.updated_at, locale),
+        status,
         icon: MessageSquare,
         onSelect: () => {
           setOpen(false);
@@ -309,15 +455,53 @@ export function CommandPaletteModal() {
         },
       };
     });
-  }, [hits, locale, runnerNameById, selectSession, setOpen]);
+  }, [hits, locale, runnerById, runnerBadgeStyle, worktreeById, streams, unreadSessionIds, selectSession, setOpen]);
 
-  const flatItems = useMemo(() => [...sessionItems, ...commands], [sessionItems, commands]);
+  const flatItems = useMemo(
+    () => [...sessionItems, ...projectItems, ...commands],
+    [sessionItems, projectItems, commands],
+  );
 
   useEffect(() => {
     setActiveIdx(0);
-  }, [query, flatItems.length]);
+  }, [query, filter, flatItems.length]);
 
   if (!open) return null;
+
+  const filterChips: Array<{ id: PaletteFilter; label: string; count?: number; show: boolean }> = [
+    { id: 'all', label: formatMsg(locale, 'palette.filterAll'), show: true },
+    { id: 'active', label: formatMsg(locale, 'palette.filterActive'), count: activeCount, show: true },
+    { id: 'worktree', label: formatMsg(locale, 'palette.filterWorktree'), count: worktreeCount, show: worktreeCount > 0 },
+    {
+      id: 'project',
+      label: currentProjectPath ? leafName(currentProjectPath) : formatMsg(locale, 'palette.filterCurrentProject'),
+      show: Boolean(currentProjectPath && selectedRunnerId),
+    },
+  ];
+
+  const renderStatusLeading = (item: PaletteItem) => {
+    if (item.status === 'running') {
+      return (
+        <span className="mt-1 nex-running-dots shrink-0 text-accent">
+          <span />
+          <span />
+          <span />
+          <span />
+        </span>
+      );
+    }
+    if (item.status === 'awaiting') {
+      return <span className="mt-1.5 size-2 shrink-0 animate-pulse rounded-full bg-amber-500 ring-2 ring-amber-500/25" />;
+    }
+    if (item.status === 'unread') {
+      return <span className="mt-1.5 size-2 shrink-0 rounded-full bg-accent ring-2 ring-accent/20" />;
+    }
+    if (item.status === 'error') {
+      return <span className="mt-1.5 size-2 shrink-0 rounded-full bg-destructive" />;
+    }
+    const Icon = item.icon;
+    return <Icon className="mt-0.5 size-4 shrink-0 text-foreground-subtle" />;
+  };
 
   return (
     <div
@@ -325,21 +509,21 @@ export function CommandPaletteModal() {
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) setOpen(false);
       }}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/35 px-4 pt-[12vh] backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/35 px-4 pt-[11vh] backdrop-blur-[2px]"
     >
       <div
         data-testid="command-palette-modal"
         role="dialog"
         aria-modal="true"
         aria-label={formatMsg(locale, 'palette.commandPalette')}
-        className="w-full max-w-[580px] overflow-hidden rounded-2xl border border-border bg-popover text-foreground shadow-2xl"
+        className="nex-dialog-content w-full max-w-[600px] overflow-hidden rounded-2xl border border-border bg-popover text-foreground shadow-2xl"
       >
         {/* Search bar */}
         <div className="flex items-center gap-2.5 border-b border-border px-3.5 py-3">
           {searching ? (
-            <LoaderCircle className="size-4 shrink-0 animate-spin text-foreground-subtlest" />
+            <LoaderCircle className="size-4 shrink-0 animate-spin text-accent" />
           ) : (
-            <Search className="size-4 shrink-0 text-foreground-subtlest" />
+            <Search className="size-4 shrink-0 text-accent/80" />
           )}
           <input
             ref={inputRef}
@@ -362,9 +546,7 @@ export function CommandPaletteModal() {
                 if (chosen) void chosen.onSelect();
               }
             }}
-            placeholder={
-              formatMsg(locale, 'palette.searchConversationsMessageContentOr')
-            }
+            placeholder={formatMsg(locale, 'palette.searchConversationsMessageContentOr')}
             className="min-w-0 flex-1 bg-transparent text-ui-base text-foreground outline-none placeholder:text-foreground-subtlest"
           />
           <kbd className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtlest">
@@ -372,8 +554,47 @@ export function CommandPaletteModal() {
           </kbd>
         </div>
 
+        {/* Multi-dimensional filter chips */}
+        <div
+          data-testid="command-palette-filters"
+          className="flex flex-wrap items-center gap-1.5 border-b border-border/70 bg-surface/40 px-3.5 py-2"
+        >
+          {filterChips
+            .filter((c) => c.show)
+            .map((chip) => {
+              const selected = filter === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  data-testid={`palette-filter-${chip.id}`}
+                  onClick={() => setFilter(chip.id)}
+                  className={`inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium transition-colors ${
+                    selected
+                      ? 'bg-accent text-accent-foreground shadow-2xs'
+                      : 'border border-border bg-card text-foreground-subtle hover:border-border-hover hover:text-foreground'
+                  }`}
+                >
+                  {chip.id === 'active' && <Activity className="size-3" />}
+                  {chip.id === 'worktree' && <GitBranch className="size-3" />}
+                  {chip.id === 'project' && <Folder className="size-3" />}
+                  <span className="max-w-[120px] truncate">{chip.label}</span>
+                  {typeof chip.count === 'number' && chip.count > 0 && (
+                    <span
+                      className={`rounded-full px-1 text-[10px] tabular-nums ${
+                        selected ? 'bg-white/20 text-accent-foreground' : 'bg-surface text-foreground-subtlest'
+                      }`}
+                    >
+                      {chip.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+        </div>
+
         {/* Results list */}
-        <div className="max-h-[60vh] overflow-y-auto p-1.5">
+        <div className="max-h-[58vh] overflow-y-auto p-1.5">
           {flatItems.length === 0 ? (
             <div className="px-3 py-8 text-center text-ui-sm text-foreground-subtlest">
               {formatMsg(locale, 'palette.noMatchingConversationsOrCommands')}
@@ -388,7 +609,6 @@ export function CommandPaletteModal() {
                       : formatMsg(locale, 'palette.recentConversations')}
                   </div>
                   {sessionItems.map((item, idx) => {
-                    const Icon = item.icon;
                     const active = idx === activeIdx;
                     return (
                       <button
@@ -398,16 +618,86 @@ export function CommandPaletteModal() {
                         onMouseEnter={() => setActiveIdx(idx)}
                         onClick={() => void item.onSelect()}
                         className={`flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${
-                          active ? 'bg-menu-hover text-foreground' : 'text-foreground hover:bg-menu-hover/60'
+                          active ? 'bg-accent-soft/80 text-foreground' : 'text-foreground hover:bg-menu-hover/70'
                         }`}
                       >
-                        <Icon className="mt-0.5 size-4 shrink-0 text-foreground-subtle" />
+                        {renderStatusLeading(item)}
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate text-ui-sm font-medium">{item.title}</span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="min-w-0 flex-1 truncate text-ui-sm font-medium">
+                              {highlightQuery(item.title, query)}
+                            </span>
+                            {item.status === 'awaiting' && (
+                              <span className="shrink-0 rounded bg-warning-surface px-1.5 py-px text-[10px] font-medium text-warning-surface-fg">
+                                {formatMsg(locale, 'sidebar.statusAwaiting')}
+                              </span>
+                            )}
                             {item.badge && (
-                              <span className="shrink-0 rounded-full bg-surface px-1.5 py-px text-[10px] text-foreground-subtle">
+                              <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-px text-[10px] font-medium text-accent">
                                 {item.badge}
+                              </span>
+                            )}
+                            {item.timeLabel && (
+                              <span className="shrink-0 text-[11px] tabular-nums text-foreground-subtlest">
+                                {item.timeLabel}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1 flex items-center gap-1.5 text-ui-xs text-foreground-subtlest">
+                            {item.runnerName && item.runnerTint && (
+                              <span
+                                className={`inline-flex max-w-[90px] shrink-0 items-center rounded px-1.5 py-px text-[10px] font-medium leading-tight ${item.runnerTint.badge}`}
+                              >
+                                <span className="truncate">{item.runnerName}</span>
+                              </span>
+                            )}
+                            {item.worktreeBranch && (
+                              <span className="inline-flex max-w-[110px] shrink-0 items-center gap-0.5 rounded bg-violet-500/10 px-1 py-px font-mono text-[10px] text-violet-700 dark:bg-violet-400/15 dark:text-violet-300">
+                                <GitBranch className="size-2.5 shrink-0" />
+                                <span className="truncate">{item.worktreeBranch}</span>
+                              </span>
+                            )}
+                            {item.subtitle && (
+                              <span className="min-w-0 truncate">{highlightQuery(item.subtitle, query)}</span>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {projectItems.length > 0 && (
+                <div className="mb-1.5">
+                  <div className="px-2.5 py-1 text-[11px] font-medium text-foreground-subtlest">
+                    {formatMsg(locale, 'palette.matchingProjects')}
+                  </div>
+                  {projectItems.map((item, idx) => {
+                    const flatIdx = sessionItems.length + idx;
+                    const active = flatIdx === activeIdx;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-testid={`palette-item-${item.id}`}
+                        onMouseEnter={() => setActiveIdx(flatIdx)}
+                        onClick={() => void item.onSelect()}
+                        className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                          active ? 'bg-accent-soft/80 text-foreground' : 'text-foreground hover:bg-menu-hover/70'
+                        }`}
+                      >
+                        <Folder className="size-4 shrink-0 text-accent/80" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-ui-sm font-medium">
+                              {highlightQuery(item.title, query)}
+                            </span>
+                            {item.runnerName && item.runnerTint && (
+                              <span
+                                className={`shrink-0 rounded px-1.5 py-px text-[10px] font-medium leading-tight ${item.runnerTint.badge}`}
+                              >
+                                {item.runnerName}
                               </span>
                             )}
                           </div>
@@ -427,7 +717,7 @@ export function CommandPaletteModal() {
                     {formatMsg(locale, 'palette.commands')}
                   </div>
                   {commands.map((item, idx) => {
-                    const flatIdx = sessionItems.length + idx;
+                    const flatIdx = sessionItems.length + projectItems.length + idx;
                     const Icon = item.icon;
                     const active = flatIdx === activeIdx;
                     return (
@@ -438,7 +728,7 @@ export function CommandPaletteModal() {
                         onMouseEnter={() => setActiveIdx(flatIdx)}
                         onClick={() => void item.onSelect()}
                         className={`flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${
-                          active ? 'bg-menu-hover text-foreground' : 'text-foreground hover:bg-menu-hover/60'
+                          active ? 'bg-accent-soft/80 text-foreground' : 'text-foreground hover:bg-menu-hover/70'
                         }`}
                       >
                         <div className="flex min-w-0 items-center gap-2.5">

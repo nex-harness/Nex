@@ -814,6 +814,15 @@ export function applyDocumentTheme(theme: UserPreferences['theme']): void {
   document.documentElement.classList.toggle('dark', isDark);
 }
 
+const VALID_ACCENTS = new Set(['cobalt', 'indigo', 'emerald', 'amber', 'rose', 'graphite']);
+
+export function applyDocumentAccent(accent?: string): void {
+  const normalized = accent && VALID_ACCENTS.has(accent) ? accent : 'cobalt';
+  safeStorageSet('nex.accent', normalized);
+  if (typeof document === 'undefined') return;
+  document.documentElement.setAttribute('data-accent', normalized);
+}
+
 function appendOptimisticUserPrompt(
   prev: SessionStreamState | undefined,
   text: string,
@@ -1086,6 +1095,7 @@ export interface AppState {
     opts?: { command?: string },
   ) => Promise<ACPUsageResult | null>;
   updateThemeQuick: (theme: UserPreferences['theme']) => Promise<void>;
+  updateAccentQuick: (accent: NonNullable<UserPreferences['accent_color']>) => Promise<void>;
   pushNotificationToast: (toast: Omit<InAppNotificationToast, 'id' | 'createdAt'>) => void;
   dismissNotificationToast: (id: string) => void;
   dispatchClientNotification: (payload: ClientNotificationPayload) => Promise<void>;
@@ -2106,6 +2116,13 @@ export const useNexStore = create<AppState>((set, get) => ({
   updateThemeQuick: async (theme) => {
     const nextPrefs = { ...get().preferences, theme };
     applyDocumentTheme(theme);
+    set({ preferences: nextPrefs });
+    await apiFetch('/api/v1/preferences', { method: 'PUT', body: JSON.stringify(nextPrefs) }).catch(() => {});
+  },
+
+  updateAccentQuick: async (accent) => {
+    const nextPrefs = { ...get().preferences, accent_color: accent };
+    applyDocumentAccent(accent);
     set({ preferences: nextPrefs });
     await apiFetch('/api/v1/preferences', { method: 'PUT', body: JSON.stringify(nextPrefs) }).catch(() => {});
   },
@@ -3499,6 +3516,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     const { sessions, childSessionsByParent } = splitSessionsAndChildren(allSessions || []);
 
     applyDocumentTheme(prefs.theme);
+    applyDocumentAccent(prefs.accent_color);
     if (typeof document !== 'undefined') {
       if (prefs.font_family) document.documentElement.style.setProperty('--nex-font-sans', prefs.font_family);
       if (prefs.mono_font_family) document.documentElement.style.setProperty('--nex-font-mono', prefs.mono_font_family);

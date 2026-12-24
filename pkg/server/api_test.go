@@ -303,6 +303,16 @@ func TestPreferencesTerminalOptionsRoundTrip(t *testing.T) {
 	if clamped.TerminalFontSize != 24 || clamped.TerminalCursorStyle != "block" || clamped.TerminalScrollback != 1000 || clamped.TerminalShell != "auto" {
 		t.Fatalf("expected clamped terminal prefs, got %+v", clamped)
 	}
+
+	accented := putPrefs(`{"accent_color":" EMERALD ","pinned_projects":["run_m4::/Users/dev/Nex-v3"]}`)
+	if accented.AccentColor != "emerald" || len(accented.PinnedProjects) != 1 || accented.PinnedProjects[0] != "run_m4::/Users/dev/Nex-v3" {
+		t.Fatalf("unexpected accent/pinned_projects prefs: %+v", accented)
+	}
+
+	fallback := putPrefs(`{"accent_color":"neon-invalid"}`)
+	if fallback.AccentColor != "cobalt" {
+		t.Fatalf("expected invalid accent_color to normalize to cobalt, got %q", fallback.AccentColor)
+	}
 }
 
 func TestRunnerBrowseDirsEndpointAndCRUDRoutes(t *testing.T) {

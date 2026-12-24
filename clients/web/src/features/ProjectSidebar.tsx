@@ -3,9 +3,7 @@ import {
   Archive,
   ArrowLeft,
   ArrowRight,
-  Blocks,
   Bot,
-  CalendarClock,
   Check,
   ChevronDown,
   ChevronRight,
@@ -13,6 +11,7 @@ import {
   CloudOff,
   ExternalLink,
   Folder,
+  FolderOpen,
   GitBranch,
   ListTodo,
   MessageSquare,
@@ -128,7 +127,7 @@ function SessionStatusDot({
       <span
         data-testid={`session-status-dot-${sessionId}`}
         data-status="running"
-        className={`nex-running-dots shrink-0 text-foreground-subtle ${className}`.trim()}
+        className={`nex-running-dots shrink-0 text-accent ${className}`.trim()}
       >
         <span />
         <span />
@@ -140,16 +139,16 @@ function SessionStatusDot({
 
   const toneClass =
     indicator === 'awaiting'
-      ? 'animate-pulse bg-amber-500'
+      ? 'animate-pulse bg-amber-500 ring-2 ring-amber-500/25'
       : indicator === 'unread'
-        ? 'bg-brand-blue'
-        : 'bg-destructive';
+        ? 'bg-brand-blue ring-2 ring-brand-blue/20'
+        : 'bg-destructive ring-2 ring-destructive/20';
 
   return (
     <span
       data-testid={`session-status-dot-${sessionId}`}
       data-status={indicator}
-      className={`size-1.5 shrink-0 rounded-full ${toneClass} ${className}`.trim()}
+      className={`size-2 shrink-0 rounded-full ${toneClass} ${className}`.trim()}
     />
   );
 }
@@ -172,13 +171,13 @@ export function ProjectSidebar() {
   const runnerBadgeStyle = useNexStore((s) => s.preferences.runner_badge_style || 'tinted');
   const runnerOrder = useNexStore((s) => s.preferences.runner_order);
   const pinnedRunnerIds = useNexStore((s) => s.preferences.pinned_runner_ids);
+  const pinnedProjectKeys = useNexStore((s) => s.preferences.pinned_projects);
   const [draggingRunnerId, setDraggingRunnerId] = useState<string | null>(null);
   const [dragOverRunnerId, setDragOverRunnerId] = useState<string | null>(null);
   const [runnerMoreOpen, setRunnerMoreOpen] = useState(false);
   const [runnerMoreQuery, setRunnerMoreQuery] = useState('');
   const runnerMoreRef = useRef<HTMLDivElement | null>(null);
   const mainView = useNexStore((s) => s.mainView);
-  const settingsSection = useNexStore((s) => s.settingsSection);
   const runners = useNexStore((s) => s.runners);
   const sessions = useNexStore((s) => s.sessions);
   const childSessionsByParent = useNexStore((s) => s.childSessionsByParent);
@@ -193,7 +192,6 @@ export function ProjectSidebar() {
   const archiveSession = useNexStore((s) => s.archiveSession);
   const togglePinSession = useNexStore((s) => s.togglePinSession);
   const toggleSidebar = useNexStore((s) => s.toggleSidebar);
-  const openSettings = useNexStore((s) => s.openSettings);
   const setQuickSearchOpen = useNexStore((s) => s.setQuickSearchOpen);
   const selectedRunnerId = useNexStore((s) => s.selectedRunnerId);
   const refreshInitialData = useNexStore((s) => s.refreshInitialData);
@@ -234,10 +232,6 @@ export function ProjectSidebar() {
   };
   const handleStartNewSession = (runnerId?: string, workspacePath?: string) => {
     startNewSession(runnerId, workspacePath);
-    maybeCollapseOnMobile();
-  };
-  const handleOpenSettings = (section?: 'automations' | 'plugins') => {
-    openSettings(section);
     maybeCollapseOnMobile();
   };
 
@@ -361,6 +355,22 @@ export function ProjectSidebar() {
     void apiFetch('/api/v1/preferences', { method: 'PUT', body: JSON.stringify(nextPrefs) }).catch(() => {});
   };
 
+  const pinnedProjectSet = useMemo(
+    () => new Set(Array.isArray(pinnedProjectKeys) ? pinnedProjectKeys : []),
+    [pinnedProjectKeys],
+  );
+
+  const togglePinProject = (projectKey: string) => {
+    const current = Array.isArray(useNexStore.getState().preferences.pinned_projects)
+      ? useNexStore.getState().preferences.pinned_projects!
+      : [];
+    const exists = current.includes(projectKey);
+    const nextPinned = exists ? current.filter((k) => k !== projectKey) : [...current, projectKey];
+    const nextPrefs = { ...useNexStore.getState().preferences, pinned_projects: nextPinned };
+    useNexStore.setState({ preferences: nextPrefs });
+    void apiFetch('/api/v1/preferences', { method: 'PUT', body: JSON.stringify(nextPrefs) }).catch(() => {});
+  };
+
   useEffect(() => {
     if (!runnerMoreOpen) return;
     const onPointerDown = (e: MouseEvent) => {
@@ -467,10 +477,13 @@ export function ProjectSidebar() {
       grp.sessions.sort((a, b) => (b.last_active_at || b.updated_at) - (a.last_active_at || a.updated_at));
     }
     return list.sort((a, b) => {
+      const aPinned = pinnedProjectSet.has(a.key);
+      const bPinned = pinnedProjectSet.has(b.key);
+      if (aPinned !== bPinned) return aPinned ? -1 : 1;
       if (b.latestAt !== a.latestAt) return b.latestAt - a.latestAt;
       return a.name.localeCompare(b.name) || a.runnerName.localeCompare(b.runnerName);
     });
-  }, [filteredSessions, pinnedSessionIds, runnerById]);
+  }, [filteredSessions, pinnedSessionIds, runnerById, pinnedProjectSet]);
 
   const recentBuckets = useMemo(() => {
     const items = filteredSessions
@@ -560,14 +573,24 @@ export function ProjectSidebar() {
 
     const active = mainView === 'workspace' && sess.id === activeSessionId;
     const pinned = Boolean(pinnedSessionIds[sess.id]);
+    const st = streams[sess.id];
+    const indicator: SessionIndicatorState = st?.pendingUIPrompt || st?.pendingApproval
+      ? 'awaiting'
+      : (st ? st.running : sess.status === 'running')
+        ? 'running'
+        : sess.status === 'error'
+          ? 'error'
+          : unreadSessionIds[sess.id]
+            ? 'unread'
+            : 'idle';
     const children = childSessionsByParent[sess.id] || [];
     const hasCrossRunnerChild = children.some(
       (ch) => Boolean(ch.runner_id && sess.runner_id && ch.runner_id !== sess.runner_id),
     );
     const showTeamBadge = children.length > 0 && (Boolean(sess.has_teamwork) || hasCrossRunnerChild);
     const activeChildrenCount = children.filter((ch) => {
-      const st = streams[ch.id];
-      return st ? st.running : ch.status === 'running';
+      const chSt = streams[ch.id];
+      return chSt ? chSt.running : ch.status === 'running';
     }).length;
     const sessWorktree = sess.worktree_id
       ? worktrees.find((w) => w.id === sess.worktree_id && w.status !== 'removed')
@@ -578,32 +601,46 @@ export function ProjectSidebar() {
         ? sess.worktree_id
         : '';
 
+    const rowSurfaceClass = active
+      ? 'bg-card font-medium text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-border/80'
+      : indicator === 'awaiting'
+        ? 'bg-warning-surface/55 text-foreground hover:bg-warning-surface/80'
+        : indicator === 'running'
+          ? 'bg-accent-soft/45 text-foreground hover:bg-accent-soft/75'
+          : indicator === 'unread'
+            ? 'font-medium text-foreground hover:bg-hover'
+            : 'text-foreground-subtle hover:bg-hover hover:text-foreground';
+
     return (
       <div
         key={sess.id}
         data-testid={`session-row-${sess.id}`}
         onClick={() => handleSelectSession(sess.id)}
-        className={`group relative flex cursor-pointer items-center justify-between gap-2 rounded-lg pr-2 transition-colors ${
+        className={`group relative flex cursor-pointer items-center justify-between gap-2 rounded-lg pr-2 transition-all ${
           contextLabel || wtBranchLabel ? 'min-h-8 py-1.5' : 'h-8'
-        } ${indent ? 'pl-6' : 'pl-2'} ${
-          active ? 'bg-selected font-medium text-foreground' : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
-        }`}
+        } ${indent ? 'pl-5' : 'pl-2.5'} ${rowSurfaceClass}`}
       >
+        {active && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute left-0.5 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-accent"
+          />
+        )}
         {indent && (
-          <span className="pointer-events-none absolute left-2 flex w-4 items-center justify-center">
+          <span className="pointer-events-none absolute left-1.5 flex w-3.5 items-center justify-center">
             <SessionStatusDot sessionId={sess.id} status={sess.status} />
           </span>
         )}
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
           {!indent && <SessionStatusDot sessionId={sess.id} status={sess.status} />}
           <span className="min-w-0 flex-1">
-            <span className="block overflow-hidden whitespace-nowrap text-ui-base" style={FADE_MASK}>
+            <span className="block overflow-hidden whitespace-nowrap text-ui-sm leading-snug" style={FADE_MASK}>
               {sess.title}
             </span>
             {wtBranchLabel && (
               <span
                 data-testid={`session-worktree-badge-${sess.id}`}
-                className="mt-0.5 flex items-center gap-1.5 truncate font-mono text-[10px] leading-tight text-primary/90"
+                className="mt-0.5 inline-flex max-w-full items-center gap-1.5 truncate rounded bg-violet-500/10 px-1.5 py-px font-mono text-[10px] leading-tight text-violet-700 dark:bg-violet-400/15 dark:text-violet-300"
               >
                 <GitBranch className="size-2.5 shrink-0" />
                 <span className="truncate">{wtBranchLabel}</span>
@@ -624,6 +661,16 @@ export function ProjectSidebar() {
         </span>
 
         <span className="flex shrink-0 items-center gap-1.5 text-ui-xs tabular-nums text-foreground-subtlest">
+          {indicator === 'awaiting' && (
+            <span className="rounded bg-warning-surface px-1.5 py-0.5 text-[10px] font-medium leading-none text-warning-surface-fg group-hover:hidden">
+              {formatMsg(locale, 'sidebar.statusAwaiting')}
+            </span>
+          )}
+          {indicator === 'error' && (
+            <span className="rounded bg-destructive-surface px-1.5 py-0.5 text-[10px] font-medium leading-none text-destructive-surface-fg group-hover:hidden">
+              {formatMsg(locale, 'sidebar.statusError')}
+            </span>
+          )}
           {showTeamBadge && (
             <button
               type="button"
@@ -634,7 +681,7 @@ export function ProjectSidebar() {
               }}
               className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                 activeChildrenCount > 0
-                  ? 'bg-brand-blue/15 text-brand-blue hover:bg-brand-blue/25'
+                  ? 'bg-accent-soft text-accent hover:bg-accent-soft/80'
                   : 'border border-border bg-surface text-foreground-subtle hover:bg-selected hover:text-foreground'
               }`}
             >
@@ -644,9 +691,11 @@ export function ProjectSidebar() {
               </span>
             </button>
           )}
-          <span className="group-hover:hidden">
-            {formatRelativeTimeShort(sess.last_active_at || sess.updated_at, locale)}
-          </span>
+          {indicator !== 'awaiting' && indicator !== 'error' && (
+            <span className="group-hover:hidden">
+              {formatRelativeTimeShort(sess.last_active_at || sess.updated_at, locale)}
+            </span>
+          )}
         </span>
 
         <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
@@ -698,10 +747,18 @@ export function ProjectSidebar() {
         key={sess.id}
         data-testid={`session-row-${sess.id}`}
         onClick={() => handleSelectSession(sess.id)}
-        className={`group flex h-8 cursor-pointer items-center justify-between gap-2 rounded-lg px-2 transition-colors ${
-          active ? 'bg-selected font-medium text-foreground' : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
+        className={`group relative flex h-8 cursor-pointer items-center justify-between gap-2 rounded-lg px-2 transition-all ${
+          active
+            ? 'bg-card font-medium text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-border/80'
+            : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
         }`}
       >
+        {active && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute left-0.5 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-accent"
+          />
+        )}
         <span className="flex min-w-0 flex-1 items-center gap-2">
           <button
             type="button"
@@ -710,11 +767,11 @@ export function ProjectSidebar() {
               e.stopPropagation();
               togglePinSession(sess.id);
             }}
-            className="flex size-4 shrink-0 items-center justify-center text-foreground-subtle transition-colors hover:text-foreground"
+            className="flex size-4 shrink-0 items-center justify-center text-accent/80 transition-colors hover:text-accent"
           >
             <PinnedLeadingSlot sessionId={sess.id} status={sess.status} />
           </button>
-          <span className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ui-base" style={FADE_MASK}>
+          <span className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ui-sm" style={FADE_MASK}>
             {sess.title}
           </span>
         </span>
@@ -751,8 +808,20 @@ export function ProjectSidebar() {
       });
     };
 
+    const projectPinned = pinnedProjectSet.has(group.key);
+    const groupRunnerTint = getRunnerTint(
+      group.runnerId,
+      group.runnerStatus,
+      runnerBadgeStyle,
+      runnerById.get(group.runnerId)?.color,
+    );
+    const hasAttentionInGroup = group.sessions.some((s) => isSessionAttention(s));
+
     return (
-      <div key={group.key} className="space-y-0.5">
+      <div
+        key={group.key}
+        className={`space-y-0.5 ${idx > 0 ? 'border-t border-border/45 pt-1.5' : ''}`}
+      >
         <div
           data-testid={`project-group-${group.key}`}
           data-collapsed={collapsed ? 'true' : 'false'}
@@ -762,21 +831,26 @@ export function ProjectSidebar() {
             resetGroupVisibleCount();
           }}
         >
-          <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-base text-foreground">
+          <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-sm font-semibold text-foreground">
             <ChevronRight
               className={`size-3 shrink-0 text-foreground-subtlest transition-transform duration-150 ${
                 expanded ? 'rotate-90' : ''
               }`}
             />
-            <Folder className="size-3.5 shrink-0 text-foreground-subtle transition-transform duration-150 group-hover:scale-105" />
+            {expanded ? (
+              <FolderOpen className="size-3.5 shrink-0 text-accent/85 transition-transform duration-150 group-hover:scale-105" />
+            ) : (
+              <Folder className="size-3.5 shrink-0 text-foreground-subtle transition-transform duration-150 group-hover:scale-105" />
+            )}
             <span className="truncate">{group.name}</span>
+            {projectPinned && (
+              <Pin className="size-2.5 shrink-0 text-accent/80" />
+            )}
             {effectiveRunnerFilter === 'all' && group.runnerName && (
               <span
                 data-testid={`project-runner-badge-${group.key}`}
                 title={group.workspacePath ? `${group.runnerName}: ${group.workspacePath}` : group.runnerName}
-                className={`inline-flex max-w-[96px] shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] leading-tight ${
-                  getRunnerTint(group.runnerId, group.runnerStatus, runnerBadgeStyle, runnerById.get(group.runnerId)?.color).badge
-                }`}
+                className={`inline-flex max-w-[96px] shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium leading-tight ${groupRunnerTint.badge}`}
               >
                 {group.runnerStatus === 'offline' && (
                   <CloudOff
@@ -806,9 +880,9 @@ export function ProjectSidebar() {
                       name: group.name,
                     });
                   }}
-                  className={`inline-flex h-5 shrink-0 items-center gap-0.5 rounded px-1.5 font-mono text-[10px] transition-colors ${
+                  className={`inline-flex h-5 shrink-0 items-center gap-0.5 rounded px-1.5 font-mono text-[10px] font-medium transition-colors ${
                     wtCount > 0
-                      ? 'bg-primary/10 text-primary hover:bg-primary/20'
+                      ? 'bg-violet-500/12 text-violet-700 ring-1 ring-violet-500/20 hover:bg-violet-500/20 dark:bg-violet-400/18 dark:text-violet-300 dark:ring-violet-400/25'
                       : 'hidden text-foreground-subtlest hover:bg-selected hover:text-foreground group-hover:inline-flex'
                   }`}
                 >
@@ -822,12 +896,26 @@ export function ProjectSidebar() {
                 data-testid={`project-group-count-${group.key}`}
                 className="flex items-center gap-1 text-ui-xs tabular-nums text-foreground-subtlest group-hover:hidden"
               >
-                {collapsed && group.sessions.some((s) => isSessionAttention(s)) && (
-                  <span className="size-1.5 rounded-full bg-success animate-pulse" />
+                {collapsed && hasAttentionInGroup && (
+                  <span className="size-1.5 rounded-full bg-accent animate-pulse" />
                 )}
                 {group.sessions.length}
               </span>
             )}
+            <button
+              type="button"
+              data-testid={`project-pin-btn-${group.key}`}
+              title={formatMsg(locale, projectPinned ? 'sidebar.unpinProject' : 'sidebar.pinProject')}
+              onClick={(e) => {
+                e.stopPropagation();
+                togglePinProject(group.key);
+              }}
+              className={`hidden size-5 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-selected group-hover:flex ${
+                projectPinned ? 'text-accent' : 'text-foreground-subtle hover:text-foreground'
+              }`}
+            >
+              <Pin className="size-3" />
+            </button>
             <button
               type="button"
               title={formatMsg(locale, 'sidebar.newTask')}
@@ -848,12 +936,12 @@ export function ProjectSidebar() {
 
         <div className="nex-collapsible" data-open={expanded}>
           <div className="nex-collapsible-inner">
-            <div className="space-y-0.5">
+            <div className="ml-3 space-y-0.5 border-l border-border/75 pl-1.5">
               {group.sessions.length === 0 ? (
                 <button
                   type="button"
                   onClick={() => handleStartNewSession(group.runnerId, group.workspacePath)}
-                  className="flex h-8 w-full items-center gap-2 rounded-lg pl-5 pr-2 text-left text-ui-sm text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground-subtle"
+                  className="flex h-8 w-full items-center gap-2 rounded-lg pl-4 pr-2 text-left text-ui-sm text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground-subtle"
                 >
                   <Plus className="size-3.5 shrink-0" />
                   <span className="truncate">{formatMsg(locale, 'sidebar.newTask')}</span>
@@ -863,21 +951,26 @@ export function ProjectSidebar() {
               )}
 
               {(remainingCount > 0 || isExpandedBeyondDefault) && (
-                <div className="flex h-7 items-center justify-between pl-6 pr-2">
+                <div className="flex h-7 items-center justify-between gap-2 pl-5 pr-2">
                   {remainingCount > 0 ? (
-                    <button
-                      type="button"
-                      data-testid={`project-load-more-${group.key}`}
-                      onClick={() =>
-                        setVisibleCountByGroup((p) => ({
-                          ...p,
-                          [group.key]: (p[group.key] ?? TASKS_PER_PROJECT) + TASKS_LOAD_MORE_STEP,
-                        }))
-                      }
-                      className="text-left text-ui-xs text-foreground-subtlest transition-colors hover:text-foreground-subtle"
-                    >
-                      {formatMsg(locale, 'sidebar.loadMore')}
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid={`project-load-more-${group.key}`}
+                        onClick={() =>
+                          setVisibleCountByGroup((p) => ({
+                            ...p,
+                            [group.key]: (p[group.key] ?? TASKS_PER_PROJECT) + TASKS_LOAD_MORE_STEP,
+                          }))
+                        }
+                        className="text-left text-ui-xs font-medium text-accent/90 transition-colors hover:text-accent hover:underline"
+                      >
+                        {formatMsg(locale, 'sidebar.loadMore')}
+                      </button>
+                      <span className="rounded bg-surface px-1.5 py-px text-[10px] tabular-nums text-foreground-subtlest">
+                        {formatMsg(locale, 'sidebar.remainingCount', { count: remainingCount })}
+                      </span>
+                    </div>
                   ) : (
                     <button
                       type="button"
@@ -1136,84 +1229,67 @@ export function ProjectSidebar() {
         return (
           <>
 
-      {/* Primary Navigation */}
-      <div className="shrink-0 space-y-0.5 px-2 pb-2.5">
-        <button
-          type="button"
-          data-testid="new-session-btn"
-          onClick={() => {
-            if (effectiveRunnerFilter !== 'all') {
-              const targetRunner = runners.find((r) => r.id === effectiveRunnerFilter);
-              handleStartNewSession(effectiveRunnerFilter, targetRunner?.workspace_default || '');
-            } else {
-              handleStartNewSession();
-            }
-          }}
-          className="flex h-8 w-full items-center justify-between rounded-lg px-2.5 transition-colors hover:bg-hover"
-        >
-          <span className="flex items-center gap-2.5 text-ui-base font-normal text-foreground">
-            <CirclePlus className="size-4 shrink-0" />
-            <span className="truncate">{formatMsg(locale, 'sidebar.newTask')}</span>
-          </span>
-          <span className="shrink-0 text-ui-xs text-foreground-subtlest">⌘ N</span>
-        </button>
+      {/* Primary Actions: Compact New Task + Import + Search Bar (Automations & Plugins moved to ModeRail) */}
+      <div className="shrink-0 space-y-1.5 px-2.5 pb-2 pt-0.5">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="new-session-btn"
+            onClick={() => {
+              if (effectiveRunnerFilter !== 'all' && effectiveRunnerFilter !== 'active') {
+                const targetRunner = runners.find((r) => r.id === effectiveRunnerFilter);
+                handleStartNewSession(effectiveRunnerFilter, targetRunner?.workspace_default || '');
+              } else {
+                handleStartNewSession();
+              }
+            }}
+            className="flex h-8 min-w-0 flex-1 items-center justify-between rounded-lg bg-accent px-2.5 text-accent-foreground shadow-2xs transition-opacity hover:opacity-92 active:opacity-85"
+          >
+            <span className="flex min-w-0 items-center gap-2 text-ui-sm font-medium">
+              <CirclePlus className="size-3.5 shrink-0" />
+              <span className="truncate">{formatMsg(locale, 'sidebar.newTask')}</span>
+            </span>
+            <span className="shrink-0 rounded bg-white/18 px-1 py-px font-mono text-[10px] leading-tight text-accent-foreground/90">
+              ⌘N
+            </span>
+          </button>
+
+          <input
+            ref={importFileRef}
+            type="file"
+            accept=".json,.nex.json,application/json"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f) void handleImportSessionFile(f);
+            }}
+          />
+          <button
+            type="button"
+            data-testid="import-session-btn"
+            title={formatMsg(locale, 'sidebar.importSession')}
+            aria-label={formatMsg(locale, 'sidebar.importSession')}
+            onClick={() => importFileRef.current?.click()}
+            className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-foreground-subtle shadow-2xs transition-colors hover:border-border-hover hover:text-foreground"
+          >
+            <Upload className="size-3.5" />
+          </button>
+        </div>
 
         <button
           type="button"
           data-testid="open-command-palette-btn"
           onClick={() => setQuickSearchOpen(true)}
-          className="flex h-8 w-full items-center justify-between rounded-lg px-2.5 transition-colors hover:bg-hover"
+          className="flex h-8 w-full items-center justify-between rounded-lg border border-border bg-card px-2.5 text-foreground-subtle shadow-2xs transition-colors hover:border-border-hover hover:text-foreground"
         >
-          <span className="flex items-center gap-2.5 text-ui-base font-normal text-foreground">
-            <Search className="size-4 shrink-0" />
+          <span className="flex min-w-0 items-center gap-2 text-ui-sm">
+            <Search className="size-3.5 shrink-0 text-foreground-subtlest" />
             <span className="truncate">{formatMsg(locale, 'sidebar.searchCommands')}</span>
           </span>
-          <span className="shrink-0 text-ui-xs text-foreground-subtlest">⌘ K</span>
-        </button>
-
-        <input
-          ref={importFileRef}
-          type="file"
-          accept=".json,.nex.json,application/json"
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            e.target.value = '';
-            if (f) void handleImportSessionFile(f);
-          }}
-        />
-        <button
-          type="button"
-          data-testid="import-session-btn"
-          onClick={() => importFileRef.current?.click()}
-          className="flex h-8 w-full items-center justify-between rounded-lg px-2.5 transition-colors hover:bg-hover"
-        >
-          <span className="flex items-center gap-2.5 text-ui-base font-normal text-foreground">
-            <Upload className="size-4 shrink-0" />
-            <span className="truncate">{formatMsg(locale, 'sidebar.importSession')}</span>
+          <span className="shrink-0 rounded border border-border bg-surface px-1 py-px font-mono text-[10px] leading-tight text-foreground-subtlest">
+            ⌘K
           </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleOpenSettings('automations')}
-          className={`flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-ui-base text-foreground transition-colors hover:bg-hover ${
-            mainView === 'settings' && settingsSection === 'automations' ? 'bg-selected' : ''
-          }`}
-        >
-          <CalendarClock className="size-4 shrink-0" />
-          <span className="truncate">{formatMsg(locale, 'workspace.openScheduledSettings')}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleOpenSettings('plugins')}
-          className={`flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-ui-base text-foreground transition-colors hover:bg-hover ${
-            mainView === 'settings' && settingsSection === 'plugins' ? 'bg-selected' : ''
-          }`}
-        >
-          <Blocks className="size-4 shrink-0" />
-          <span className="truncate">{formatMsg(locale, 'workspace.openPluginsSettings')}</span>
         </button>
       </div>
 
@@ -1232,7 +1308,7 @@ export function ProjectSidebar() {
           >
             {formatMsg(locale, 'sidebar.modeProject')}
             {groupMode === 'project' && (
-              <span className="absolute inset-x-0 -bottom-px h-[2px] rounded-full bg-foreground" />
+              <span className="absolute inset-x-0 -bottom-px h-[2px] rounded-full bg-accent" />
             )}
           </button>
           <button
@@ -1247,7 +1323,7 @@ export function ProjectSidebar() {
           >
             {formatMsg(locale, 'sidebar.modeRecent')}
             {groupMode === 'recent' && (
-              <span className="absolute inset-x-0 -bottom-px h-[2px] rounded-full bg-foreground" />
+              <span className="absolute inset-x-0 -bottom-px h-[2px] rounded-full bg-accent" />
             )}
           </button>
         </div>
@@ -1269,23 +1345,23 @@ export function ProjectSidebar() {
         </button>
       </div>
 
-      {/* Adaptive Runner Filter Bar (Flat text tabs, pill only on selected item) */}
+      {/* Adaptive Runner Filter Bar (Color-synced with Runner Tints) */}
       {showRunnerFilter && (
         <div
           ref={runnerMoreRef}
           data-testid="sidebar-runner-filter"
-          className="relative mx-2.5 flex shrink-0 flex-wrap items-center gap-x-0.5 gap-y-1 pt-2 pb-1"
+          className="relative mx-2.5 flex shrink-0 flex-wrap items-center gap-1 pt-2 pb-1"
         >
           <button
             type="button"
             data-testid="sidebar-runner-pill-active"
             title={formatMsg(locale, 'sidebar.activeSection')}
             onClick={() => setSelectedRunnerFilter(effectiveRunnerFilter === 'active' ? 'all' : 'active')}
-            className={`relative inline-flex h-6 shrink-0 items-center gap-0.5 rounded-md px-1 text-[11px] transition-all ${
+            className={`relative inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] transition-all ${
               effectiveRunnerFilter === 'active'
-                ? 'bg-background font-semibold text-brand-blue shadow-[0_1px_2px_rgba(0,0,0,0.08)] ring-1 ring-border/80'
+                ? 'bg-accent font-semibold text-accent-foreground shadow-2xs'
                 : totalAttentionCount > 0
-                  ? 'font-medium text-brand-blue hover:bg-hover'
+                  ? 'bg-accent-soft font-semibold text-accent ring-1 ring-accent-border hover:bg-accent-soft/80'
                   : 'text-foreground-subtlest hover:bg-hover hover:text-foreground'
             }`}
           >
@@ -1306,7 +1382,7 @@ export function ProjectSidebar() {
             onClick={() => setSelectedRunnerFilter('all')}
             className={`inline-flex h-6 shrink-0 items-center rounded-md px-1.5 text-[11px] transition-all ${
               effectiveRunnerFilter === 'all'
-                ? 'bg-background font-semibold text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)] ring-1 ring-border/80'
+                ? 'bg-card font-semibold text-foreground shadow-2xs ring-1 ring-border-hover'
                 : 'font-medium text-foreground-subtle hover:bg-hover hover:text-foreground'
             }`}
           >
@@ -1315,6 +1391,7 @@ export function ProjectSidebar() {
 
           {inlineRunnerTabs.map((rt) => {
             const active = effectiveRunnerFilter === rt.id;
+            const rtTint = getRunnerTint(rt.id, rt.status, runnerBadgeStyle, runnerById.get(rt.id)?.color);
             return (
               <button
                 key={rt.id}
@@ -1352,17 +1429,15 @@ export function ProjectSidebar() {
                   setDraggingRunnerId(null);
                   setDragOverRunnerId(null);
                 }}
-                className={`relative inline-flex h-6 max-w-[74px] shrink-0 cursor-grab items-center gap-1 rounded-md px-1.5 text-[11px] leading-none transition-all active:cursor-grabbing ${
-                  active
-                    ? 'bg-background font-semibold text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)] ring-1 ring-border/80'
-                    : 'font-medium text-foreground-subtle hover:bg-hover hover:text-foreground'
-                } ${rt.status === 'offline' ? 'opacity-50' : ''} ${
+                className={`relative inline-flex h-6 max-w-[78px] shrink-0 cursor-grab items-center gap-1 rounded-md px-1.5 text-[11px] leading-none ring-1 transition-all active:cursor-grabbing ${
+                  active ? `${rtTint.active} font-semibold` : `${rtTint.idle} font-medium`
+                } ${rt.status === 'offline' ? 'opacity-55' : ''} ${
                   draggingRunnerId === rt.id ? 'opacity-40 scale-95' : ''
-                } ${dragOverRunnerId === rt.id ? 'ring-2 ring-brand-blue' : ''}`}
+                } ${dragOverRunnerId === rt.id ? 'ring-2 ring-accent' : ''}`}
               >
                 <span
                   className={`size-1.5 shrink-0 rounded-full ${
-                    rt.status === 'online' ? 'bg-success' : 'bg-foreground-subtlest'
+                    rt.status === 'online' ? rtTint.swatch : 'bg-foreground-subtlest'
                   }`}
                 />
                 <span className="truncate">{runnerShortLabel(rt.name)}</span>
@@ -1405,11 +1480,12 @@ export function ProjectSidebar() {
                 {filteredMoreRunners.map((rt) => {
                   const selected = effectiveRunnerFilter === rt.id;
                   const pinned = pinnedSet.has(rt.id);
+                  const rtTint = getRunnerTint(rt.id, rt.status, runnerBadgeStyle, runnerById.get(rt.id)?.color);
                   return (
                     <div
                       key={rt.id}
                       className={`flex items-center justify-between gap-1 rounded-lg px-2 py-1 text-ui-xs ${
-                        selected ? 'bg-selected/80 font-medium text-foreground' : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
+                        selected ? 'bg-accent-soft font-medium text-foreground' : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
                       }`}
                     >
                       <button
@@ -1421,11 +1497,16 @@ export function ProjectSidebar() {
                         className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                       >
                         <span
-                          className={`size-1.5 shrink-0 rounded-full ${
-                            rt.status === 'online' ? 'bg-success' : 'bg-foreground-subtlest'
+                          className={`size-2 shrink-0 rounded-full ${
+                            rt.status === 'online' ? rtTint.swatch : 'bg-foreground-subtlest/50'
                           }`}
                         />
                         <span className="truncate">{rt.name}</span>
+                        {rt.attentionCount > 0 && (
+                          <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-px text-[10px] font-semibold tabular-nums text-accent">
+                            {rt.attentionCount}
+                          </span>
+                        )}
                       </button>
                       <button
                         type="button"
@@ -1437,7 +1518,7 @@ export function ProjectSidebar() {
                         }}
                         className={`flex size-5 shrink-0 items-center justify-center rounded transition-colors ${
                           pinned
-                            ? 'text-brand-blue hover:bg-background/60'
+                            ? 'text-accent hover:bg-background/60'
                             : 'text-foreground-subtlest hover:bg-background/60 hover:text-foreground'
                         }`}
                       >

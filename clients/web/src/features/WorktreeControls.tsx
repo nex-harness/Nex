@@ -4,12 +4,14 @@ import {
   Copy,
   ExternalLink,
   GitBranch,
+  GitCommitHorizontal,
   GitMerge,
   GitPullRequest,
   Home,
   Pin,
   PinOff,
   RefreshCw,
+  Tag,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -113,7 +115,7 @@ export function WorktreeHeaderControl({ sessionId }: { sessionId: string }) {
         type="button"
         data-testid="session-worktree-pill"
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex h-7 max-w-[200px] items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-2 font-mono text-ui-xs text-primary transition-colors hover:bg-primary/15"
+        className="inline-flex h-7 max-w-[200px] items-center gap-1.5 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2 font-mono text-ui-xs font-medium text-violet-700 transition-colors hover:bg-violet-500/15 dark:border-violet-400/35 dark:bg-violet-400/15 dark:text-violet-200 dark:hover:bg-violet-400/22"
       >
         <GitBranch className="size-3 shrink-0" />
         <span className="truncate">{branchLabel}</span>
@@ -492,7 +494,7 @@ export function WorktreeDraftBar() {
           onClick={() => setDraftWorktreeConfig({ draftWorktreeMode: 'worktree' })}
           className={`inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-ui-xs transition-all ${
             draftWorktreeMode === 'worktree'
-              ? 'bg-background font-medium text-primary shadow-2xs'
+              ? 'bg-violet-500/15 font-semibold text-violet-700 shadow-2xs ring-1 ring-violet-500/30 dark:bg-violet-400/22 dark:text-violet-200 dark:ring-violet-400/35'
               : 'text-foreground-subtle hover:text-foreground'
           }`}
         >
@@ -505,54 +507,63 @@ export function WorktreeDraftBar() {
       {draftWorktreeMode === 'worktree' && (
         <div
           data-testid="worktree-draft-options"
-          className="flex w-full flex-wrap items-center gap-1.5 border-t border-border/40 pt-1.5 text-ui-xs"
+          className="flex w-full flex-wrap items-center gap-1.5 border-t border-violet-500/15 pt-1.5 text-ui-xs dark:border-violet-400/20"
         >
           {existingForRepo.length > 0 && (
-            <select
-              data-testid="worktree-draft-attach-select"
-              value={draftWorktreeId}
-              onChange={(e) => setDraftWorktreeConfig({ draftWorktreeId: e.target.value })}
-              className="h-6 max-w-[170px] rounded-full border border-border/80 bg-background px-2.5 text-ui-xs text-foreground"
-            >
-              <option value="">+ {formatMsg(locale, 'worktree.createNew')}</option>
-              {existingForRepo.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.branch_name || w.name}
-                </option>
-              ))}
-            </select>
+            <div className="inline-flex h-6 items-center gap-1 rounded-full border border-violet-500/25 bg-card px-2 text-foreground shadow-2xs dark:border-violet-400/25">
+              <GitBranch className="size-3 shrink-0 text-violet-600 dark:text-violet-300" />
+              <select
+                data-testid="worktree-draft-attach-select"
+                value={draftWorktreeId}
+                onChange={(e) => setDraftWorktreeConfig({ draftWorktreeId: e.target.value })}
+                className="h-full max-w-[155px] bg-transparent pr-1 text-ui-xs text-foreground outline-none"
+              >
+                <option value="">+ {formatMsg(locale, 'worktree.createNew')}</option>
+                {existingForRepo.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.branch_name || w.name}
+                  </option>
+                ))}
+              </select>
+            </div>
           )}
 
           {!draftWorktreeId && (
             <>
-              <input
-                type="text"
-                data-testid="worktree-draft-name-input"
-                value={draftWorktreeName}
-                onChange={(e) => setDraftWorktreeConfig({ draftWorktreeName: e.target.value })}
-                placeholder={formatMsg(locale, 'worktree.namePlaceholder')}
-                className="h-6 w-44 rounded-full border border-border/80 bg-background px-2.5 text-ui-xs text-foreground placeholder-foreground-subtlest"
-              />
+              <div className="inline-flex h-6 items-center gap-1.5 rounded-full border border-border bg-card px-2.5 text-foreground shadow-2xs focus-within:border-violet-500/50">
+                <Tag className="size-3 shrink-0 text-violet-600/80 dark:text-violet-300/80" />
+                <input
+                  type="text"
+                  data-testid="worktree-draft-name-input"
+                  value={draftWorktreeName}
+                  onChange={(e) => setDraftWorktreeConfig({ draftWorktreeName: e.target.value })}
+                  placeholder={formatMsg(locale, 'worktree.namePlaceholder')}
+                  className="h-full w-36 bg-transparent text-ui-xs text-foreground placeholder-foreground-subtlest outline-none"
+                />
+              </div>
               {baseChoices.length > 0 && (
-                <select
-                  data-testid="worktree-draft-base-select"
-                  value={draftWorktreeBaseRef}
-                  onChange={(e) => setDraftWorktreeConfig({ draftWorktreeBaseRef: e.target.value })}
-                  className="h-6 max-w-[160px] rounded-full border border-border/80 bg-background px-2.5 font-mono text-ui-xs text-foreground"
-                >
-                  {baseChoices.map((b) => (
-                    <option key={b} value={b}>
-                      {b}
-                    </option>
-                  ))}
-                </select>
+                <div className="inline-flex h-6 items-center gap-1 rounded-full border border-border bg-card px-2 text-foreground shadow-2xs">
+                  <GitCommitHorizontal className="size-3 shrink-0 text-foreground-subtlest" />
+                  <select
+                    data-testid="worktree-draft-base-select"
+                    value={draftWorktreeBaseRef}
+                    onChange={(e) => setDraftWorktreeConfig({ draftWorktreeBaseRef: e.target.value })}
+                    className="h-full max-w-[145px] bg-transparent pr-1 font-mono text-ui-xs text-foreground outline-none"
+                  >
+                    {baseChoices.map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               )}
               <select
                 value={draftWorktreeBranchMode}
                 onChange={(e) =>
                   setDraftWorktreeConfig({ draftWorktreeBranchMode: e.target.value as 'branch' | 'detached' | '' })
                 }
-                className="h-6 rounded-full border border-border/80 bg-background px-2.5 text-ui-xs text-foreground"
+                className="h-6 rounded-full border border-border bg-card px-2.5 text-ui-xs text-foreground shadow-2xs"
               >
                 <option value="">{formatMsg(locale, 'worktree.branchModeBranch')}</option>
                 <option value="detached">{formatMsg(locale, 'worktree.branchModeDetached')}</option>
@@ -562,7 +573,7 @@ export function WorktreeDraftBar() {
                   type="checkbox"
                   checked={draftWorktreeCarryDirty}
                   onChange={(e) => setDraftWorktreeConfig({ draftWorktreeCarryDirty: e.target.checked })}
-                  className="rounded border-border"
+                  className="rounded border-border accent-violet-600"
                 />
                 <span>{formatMsg(locale, 'worktree.carryDirty')}</span>
               </label>

@@ -205,6 +205,7 @@ type ICEServerRecord struct {
 
 type UserPreferences struct {
 	Theme                        string                      `json:"theme"`                                   // "dark" | "light" | "system"
+	AccentColor                  string                      `json:"accent_color,omitempty"`                  // "cobalt" | "indigo" | "emerald" | "amber" | "rose" | "graphite"
 	CodeTheme                    string                      `json:"code_theme"`                              // e.g. "github-dark"
 	TerminalTheme                string                      `json:"terminal_theme,omitempty"`                // e.g. "nex-dark" | "tokyo-night" | "dracula"
 	TerminalFontSize             int                         `json:"terminal_font_size,omitempty"`            // Integrated terminal font size in px (10-24, default 13)
@@ -220,6 +221,7 @@ type UserPreferences struct {
 	RunnerBadgeStyle             string                      `json:"runner_badge_style,omitempty"`            // "tinted" | "neutral"
 	RunnerOrder                  []string                    `json:"runner_order,omitempty"`                  // custom sidebar runner order (runner IDs)
 	PinnedRunnerIDs              []string                    `json:"pinned_runner_ids,omitempty"`             // pinned sidebar filter runner IDs (when > 3 runners)
+	PinnedProjects               []string                    `json:"pinned_projects,omitempty"`               // pinned sidebar project keys (runner_id::workspace_path)
 	ProviderOrder                []string                    `json:"provider_order,omitempty"`                // custom chat provider display order (provider IDs)
 	ModelOrder                   map[string][]string         `json:"model_order,omitempty"`                   // custom per-provider model display order (provider ID -> model IDs)
 	AutoArchiveAfterDays         int                         `json:"auto_archive_after_days"`                 // 0 = disabled

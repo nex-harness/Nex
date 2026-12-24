@@ -9,60 +9,66 @@
   --nex-font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --nex-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", monospace;
 
-  /* Light foundation (default) */
-  --shadow-composer-soft: 0 1px 3px rgb(0 0 0 / 4%), 0 6px 18px rgb(0 0 0 / 4%);
-  --color-background-shell: #ececee;
-  --color-background: #f8f8f8;
+  /* Light foundation (default) — crisp 3-tier surface contrast & slate-tinted neutrality */
+  --shadow-composer-soft: 0 1px 3px rgb(15 23 42 / 5%), 0 8px 24px rgb(15 23 42 / 6%);
+  --color-background-shell: #e8ebf0;
+  --color-background: #fafbfc;
   --color-header: #ffffff;
   --color-panel: #ffffff;
-  --color-sidebar: #f0f0f0;
-  --color-surface: rgba(13, 13, 13, 0.03);
-  --color-surface-hover: rgba(13, 13, 13, 0.055);
-  --color-user-message-bubble: rgba(13, 13, 13, 0.03);
+  --color-sidebar: #f0f2f6;
+  --color-surface: rgba(15, 23, 42, 0.035);
+  --color-surface-hover: rgba(15, 23, 42, 0.065);
+  --color-user-message-bubble: rgba(15, 23, 42, 0.04);
   --color-card: #ffffff;
-  --color-card-selected: #f2f2f4;
+  --color-card-selected: #f2f4f8;
   --color-popover: #ffffff;
-  --color-popover-header: #f8f8f8;
+  --color-popover-header: #f7f8fa;
   --color-menu: #ffffff;
-  --color-menu-hover: #f0f0f0;
+  --color-menu-hover: #f1f3f7;
   --color-input: #ffffff;
   --color-input-focused: #ffffff;
-  --color-tab: #f0f0f0;
+  --color-tab: #eef0f4;
   --color-tab-active: #ffffff;
-  --color-tag: #e6e6e6;
+  --color-tag: #e6e9ef;
   --color-markdown-inline-code: var(--color-tag);
 
-  --color-foreground: oklch(0.269 0 0);
-  --color-foreground-subtle: color-mix(in oklab, oklch(0.269 0 0) 68%, transparent);
-  --color-foreground-subtlest: color-mix(in oklab, oklch(0.269 0 0) 44%, transparent);
-  --color-remote-muted: #525252;
+  --color-foreground: #18181b;
+  --color-foreground-subtle: #52525b;
+  --color-foreground-subtlest: #8a8a96;
+  --color-remote-muted: #52525b;
 
-  --color-border: rgba(13, 13, 13, 0.1);
-  --color-border-hover: rgba(13, 13, 13, 0.16);
-  --color-hover: rgba(13, 13, 13, 0.05);
-  --color-selected: rgba(13, 13, 13, 0.065);
-  --color-resize-handle: #0284c7;
+  --color-border: rgba(15, 23, 42, 0.10);
+  --color-border-hover: rgba(15, 23, 42, 0.18);
+  --color-hover: rgba(15, 23, 42, 0.055);
+  --color-selected: rgba(15, 23, 42, 0.075);
+  --color-resize-handle: var(--color-accent);
 
-  --color-primary: #000000;
+  --color-primary: #111827;
   --color-primary-foreground: #ffffff;
-  --color-secondary: #e6e6e6;
+  --color-secondary: #e6e9ef;
   --color-brand-blue: #0b7fff;
   --color-icon-blue: #0066dd;
 
+  /* Default Accent Preset (Cobalt) */
+  --color-accent: #2563eb;
+  --color-accent-foreground: #ffffff;
+  --color-accent-soft: rgba(37, 99, 235, 0.09);
+  --color-accent-border: rgba(37, 99, 235, 0.28);
+
   /* Semantic Status & Diff Tokens */
-  --color-success: #1e8a3e;
-  --color-success-surface: #eaf7ee;
-  --color-success-surface-fg: #166b32;
-  --color-warning: #e07b00;
-  --color-warning-surface: rgba(224, 123, 0, 0.12);
-  --color-warning-surface-fg: #914e00;
-  --color-destructive: #e03131;
-  --color-destructive-surface: rgba(224, 49, 49, 0.1);
-  --color-destructive-surface-fg: #b42020;
-  --color-diff-added-bg: rgba(30, 138, 62, 0.11);
-  --color-diff-added-fg: #166b32;
-  --color-diff-removed-bg: rgba(224, 49, 49, 0.11);
-  --color-diff-removed-fg: #b42020;
+  --color-success: #168a3e;
+  --color-success-surface: #e8f7ee;
+  --color-success-surface-fg: #146c32;
+  --color-warning: #d97706;
+  --color-warning-surface: rgba(217, 119, 6, 0.12);
+  --color-warning-surface-fg: #92400e;
+  --color-destructive: #dc2626;
+  --color-destructive-surface: rgba(220, 38, 38, 0.10);
+  --color-destructive-surface-fg: #b91c1c;
+  --color-diff-added-bg: rgba(22, 138, 62, 0.11);
+  --color-diff-added-fg: #146c32;
+  --color-diff-removed-bg: rgba(220, 38, 38, 0.11);
+  --color-diff-removed-fg: #b91c1c;
 
   /* Monochromatic Sky Ramp for Context Breakdown */
   --color-ctx-1: #0b7fff;
@@ -74,55 +80,61 @@
 }
 
 .dark {
-  /* Dark foundation */
-  --shadow-composer-soft: 0 2px 10px rgb(0 0 0 / 28%);
-  --color-background-shell: #161616;
-  --color-background: #161616;
-  --color-header: #202020;
-  --color-panel: #202020;
-  --color-sidebar: #161616;
-  --color-surface: rgba(255, 255, 255, 0.045);
-  --color-surface-hover: rgba(255, 255, 255, 0.085);
-  --color-user-message-bubble: rgba(255, 255, 255, 0.08);
-  --color-card: #262626;
-  --color-card-selected: #303030;
-  --color-popover: #2b2b2b;
-  --color-popover-header: #202020;
-  --color-menu: #2b2b2b;
-  --color-menu-hover: #363636;
-  --color-input: #262626;
-  --color-input-focused: #2b2b2b;
-  --color-tab: #202020;
-  --color-tab-active: #161616;
-  --color-tag: #333333;
+  /* Dark foundation — refined slate-obsidian depth */
+  --shadow-composer-soft: 0 2px 12px rgb(0 0 0 / 34%);
+  --color-background-shell: #141518;
+  --color-background: #17181c;
+  --color-header: #1e2025;
+  --color-panel: #1e2025;
+  --color-sidebar: #131418;
+  --color-surface: rgba(255, 255, 255, 0.048);
+  --color-surface-hover: rgba(255, 255, 255, 0.088);
+  --color-user-message-bubble: rgba(255, 255, 255, 0.085);
+  --color-card: #22242a;
+  --color-card-selected: #2a2d35;
+  --color-popover: #262930;
+  --color-popover-header: #1e2025;
+  --color-menu: #262930;
+  --color-menu-hover: #31353e;
+  --color-input: #22242a;
+  --color-input-focused: #282b33;
+  --color-tab: #1e2025;
+  --color-tab-active: #17181c;
+  --color-tag: #2e313a;
 
-  --color-foreground: #f5f5f5;
-  --color-foreground-subtle: rgba(240, 240, 240, 0.74);
-  --color-foreground-subtlest: rgba(240, 240, 240, 0.50);
-  --color-remote-muted: #bdbdbd;
+  --color-foreground: #f4f5f7;
+  --color-foreground-subtle: rgba(235, 238, 245, 0.74);
+  --color-foreground-subtlest: rgba(226, 232, 240, 0.48);
+  --color-remote-muted: #b8bec9;
 
-  --color-border: rgba(255, 255, 255, 0.09);
-  --color-border-hover: rgba(255, 255, 255, 0.16);
-  --color-hover: rgba(255, 255, 255, 0.055);
-  --color-selected: rgba(255, 255, 255, 0.1);
-  --color-resize-handle: #38bdf8;
+  --color-border: rgba(255, 255, 255, 0.095);
+  --color-border-hover: rgba(255, 255, 255, 0.18);
+  --color-hover: rgba(255, 255, 255, 0.06);
+  --color-selected: rgba(255, 255, 255, 0.105);
+  --color-resize-handle: var(--color-accent);
 
   --color-primary: #ffffff;
-  --color-primary-foreground: #000000;
-  --color-secondary: #363636;
-  --color-brand-blue: #4099ff;
-  --color-icon-blue: #58a6ff;
+  --color-primary-foreground: #09090b;
+  --color-secondary: #32353f;
+  --color-brand-blue: #4a9eff;
+  --color-icon-blue: #60a5fa;
   --color-markdown-inline-code: var(--color-tag);
+
+  /* Default Dark Accent Preset (Cobalt) */
+  --color-accent: #4f94ff;
+  --color-accent-foreground: #ffffff;
+  --color-accent-soft: rgba(79, 148, 255, 0.16);
+  --color-accent-border: rgba(79, 148, 255, 0.36);
 
   --color-success: #46bf72;
   --color-success-surface: rgba(70, 191, 114, 0.16);
   --color-success-surface-fg: #87d9a4;
-  --color-warning: #ff8a30;
-  --color-warning-surface: rgba(255, 138, 48, 0.16);
-  --color-warning-surface-fg: #ffa159;
+  --color-warning: #ff9436;
+  --color-warning-surface: rgba(255, 148, 54, 0.16);
+  --color-warning-surface-fg: #ffb16b;
   --color-destructive: #ff5c5c;
   --color-destructive-surface: rgba(255, 92, 92, 0.16);
-  --color-destructive-surface-fg: #ff8585;
+  --color-destructive-surface-fg: #ff8a8a;
   --color-diff-added-bg: rgba(70, 191, 114, 0.14);
   --color-diff-added-fg: #87d9a4;
   --color-diff-removed-bg: rgba(255, 92, 92, 0.14);
@@ -134,6 +146,72 @@
   --color-ctx-4: #9dceff;
   --color-ctx-5: #b9ddff;
   --color-ctx-6: #d0e8ff;
+}
+
+/* === Accent Presets (Light & Dark calibrated) === */
+:root[data-accent="indigo"] {
+  --color-accent: #5b50e6;
+  --color-accent-foreground: #ffffff;
+  --color-accent-soft: rgba(91, 80, 230, 0.09);
+  --color-accent-border: rgba(91, 80, 230, 0.28);
+}
+.dark[data-accent="indigo"] {
+  --color-accent: #818cf8;
+  --color-accent-foreground: #0f1021;
+  --color-accent-soft: rgba(129, 140, 248, 0.16);
+  --color-accent-border: rgba(129, 140, 248, 0.36);
+}
+
+:root[data-accent="emerald"] {
+  --color-accent: #0f8a5f;
+  --color-accent-foreground: #ffffff;
+  --color-accent-soft: rgba(15, 138, 95, 0.09);
+  --color-accent-border: rgba(15, 138, 95, 0.28);
+}
+.dark[data-accent="emerald"] {
+  --color-accent: #34d399;
+  --color-accent-foreground: #062118;
+  --color-accent-soft: rgba(52, 211, 153, 0.16);
+  --color-accent-border: rgba(52, 211, 153, 0.36);
+}
+
+:root[data-accent="amber"] {
+  --color-accent: #c86a00;
+  --color-accent-foreground: #ffffff;
+  --color-accent-soft: rgba(200, 106, 0, 0.10);
+  --color-accent-border: rgba(200, 106, 0, 0.30);
+}
+.dark[data-accent="amber"] {
+  --color-accent: #fbbf24;
+  --color-accent-foreground: #1f1402;
+  --color-accent-soft: rgba(251, 191, 36, 0.16);
+  --color-accent-border: rgba(251, 191, 36, 0.36);
+}
+
+:root[data-accent="rose"] {
+  --color-accent: #d62d5b;
+  --color-accent-foreground: #ffffff;
+  --color-accent-soft: rgba(214, 45, 91, 0.09);
+  --color-accent-border: rgba(214, 45, 91, 0.28);
+}
+.dark[data-accent="rose"] {
+  --color-accent: #fb7185;
+  --color-accent-foreground: #24070e;
+  --color-accent-soft: rgba(251, 113, 133, 0.16);
+  --color-accent-border: rgba(251, 113, 133, 0.36);
+}
+
+:root[data-accent="graphite"] {
+  --color-accent: #27272a;
+  --color-accent-foreground: #ffffff;
+  --color-accent-soft: rgba(39, 39, 42, 0.08);
+  --color-accent-border: rgba(39, 39, 42, 0.24);
+}
+.dark[data-accent="graphite"] {
+  --color-accent: #d4d4d8;
+  --color-accent-foreground: #18181b;
+  --color-accent-soft: rgba(212, 212, 216, 0.14);
+  --color-accent-border: rgba(212, 212, 216, 0.30);
 }
 
 @theme {
@@ -187,6 +265,10 @@
   --color-secondary: var(--color-secondary);
   --color-brand-blue: var(--color-brand-blue);
   --color-icon-blue: var(--color-icon-blue);
+  --color-accent: var(--color-accent);
+  --color-accent-foreground: var(--color-accent-foreground);
+  --color-accent-soft: var(--color-accent-soft);
+  --color-accent-border: var(--color-accent-border);
 
   --color-success: var(--color-success);
   --color-success-surface: var(--color-success-surface);

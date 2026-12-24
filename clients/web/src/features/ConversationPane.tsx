@@ -1,4 +1,5 @@
 import {
+  Activity,
   AlertCircle,
   AlertTriangle,
   Archive,
@@ -83,7 +84,7 @@ import {
   resolveToolDiffInfo,
 } from '../core/toolNormalization';
 import { ChatTurnItem, ThinkingEffort, ToolCallCard, WorkflowRecord } from '../core/types';
-import { formatMsg, type LocaleCode, type MessageKey } from '../i18n/messages';
+import { formatMsg, formatRelativeTimeShort, type LocaleCode, type MessageKey } from '../i18n/messages';
 import { AboutModal } from './AboutModal';
 import { ACPUsagePanel } from './ACPUsagePanel';
 import { ChatLoading } from './ChatLoading';
@@ -414,7 +415,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
     return (
       <div className="flex max-w-full flex-col">
         <div className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}>
-          <Search className="size-3.5 shrink-0 text-foreground-subtlest" />
+          <Search className="size-3.5 shrink-0 text-sky-600/85 dark:text-sky-400/85" />
           {label(running ? 'tool.reading' : 'tool.read')}
           {filePath && (
             <button
@@ -459,7 +460,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
           onClick={() => setOpen((v) => !v)}
           className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
         >
-          <Search className="size-3.5 shrink-0 text-foreground-subtlest" />
+          <Search className="size-3.5 shrink-0 text-sky-600/85 dark:text-sky-400/85" />
           {label(running ? 'tool.searching' : 'tool.searched')}
           {summary && <span className="min-w-0 truncate text-foreground-subtle">{summary}</span>}
           {chevron()}
@@ -486,7 +487,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
           onClick={() => setOpen((v) => !v)}
           className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
         >
-          <Globe className="size-3.5 shrink-0 text-foreground-subtlest" />
+          <Globe className="size-3.5 shrink-0 text-sky-600/85 dark:text-sky-400/85" />
           {label(running ? 'tool.searching' : 'tool.searched')}
           {query && <span className="min-w-0 truncate text-foreground-subtle">{truncateText(query, 72)}</span>}
           {chevron()}
@@ -510,7 +511,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
     return (
       <div className="flex max-w-full flex-col">
         <div className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}>
-          <Pencil className="size-3.5 shrink-0 text-foreground-subtlest" />
+          <Pencil className={`size-3.5 shrink-0 ${isWrite ? 'text-emerald-600/85 dark:text-emerald-400/85' : 'text-amber-600/85 dark:text-amber-400/85'}`} />
           {label(running ? (isWrite ? 'tool.writing' : 'tool.editing') : isWrite ? 'tool.wrote' : 'tool.edited')}
           {filePath && (
             <button
@@ -565,7 +566,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
           onClick={() => setOpen((v) => !v)}
           className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
         >
-          <SquareTerminal className="size-3.5 shrink-0 text-foreground-subtlest" />
+          <SquareTerminal className="size-3.5 shrink-0 text-violet-600/85 dark:text-violet-400/85" />
           {label(running ? 'tool.running' : 'tool.ran')}
           {command && (
             <span className="min-w-0 truncate font-mono text-ui-sm text-foreground-subtle">{truncateText(command, 68)}</span>
@@ -605,7 +606,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
           onClick={() => setOpen((v) => !v)}
           className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
         >
-          <Globe className="size-3.5 shrink-0 text-foreground-subtlest" />
+          <Globe className="size-3.5 shrink-0 text-sky-600/85 dark:text-sky-400/85" />
           <span className="shrink-0 font-medium text-foreground-subtle">
             {formatMsg(locale, running ? 'tool.browsing' : 'tool.browser')}
           </span>
@@ -669,7 +670,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
           onClick={() => setOpen((v) => !v)}
           className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
         >
-          <Globe className="size-3.5 shrink-0 text-foreground-subtlest" />
+          <Globe className="size-3.5 shrink-0 text-sky-600/85 dark:text-sky-400/85" />
           <span className="shrink-0 font-medium text-foreground-subtle">
             {running ? (formatMsg(locale, 'chat.fetching')) : formatMsg(locale, 'chat.fetched')}
           </span>
@@ -702,7 +703,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
           onClick={() => setOpen((v) => !v)}
           className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
         >
-          <CircleHelp className="size-3.5 shrink-0 text-foreground-subtlest" />
+          <CircleHelp className="size-3.5 shrink-0 text-amber-600/85 dark:text-amber-400/85" />
           <span className="shrink-0 font-medium text-foreground-subtle">
             {running ? (formatMsg(locale, 'chat.asking')) : formatMsg(locale, 'chat.asked')}
           </span>
@@ -764,7 +765,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
           onClick={() => setOpen((v) => !v)}
           className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
         >
-          <Plug className="size-3.5 shrink-0 text-foreground-subtlest" />
+          <Plug className="size-3.5 shrink-0 text-teal-600/85 dark:text-teal-400/85" />
           <span className="shrink-0 font-medium text-foreground-subtle">{formatMsg(locale, 'tool.mcp')}</span>
           <span className="shrink-0 font-mono text-foreground-subtle">codemode</span>
           {summary && <span className="min-w-0 truncate text-foreground-subtle">{summary}</span>}
@@ -1224,7 +1225,7 @@ function UserBubble({
         </div>
       )}
       {displayText && (
-        <div className="max-w-full whitespace-pre-wrap break-words rounded-xl rounded-tr-xs border border-border bg-surface px-4 py-3 text-ui-base leading-[1.5] text-foreground @min-[624px]/conversation:max-w-xl">
+        <div className="max-w-full whitespace-pre-wrap break-words rounded-2xl rounded-tr-sm border border-accent-border/55 bg-accent-soft/65 px-4 py-3 text-ui-base leading-[1.55] text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.03)] @min-[624px]/conversation:max-w-xl">
           {renderRichUserText(displayText)}
         </div>
       )}
@@ -1382,7 +1383,7 @@ function ThinkingDisclosure({
         className="flex min-h-7 w-full max-w-full items-center gap-2 py-0.5 text-left text-ui-sm text-foreground-subtle transition-colors hover:text-foreground"
       >
         <span className="flex size-4 shrink-0 items-center justify-center">
-          <Sparkles className="size-3.5 text-foreground-subtlest" />
+          <Sparkles className="size-3.5 text-accent/80" />
         </span>
         <span className={`shrink-0 truncate ${isStreaming ? 'animated-gradient-text' : ''}`}>{headerLabel}</span>
         <ChevronRight className={`size-3.5 shrink-0 text-foreground-subtlest transition-transform ${open ? 'rotate-90' : ''}`} />
@@ -1454,7 +1455,7 @@ function ExploreToolsGroup({
         className="flex min-h-7 w-full max-w-full items-center gap-2 py-0.5 text-left text-ui-sm text-foreground-subtle transition-colors hover:text-foreground"
       >
         <span className="flex size-4 shrink-0 items-center justify-center">
-          <Search className="size-3.5 text-foreground-subtlest" />
+          <Search className="size-3.5 text-sky-600/80 dark:text-sky-400/80" />
         </span>
         <span className={`shrink-0 ${running ? 'animated-gradient-text' : ''}`}>
           {running ? (activeTool ? toolActivityLabel(activeTool, locale) : formatMsg(locale, 'chat.exploring')) : formatMsg(locale, 'chat.explored')}
@@ -4054,7 +4055,7 @@ function Composer({
                         ? formatMsg(locale, 'chat.queueFollowUpRunsAfter')
                         : formatMsg(locale, 'chat.send')
                 }
-                className="flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground text-background transition-all hover:bg-foreground/90 active:scale-95 disabled:bg-foreground/20 disabled:text-background/70"
+                className="flex size-7 shrink-0 items-center justify-center rounded-full bg-accent text-accent-foreground shadow-2xs transition-all hover:opacity-90 active:scale-95 disabled:bg-foreground/15 disabled:text-foreground-subtlest"
               >
                 <ArrowUp className="size-4" />
               </button>
@@ -4164,8 +4165,8 @@ function Composer({
     </div>
   ) : null;
 
-  const cardClass = `group/composer relative rounded-2xl border bg-input px-4 transition-colors focus-within:border-border-hover composer-shadow ${
-    isDraggingImage ? 'border-brand-blue ring-2 ring-brand-blue/25' : 'border-border'
+  const cardClass = `group/composer relative rounded-2xl border bg-input px-4 transition-all focus-within:border-accent-border focus-within:ring-2 focus-within:ring-accent/10 composer-shadow ${
+    isDraggingImage ? 'border-accent ring-2 ring-accent/25' : 'border-border'
   } ${isDraft ? 'py-3' : 'pb-2.5 pt-3'}`;
 
   const cardChrome = (
@@ -4212,24 +4213,48 @@ function Composer({
     </div>
   );
 
+  const draftWorktreeMode = useNexStore((s) => s.draftWorktreeMode);
+  const activeRunnerTint = activeRunner
+    ? getRunnerTint(activeRunner.id, activeRunner.status, runnerBadgeStyle, activeRunner.color)
+    : null;
+
   if (isDraft) {
     return (
       <div ref={rootRef} className="nex-bottom-dock relative z-30 mx-auto w-full max-w-4xl">
         {offlineRunnerBanner}
         {incompatibleRunnerBanner}
-        <div className="w-full rounded-2xl bg-black/[0.035] p-1.5 dark:bg-white/[0.04]">
+        <div
+          className={`w-full rounded-2xl p-1.5 transition-colors ${
+            draftWorktreeMode === 'worktree'
+              ? 'bg-violet-500/[0.06] ring-1 ring-violet-500/20 dark:bg-violet-400/[0.08] dark:ring-violet-400/25'
+              : 'bg-black/[0.035] dark:bg-white/[0.04]'
+          }`}
+        >
           <div className="relative flex flex-wrap items-center gap-x-2 gap-y-1.5 px-2.5 py-1.5">
             <button
               type="button"
               data-testid="project-select-btn"
               onClick={() => setOpenMenu((m) => (m === 'runner' ? null : 'runner'))}
               title={selectedWorkspacePath || projectLabel}
-              className="flex min-w-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-ui-sm text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+              className="flex min-w-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-ui-sm text-foreground transition-colors hover:bg-hover"
             >
-              <Folder className="size-3.5 shrink-0 text-foreground-subtle" />
-              <span className="max-w-[260px] truncate">{projectLabel}</span>
+              <Folder className="size-3.5 shrink-0 text-accent/80" />
+              {showRunnerPrefixInProject && activeRunner && activeRunnerTint ? (
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    className={`inline-flex shrink-0 items-center rounded px-1.5 py-px text-[11px] font-medium leading-tight ${activeRunnerTint.badge}`}
+                  >
+                    {activeRunner.name}
+                  </span>
+                  <span className="max-w-[200px] truncate font-medium text-foreground">
+                    {projectFolderLabel}
+                  </span>
+                </span>
+              ) : (
+                <span className="max-w-[260px] truncate font-medium">{projectLabel}</span>
+              )}
               <ChevronDown
-                className={`size-3.5 shrink-0 transition-transform duration-150 ${
+                className={`size-3.5 shrink-0 text-foreground-subtle transition-transform duration-150 ${
                   openMenu === 'runner' ? 'rotate-180' : ''
                 }`}
               />
@@ -4274,6 +4299,8 @@ function Composer({
                     filteredProjects.map((proj) => {
                       const active =
                         proj.runnerId === selectedRunnerId && proj.path === selectedWorkspacePath;
+                      const projRunner = runnerById.get(proj.runnerId);
+                      const projTint = getRunnerTint(proj.runnerId, projRunner?.status, runnerBadgeStyle, projRunner?.color);
                       return (
                         <button
                           key={proj.key}
@@ -4284,22 +4311,24 @@ function Composer({
                             setOpenMenu(null);
                           }}
                           className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-ui-sm transition-colors hover:bg-menu-hover ${
-                            active ? 'bg-selected' : ''
+                            active ? 'bg-accent-soft/70' : ''
                           }`}
                         >
                           <Folder className="size-3.5 shrink-0 text-foreground-subtle" />
                           <span className="min-w-0 flex-1">
-                            <span className="flex items-baseline gap-1.5">
+                            <span className="flex items-center gap-1.5">
                               <span className="truncate font-medium text-foreground">{proj.folderName}</span>
-                              <span className="shrink-0 text-ui-xs text-foreground-subtlest">
-                                {proj.runnerName}
-                              </span>
+                              {proj.runnerName && (
+                                <span className={`shrink-0 rounded px-1.5 py-px text-[10px] font-medium leading-tight ${projTint.badge}`}>
+                                  {proj.runnerName}
+                                </span>
+                              )}
                             </span>
                             <span className="block truncate font-mono text-ui-xs text-foreground-subtlest">
                               {proj.path}
                             </span>
                           </span>
-                          {active && <Check className="size-3.5 shrink-0 text-success" />}
+                          {active && <Check className="size-3.5 shrink-0 text-accent" />}
                         </button>
                       );
                     })
@@ -5056,6 +5085,199 @@ export function computeTurnTickLayout(
   };
 }
 
+const DRAFT_QUICK_RESUME_KEY = 'nex.draft.quick_resume_collapsed.v1';
+
+function readDraftQuickResumeCollapsed(): boolean {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem(DRAFT_QUICK_RESUME_KEY) === '1';
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return false;
+}
+
+function DraftQuickResumeStrip() {
+  const locale = useNexStore((s) => s.locale);
+  const sessions = useNexStore((s) => s.sessions);
+  const runners = useNexStore((s) => s.runners);
+  const streams = useNexStore((s) => s.streams);
+  const unreadSessionIds = useNexStore((s) => s.unreadSessionIds);
+  const worktrees = useNexStore((s) => s.worktrees);
+  const runnerBadgeStyle = useNexStore((s) => s.preferences.runner_badge_style || 'tinted');
+  const selectSession = useNexStore((s) => s.selectSession);
+
+  const [collapsed, setCollapsed] = useState<boolean>(() => readDraftQuickResumeCollapsed());
+
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage?.setItem(DRAFT_QUICK_RESUME_KEY, next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const runnerById = useMemo(() => {
+    const map = new Map<string, (typeof runners)[number]>();
+    for (const r of runners) map.set(r.id, r);
+    return map;
+  }, [runners]);
+
+  const ranked = useMemo(() => {
+    const entries = sessions
+      .filter((s) => {
+        const st = streams[s.id];
+        const running = st ? st.running : s.status === 'running';
+        return !(s.id.startsWith('sess_cron_') && !running);
+      })
+      .map((s) => {
+        const st = streams[s.id];
+        const awaiting = Boolean(st?.pendingUIPrompt || st?.pendingApproval);
+        const running = st ? st.running : s.status === 'running';
+        const unread = Boolean(unreadSessionIds[s.id]);
+        const isErr = s.status === 'error';
+        const priority = awaiting ? 4 : running ? 3 : unread ? 2 : isErr ? 1 : 0;
+        const ts = s.last_active_at || s.updated_at || s.created_at || 0;
+        return { session: s, awaiting, running, unread, isErr, priority, ts };
+      })
+      .sort((a, b) => {
+        if (b.priority !== a.priority) return b.priority - a.priority;
+        return b.ts - a.ts;
+      });
+    return entries;
+  }, [sessions, streams, unreadSessionIds]);
+
+  if (ranked.length === 0) return null;
+
+  const activeCount = ranked.filter((r) => r.awaiting || r.running || r.unread).length;
+  const visible = ranked.slice(0, 4);
+
+  return (
+    <div
+      data-testid="draft-quick-resume"
+      className="mt-7 w-full max-w-4xl"
+    >
+      <div className="mb-2 flex items-center justify-between px-1">
+        <div className="flex items-center gap-2 text-ui-xs font-medium text-foreground-subtle">
+          <Activity className={`size-3.5 ${activeCount > 0 ? 'text-accent' : 'text-foreground-subtlest'}`} />
+          <span>{formatMsg(locale, 'draft.quickResumeTitle')}</span>
+          {activeCount > 0 && (
+            <span className="rounded-full bg-accent-soft px-1.5 py-px text-[10px] font-semibold tabular-nums text-accent">
+              {formatMsg(locale, 'draft.quickResumeActiveCount', { count: activeCount })}
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          data-testid="draft-quick-resume-toggle"
+          onClick={toggleCollapsed}
+          className="rounded-md px-1.5 py-0.5 text-ui-xs text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground-subtle"
+        >
+          {formatMsg(locale, collapsed ? 'draft.quickResumeShow' : 'draft.quickResumeHide')}
+        </button>
+      </div>
+
+      {!collapsed && (
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {visible.map(({ session, awaiting, running, unread, isErr }) => {
+            const runnerObj = runnerById.get(session.runner_id);
+            const runnerName = runnerObj?.name || runnerObj?.hostname || session.runner_id;
+            const runnerTint = getRunnerTint(
+              session.runner_id,
+              runnerObj?.status,
+              runnerBadgeStyle,
+              runnerObj?.color,
+            );
+            const wsLeaf = (session.project_path || session.workspace_path || '').split(/[\\/]/).filter(Boolean).pop() || '';
+            const wt = session.worktree_id
+              ? worktrees.find((w) => w.id === session.worktree_id && w.status !== 'removed')
+              : undefined;
+            const cardTone = awaiting
+              ? 'border-warning/35 bg-warning-surface/35 hover:border-warning/55 hover:bg-warning-surface/55'
+              : running
+                ? 'border-accent-border/70 bg-accent-soft/35 hover:border-accent-border hover:bg-accent-soft/55'
+                : 'border-border bg-card hover:border-border-hover hover:bg-card-selected/60';
+
+            return (
+              <button
+                key={session.id}
+                type="button"
+                data-testid={`draft-resume-card-${session.id}`}
+                onClick={() => void selectSession(session.id)}
+                className={`group flex min-w-0 flex-col justify-between gap-1.5 rounded-xl border px-3 py-2.5 text-left shadow-2xs transition-all ${cardTone}`}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  {running ? (
+                    <span className="nex-running-dots shrink-0 text-accent">
+                      <span />
+                      <span />
+                      <span />
+                      <span />
+                    </span>
+                  ) : awaiting ? (
+                    <span className="size-2 shrink-0 animate-pulse rounded-full bg-amber-500 ring-2 ring-amber-500/25" />
+                  ) : unread ? (
+                    <span className="size-2 shrink-0 rounded-full bg-accent ring-2 ring-accent/20" />
+                  ) : isErr ? (
+                    <span className="size-2 shrink-0 rounded-full bg-destructive" />
+                  ) : (
+                    <MessageSquare className="size-3.5 shrink-0 text-foreground-subtlest group-hover:text-foreground-subtle" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground">
+                    {session.title || session.id}
+                  </span>
+                  {awaiting && (
+                    <span className="shrink-0 rounded bg-warning-surface px-1.5 py-0.5 text-[10px] font-medium leading-none text-warning-surface-fg">
+                      {formatMsg(locale, 'sidebar.statusAwaiting')}
+                    </span>
+                  )}
+                  {!awaiting && running && (
+                    <span className="shrink-0 rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium leading-none text-accent">
+                      {formatMsg(locale, 'sidebar.statusRunning')}
+                    </span>
+                  )}
+                  {!awaiting && !running && (
+                    <span className="shrink-0 text-[11px] tabular-nums text-foreground-subtlest">
+                      {formatRelativeTimeShort(session.last_active_at || session.updated_at, locale)}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-foreground-subtlest">
+                  {runnerName && (
+                    <span
+                      className={`inline-flex max-w-[90px] shrink-0 items-center rounded px-1.5 py-px text-[10px] font-medium leading-tight ${runnerTint.badge}`}
+                    >
+                      <span className="truncate">{runnerName}</span>
+                    </span>
+                  )}
+                  {wsLeaf && (
+                    <span className="inline-flex min-w-0 items-center gap-1 truncate">
+                      <Folder className="size-3 shrink-0 opacity-70" />
+                      <span className="truncate">{wsLeaf}</span>
+                    </span>
+                  )}
+                  {wt?.branch_name && (
+                    <span className="inline-flex max-w-[110px] shrink-0 items-center gap-0.5 rounded bg-violet-500/10 px-1 py-px font-mono text-[10px] text-violet-700 dark:bg-violet-400/15 dark:text-violet-300">
+                      <GitBranch className="size-2.5 shrink-0" />
+                      <span className="truncate">{wt.branch_name}</span>
+                    </span>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ConversationPane() {
   const locale = useNexStore((s) => s.locale);
   const sidebarVisible = useNexStore((s) => s.sidebarVisible);
@@ -5145,6 +5367,16 @@ export function ConversationPane() {
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) ||
     Object.values(childSessionsByParent).flat().find((s) => s.id === activeSessionId);
+  const headerRunnerBadgeStyle = useNexStore((s) => s.preferences.runner_badge_style || 'tinted');
+  const activeHeaderRunner = activeSession ? runners.find((r) => r.id === activeSession.runner_id) : undefined;
+  const activeHeaderRunnerName = activeHeaderRunner?.name || activeHeaderRunner?.hostname || activeSession?.runner_id || '';
+  const activeHeaderRunnerTint = activeSession && activeHeaderRunnerName
+    ? getRunnerTint(activeSession.runner_id, activeHeaderRunner?.status, headerRunnerBadgeStyle, activeHeaderRunner?.color)
+    : null;
+  const activeHeaderProjectLeaf = (activeSession?.project_path || activeSession?.workspace_path || '')
+    .split(/[\\/]/)
+    .filter(Boolean)
+    .pop() || '';
   const activeSessionModelLabel = activeSession?.parent_session_id
     ? formatModelDisplayName(models, activeSession.model_id, activeSession.provider_id)
     : '';
@@ -5796,6 +6028,30 @@ export function ConversationPane() {
               </h1>
             )}
 
+            {activeSession && (activeHeaderRunnerTint || activeHeaderProjectLeaf) && (
+              <div
+                data-testid="conversation-header-context"
+                className="nex-no-drag hidden shrink-0 items-center gap-1.5 md:inline-flex"
+              >
+                {activeHeaderRunnerTint && activeHeaderRunnerName && (
+                  <span
+                    className={`inline-flex max-w-[96px] items-center rounded px-1.5 py-0.5 text-[11px] font-medium leading-tight ${activeHeaderRunnerTint.badge}`}
+                  >
+                    <span className="truncate">{activeHeaderRunnerName}</span>
+                  </span>
+                )}
+                {activeHeaderProjectLeaf && (
+                  <span
+                    title={activeSession.project_path || activeSession.workspace_path}
+                    className="inline-flex max-w-[140px] items-center gap-1 rounded-md bg-surface px-1.5 py-0.5 text-ui-xs text-foreground-subtle"
+                  >
+                    <Folder className="size-3 shrink-0 opacity-75" />
+                    <span className="truncate">{activeHeaderProjectLeaf}</span>
+                  </span>
+                )}
+              </div>
+            )}
+
             {activeSessionId && <WorktreeHeaderControl sessionId={activeSessionId} />}
 
             <div className="nex-no-drag relative" ref={headerMenuRef}>
@@ -6012,14 +6268,16 @@ export function ConversationPane() {
                       onClick={() => {
                         setComposerText(chipPrompt);
                       }}
-                      className="nex-draft-prompt-waterfall flex h-8 items-center gap-2 rounded-xl border border-border bg-card px-3.5 text-ui-sm text-foreground-subtle shadow-2xs transition-all duration-150 hover:-translate-y-px hover:border-border-hover hover:text-foreground hover:shadow-xs active:translate-y-0"
+                      className="nex-draft-prompt-waterfall flex h-8 items-center gap-2 rounded-xl border border-border bg-card px-3.5 text-ui-sm text-foreground-subtle shadow-2xs transition-all duration-150 hover:-translate-y-px hover:border-accent-border hover:text-foreground hover:shadow-xs active:translate-y-0"
                     >
-                      <Icon className="size-3.5 shrink-0" />
+                      <Icon className="size-3.5 shrink-0 text-accent/80" />
                       <span>{chipLabel}</span>
                     </button>
                   );
                 })}
               </div>
+
+              <DraftQuickResumeStrip />
             </div>
           ) : (
             <div ref={contentRef} className="mx-auto max-w-4xl space-y-5">
@@ -6340,7 +6598,7 @@ export function ConversationPane() {
                   <span
                     className={`block ${tickLayout.slotHeightPx <= 5 ? 'h-[1.5px]' : 'h-[2px]'} rounded-full transition-all duration-150 ${
                       isActive
-                        ? 'w-4 bg-brand-blue'
+                        ? 'w-4 bg-accent'
                         : item.role === 'compaction'
                           ? 'w-4 bg-success/70'
                           : item.role === 'user'

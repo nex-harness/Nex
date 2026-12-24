@@ -855,8 +855,17 @@ const THEME_CARDS = [
   },
 ];
 
+const ACCENT_PRESETS = [
+  { id: 'cobalt', labelKey: 'settings.accent.cobalt' as MessageKey, swatch: '#2563eb' },
+  { id: 'indigo', labelKey: 'settings.accent.indigo' as MessageKey, swatch: '#5b50e6' },
+  { id: 'emerald', labelKey: 'settings.accent.emerald' as MessageKey, swatch: '#0f8a5f' },
+  { id: 'amber', labelKey: 'settings.accent.amber' as MessageKey, swatch: '#c86a00' },
+  { id: 'rose', labelKey: 'settings.accent.rose' as MessageKey, swatch: '#d62d5b' },
+  { id: 'graphite', labelKey: 'settings.accent.graphite' as MessageKey, swatch: '#3f3f46' },
+] as const;
+
 function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
-  const { locale, preferences, refreshInitialData, updateThemeQuick } = useNexStore();
+  const { locale, preferences, refreshInitialData, updateThemeQuick, updateAccentQuick } = useNexStore();
 
   const [uiFontPx, setUiFontPx] = useState(() => hostBridge.getDeviceFontScale());
   const [sansFont, setSansFont] = useState(preferences.font_family);
@@ -948,6 +957,11 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
     onFlash(formatMsg(locale, 'settings.themeUpdated'));
   };
 
+  const chooseAccent = async (accent: (typeof ACCENT_PRESETS)[number]['id']) => {
+    await updateAccentQuick(accent);
+    onFlash(formatMsg(locale, 'settings.accentUpdated'));
+  };
+
   const chooseTerminalTheme = async (terminalThemeId: string) => {
     const nextPrefs: UserPreferences = { ...preferences, terminal_theme: terminalThemeId };
     useNexStore.setState({ preferences: nextPrefs });
@@ -1000,9 +1014,46 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
                       </span>
                     </span>
                     {active ? (
-                      <Check className="size-3.5 shrink-0 text-brand-blue" />
+                      <Check className="size-3.5 shrink-0 text-accent" />
                     ) : null}
                   </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="space-y-3 px-5 py-4">
+          <div>
+            <div className="text-ui-base font-medium text-foreground">
+              {formatMsg(locale, 'settings.accentColor')}
+            </div>
+            <p className="mt-1 text-ui-sm leading-relaxed text-foreground-subtle">
+              {formatMsg(locale, 'settings.accentColorDesc')}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {ACCENT_PRESETS.map((preset) => {
+              const active = (preferences.accent_color || 'cobalt') === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  data-testid={`appearance-accent-${preset.id}`}
+                  onClick={() => void chooseAccent(preset.id)}
+                  className={`inline-flex h-9 items-center gap-2 rounded-xl border px-3 text-ui-sm font-medium transition-all ${
+                    active
+                      ? 'border-accent bg-accent-soft text-foreground shadow-2xs'
+                      : 'border-border bg-card text-foreground-subtle hover:border-border-hover hover:text-foreground'
+                  }`}
+                >
+                  <span
+                    className="flex size-4 shrink-0 items-center justify-center rounded-full shadow-inner ring-1 ring-black/10 dark:ring-white/15"
+                    style={{ backgroundColor: preset.swatch }}
+                  >
+                    {active && <Check className="size-2.5 text-white" />}
+                  </span>
+                  <span>{formatMsg(locale, preset.labelKey)}</span>
                 </button>
               );
             })}

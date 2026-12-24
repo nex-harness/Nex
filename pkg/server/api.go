@@ -334,6 +334,12 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 		} else if prefs.GoalMaxConsecutiveNoProgress > 5 {
 			prefs.GoalMaxConsecutiveNoProgress = 5
 		}
+		prefs.AccentColor = strings.ToLower(strings.TrimSpace(prefs.AccentColor))
+		switch prefs.AccentColor {
+		case "", "cobalt", "indigo", "emerald", "amber", "rose", "graphite":
+		default:
+			prefs.AccentColor = "cobalt"
+		}
 		prefs.TerminalTheme = strings.TrimSpace(prefs.TerminalTheme)
 		if prefs.TerminalFontSize <= 0 {
 			prefs.TerminalFontSize = 13

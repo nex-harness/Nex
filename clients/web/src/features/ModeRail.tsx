@@ -1,6 +1,7 @@
 import {
   Blocks,
   BookOpen,
+  CalendarClock,
   Check,
   CheckSquare,
   FileText,
@@ -45,6 +46,7 @@ interface ModeRailProps {
 export function ModeRail({ onNavigate, withTopInset = false }: ModeRailProps) {
   const locale = useNexStore((s) => s.locale);
   const mainView = useNexStore((s) => s.mainView);
+  const settingsSection = useNexStore((s) => s.settingsSection);
   const activePluginId = useNexStore((s) => s.activePluginId);
   const appPlugins = useNexStore((s) => s.appPlugins);
   const hostInfo = useNexStore((s) => s.hostInfo);
@@ -273,12 +275,15 @@ export function ModeRail({ onNavigate, withTopInset = false }: ModeRailProps) {
             closePluginView();
             onNavigate?.();
           }}
-          className={`flex size-9 shrink-0 items-center justify-center rounded-xl transition-all ${
+          className={`relative flex size-9 shrink-0 items-center justify-center rounded-xl transition-all ${
             mainView === 'workspace'
-              ? 'bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)] ring-1 ring-border-hover'
+              ? 'bg-accent-soft font-medium text-accent shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-accent-border'
               : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
           }`}
         >
+          {mainView === 'workspace' && (
+            <span aria-hidden="true" className="absolute -left-1.5 top-2 bottom-2 w-[3px] rounded-r-full bg-accent" />
+          )}
           <MessageSquare className="size-4" />
         </button>
 
@@ -296,16 +301,63 @@ export function ModeRail({ onNavigate, withTopInset = false }: ModeRailProps) {
                 openPluginView(p.id);
                 onNavigate?.();
               }}
-              className={`flex size-9 shrink-0 items-center justify-center rounded-xl transition-all ${
+              className={`relative flex size-9 shrink-0 items-center justify-center rounded-xl transition-all ${
                 active
-                  ? 'bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)] ring-1 ring-border-hover'
+                  ? 'bg-accent-soft font-medium text-accent shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-accent-border'
                   : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
               }`}
             >
+              {active && (
+                <span aria-hidden="true" className="absolute -left-1.5 top-2 bottom-2 w-[3px] rounded-r-full bg-accent" />
+              )}
               {renderPluginIcon(p.icon || p.manifest?.icon)}
             </button>
           );
         })}
+
+        <div className="my-0.5 h-px w-5 shrink-0 bg-border/70" />
+
+        <button
+          type="button"
+          data-testid="rail-automations-btn"
+          title={formatMsg(locale, 'workspace.openScheduledSettings')}
+          aria-label={formatMsg(locale, 'workspace.openScheduledSettings')}
+          onClick={() => {
+            openSettings('automations');
+            onNavigate?.();
+          }}
+          className={`relative flex size-9 shrink-0 items-center justify-center rounded-xl transition-all ${
+            mainView === 'settings' && settingsSection === 'automations'
+              ? 'bg-accent-soft font-medium text-accent ring-1 ring-accent-border'
+              : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
+          }`}
+        >
+          {mainView === 'settings' && settingsSection === 'automations' && (
+            <span aria-hidden="true" className="absolute -left-1.5 top-2 bottom-2 w-[3px] rounded-r-full bg-accent" />
+          )}
+          <CalendarClock className="size-4" />
+        </button>
+
+        <button
+          type="button"
+          data-testid="rail-plugins-btn"
+          title={formatMsg(locale, 'workspace.openPluginsSettings')}
+          aria-label={formatMsg(locale, 'workspace.openPluginsSettings')}
+          onClick={() => {
+            openSettings('plugins');
+            onNavigate?.();
+          }}
+          className={`relative flex size-9 shrink-0 items-center justify-center rounded-xl transition-all ${
+            mainView === 'settings' && settingsSection === 'plugins'
+              ? 'bg-accent-soft font-medium text-accent ring-1 ring-accent-border'
+              : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
+          }`}
+        >
+          {mainView === 'settings' && settingsSection === 'plugins' && (
+            <span aria-hidden="true" className="absolute -left-1.5 top-2 bottom-2 w-[3px] rounded-r-full bg-accent" />
+          )}
+          <Blocks className="size-4" />
+        </button>
 
         <div className="flex-1" />
 

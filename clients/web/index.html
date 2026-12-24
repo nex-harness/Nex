@@ -22,6 +22,8 @@
           } else {
             document.documentElement.classList.add('light-forced');
           }
+          var a = localStorage.getItem('nex.accent') || 'cobalt';
+          document.documentElement.setAttribute('data-accent', a);
         } catch (_) {}
       })();
     </script>

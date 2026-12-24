@@ -144,6 +144,7 @@ export interface MultimodalProviderProfile {
 
 export interface UserPreferences {
   theme: 'dark' | 'light' | 'system';
+  accent_color?: 'cobalt' | 'indigo' | 'emerald' | 'amber' | 'rose' | 'graphite' | string;
   code_theme: string;
   terminal_theme?: string;
   terminal_font_size?: number;
@@ -159,6 +160,7 @@ export interface UserPreferences {
   runner_badge_style?: 'tinted' | 'neutral';
   runner_order?: string[];
   pinned_runner_ids?: string[];
+  pinned_projects?: string[];
   provider_order?: string[];
   model_order?: Record<string, string[]>;
   auto_archive_after_days: number;
