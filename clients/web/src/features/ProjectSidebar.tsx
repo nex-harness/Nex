@@ -128,7 +128,7 @@ function SessionStatusDot({
       <span
         data-testid={`session-status-dot-${sessionId}`}
         data-status="running"
-        className={`nex-running-dots shrink-0 text-accent ${className}`.trim()}
+        className={`nex-running-dots shrink-0 text-brand-blue ${className}`.trim()}
       >
         <span />
         <span />
@@ -597,12 +597,13 @@ export function ProjectSidebar() {
         ? sess.worktree_id
         : '';
 
+    const hasSubLine = Boolean(contextLabel || wtBranchLabel);
     const rowSurfaceClass = active
       ? 'bg-card font-medium text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-border/80'
       : indicator === 'awaiting'
         ? 'bg-warning-surface/55 text-foreground hover:bg-warning-surface/80'
         : indicator === 'running'
-          ? 'bg-accent-soft/45 text-foreground hover:bg-accent-soft/75'
+          ? 'bg-brand-blue/[0.06] text-foreground hover:bg-brand-blue/[0.11] dark:bg-brand-blue/[0.11] dark:hover:bg-brand-blue/[0.16]'
           : indicator === 'unread'
             ? 'font-medium text-foreground hover:bg-hover'
             : 'text-foreground-subtle hover:bg-hover hover:text-foreground';
@@ -612,9 +613,9 @@ export function ProjectSidebar() {
         key={sess.id}
         data-testid={`session-row-${sess.id}`}
         onClick={() => handleSelectSession(sess.id)}
-        className={`group relative flex cursor-pointer items-center justify-between gap-2 rounded-lg pr-2 transition-all ${
-          contextLabel || wtBranchLabel ? 'min-h-8 py-1.5' : 'h-8'
-        } ${indent ? 'pl-5' : 'pl-2.5'} ${rowSurfaceClass}`}
+        className={`group relative flex cursor-pointer justify-between gap-2 rounded-lg pr-2 transition-all ${
+          hasSubLine ? 'items-start py-1.5' : 'h-8.5 items-center'
+        } ${indent ? 'pl-4.5' : 'pl-2.5'} ${rowSurfaceClass}`}
       >
         {active && (
           <span
@@ -623,20 +624,28 @@ export function ProjectSidebar() {
           />
         )}
         {indent && (
-          <span className="pointer-events-none absolute left-1.5 flex w-3.5 items-center justify-center">
+          <span
+            className={`pointer-events-none absolute left-1 flex w-3.5 items-center justify-center ${
+              hasSubLine ? 'top-[10px]' : ''
+            }`}
+          >
             <SessionStatusDot sessionId={sess.id} status={sess.status} />
           </span>
         )}
-        <span className="flex min-w-0 flex-1 items-center gap-1.5">
-          {!indent && <SessionStatusDot sessionId={sess.id} status={sess.status} />}
+        <span className={`flex min-w-0 flex-1 gap-1.5 ${hasSubLine ? 'items-start' : 'items-center'}`}>
+          {!indent && (
+            <span className={hasSubLine ? 'mt-[5px] flex shrink-0 items-center' : 'flex shrink-0 items-center'}>
+              <SessionStatusDot sessionId={sess.id} status={sess.status} />
+            </span>
+          )}
           <span className="min-w-0 flex-1">
-            <span className="block overflow-hidden whitespace-nowrap text-ui-sm leading-snug" style={FADE_MASK}>
+            <span className="block overflow-hidden whitespace-nowrap text-ui-caption leading-snug" style={FADE_MASK}>
               {sess.title}
             </span>
             {wtBranchLabel && (
               <span
                 data-testid={`session-worktree-badge-${sess.id}`}
-                className="mt-0.5 inline-flex max-w-full items-center gap-1.5 truncate rounded bg-violet-500/10 px-1.5 py-px font-mono text-[10px] leading-tight text-violet-700 dark:bg-violet-400/15 dark:text-violet-300"
+                className="mt-1 inline-flex max-w-full items-center gap-1.5 truncate rounded bg-violet-500/10 px-1.5 py-0.5 font-mono text-[11px] leading-tight text-violet-700 dark:bg-violet-400/15 dark:text-violet-300"
               >
                 <GitBranch className="size-2.5 shrink-0" />
                 <span className="truncate">{wtBranchLabel}</span>
@@ -649,21 +658,25 @@ export function ProjectSidebar() {
               </span>
             )}
             {contextLabel && (
-              <span className="block truncate text-[11px] leading-tight text-foreground-subtlest">
+              <span className="mt-0.5 block truncate text-[11px] leading-tight text-foreground-subtlest">
                 {contextLabel}
               </span>
             )}
           </span>
         </span>
 
-        <span className="flex shrink-0 items-center gap-1.5 text-ui-xs tabular-nums text-foreground-subtlest">
+        <span
+          className={`flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-foreground-subtlest ${
+            hasSubLine ? 'mt-[2px]' : ''
+          }`}
+        >
           {indicator === 'awaiting' && (
-            <span className="rounded bg-warning-surface px-1.5 py-0.5 text-[10px] font-medium leading-none text-warning-surface-fg group-hover:hidden">
+            <span className="rounded bg-warning-surface px-1.5 py-0.5 text-[11px] font-medium leading-none text-warning-surface-fg group-hover:hidden">
               {formatMsg(locale, 'sidebar.statusAwaiting')}
             </span>
           )}
           {indicator === 'error' && (
-            <span className="rounded bg-destructive-surface px-1.5 py-0.5 text-[10px] font-medium leading-none text-destructive-surface-fg group-hover:hidden">
+            <span className="rounded bg-destructive-surface px-1.5 py-0.5 text-[11px] font-medium leading-none text-destructive-surface-fg group-hover:hidden">
               {formatMsg(locale, 'sidebar.statusError')}
             </span>
           )}
@@ -675,9 +688,9 @@ export function ProjectSidebar() {
                 e.stopPropagation();
                 setDrillDownParentId(sess.id);
               }}
-              className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+              className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
                 activeChildrenCount > 0
-                  ? 'bg-accent-soft text-accent hover:bg-accent-soft/80'
+                  ? 'bg-brand-blue/15 text-brand-blue hover:bg-brand-blue/25'
                   : 'border border-border bg-surface text-foreground-subtle hover:bg-selected hover:text-foreground'
               }`}
             >
@@ -694,7 +707,7 @@ export function ProjectSidebar() {
           )}
         </span>
 
-        <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
+        <div className={`hidden shrink-0 items-center gap-0.5 group-hover:flex ${hasSubLine ? 'mt-[1px]' : ''}`}>
           <button
             type="button"
             title={formatMsg(locale, pinned ? 'taskList.unpin' : 'taskList.pin')}
@@ -753,7 +766,7 @@ export function ProjectSidebar() {
       : indicator === 'awaiting'
         ? 'bg-warning-surface/55 text-foreground hover:bg-warning-surface/80'
         : indicator === 'running'
-          ? 'bg-accent-soft/45 text-foreground hover:bg-accent-soft/75'
+          ? 'bg-brand-blue/[0.06] text-foreground hover:bg-brand-blue/[0.11] dark:bg-brand-blue/[0.11] dark:hover:bg-brand-blue/[0.16]'
           : indicator === 'unread'
             ? 'font-medium text-foreground hover:bg-hover'
             : 'text-foreground-subtle hover:bg-hover hover:text-foreground';
@@ -763,7 +776,7 @@ export function ProjectSidebar() {
         key={sess.id}
         data-testid={`session-row-${sess.id}`}
         onClick={() => handleSelectSession(sess.id)}
-        className={`group relative flex h-8 cursor-pointer items-center justify-between gap-2 rounded-lg px-2 transition-all ${rowSurfaceClass}`}
+        className={`group relative flex h-8.5 cursor-pointer items-center justify-between gap-2 rounded-lg px-2 transition-all ${rowSurfaceClass}`}
       >
         {active && (
           <span
@@ -775,19 +788,19 @@ export function ProjectSidebar() {
           <span className="flex size-4 shrink-0 items-center justify-center">
             <PinnedLeadingSlot sessionId={sess.id} status={sess.status} />
           </span>
-          <span className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ui-sm" style={FADE_MASK}>
+          <span className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ui-caption" style={FADE_MASK}>
             {sess.title}
           </span>
         </span>
 
-        <span className="flex shrink-0 items-center gap-1.5 text-ui-xs tabular-nums text-foreground-subtlest">
+        <span className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-foreground-subtlest">
           {indicator === 'awaiting' && (
-            <span className="rounded bg-warning-surface px-1.5 py-0.5 text-[10px] font-medium leading-none text-warning-surface-fg group-hover:hidden">
+            <span className="rounded bg-warning-surface px-1.5 py-0.5 text-[11px] font-medium leading-none text-warning-surface-fg group-hover:hidden">
               {formatMsg(locale, 'sidebar.statusAwaiting')}
             </span>
           )}
           {indicator === 'error' && (
-            <span className="rounded bg-destructive-surface px-1.5 py-0.5 text-[10px] font-medium leading-none text-destructive-surface-fg group-hover:hidden">
+            <span className="rounded bg-destructive-surface px-1.5 py-0.5 text-[11px] font-medium leading-none text-destructive-surface-fg group-hover:hidden">
               {formatMsg(locale, 'sidebar.statusError')}
             </span>
           )}
@@ -880,20 +893,20 @@ export function ProjectSidebar() {
         <div
           data-testid={`project-group-${group.key}`}
           data-collapsed={collapsed ? 'true' : 'false'}
-          className="group flex h-8 cursor-pointer items-center justify-between gap-1.5 rounded-lg px-2 transition-colors hover:bg-hover"
+          className="group flex h-8.5 cursor-pointer items-center justify-between gap-1.5 rounded-lg px-2 transition-colors hover:bg-hover"
           onClick={() => {
             setGroupOpenOverrides((p) => ({ ...p, [group.key]: collapsed }));
             resetGroupVisibleCount();
           }}
         >
-          <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-sm font-semibold text-foreground">
+          <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-base font-semibold text-foreground">
             <ChevronRight
-              className={`size-3 shrink-0 text-foreground-subtlest transition-transform duration-150 ${
+              className={`size-3.5 shrink-0 text-foreground-subtlest transition-transform duration-150 ${
                 expanded ? 'rotate-90' : ''
               }`}
             />
             {expanded ? (
-              <FolderOpen className="size-3.5 shrink-0 text-accent/85 transition-transform duration-150 group-hover:scale-105" />
+              <FolderOpen className="size-3.5 shrink-0 text-foreground-subtle transition-transform duration-150 group-hover:scale-105" />
             ) : (
               <Folder className="size-3.5 shrink-0 text-foreground-subtle transition-transform duration-150 group-hover:scale-105" />
             )}
@@ -905,7 +918,7 @@ export function ProjectSidebar() {
               <span
                 data-testid={`project-runner-badge-${group.key}`}
                 title={group.workspacePath ? `${group.runnerName}: ${group.workspacePath}` : group.runnerName}
-                className={`inline-flex max-w-[96px] shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium leading-tight ${groupRunnerTint.badge}`}
+                className={`inline-flex max-w-[96px] shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium leading-tight ${groupRunnerTint.badge}`}
               >
                 {group.runnerStatus === 'offline' && (
                   <CloudOff
@@ -935,7 +948,7 @@ export function ProjectSidebar() {
                       name: group.name,
                     });
                   }}
-                  className={`inline-flex h-5 shrink-0 items-center gap-0.5 rounded px-1.5 font-mono text-[10px] font-medium transition-colors ${
+                  className={`inline-flex h-5 shrink-0 items-center gap-0.5 rounded px-1.5 font-mono text-[11px] font-medium transition-colors ${
                     wtCount > 0
                       ? 'bg-violet-500/12 text-violet-700 ring-1 ring-violet-500/20 hover:bg-violet-500/20 dark:bg-violet-400/18 dark:text-violet-300 dark:ring-violet-400/25'
                       : 'hidden text-foreground-subtlest hover:bg-selected hover:text-foreground group-hover:inline-flex'
@@ -949,10 +962,10 @@ export function ProjectSidebar() {
             {group.sessions.length > 0 && (
               <span
                 data-testid={`project-group-count-${group.key}`}
-                className="flex items-center gap-1 text-ui-xs tabular-nums text-foreground-subtlest group-hover:hidden"
+                className="flex items-center gap-1 text-[11px] tabular-nums text-foreground-subtlest group-hover:hidden"
               >
                 {collapsed && hasAttentionInGroup && (
-                  <span className="size-1.5 rounded-full bg-accent animate-pulse" />
+                  <span className="size-1.5 rounded-full bg-brand-blue animate-pulse" />
                 )}
                 {group.sessions.length}
               </span>
@@ -991,12 +1004,12 @@ export function ProjectSidebar() {
 
         <div className="nex-collapsible" data-open={expanded}>
           <div className="nex-collapsible-inner">
-            <div className="ml-3 space-y-0.5 border-l border-border/75 pl-1.5">
+            <div className="ml-2.5 space-y-0.5 border-l border-border/75 pl-1">
               {group.sessions.length === 0 ? (
                 <button
                   type="button"
                   onClick={() => handleStartNewSession(group.runnerId, group.workspacePath)}
-                  className="flex h-8 w-full items-center gap-2 rounded-lg pl-4 pr-2 text-left text-ui-sm text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground-subtle"
+                  className="flex h-8.5 w-full items-center gap-2 rounded-lg pl-4 pr-2 text-left text-ui-caption text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground-subtle"
                 >
                   <Plus className="size-3.5 shrink-0" />
                   <span className="truncate">{formatMsg(locale, 'sidebar.newTask')}</span>
@@ -1006,7 +1019,7 @@ export function ProjectSidebar() {
               )}
 
               {(remainingCount > 0 || isExpandedBeyondDefault) && (
-                <div className="flex h-7 items-center justify-between gap-2 pl-5 pr-2">
+                <div className="flex h-7 items-center justify-between gap-2 pl-4.5 pr-2">
                   {remainingCount > 0 ? (
                     <div className="flex items-center gap-1.5">
                       <button
@@ -1018,11 +1031,11 @@ export function ProjectSidebar() {
                             [group.key]: (p[group.key] ?? TASKS_PER_PROJECT) + TASKS_LOAD_MORE_STEP,
                           }))
                         }
-                        className="text-left text-ui-xs font-medium text-accent/90 transition-colors hover:text-accent hover:underline"
+                        className="text-left text-ui-sm font-medium text-foreground-subtle transition-colors hover:text-foreground"
                       >
                         {formatMsg(locale, 'sidebar.loadMore')}
                       </button>
-                      <span className="rounded bg-surface px-1.5 py-px text-[10px] tabular-nums text-foreground-subtlest">
+                      <span className="rounded bg-surface px-1.5 py-px text-[11px] tabular-nums text-foreground-subtlest">
                         {formatMsg(locale, 'sidebar.remainingCount', { count: remainingCount })}
                       </span>
                     </div>
@@ -1031,7 +1044,7 @@ export function ProjectSidebar() {
                       type="button"
                       data-testid={`project-show-less-${group.key}`}
                       onClick={resetGroupVisibleCount}
-                      className="text-left text-ui-xs text-foreground-subtlest transition-colors hover:text-foreground-subtle"
+                      className="text-left text-ui-sm text-foreground-subtlest transition-colors hover:text-foreground-subtle"
                     >
                       {formatMsg(locale, 'sidebar.showLess')}
                     </button>
@@ -1041,7 +1054,7 @@ export function ProjectSidebar() {
                       type="button"
                       data-testid={`project-show-less-${group.key}`}
                       onClick={resetGroupVisibleCount}
-                      className="text-right text-ui-xs text-foreground-subtlest transition-colors hover:text-foreground-subtle"
+                      className="text-right text-ui-sm text-foreground-subtlest transition-colors hover:text-foreground-subtle"
                     >
                       {formatMsg(locale, 'sidebar.showLess')}
                     </button>
@@ -1298,13 +1311,13 @@ export function ProjectSidebar() {
                 handleStartNewSession();
               }
             }}
-            className="flex h-8 min-w-0 flex-1 items-center justify-between rounded-lg bg-accent px-2.5 text-accent-foreground shadow-2xs transition-opacity hover:opacity-92 active:opacity-85"
+            className="flex h-9 min-w-0 flex-1 items-center justify-between rounded-lg border border-border-hover bg-card px-2.5 text-foreground shadow-2xs transition-colors hover:border-accent-border hover:bg-accent-soft/45"
           >
-            <span className="flex min-w-0 items-center gap-2 text-ui-sm font-medium">
-              <CirclePlus className="size-3.5 shrink-0" />
+            <span className="flex min-w-0 items-center gap-2 text-ui-base font-medium">
+              <CirclePlus className="size-4 shrink-0 text-accent" />
               <span className="truncate">{formatMsg(locale, 'sidebar.newTask')}</span>
             </span>
-            <span className="shrink-0 rounded bg-white/18 px-1 py-px font-mono text-[10px] leading-tight text-accent-foreground/90">
+            <span className="shrink-0 rounded border border-border bg-surface px-1.5 py-px font-mono text-[11px] leading-tight text-foreground-subtlest">
               ⌘N
             </span>
           </button>
@@ -1326,9 +1339,9 @@ export function ProjectSidebar() {
             title={formatMsg(locale, 'sidebar.importSession')}
             aria-label={formatMsg(locale, 'sidebar.importSession')}
             onClick={() => importFileRef.current?.click()}
-            className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-foreground-subtle shadow-2xs transition-colors hover:border-border-hover hover:text-foreground"
+            className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-foreground-subtle shadow-2xs transition-colors hover:border-border-hover hover:text-foreground"
           >
-            <FileInput className="size-3.5" />
+            <FileInput className="size-4" />
           </button>
         </div>
 
@@ -1336,13 +1349,13 @@ export function ProjectSidebar() {
           type="button"
           data-testid="open-command-palette-btn"
           onClick={() => setQuickSearchOpen(true)}
-          className="flex h-8 w-full items-center justify-between rounded-lg border border-border bg-card px-2.5 text-foreground-subtle shadow-2xs transition-colors hover:border-border-hover hover:text-foreground"
+          className="flex h-9 w-full items-center justify-between rounded-lg border border-border bg-card/85 px-2.5 text-foreground-subtle shadow-2xs transition-colors hover:border-border-hover hover:bg-card hover:text-foreground"
         >
-          <span className="flex min-w-0 items-center gap-2 text-ui-sm">
+          <span className="flex min-w-0 items-center gap-2 text-ui-caption">
             <Search className="size-3.5 shrink-0 text-foreground-subtlest" />
             <span className="truncate">{formatMsg(locale, 'sidebar.searchCommands')}</span>
           </span>
-          <span className="shrink-0 rounded border border-border bg-surface px-1 py-px font-mono text-[10px] leading-tight text-foreground-subtlest">
+          <span className="shrink-0 rounded border border-border bg-surface px-1.5 py-px font-mono text-[11px] leading-tight text-foreground-subtlest">
             ⌘K
           </span>
         </button>
@@ -1355,7 +1368,7 @@ export function ProjectSidebar() {
             type="button"
             data-testid="sidebar-mode-project"
             onClick={() => switchGroupMode('project')}
-            className={`relative pb-1.5 text-ui-sm transition-colors ${
+            className={`relative pb-1.5 text-ui-base transition-colors ${
               groupMode === 'project'
                 ? 'font-semibold text-foreground'
                 : 'font-medium text-foreground-subtlest hover:text-foreground-subtle'
@@ -1370,7 +1383,7 @@ export function ProjectSidebar() {
             type="button"
             data-testid="sidebar-mode-recent"
             onClick={() => switchGroupMode('recent')}
-            className={`relative pb-1.5 text-ui-sm transition-colors ${
+            className={`relative pb-1.5 text-ui-base transition-colors ${
               groupMode === 'recent'
                 ? 'font-semibold text-foreground'
                 : 'font-medium text-foreground-subtlest hover:text-foreground-subtle'
@@ -1400,7 +1413,7 @@ export function ProjectSidebar() {
         </button>
       </div>
 
-      {/* Adaptive Runner Filter Bar (Color-synced with Runner Tints) */}
+      {/* Adaptive Runner Filter Bar (Calm dot mapping when idle, full tint when active) */}
       {showRunnerFilter && (
         <div
           ref={runnerMoreRef}
@@ -1412,11 +1425,11 @@ export function ProjectSidebar() {
             data-testid="sidebar-runner-pill-active"
             title={formatMsg(locale, 'sidebar.activeSection')}
             onClick={() => setSelectedRunnerFilter(effectiveRunnerFilter === 'active' ? 'all' : 'active')}
-            className={`relative inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] transition-all ${
+            className={`relative inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11.5px] transition-all ${
               effectiveRunnerFilter === 'active'
-                ? 'bg-accent font-semibold text-accent-foreground shadow-2xs'
+                ? 'bg-brand-blue font-semibold text-white shadow-2xs'
                 : totalAttentionCount > 0
-                  ? 'bg-accent-soft font-semibold text-accent ring-1 ring-accent-border hover:bg-accent-soft/80'
+                  ? 'bg-brand-blue/12 font-semibold text-brand-blue ring-1 ring-brand-blue/30 hover:bg-brand-blue/18'
                   : 'text-foreground-subtlest hover:bg-hover hover:text-foreground'
             }`}
           >
@@ -1435,7 +1448,7 @@ export function ProjectSidebar() {
             data-testid="sidebar-runner-pill-all"
             title={formatMsg(locale, 'sidebar.allRunners')}
             onClick={() => setSelectedRunnerFilter('all')}
-            className={`inline-flex h-6 shrink-0 items-center rounded-md px-1.5 text-[11px] transition-all ${
+            className={`inline-flex h-6 shrink-0 items-center rounded-md px-2 text-[11.5px] transition-all ${
               effectiveRunnerFilter === 'all'
                 ? 'bg-card font-semibold text-foreground shadow-2xs ring-1 ring-border-hover'
                 : 'font-medium text-foreground-subtle hover:bg-hover hover:text-foreground'
@@ -1484,14 +1497,16 @@ export function ProjectSidebar() {
                   setDraggingRunnerId(null);
                   setDragOverRunnerId(null);
                 }}
-                className={`relative inline-flex h-6 max-w-[78px] shrink-0 cursor-grab items-center gap-1 rounded-md px-1.5 text-[11px] leading-none ring-1 transition-all active:cursor-grabbing ${
-                  active ? `${rtTint.active} font-semibold` : `${rtTint.idle} font-medium`
-                } ${rt.status === 'offline' ? 'opacity-55' : ''} ${
+                className={`relative inline-flex h-6 max-w-[82px] shrink-0 cursor-grab items-center gap-1.5 rounded-md px-1.5 text-[11.5px] leading-none transition-all active:cursor-grabbing ${
+                  active
+                    ? `${rtTint.active} font-semibold ring-1`
+                    : 'font-medium text-foreground-subtle hover:bg-hover hover:text-foreground'
+                } ${rt.status === 'offline' ? 'opacity-50' : ''} ${
                   draggingRunnerId === rt.id ? 'opacity-40 scale-95' : ''
                 } ${dragOverRunnerId === rt.id ? 'ring-2 ring-accent' : ''}`}
               >
                 <span
-                  className={`size-1.5 shrink-0 rounded-full ${
+                  className={`size-2 shrink-0 rounded-full ${
                     rt.status === 'online' ? rtTint.swatch : 'bg-foreground-subtlest'
                   }`}
                 />
@@ -1620,7 +1635,7 @@ export function ProjectSidebar() {
             </div>
           ) : (
             <div data-testid="sidebar-active-section" className="space-y-0.5">
-              <div className="px-2 pb-1 text-ui-xs font-medium text-foreground-subtlest">
+              <div className="px-2 pb-1 text-[11px] font-medium text-foreground-subtlest">
                 {formatMsg(locale, 'sidebar.activeSection')}
               </div>
               {attentionSessions.map((s) => renderSessionRow(s, false, formatSessionContext(s)))}
@@ -1630,7 +1645,7 @@ export function ProjectSidebar() {
           <>
             {pinnedSessions.length > 0 && (
               <div className="space-y-0.5">
-                <div className="px-2 pb-1 text-ui-xs font-medium text-foreground-subtlest">
+                <div className="px-2 pb-1 text-[11px] font-medium text-foreground-subtlest">
                   {formatMsg(locale, 'taskList.pinnedSection')}
                 </div>
                 {pinnedSessions.map(renderPinnedRow)}
@@ -1648,7 +1663,7 @@ export function ProjectSidebar() {
                 <div data-testid="sidebar-recent-view" className="space-y-3">
                   {recentBuckets.map((bucket) => (
                     <div key={bucket.key} className="space-y-0.5">
-                      <div className="px-2 pb-0.5 text-ui-xs font-medium text-foreground-subtlest">
+                      <div className="px-2 pb-0.5 text-[11px] font-medium text-foreground-subtlest">
                         {bucket.label}
                       </div>
                       {bucket.sessions.map((s) => renderSessionRow(s, false, formatSessionContext(s)))}
@@ -1665,7 +1680,7 @@ export function ProjectSidebar() {
             ) : (
               <div className="space-y-1">
                 {pinnedSessions.length > 0 && (
-                  <div className="px-2 pb-0.5 text-ui-xs font-medium text-foreground-subtlest">
+                  <div className="px-2 pb-0.5 text-[11px] font-medium text-foreground-subtlest">
                     {formatMsg(locale, 'sidebar.projects')}
                   </div>
                 )}

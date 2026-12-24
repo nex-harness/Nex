@@ -622,6 +622,11 @@ export function ConversationStatusPanel({
               {subagents.length + bgAgentTasks.length}
             </span>
           )}
+          {!hasGit && totalCount === 0 && !hasAgents && hasPlugins && (
+            <span className="max-w-[120px] truncate text-ui-xs text-foreground-subtle">
+              {uiBadgeEntries.length === 1 ? uiBadgeEntries[0][1] : uiBadgeEntries.length}
+            </span>
+          )}
           <ChevronDown className="size-3.5 shrink-0 text-foreground-subtlest" />
         </button>
 

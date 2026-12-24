@@ -288,23 +288,23 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
 
       const { unmount } = render(<App />);
       const panel = screen.getByTestId('sidebar-panel') as HTMLDivElement;
-      expect(panel.style.width).toBe('280px');
+      expect(panel.style.width).toBe('308px');
 
       const handle = screen.getByRole('separator', { name: 'Resize sidebar' });
       const mkPtr = (type: string, clientX: number) => {
         const ev = new MouseEvent(type, { bubbles: true, cancelable: true, clientX });
         return ev;
       };
-      fireEvent(handle, mkPtr('pointerdown', 280));
-      fireEvent(window, mkPtr('pointermove', 335));
-      fireEvent(window, mkPtr('pointerup', 335));
+      fireEvent(handle, mkPtr('pointerdown', 308));
+      fireEvent(window, mkPtr('pointermove', 363));
+      fireEvent(window, mkPtr('pointerup', 363));
 
-      expect(panel.style.width).toBe('335px');
-      expect(backing.get('nex.sidebar.width.v1')).toBe('335');
+      expect(panel.style.width).toBe('363px');
+      expect(backing.get('nex.sidebar.width.v1')).toBe('363');
 
       unmount();
       render(<App />);
-      expect((screen.getByTestId('sidebar-panel') as HTMLDivElement).style.width).toBe('335px');
+      expect((screen.getByTestId('sidebar-panel') as HTMLDivElement).style.width).toBe('363px');
     } finally {
       if (origDesc) {
         Object.defineProperty(window, 'localStorage', origDesc);
