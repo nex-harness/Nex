@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-24
+
+### Added
+- **Tiered Pricing & Auto-Compact Threshold Controls**: added `models.dev` tiered pricing parsing and metadata (`pkg/ai/models_catalog.go`, `pkg/ai/types.go`, `pkg/store`), lowered the minimum auto-compact threshold from `30%` to `10%` so 1M-context models can stay beneath tiered pricing cliffs, and kept the Tier 1 microcompact threshold monotonic below Tier 2 (`max(autoPct - 15, autoPct * 7 / 10)`, min `5%`, `pkg/agent/compact.go`). Settings → Models now displays tiered pricing notices with one-click suggested-threshold and reset-80% actions, and the composer `ContextPopover` shows the active auto-compact threshold and tiered pricing hint (en-US / zh-CN).
+- **Existing Model Backfill**: the Server now backfills tiered pricing and default auto-compact thresholds for existing configured models on startup and during `models.dev` sync (`pkg/server/models_cache.go`, `pkg/server/server.go`, `pkg/server/api.go`).
+
+### Changed
+- **Client Event Payload Slimming**: extracted `stripClientUnusedEventPayloads` into `pkg/server/event_slim.go` to cap oversized tool outputs, diffs, and large edit arguments before serving session event history over HTTP and WebSocket replay (`pkg/server/ws.go`), and added matching output/diff/arg caps to Runner ACP event normalization (`pkg/runner/acp_events.go`).
+
+### Fixed
+- **ACP Prose Rendering & Interactive Questions**: kept assistant prose outside the collapsible process group in `clients/shared/src/core/turnTimeline.ts`, and added a lightweight `<system-reminder>` nudge in `pkg/runner/acp_mcp.go` / `pkg/runner/acp_runtime.go` so ACP agents use the connected `nex` MCP `ask_user_question` tool instead of falling back to plain-text option lists when an interactive UI is attached.
+- **Per-Session Status Panel State**: scoped the conversation status panel expand/collapse mode and Git auto-expand baseline per session so switching sessions no longer carries over panel state (`ConversationPane.tsx`, `ConversationStatusPanel.tsx`).
+
 ## [0.14.1] - 2026-12-24
 
 ### Added
