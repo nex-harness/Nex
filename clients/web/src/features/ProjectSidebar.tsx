@@ -32,6 +32,7 @@ import { useNexStore } from '../core/store';
 import { SessionRecord, TeamMailRecord, TeamTaskRecord } from '../core/types';
 import { formatMsg, formatRelativeTimeShort } from '../i18n/messages';
 import { ModeRail } from './ModeRail';
+import { SessionImportModal } from './SessionImportModal';
 import { WorktreeDrillDown } from './WorktreeDrillDown';
 
 function projectLeaf(workspacePath: string, fallback: string): string {
@@ -191,31 +192,7 @@ export function ProjectSidebar() {
   const setQuickSearchOpen = useNexStore((s) => s.setQuickSearchOpen);
   const selectedRunnerId = useNexStore((s) => s.selectedRunnerId);
   const refreshInitialData = useNexStore((s) => s.refreshInitialData);
-  const importFileRef = useRef<HTMLInputElement | null>(null);
-
-  const handleImportSessionFile = async (file: File) => {
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as Record<string, unknown>;
-      const targetRunnerId =
-        effectiveRunnerFilter !== 'all'
-          ? effectiveRunnerFilter
-          : selectedRunnerId || runners.find((r) => r.status === 'online')?.id || '';
-      const res = await apiFetch<{ ok?: boolean; session?: SessionRecord }>('/api/v1/sessions/import', {
-        method: 'POST',
-        body: JSON.stringify({
-          ...parsed,
-          target_runner_id: targetRunnerId || undefined,
-        }),
-      });
-      await refreshInitialData();
-      if (res?.session?.id) {
-        void selectSession(res.session.id);
-      }
-    } catch {
-      // ignore invalid file
-    }
-  };
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   const maybeCollapseOnMobile = () => {
     if (typeof window !== 'undefined' && window.innerWidth < 768 && useNexStore.getState().sidebarVisible) {
@@ -1319,23 +1296,12 @@ export function ProjectSidebar() {
             </span>
           </button>
 
-          <input
-            ref={importFileRef}
-            type="file"
-            accept=".json,.nex.json,application/json"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              e.target.value = '';
-              if (f) void handleImportSessionFile(f);
-            }}
-          />
           <button
             type="button"
             data-testid="import-session-btn"
             title={formatMsg(locale, 'sidebar.importSession')}
             aria-label={formatMsg(locale, 'sidebar.importSession')}
-            onClick={() => importFileRef.current?.click()}
+            onClick={() => setImportModalOpen(true)}
             className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-foreground-subtle shadow-2xs transition-colors hover:border-border-hover hover:text-foreground"
           >
             <FileInput className="size-3.5" />
@@ -1690,6 +1656,23 @@ export function ProjectSidebar() {
       })()}
         </div>
       </div>
+
+      <SessionImportModal
+        open={importModalOpen}
+        defaultRunnerId={
+          effectiveRunnerFilter !== 'all'
+            ? effectiveRunnerFilter
+            : selectedRunnerId || runners.find((r) => r.status === 'online')?.id || ''
+        }
+        onClose={() => setImportModalOpen(false)}
+        onImported={(sessionId) => {
+          void refreshInitialData().then(() => {
+            if (sessionId) {
+              void selectSession(sessionId);
+            }
+          });
+        }}
+      />
     </aside>
   );
 }

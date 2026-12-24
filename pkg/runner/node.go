@@ -31,6 +31,7 @@ import (
 	"github.com/nex-harness/nex/pkg/harness/tools"
 	"github.com/nex-harness/nex/pkg/harness/worktree"
 	"github.com/nex-harness/nex/pkg/protocol"
+	"github.com/nex-harness/nex/pkg/sessionimport"
 	"github.com/nex-harness/nex/pkg/skills"
 	"github.com/nex-harness/nex/pkg/store"
 )
@@ -2063,6 +2064,78 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 				IncludeContent: true,
 			})
 			reply, _ := protocol.NewEnvelope(protocol.TypeSkillsDiscover, found)
+			reply.ReplyTo = env.ID
+			_ = n.sendEnvelope(ctx, reply)
+		}()
+
+	case protocol.TypeSkillsExternalDiscover:
+		go func() {
+			var req protocol.SkillsExternalDiscoverPayload
+			_ = json.Unmarshal(env.Payload, &req)
+			ws := strings.TrimSpace(req.WorkspacePath)
+			if ws == "" {
+				ws = n.cfg.WorkspaceDefault
+			}
+			found := skills.DiscoverExternal(skills.DiscoverExternalOptions{
+				WorkspacePath: ws,
+			})
+			reply, _ := protocol.NewEnvelope(protocol.TypeSkillsExternalDiscover, found)
+			reply.ReplyTo = env.ID
+			_ = n.sendEnvelope(ctx, reply)
+		}()
+
+	case protocol.TypeSkillsImport:
+		go func() {
+			var req protocol.SkillsImportPayload
+			_ = json.Unmarshal(env.Payload, &req)
+			items := make([]skills.ImportSkillItem, 0, len(req.Items))
+			for _, it := range req.Items {
+				items = append(items, skills.ImportSkillItem{
+					SourcePath: it.SourcePath,
+					TargetName: it.TargetName,
+				})
+			}
+			res, err := skills.ImportExternalSkills(skills.ImportSkillsOptions{
+				WorkspacePath: strings.TrimSpace(req.WorkspacePath),
+				TargetScope:   req.TargetScope,
+				Overwrite:     req.Overwrite,
+				Items:         items,
+			})
+			var reply protocol.Envelope
+			if err != nil {
+				reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": err.Error()})
+			} else {
+				reply, _ = protocol.NewEnvelope(protocol.TypeSkillsImport, res)
+			}
+			reply.ReplyTo = env.ID
+			_ = n.sendEnvelope(ctx, reply)
+		}()
+
+	case protocol.TypeExternalSessionsDiscover:
+		go func() {
+			var req protocol.ExternalSessionsDiscoverPayload
+			_ = json.Unmarshal(env.Payload, &req)
+			found := sessionimport.Discover(sessionimport.DiscoverOptions{
+				Source:        sessionimport.Source(req.Source),
+				WorkspacePath: strings.TrimSpace(req.WorkspacePath),
+				Limit:         req.Limit,
+			})
+			reply, _ := protocol.NewEnvelope(protocol.TypeExternalSessionsDiscover, found)
+			reply.ReplyTo = env.ID
+			_ = n.sendEnvelope(ctx, reply)
+		}()
+
+	case protocol.TypeExternalSessionRead:
+		go func() {
+			var req protocol.ExternalSessionReadPayload
+			_ = json.Unmarshal(env.Payload, &req)
+			conv, err := sessionimport.ReadExternalSession("", sessionimport.Source(req.Source), req.FilePath)
+			var reply protocol.Envelope
+			if err != nil {
+				reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": err.Error()})
+			} else {
+				reply, _ = protocol.NewEnvelope(protocol.TypeExternalSessionRead, conv)
+			}
 			reply.ReplyTo = env.ID
 			_ = n.sendEnvelope(ctx, reply)
 		}()

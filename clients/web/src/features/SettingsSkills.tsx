@@ -1,5 +1,6 @@
 import {
   ChevronRight,
+  Download,
   Folder,
   Globe,
   LoaderCircle,
@@ -18,6 +19,7 @@ import { formatMsg } from '../i18n/messages';
 import { HighlightedCode, MarkdownRenderer } from './MarkdownRenderer';
 import { groupWorkspacesByRunner, runnerDisplayName } from './runnerWorkspaces';
 import { SectionHeading, SettingsGroupCard, settingsInputClass, settingsSelectClass } from './SettingsPage';
+import { SkillImportModal } from './SkillImportModal';
 
 function workspaceLeaf(p: string): string {
   const parts = p.split(/[\\/]/).filter(Boolean);
@@ -130,6 +132,7 @@ export function SkillsManagerSection({ onFlash }: { onFlash: (msg: string) => vo
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<'rendered' | 'raw'>('rendered');
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -518,23 +521,34 @@ export function SkillsManagerSection({ onFlash }: { onFlash: (msg: string) => vo
                 {formatMsg(locale, 'skills.managerDesc')}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => void loadDiscoveredSkills()}
-              disabled={loading}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
-            >
-              {loading ? (
-                <LoaderCircle className="size-3.5 animate-spin" />
-              ) : (
-                <RefreshCw className="size-3.5" />
-              )}
-              <span>
-                {loading
-                  ? formatMsg(locale, 'skills.refreshing')
-                  : formatMsg(locale, 'skills.refresh')}
-              </span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="open-skill-import-btn"
+                onClick={() => setImportModalOpen(true)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-ui-xs font-medium text-primary-foreground transition-opacity hover:opacity-90"
+              >
+                <Download className="size-3.5" />
+                <span>{formatMsg(locale, 'skills.import.openBtn')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void loadDiscoveredSkills()}
+                disabled={loading}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
+              >
+                {loading ? (
+                  <LoaderCircle className="size-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="size-3.5" />
+                )}
+                <span>
+                  {loading
+                    ? formatMsg(locale, 'skills.refreshing')
+                    : formatMsg(locale, 'skills.refresh')}
+                </span>
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
@@ -684,6 +698,15 @@ export function SkillsManagerSection({ onFlash }: { onFlash: (msg: string) => vo
           ) : null}
         </div>
       )}
+
+      <SkillImportModal
+        open={importModalOpen}
+        defaultRunnerId={targetRunner}
+        defaultWorkspacePath={targetWorkspace}
+        onClose={() => setImportModalOpen(false)}
+        onImported={() => void loadDiscoveredSkills()}
+        onFlash={onFlash}
+      />
     </div>
   );
 }
