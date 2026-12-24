@@ -466,25 +466,118 @@ function CodeBlock({ lang, code, streaming = false }: { lang: string; code: stri
   );
 }
 
-// Matches `path/to/file.go:42`, `App.tsx:10-24`, `pkg/ai/types.go:L18` without false-matching URLs or times (`10:30`)
-const FILE_LINE_REF_RE =
-  /^((?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}):L?(\d+)(?:[-–]L?(\d+))?$/;
+// File extension matcher for local paths (supports Unicode/CJK file & directory names)
+const LOCAL_FILE_EXT_RE = /\.[A-Za-z0-9]{1,10}$/;
 
-// Matches workspace-ish file paths like `pkg/ai/models.go` or `clients/web/src/index.css`
-const FILE_PATH_REF_RE =
-  /^(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}$/;
-
-function parseFileLineRef(raw: string): { path: string; line?: number } | null {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.includes('://') || trimmed.startsWith('http')) return null;
-  const m = FILE_LINE_REF_RE.exec(trimmed);
-  if (m) {
-    const line = Number(m[2]);
-    if (!Number.isFinite(line) || line <= 0) return null;
-    return { path: m[1], line };
+function safeDecodeURIComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
   }
-  if (FILE_PATH_REF_RE.test(trimmed)) {
-    return { path: trimmed };
+}
+
+function extractLineSuffix(raw: string): { base: string; line?: number } {
+  // Hash anchors: `#L12`, `#L12-L34`, `#L12-34`, `#L12C5`, `#L12:5`, `#12`, `#line=12`
+  const hashMatch = /^(.*)#(?:L|line=)?(\d+)(?:(?:[-–]L?|[:C])\d+(?:[-–]L?\d+(?:[:C]\d+)?)?)?$/i.exec(raw);
+  if (hashMatch) {
+    const line = Number(hashMatch[2]);
+    if (Number.isFinite(line) && line > 0) {
+      return { base: hashMatch[1], line };
+    }
+  }
+  // Colon line/range/column: `:42`, `:L42`, `:42-50`, `:42:10`
+  // Non-greedy `(.+?)` ensures `file.go:42:5` captures line `42` (not column `5`),
+  // while still handling Windows drive letters (`C:\path\file.ts:42:5`).
+  const colonMatch = /^(.+?):L?(\d+)(?:(?:[-–]L?|:)\d+)?$/.exec(raw);
+  if (colonMatch) {
+    const line = Number(colonMatch[2]);
+    if (Number.isFinite(line) && line > 0) {
+      return { base: colonMatch[1], line };
+    }
+  }
+  return { base: raw };
+}
+
+function cleanMarkdownHref(raw: string): string {
+  let s = raw.trim();
+  // Strip optional Markdown link title: `url "title"` or `url 'title'`
+  const titleMatch = /^(<[^>]+>|\S+)\s+(?:"[^"]*"|'[^']*')\s*$/.exec(s);
+  if (titleMatch) {
+    s = titleMatch[1].trim();
+  }
+  // Strip optional Markdown angle brackets: `<file:///path/with spaces/a.go>`
+  if (s.startsWith('<') && s.endsWith('>') && s.length >= 2) {
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+export function parseFileLineRef(
+  raw: string,
+  opts?: { allowBareFile?: boolean },
+): { path: string; line?: number } | null {
+  const trimmed = cleanMarkdownHref(raw);
+  if (!trimmed) return null;
+
+  // 1. Explicit `file://` URLs (standard Markdown links emitted by ACP/IDE agents)
+  if (/^file:\/\//i.test(trimmed)) {
+    const withoutScheme = trimmed.replace(/^file:\/\/(?:localhost)?/i, '');
+    const { base: withoutLine, line } = extractLineSuffix(withoutScheme);
+    const withoutQuery = withoutLine.split(/[?#]/)[0];
+    let decoded = safeDecodeURIComponent(withoutQuery).trim();
+    if (/^\/[A-Za-z]:[\\/]/.test(decoded)) {
+      decoded = decoded.slice(1);
+    } else if (
+      decoded &&
+      !decoded.startsWith('/') &&
+      !/^[A-Za-z]:[\\/]/.test(decoded) &&
+      /^(?:Users|home|var|tmp|opt|etc|Volumes|private|root|mnt|srv)\//.test(decoded)
+    ) {
+      // Tolerate 2-slash POSIX file URLs like `file://Users/alice/repo/a.go`
+      decoded = `/${decoded}`;
+    }
+    if (!decoded || decoded === '/') return null;
+    return line ? { path: decoded, line } : { path: decoded };
+  }
+
+  // 2. Editor protocol URLs (`vscode://file/...`, `cursor://file/...`)
+  if (/^(?:vscode|vscode-insiders|cursor|windsurf):\/\/file\//i.test(trimmed)) {
+    const rest = trimmed.replace(/^(?:vscode|vscode-insiders|cursor|windsurf):\/\/file/i, '');
+    const { base: withoutLine, line } = extractLineSuffix(rest);
+    const withoutQuery = withoutLine.split(/[?#]/)[0];
+    let decoded = safeDecodeURIComponent(withoutQuery).trim();
+    if (/^\/[A-Za-z]:[\\/]/.test(decoded)) {
+      decoded = decoded.slice(1);
+    }
+    if (!decoded || decoded === '/') return null;
+    return line ? { path: decoded, line } : { path: decoded };
+  }
+
+  // Reject non-file URI schemes (`http://`, `https://`, `mailto:`, `javascript:`, `data:`, etc.)
+  // while keeping `App.tsx:10`, `models_cache.go:L42`, and Windows `C:\path\file.ts:10` intact.
+  if (
+    trimmed.startsWith('#') ||
+    trimmed.includes('://') ||
+    /^(?:mailto|tel|sms|javascript|vbscript|data|blob|about):/i.test(trimmed)
+  ) {
+    return null;
+  }
+
+  const { base, line } = extractLineSuffix(trimmed);
+  const cleanBase = base.split(/[?#]/)[0].trim();
+  if (!cleanBase) return null;
+  if (/\s/.test(cleanBase) && !opts?.allowBareFile) return null;
+
+  const decodedBase = safeDecodeURIComponent(cleanBase);
+  if (!decodedBase || (decodedBase.includes('..') && !decodedBase.includes('/') && !decodedBase.includes('\\'))) {
+    return null;
+  }
+  if (!LOCAL_FILE_EXT_RE.test(decodedBase)) return null;
+
+  const hasSeparator = decodedBase.includes('/') || decodedBase.includes('\\');
+  if (hasSeparator || line || opts?.allowBareFile) {
+    return line ? { path: decodedBase, line } : { path: decodedBase };
   }
   return null;
 }
@@ -497,19 +590,43 @@ const LIST_LINE_RE = /^(\s*)([-*+]|\d+\.)\s+(.*)$/;
 
 function renderPlainWithAutoLinks(text: string, keyPrefix: string): ReactNode {
   if (!text || !text.includes('://')) return text;
-  const parts = text.split(/(https?:\/\/[^\s<>()[\]"'`]+)/g);
+  const parts = text.split(/((?:https?|file):\/\/[^\s<>()[\]"'`]+)/gi);
   if (parts.length === 1) return text;
   return parts.map((part, idx) => {
     if (!part) return null;
-    if (/^https?:\/\//.test(part)) {
+    if (/^(?:https?|file):\/\//i.test(part)) {
       let url = part;
       let trailing = '';
       while (url.length > 0 && /[.,;:!?，。；：！？）】》」』"'’”]$/.test(url)) {
         trailing = url.slice(-1) + trailing;
         url = url.slice(0, -1);
       }
-      if (!url || url === 'http://' || url === 'https://') {
+      if (!url || url === 'http://' || url === 'https://' || url === 'file://') {
         return <span key={`${keyPrefix}-u-${idx}`}>{part}</span>;
+      }
+      if (/^file:\/\//i.test(url)) {
+        const localFile = parseFileLineRef(url, { allowBareFile: true });
+        if (localFile) {
+          const refAttr = localFile.line ? `${localFile.path}:${localFile.line}` : localFile.path;
+          const label = localFile.path.split(/[\\/]/).filter(Boolean).pop() || localFile.path;
+          return (
+            <span key={`${keyPrefix}-u-${idx}`}>
+              <button
+                type="button"
+                data-file-ref={refAttr}
+                title={localFile.line ? `Open ${localFile.path} at line ${localFile.line}` : `Open ${localFile.path}`}
+                onClick={() => void useNexStore.getState().openFileInPreviewTab(localFile.path, localFile.line)}
+                className="inline-flex max-w-full cursor-pointer items-baseline gap-1 align-baseline text-ui-base text-icon-blue no-underline decoration-dotted underline-offset-4 hover:underline"
+              >
+                <FileText className="ml-0.5 size-3.5 shrink-0 self-center" />
+                <span className="min-w-0 truncate self-baseline">
+                  {localFile.line ? `${label}:${localFile.line}` : label}
+                </span>
+              </button>
+              {trailing}
+            </span>
+          );
+        }
       }
       const artPrev = detectArtifactLinkPreview(url, '');
       if (artPrev) {
@@ -762,20 +879,24 @@ function renderInline(text: string, depth = 0): ReactNode[] {
           </button>,
         );
       } else {
-        const localFile = parseFileLineRef(href);
+        const localFile = parseFileLineRef(href, { allowBareFile: true });
         if (localFile) {
           const refAttr = localFile.line ? `${localFile.path}:${localFile.line}` : localFile.path;
+          const isCodeLabel = label.startsWith('`') && label.endsWith('`') && label.length >= 2;
+          const displayLabel = isCodeLabel ? label.slice(1, -1) : label;
           tokens.push(
             <button
               key={i}
               type="button"
               data-file-ref={refAttr}
-              title={href}
+              title={localFile.line ? `Open ${localFile.path} at line ${localFile.line}` : `Open ${localFile.path}`}
               onClick={() => void useNexStore.getState().openFileInPreviewTab(localFile.path, localFile.line)}
               className="inline-flex max-w-full cursor-pointer items-baseline gap-1 align-baseline text-ui-base text-icon-blue no-underline decoration-dotted underline-offset-4 hover:underline"
             >
               <FileText className="ml-0.5 size-3.5 shrink-0 self-center" />
-              <span className="min-w-0 truncate self-baseline">{label}</span>
+              <span className={`min-w-0 truncate self-baseline ${isCodeLabel ? 'font-mono text-ui-sm' : ''}`}>
+                {displayLabel}
+              </span>
             </button>,
           );
         } else {

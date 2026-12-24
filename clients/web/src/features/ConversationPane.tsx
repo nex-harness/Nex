@@ -72,6 +72,16 @@ import {
   SESSION_REF_BOUNDARY,
 } from '../core/sessionRefs';
 import { useNexStore } from '../core/store';
+import {
+  extractToolCommand,
+  extractToolFilePath,
+  extractToolPattern,
+  extractToolSummary,
+  extractToolTodos,
+  extractToolUrl,
+  normalizeToolName,
+  resolveToolDiffInfo,
+} from '../core/toolNormalization';
 import { ChatTurnItem, ThinkingEffort, ToolCallCard, WorkflowRecord } from '../core/types';
 import { formatMsg, type LocaleCode, type MessageKey } from '../i18n/messages';
 import { AboutModal } from './AboutModal';
@@ -365,11 +375,14 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
   };
 
   const args = parseToolArgs(tc);
+  const toolName = normalizeToolName(tc.name);
   const running = tc.status === 'running';
   const output = tc.finalOutput || tc.streamOutput || '';
-  const filePath = String(args.file_path || args.path || '');
-  const additions = tc.additions || 0;
-  const deletions = tc.deletions || 0;
+  const filePath = extractToolFilePath(args);
+  const diffInfo = resolveToolDiffInfo(tc, args);
+  const diffText = diffInfo.diff;
+  const additions = diffInfo.additions;
+  const deletions = diffInfo.deletions;
   const rowClass = dense ? 'text-ui-sm' : 'text-ui-base';
 
   const label = (key: MessageKey) =>
@@ -395,30 +408,47 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
     />
   );
 
-  if (tc.name === 'read') {
+  if (toolName === 'read') {
+    const canInspect = Boolean(output) && (!filePath || tc.status === 'error');
     return (
-      <div className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}>
-        <Search className="size-3.5 shrink-0 text-foreground-subtlest" />
-        {label(running ? 'tool.reading' : 'tool.read')}
-        {filePath && (
-          <button
-            type="button"
-            onClick={() => void openFileInPreviewTab(filePath)}
-            title={filePath}
-            className="inline-flex min-w-0 items-center gap-1 text-foreground-subtle transition-colors hover:text-foreground hover:underline"
-          >
-            <FileText className="size-3.5 shrink-0" />
-            <span className="truncate font-mono text-ui-sm">{baseName(filePath)}</span>
-          </button>
+      <div className="flex max-w-full flex-col">
+        <div className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}>
+          <Search className="size-3.5 shrink-0 text-foreground-subtlest" />
+          {label(running ? 'tool.reading' : 'tool.read')}
+          {filePath && (
+            <button
+              type="button"
+              onClick={() => void openFileInPreviewTab(filePath)}
+              title={filePath}
+              className="inline-flex min-w-0 items-center gap-1 text-foreground-subtle transition-colors hover:text-foreground hover:underline"
+            >
+              <FileText className="size-3.5 shrink-0" />
+              <span className="truncate font-mono text-ui-sm">{baseName(filePath)}</span>
+            </button>
+          )}
+          {canInspect && (
+            <button type="button" onClick={() => setOpen((v) => !v)} className="flex shrink-0 items-center">
+              {chevron()}
+            </button>
+          )}
+        </div>
+        {open && canInspect && (
+          <div className="nex-collapsible" data-open={true}>
+            <div className="nex-collapsible-inner">
+              <div className="ml-2 mt-1 max-h-60 overflow-auto border-l border-border pl-3.5 font-mono text-ui-sm whitespace-pre-wrap text-foreground-subtle">
+                {output}
+              </div>
+            </div>
+          </div>
         )}
       </div>
     );
   }
 
-  if (tc.name === 'grep' || tc.name === 'glob') {
-    const pattern = String(args.pattern || args.query || '');
+  if (toolName === 'grep' || toolName === 'glob') {
+    const pattern = extractToolPattern(args, toolName);
     const summary =
-      tc.name === 'grep'
+      toolName === 'grep'
         ? formatMsg(locale, 'chat.find', { pattern })
         : formatMsg(locale, 'chat.listFilesMatching', { pattern });
     return (
@@ -446,8 +476,36 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
     );
   }
 
-  if (tc.name === 'edit' || tc.name === 'write') {
-    const isWrite = tc.name === 'write';
+  if (toolName === 'websearch') {
+    const query = extractToolPattern(args, 'websearch');
+    return (
+      <div className="flex max-w-full flex-col">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
+        >
+          <Globe className="size-3.5 shrink-0 text-foreground-subtlest" />
+          {label(running ? 'tool.searching' : 'tool.searched')}
+          {query && <span className="min-w-0 truncate text-foreground-subtle">{truncateText(query, 72)}</span>}
+          {chevron()}
+        </button>
+        <ToolIndeterminateBar active={running} />
+        {open && output && (
+          <div className="nex-collapsible" data-open={true}>
+            <div className="nex-collapsible-inner">
+              <div className="ml-2 mt-1 max-h-60 overflow-auto border-l border-border pl-3.5 font-mono text-ui-sm whitespace-pre-wrap text-foreground-subtle">
+                {output}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (toolName === 'edit' || toolName === 'write') {
+    const isWrite = toolName === 'write';
     return (
       <div className="flex max-w-full flex-col">
         <div className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}>
@@ -473,7 +531,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
             {chevron()}
           </button>
         </div>
-        {open && Boolean(tc.diff || output) && (
+        {open && Boolean(diffText || output) && (
           <div className="nex-collapsible" data-open={true}>
             <div className="nex-collapsible-inner">
               <div
@@ -484,8 +542,8 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
                   }`,
                 }}
               >
-                {tc.diff ? (
-                  <DiffBody diff={tc.diff} />
+                {diffText ? (
+                  <DiffBody diff={diffText} />
                 ) : (
                   <pre className="whitespace-pre-wrap p-2.5 text-foreground-subtle">{output}</pre>
                 )}
@@ -497,8 +555,8 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
     );
   }
 
-  if (tc.name === 'bash') {
-    const command = String(args.command || '');
+  if (toolName === 'bash') {
+    const command = extractToolCommand(args);
     return (
       <div className="flex max-w-full flex-col">
         <button
@@ -533,7 +591,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
     );
   }
 
-  if (tc.name === 'browser') {
+  if (toolName === 'browser') {
     const action = String(args.action || '');
     const targetDetail = String(
       args.url || args.ref || args.selector || args.text || args.reason || args.tab_id || '',
@@ -601,8 +659,8 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
     );
   }
 
-  if (tc.name === 'webfetch') {
-    const url = String(args.url || '');
+  if (toolName === 'webfetch') {
+    const url = extractToolUrl(args);
     return (
       <div className="flex max-w-full flex-col">
         <button
@@ -631,11 +689,11 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
     );
   }
 
-  if (tc.name === 'ask_user_question') {
+  if (toolName === 'ask_user_question') {
     const firstListed = Array.isArray(args.questions)
       ? (args.questions[0] as { question?: string } | undefined)?.question
       : undefined;
-    const question = String(args.question || firstListed || '');
+    const question = String(args.question || args.Question || firstListed || '');
     return (
       <div className="flex max-w-full flex-col">
         <button
@@ -663,10 +721,10 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
     );
   }
 
-  if (tc.name === 'task_output' || tc.name === 'task_stop') {
+  if (toolName === 'task_output' || toolName === 'task_stop') {
     const taskId = String(args.task_id || '');
     const title =
-      tc.name === 'task_stop'
+      toolName === 'task_stop'
         ? formatMsg(locale, 'chat.stoppedTask')
         : running
           ? formatMsg(locale, 'chat.checkingTask')
@@ -696,7 +754,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
     );
   }
 
-  if (tc.name === 'codemode') {
+  if (toolName === 'codemode') {
     const summary = truncateText(String(args.title || args.description || args.code || ''), 56);
     return (
       <div className="flex max-w-full flex-col">
@@ -725,7 +783,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
     );
   }
 
-  if (tc.name === 'publish_artifact') {
+  if (toolName === 'publish_artifact') {
     const art = !running && tc.status !== 'error' ? parseSingleArtifact(output) : null;
     const summary = String(args.name || args.path || '');
     return (
@@ -752,14 +810,14 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
     );
   }
 
-  if (tc.name === 'subagent') {
-    const summary = truncateText(String(args.prompt || args.description || args.title || ''), 60);
-    const agentName = String(args.agent_type || args.agent || args.name || '').trim();
+  if (toolName === 'subagent') {
+    const summary = truncateText(String(args.prompt || args.Prompt || args.description || args.title || ''), 60);
+    const agentName = String(args.agent_type || args.Role || args.TypeName || args.agent || args.name || '').trim();
     const modelLabel = resolveSubagentModelLabel({
       models,
       childSessions: activeSessionId ? childSessionsByParent[activeSessionId] : undefined,
       toolCallId: tc.id,
-      explicitModel: args.model,
+      explicitModel: args.model ?? args.Model,
     });
     const extras = !running && output ? parseRemoteSubagentExtras(output) : { artifacts: [] };
     return (
@@ -827,8 +885,8 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
     );
   }
 
-  if (tc.name === 'todo_write' || tc.name === 'todo_read') {
-    const rawTodos = Array.isArray(args.todos) ? (args.todos as Array<{ content?: string; status?: string }>) : [];
+  if (toolName === 'todo_write' || toolName === 'todo_read') {
+    const rawTodos = extractToolTodos(args) || [];
     const doneCount = rawTodos.filter((it) => it.status === 'completed').length;
     const activeTodo = rawTodos.find((it) => it.status === 'in_progress') || rawTodos[0];
     return (
@@ -856,10 +914,10 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
       >
         <Plug className="size-3.5 shrink-0 text-foreground-subtlest" />
         <span className={`shrink-0 font-mono font-medium ${running ? 'animated-gradient-text' : 'text-foreground-subtle'}`}>
-          {tc.name}
+          {toolName || tc.name}
         </span>
         <span className="min-w-0 truncate text-foreground-subtle">
-          {truncateText(String(args.file_path || args.command || args.pattern || args.query || ''), 56)}
+          {truncateText(extractToolSummary(args), 56)}
         </span>
         {chevron()}
       </button>
@@ -881,13 +939,15 @@ function ChangeSummaryCard({ item }: { item: ChatTurnItem }) {
   const files = useMemo(() => {
     const map = new Map<string, { path: string; adds: number; dels: number }>();
     for (const tc of item.toolCalls) {
-      if ((tc.name !== 'edit' && tc.name !== 'write') || tc.status !== 'completed') continue;
+      const canonical = normalizeToolName(tc.name);
+      if ((canonical !== 'edit' && canonical !== 'write') || tc.status !== 'completed') continue;
       const args = parseToolArgs(tc);
-      const path = String(args.file_path || args.path || '');
+      const path = extractToolFilePath(args);
       if (!path) continue;
+      const diffInfo = resolveToolDiffInfo(tc, args);
       const prev = map.get(path) || { path, adds: 0, dels: 0 };
-      prev.adds += tc.additions || 0;
-      prev.dels += tc.deletions || 0;
+      prev.adds += diffInfo.additions;
+      prev.dels += diffInfo.deletions;
       map.set(path, prev);
     }
     return Array.from(map.values());
@@ -1247,19 +1307,20 @@ function UserBubble({
 
 function toolActivityLabel(tc: ToolCallCard, locale: LocaleCode): string {
   const args = parseToolArgs(tc);
-  const file = baseName(String(args.file_path || args.path || '')) || formatMsg(locale, 'common.file');
-  if (tc.name === 'read') return formatMsg(locale, 'chat.activity.reading', { file });
-  if (tc.name === 'edit') return formatMsg(locale, 'chat.activity.editing', { file });
-  if (tc.name === 'write') return formatMsg(locale, 'chat.activity.writing', { file });
-  if (tc.name === 'bash') {
-    const cmd = truncateText(String(args.command || ''), 48);
+  const toolName = normalizeToolName(tc.name);
+  const file = baseName(extractToolFilePath(args)) || formatMsg(locale, 'common.file');
+  if (toolName === 'read') return formatMsg(locale, 'chat.activity.reading', { file });
+  if (toolName === 'edit') return formatMsg(locale, 'chat.activity.editing', { file });
+  if (toolName === 'write') return formatMsg(locale, 'chat.activity.writing', { file });
+  if (toolName === 'bash') {
+    const cmd = truncateText(extractToolCommand(args), 48);
     return formatMsg(locale, 'chat.running', { cmd });
   }
-  if (tc.name === 'grep' || tc.name === 'glob') {
+  if (toolName === 'grep' || toolName === 'glob' || toolName === 'websearch') {
     return formatMsg(locale, 'chat.searchingWorkspace');
   }
-  if (tc.name === 'subagent') return formatMsg(locale, 'chat.delegatingToSubagent');
-  return formatMsg(locale, 'chat.running2', { name: tc.name });
+  if (toolName === 'subagent') return formatMsg(locale, 'chat.delegatingToSubagent');
+  return formatMsg(locale, 'chat.running2', { name: toolName || tc.name });
 }
 
 function stripMarkdownInlinePreview(raw: string): string {
@@ -1364,8 +1425,9 @@ function ExploreToolsGroup({
     let searches = 0;
     let other = 0;
     for (const tc of tools) {
-      if (tc.name === 'read') reads++;
-      else if (tc.name === 'grep' || tc.name === 'glob' || tc.name === 'search_sessions' || tc.name === 'websearch') {
+      const toolName = normalizeToolName(tc.name);
+      if (toolName === 'read') reads++;
+      else if (toolName === 'grep' || toolName === 'glob' || toolName === 'search_sessions' || toolName === 'websearch') {
         searches++;
       } else {
         other++;
@@ -4749,8 +4811,11 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
   const rewindSessionFiles = useNexStore((s) => s.rewindSessionFiles);
   const expandThinking = useNexStore((s) => s.preferences.expand_thinking);
   const showLiveProcess = useNexStore((s) => Boolean(s.preferences.show_live_process));
-  const hasExitPlanCall = item.toolCalls.some((tc) => tc.name === 'exit_plan_mode');
-  const hasFileMutations = item.toolCalls.some((tc) => tc.name === 'write' || tc.name === 'edit');
+  const hasExitPlanCall = item.toolCalls.some((tc) => normalizeToolName(tc.name) === 'exit_plan_mode');
+  const hasFileMutations = item.toolCalls.some((tc) => {
+    const n = normalizeToolName(tc.name);
+    return n === 'write' || n === 'edit';
+  });
   const rewindBeforeSeq = item.startSeq || item.seq || 0;
   const showPlanApproval =
     isLast && !item.streaming && (hasExitPlanCall || (permissionMode === 'plan' && Boolean(item.text)));

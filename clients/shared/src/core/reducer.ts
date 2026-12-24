@@ -16,6 +16,7 @@ import {
   UIPromptQuestion,
   WorkflowStepEntry,
 } from './types';
+import { computeDiffStats, extractToolTodos, normalizeToolName } from './toolNormalization';
 
 export interface SessionStreamState {
   firstSeq?: number;
@@ -59,9 +60,17 @@ export function emptyStreamState(): SessionStreamState {
   };
 }
 
-/** todo_write is emitted by harnesses as `todo_write` and by Claude-style agents as `TodoWrite`. */
+/** todo_write is emitted by harnesses as `todo_write` and by ACP/external agents as `TodoWrite`, `update_steps`, `update_plan`, etc. */
 export function isTodoWriteTool(name: string): boolean {
-  return name.trim().toLowerCase().replace(/[_-]/g, '') === 'todowrite';
+  return normalizeToolName(name) === 'todo_write';
+}
+
+function mergeToolArgsText(prevArgsText: string, rawArgs: unknown): string {
+  if (rawArgs === undefined || rawArgs === null) return prevArgsText;
+  const serialized = typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs);
+  const trimmed = (serialized || '').trim();
+  if (!trimmed || trimmed === '{}' || trimmed === 'null') return prevArgsText;
+  return serialized;
 }
 
 function normalizeTodoStatus(raw: unknown): TodoItem['status'] {
@@ -102,7 +111,7 @@ function parseArgumentTodos(rawArgs: unknown): TodoItem[] | null {
     }
   }
   if (!rawArgs || typeof rawArgs !== 'object') return null;
-  return normalizeTodos((rawArgs as Record<string, unknown>).todos);
+  return extractToolTodos(rawArgs as Record<string, unknown>);
 }
 
 function countTodos(todos: TodoItem[]): { completed: number; total: number } {
@@ -1075,8 +1084,14 @@ export function applySessionEvent(
 
     case 'tool_execution_start': {
       const callId = String(p.tool_call_id || '');
-      const toolName = String(p.tool_name || '') || findToolName(callId);
-      updateToolCallFromTail(callId, (tc) => ({ ...tc, status: 'running' }));
+      const nextName = String(p.tool_name || '').trim();
+      const toolName = nextName || findToolName(callId);
+      updateToolCallFromTail(callId, (tc) => ({
+        ...tc,
+        name: nextName || tc.name,
+        argsText: mergeToolArgsText(tc.argsText, p.tool_args ?? p.arguments),
+        status: 'running',
+      }));
       if (isTodoWriteTool(toolName)) {
         applyTodos(parseArgumentTodos(p.tool_args ?? p.arguments));
       }
@@ -1086,17 +1101,53 @@ export function applySessionEvent(
     case 'tool_execution_update': {
       const callId = String(p.tool_call_id || '');
       const delta = String(p.delta || '');
+      const nextName = String(p.tool_name || '').trim();
+      const tr = (p.tool_result || undefined) as
+        | {
+            output?: string;
+            diff?: string;
+            additions?: number;
+            deletions?: number;
+          }
+        | undefined;
       updateToolCallFromTail(callId, (tc) => {
-        const combined = tc.streamOutput + delta;
-        // Cap live stream preview buffer in UI state to 32KB to prevent DOM bloat
-        const capped = combined.length > 32768 ? combined.slice(-32768) : combined;
-        return { ...tc, streamOutput: capped };
+        let nextStream = tc.streamOutput;
+        if (delta) {
+          const combined = tc.streamOutput + delta;
+          // Cap live stream preview buffer in UI state to 32KB to prevent DOM bloat
+          nextStream = combined.length > 32768 ? combined.slice(-32768) : combined;
+        } else if (typeof tr?.output === 'string' && tr.output.length > 0) {
+          // ACP tool_call_update replaces output wholesale via tool_result.output
+          nextStream = tr.output.length > 32768 ? tr.output.slice(-32768) : tr.output;
+        }
+        const nextDiff = tr?.diff || tc.diff;
+        let nextAdds = tr?.additions ?? tc.additions;
+        let nextDels = tr?.deletions ?? tc.deletions;
+        if (nextDiff && nextAdds === undefined && nextDels === undefined) {
+          const stats = computeDiffStats(nextDiff);
+          nextAdds = stats.additions;
+          nextDels = stats.deletions;
+        }
+        return {
+          ...tc,
+          name: nextName || tc.name,
+          argsText: mergeToolArgsText(tc.argsText, p.tool_args ?? p.arguments),
+          streamOutput: nextStream,
+          ...(nextDiff ? { diff: nextDiff } : {}),
+          ...(nextAdds !== undefined ? { additions: nextAdds } : {}),
+          ...(nextDels !== undefined ? { deletions: nextDels } : {}),
+        };
       });
+      const updatedName = nextName || findToolName(callId);
+      if (isTodoWriteTool(updatedName)) {
+        applyTodos(parseArgumentTodos(p.tool_args ?? p.arguments));
+      }
       break;
     }
 
     case 'tool_execution_end': {
       const callId = String(p.tool_call_id || '');
+      const nextName = String(p.tool_name || '').trim();
       const tr = (p.tool_result || {}) as {
         output?: string;
         is_error?: boolean;
@@ -1118,18 +1169,36 @@ export function applySessionEvent(
           data_b64: b.data_b64,
           image_url: b.image_url,
         }));
-      const endedToolName = String(p.tool_name || '') || findToolName(callId);
-      updateToolCallFromTail(callId, (tc) => ({
-        ...tc,
-        status: tr.is_error ? 'error' : 'completed',
-        finalOutput: tr.output || tc.streamOutput,
-        images: resultImages.length > 0 ? resultImages : tc.images,
-        diff: tr.diff,
-        additions: tr.additions,
-        deletions: tr.deletions,
-      }));
+      const endedToolName = nextName || findToolName(callId);
+      let finalArgsText = '';
+      updateToolCallFromTail(callId, (tc) => {
+        finalArgsText = mergeToolArgsText(tc.argsText, p.tool_args ?? p.arguments);
+        const diff = tr.diff || tc.diff;
+        let additions = tr.additions ?? tc.additions;
+        let deletions = tr.deletions ?? tc.deletions;
+        if (diff && additions === undefined && deletions === undefined) {
+          const stats = computeDiffStats(diff);
+          additions = stats.additions;
+          deletions = stats.deletions;
+        }
+        return {
+          ...tc,
+          name: nextName || tc.name,
+          argsText: finalArgsText,
+          status: tr.is_error ? 'error' : 'completed',
+          finalOutput: tr.output || tc.streamOutput,
+          images: resultImages.length > 0 ? resultImages : tc.images,
+          diff,
+          additions,
+          deletions,
+        };
+      });
       if (isTodoWriteTool(endedToolName)) {
-        applyTodos(normalizeTodos(tr.metadata?.todos) ?? parseArgumentTodos(p.tool_args ?? p.arguments));
+        applyTodos(
+          normalizeTodos(tr.metadata?.todos) ??
+            parseArgumentTodos(p.tool_args ?? p.arguments) ??
+            parseArgumentTodos(finalArgsText),
+        );
       }
       break;
     }
@@ -2188,10 +2257,17 @@ export function applySessionEvents(
         seedToolIndex();
         const callId = String(p.tool_call_id || '');
         const loc = toolLoc.get(callId);
-        const toolName = String(p.tool_name || '') || (loc ? items[loc.itemIdx].toolCalls[loc.tcIdx].name : '');
+        const nextName = String(p.tool_name || '').trim();
+        const toolName = nextName || (loc ? items[loc.itemIdx].toolCalls[loc.tcIdx].name : '');
         if (loc) {
           const tools = ensureMutableTools(loc.itemIdx);
-          tools[loc.tcIdx] = { ...tools[loc.tcIdx], status: 'running' };
+          const tc = tools[loc.tcIdx];
+          tools[loc.tcIdx] = {
+            ...tc,
+            name: nextName || tc.name,
+            argsText: mergeToolArgsText(tc.argsText, p.tool_args ?? p.arguments),
+            status: 'running',
+          };
         }
         if (isTodoWriteTool(toolName)) {
           applyTodos(parseArgumentTodos(p.tool_args ?? p.arguments));
@@ -2203,13 +2279,47 @@ export function applySessionEvents(
         seedToolIndex();
         const callId = String(p.tool_call_id || '');
         const delta = String(p.delta || '');
+        const nextName = String(p.tool_name || '').trim();
+        const tr = (p.tool_result || undefined) as
+          | {
+              output?: string;
+              diff?: string;
+              additions?: number;
+              deletions?: number;
+            }
+          | undefined;
         const loc = toolLoc.get(callId);
         if (loc) {
           const tools = ensureMutableTools(loc.itemIdx);
           const tc = tools[loc.tcIdx];
-          const combined = tc.streamOutput + delta;
-          const capped = combined.length > 32768 ? combined.slice(-32768) : combined;
-          tools[loc.tcIdx] = { ...tc, streamOutput: capped };
+          let nextStream = tc.streamOutput;
+          if (delta) {
+            const combined = tc.streamOutput + delta;
+            nextStream = combined.length > 32768 ? combined.slice(-32768) : combined;
+          } else if (typeof tr?.output === 'string' && tr.output.length > 0) {
+            nextStream = tr.output.length > 32768 ? tr.output.slice(-32768) : tr.output;
+          }
+          const nextDiff = tr?.diff || tc.diff;
+          let nextAdds = tr?.additions ?? tc.additions;
+          let nextDels = tr?.deletions ?? tc.deletions;
+          if (nextDiff && nextAdds === undefined && nextDels === undefined) {
+            const stats = computeDiffStats(nextDiff);
+            nextAdds = stats.additions;
+            nextDels = stats.deletions;
+          }
+          tools[loc.tcIdx] = {
+            ...tc,
+            name: nextName || tc.name,
+            argsText: mergeToolArgsText(tc.argsText, p.tool_args ?? p.arguments),
+            streamOutput: nextStream,
+            ...(nextDiff ? { diff: nextDiff } : {}),
+            ...(nextAdds !== undefined ? { additions: nextAdds } : {}),
+            ...(nextDels !== undefined ? { deletions: nextDels } : {}),
+          };
+        }
+        const updatedName = nextName || (loc ? items[loc.itemIdx].toolCalls[loc.tcIdx].name : '');
+        if (isTodoWriteTool(updatedName)) {
+          applyTodos(parseArgumentTodos(p.tool_args ?? p.arguments));
         }
         break;
       }
@@ -2217,6 +2327,7 @@ export function applySessionEvents(
       case 'tool_execution_end': {
         seedToolIndex();
         const callId = String(p.tool_call_id || '');
+        const nextName = String(p.tool_name || '').trim();
         const loc = toolLoc.get(callId);
         const tr = (p.tool_result || {}) as {
           output?: string;
@@ -2239,22 +2350,38 @@ export function applySessionEvents(
             data_b64: b.data_b64,
             image_url: b.image_url,
           }));
-        const endedToolName = String(p.tool_name || '') || (loc ? items[loc.itemIdx].toolCalls[loc.tcIdx].name : '');
+        const endedToolName = nextName || (loc ? items[loc.itemIdx].toolCalls[loc.tcIdx].name : '');
+        let finalArgsText = '';
         if (loc) {
           const tools = ensureMutableTools(loc.itemIdx);
           const tc = tools[loc.tcIdx];
+          finalArgsText = mergeToolArgsText(tc.argsText, p.tool_args ?? p.arguments);
+          const diff = tr.diff || tc.diff;
+          let additions = tr.additions ?? tc.additions;
+          let deletions = tr.deletions ?? tc.deletions;
+          if (diff && additions === undefined && deletions === undefined) {
+            const stats = computeDiffStats(diff);
+            additions = stats.additions;
+            deletions = stats.deletions;
+          }
           tools[loc.tcIdx] = {
             ...tc,
+            name: nextName || tc.name,
+            argsText: finalArgsText,
             status: tr.is_error ? 'error' : 'completed',
             finalOutput: tr.output || tc.streamOutput,
             images: resultImages.length > 0 ? resultImages : tc.images,
-            diff: tr.diff,
-            additions: tr.additions,
-            deletions: tr.deletions,
+            diff,
+            additions,
+            deletions,
           };
         }
         if (isTodoWriteTool(endedToolName)) {
-          applyTodos(normalizeTodos(tr.metadata?.todos) ?? parseArgumentTodos(p.tool_args ?? p.arguments));
+          applyTodos(
+            normalizeTodos(tr.metadata?.todos) ??
+              parseArgumentTodos(p.tool_args ?? p.arguments) ??
+              parseArgumentTodos(finalArgsText),
+          );
         }
         break;
       }

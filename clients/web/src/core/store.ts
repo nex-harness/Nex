@@ -4836,10 +4836,23 @@ export const useNexStore = create<AppState>((set, get) => ({
   openFileInPreviewTab: async (relPath, line) => {
     const stateNow = get();
     const activeSession = stateNow.sessions.find((s) => s.id === stateNow.activeSessionId);
+    const targetRunnerId = activeSession?.runner_id || stateNow.selectedRunnerId;
     const workspacePath = (activeSession?.workspace_path || stateNow.selectedWorkspacePath || '').replace(/[\\/]+$/, '');
-    const cleanRel = relPath.trim().replace(/^\.\//, '');
+    let cleanRel = relPath.trim();
+    if (/^file:\/\//i.test(cleanRel)) {
+      cleanRel = cleanRel.replace(/^file:\/\/(?:localhost)?/i, '').split(/[?#]/)[0];
+      try {
+        cleanRel = decodeURIComponent(cleanRel);
+      } catch {
+        // keep raw path if decode fails
+      }
+      if (/^\/[A-Za-z]:[\\/]/.test(cleanRel)) {
+        cleanRel = cleanRel.slice(1);
+      }
+    }
+    cleanRel = cleanRel.replace(/^\.\//, '');
     const requestPath =
-      workspacePath && cleanRel.startsWith(`${workspacePath}/`)
+      workspacePath && (cleanRel.startsWith(`${workspacePath}/`) || cleanRel.startsWith(`${workspacePath}\\`))
         ? cleanRel.slice(workspacePath.length + 1)
         : cleanRel;
     const baseNameFromPath = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() || p;
@@ -4857,7 +4870,7 @@ export const useNexStore = create<AppState>((set, get) => ({
             rel_path: requestPath,
             workspace_path: workspacePath || undefined,
           },
-          { runner_id: get().selectedRunnerId },
+          { runner_id: targetRunnerId, ...(!targetRunnerId && activeSession?.id ? { session_id: activeSession.id } : {}) },
         );
         const preview = resp.payload;
         if (preview) {
@@ -4899,6 +4912,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     );
     if (existing && !existing.error && (existing.preview || existing.loading)) {
       set((s) => ({
+        mainView: 'workspace',
         sidePaneVisible: true,
         activeRightTabId: existing.id,
         rightTabs: (wasOpen ? s.rightTabs : s.rightTabs.filter((t) => t.kind !== 'new_tab')).map((t) =>
@@ -4922,6 +4936,7 @@ export const useNexStore = create<AppState>((set, get) => ({
 
     if (existing) {
       set((s) => ({
+        mainView: 'workspace',
         sidePaneVisible: true,
         activeRightTabId: tabId,
         rightTabs: (wasOpen ? s.rightTabs : s.rightTabs.filter((t) => t.kind !== 'new_tab')).map((t) =>
@@ -4930,6 +4945,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       }));
     } else {
       set((s) => ({
+        mainView: 'workspace',
         sidePaneVisible: true,
         ...insertConcreteRightTab(s.rightTabs, s.activeRightTabId, wasOpen, placeholderTab),
       }));
@@ -4946,7 +4962,7 @@ export const useNexStore = create<AppState>((set, get) => ({
           rel_path: requestPath,
           workspace_path: workspacePath || undefined,
         },
-        { runner_id: get().selectedRunnerId },
+        { runner_id: targetRunnerId, ...(!targetRunnerId && activeSession?.id ? { session_id: activeSession.id } : {}) },
       );
       const preview = resp.payload;
       if (!preview || (typeof preview.error === 'string' && !preview.preview_as)) {

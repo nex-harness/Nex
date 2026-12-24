@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -404,6 +405,23 @@ func resolvePreviewPath(rootDir, rawPath string) (absFile string, displayRel str
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {
 		return "", "", errors.New("rel_path is required")
+	}
+
+	if strings.HasPrefix(strings.ToLower(trimmed), "file://") {
+		rest := trimmed[7:]
+		if strings.HasPrefix(strings.ToLower(rest), "localhost/") {
+			rest = rest[len("localhost"):]
+		}
+		if idx := strings.IndexAny(rest, "?#"); idx >= 0 {
+			rest = rest[:idx]
+		}
+		if decoded, decErr := url.PathUnescape(rest); decErr == nil {
+			rest = decoded
+		}
+		if len(rest) >= 3 && rest[0] == '/' && ((rest[1] >= 'A' && rest[1] <= 'Z') || (rest[1] >= 'a' && rest[1] <= 'z')) && rest[2] == ':' {
+			rest = rest[1:]
+		}
+		trimmed = strings.TrimSpace(rest)
 	}
 
 	if homeDir, homeErr := os.UserHomeDir(); homeErr == nil && homeDir != "" {

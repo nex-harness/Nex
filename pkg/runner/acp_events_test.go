@@ -325,3 +325,198 @@ func TestACPEventsIgnoresUserAndUnknownUpdates(t *testing.T) {
 		t.Fatalf("expected no events, got %+v", *evs)
 	}
 }
+
+func TestACPEventsNormalizesToolsArgsDiffsAndPlan(t *testing.T) {
+	a, evs := collectACPEvents()
+
+	// 1. Antigravity-style read_file with PascalCase Path
+	a.update(updateParams(t, map[string]any{
+		"sessionId": "sess-1",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "c-read",
+			"title":         "read_file",
+			"kind":          "read",
+			"status":        "in_progress",
+			"rawInput":      map[string]any{"Path": "/ws/pkg/ai/models_catalog.go"},
+		},
+	}))
+	a.update(updateParams(t, map[string]any{
+		"sessionId": "sess-1",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    "c-read",
+			"status":        "completed",
+			"content":       []any{map[string]any{"type": "text", "text": "package ai"}},
+		},
+	}))
+
+	// 2. Antigravity-style edit_file without ACP diff block -> synthesizes unified diff + line counts
+	a.update(updateParams(t, map[string]any{
+		"sessionId": "sess-1",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "c-edit",
+			"title":         "edit_file",
+			"kind":          "edit",
+			"status":        "pending",
+		},
+	}))
+	a.update(updateParams(t, map[string]any{
+		"sessionId": "sess-1",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    "c-edit",
+			"status":        "completed",
+			"rawInput": map[string]any{
+				"Path":        "/ws/pkg/server/models_cache.go",
+				"Target":      "timeout := 5 * time.Second",
+				"Replacement": "timeout := 15 * time.Second\nretries := 2",
+			},
+		},
+	}))
+
+	// 3. Antigravity-style update_steps -> normalized todo_write with todos + metadata
+	a.update(updateParams(t, map[string]any{
+		"sessionId": "sess-1",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "c-steps",
+			"title":         "update_steps",
+			"status":        "completed",
+			"rawInput": map[string]any{
+				"steps": []any{
+					map[string]any{"title": "Inspect catalog", "status": "done"},
+					map[string]any{"title": "Add tests", "status": "in_progress"},
+				},
+			},
+		},
+	}))
+
+	// 4. Spec-style ACP tool with locations + diff block (no rawInput)
+	a.update(updateParams(t, map[string]any{
+		"sessionId": "sess-1",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "c-loc",
+			"title":         "Edit models_seed.json",
+			"kind":          "edit",
+			"status":        "in_progress",
+			"locations":     []any{map[string]any{"path": "/ws/pkg/ai/models_seed.json", "line": 3}},
+		},
+	}))
+	a.update(updateParams(t, map[string]any{
+		"sessionId": "sess-1",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    "c-loc",
+			"status":        "completed",
+			"content": []any{
+				map[string]any{
+					"type":    "diff",
+					"path":    "/ws/pkg/ai/models_seed.json",
+					"oldText": "line1\nold\nline3\n",
+					"newText": "line1\nnewA\nnewB\nline3\n",
+				},
+			},
+		},
+	}))
+
+	// 5. Third-party MCP tool preserves its explicit name
+	a.update(updateParams(t, map[string]any{
+		"sessionId": "sess-1",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "c-mcp",
+			"name":          "mcp__github__search_issues",
+			"kind":          "search",
+			"status":        "completed",
+			"rawInput":      map[string]any{"query": "acp"},
+		},
+	}))
+
+	// 6. ACP plan session update emits deduplicated todo_write
+	planUpdate := updateParams(t, map[string]any{
+		"sessionId": "sess-1",
+		"update": map[string]any{
+			"sessionUpdate": "plan",
+			"entries": []any{
+				map[string]any{"content": "Step A", "priority": "high", "status": "completed"},
+				map[string]any{"content": "Step B", "priority": "medium", "status": "in_progress"},
+			},
+		},
+	})
+	a.update(planUpdate)
+	a.update(planUpdate) // duplicate must be ignored
+
+	a.finish()
+
+	byCallEnd := make(map[string]agent.Event)
+	planEnds := 0
+	for _, ev := range *evs {
+		if ev.Type == agent.EventToolExecutionEnd {
+			byCallEnd[ev.ToolCallID] = ev
+			if ev.ToolCallID == "acp_plan_1" || ev.ToolCallID == "acp_plan_2" {
+				planEnds++
+			}
+		}
+	}
+
+	readEnd := byCallEnd["c-read"]
+	if readEnd.ToolName != "read" {
+		t.Fatalf("read_file normalized name = %q, want read", readEnd.ToolName)
+	}
+	var readArgs map[string]any
+	_ = json.Unmarshal(readEnd.ToolArgs, &readArgs)
+	if readArgs["file_path"] != "/ws/pkg/ai/models_catalog.go" {
+		t.Fatalf("read_file normalized file_path = %v", readArgs["file_path"])
+	}
+
+	editEnd := byCallEnd["c-edit"]
+	if editEnd.ToolName != "edit" {
+		t.Fatalf("edit_file normalized name = %q, want edit", editEnd.ToolName)
+	}
+	var editArgs map[string]any
+	_ = json.Unmarshal(editEnd.ToolArgs, &editArgs)
+	if editArgs["file_path"] != "/ws/pkg/server/models_cache.go" {
+		t.Fatalf("edit_file file_path = %v", editArgs["file_path"])
+	}
+	if editEnd.ToolResult == nil || editEnd.ToolResult.Diff == "" || editEnd.ToolResult.Additions != 2 || editEnd.ToolResult.Deletions != 1 {
+		t.Fatalf("edit_file diff/stats = %+v, want +2/-1 with unified diff", editEnd.ToolResult)
+	}
+
+	stepsEnd := byCallEnd["c-steps"]
+	if stepsEnd.ToolName != "todo_write" {
+		t.Fatalf("update_steps normalized name = %q, want todo_write", stepsEnd.ToolName)
+	}
+	if stepsEnd.ToolResult == nil || stepsEnd.ToolResult.Metadata == nil {
+		t.Fatalf("update_steps missing todos metadata: %+v", stepsEnd.ToolResult)
+	}
+	var stepsArgs map[string]any
+	_ = json.Unmarshal(stepsEnd.ToolArgs, &stepsArgs)
+	if _, ok := stepsArgs["todos"]; !ok {
+		t.Fatalf("update_steps missing normalized todos in args: %s", string(stepsEnd.ToolArgs))
+	}
+
+	locEnd := byCallEnd["c-loc"]
+	if locEnd.ToolName != "edit" {
+		t.Fatalf("kind=edit normalized name = %q, want edit", locEnd.ToolName)
+	}
+	var locArgs map[string]any
+	_ = json.Unmarshal(locEnd.ToolArgs, &locArgs)
+	if locArgs["file_path"] != "/ws/pkg/ai/models_seed.json" {
+		t.Fatalf("location file_path = %v", locArgs["file_path"])
+	}
+	if locEnd.ToolResult == nil || locEnd.ToolResult.Additions != 2 || locEnd.ToolResult.Deletions != 1 {
+		t.Fatalf("diff stats = %+v, want +2/-1", locEnd.ToolResult)
+	}
+
+	mcpEnd := byCallEnd["c-mcp"]
+	if mcpEnd.ToolName != "mcp__github__search_issues" {
+		t.Fatalf("third-party MCP tool name = %q, want preserved", mcpEnd.ToolName)
+	}
+
+	if planEnds != 1 {
+		t.Fatalf("plan todo_write end events = %d, want 1 (deduplicated)", planEnds)
+	}
+}

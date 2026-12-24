@@ -2,6 +2,8 @@ package runner
 
 import (
 	"encoding/json"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,18 +33,39 @@ type acpEvents struct {
 	// All blocks emitted so far, used to build the authoritative final message.
 	all []ai.ContentBlock
 
-	tools map[string]*acpToolState
-	order []string
+	tools        map[string]*acpToolState
+	order        []string
+	planSeq      int
+	lastPlanJSON string
+}
+
+// acpToolLocation mirrors ACP v1 tool call location items.
+type acpToolLocation struct {
+	Path string `json:"path"`
+	Line int    `json:"line,omitempty"`
+}
+
+// acpPlanEntry mirrors ACP v1 `sessionUpdate: "plan"` entries.
+type acpPlanEntry struct {
+	Content  string `json:"content"`
+	Priority string `json:"priority,omitempty"`
+	Status   string `json:"status,omitempty"`
 }
 
 // acpToolState tracks a single ACP tool call so terminal updates are emitted exactly once.
 type acpToolState struct {
-	id      string
-	name    string
-	args    json.RawMessage
-	result  tools.Result
-	started bool
-	done    bool
+	id        string
+	name      string
+	rawName   string
+	title     string
+	kind      string
+	locations []acpToolLocation
+	rawInput  json.RawMessage
+	diffPath  string
+	args      json.RawMessage
+	result    tools.Result
+	started   bool
+	done      bool
 }
 
 // acpUpdateParams mirrors the subset of `session/update` params consumed by the translator.
@@ -50,16 +73,18 @@ type acpUpdateParams struct {
 	SessionID string `json:"sessionId"`
 	MessageID string `json:"messageId"`
 	Update    struct {
-		SessionUpdate string          `json:"sessionUpdate"`
-		MessageID     string          `json:"messageId"`
-		Content       json.RawMessage `json:"content"`
-		ToolCallID    string          `json:"toolCallId"`
-		Title         string          `json:"title"`
-		Name          string          `json:"name"`
-		Kind          string          `json:"kind"`
-		Status        string          `json:"status"`
-		RawInput      json.RawMessage `json:"rawInput"`
-		RawOutput     json.RawMessage `json:"rawOutput"`
+		SessionUpdate string            `json:"sessionUpdate"`
+		MessageID     string            `json:"messageId"`
+		Content       json.RawMessage   `json:"content"`
+		ToolCallID    string            `json:"toolCallId"`
+		Title         string            `json:"title"`
+		Name          string            `json:"name"`
+		Kind          string            `json:"kind"`
+		Status        string            `json:"status"`
+		Locations     []acpToolLocation `json:"locations"`
+		Entries       []acpPlanEntry    `json:"entries"`
+		RawInput      json.RawMessage   `json:"rawInput"`
+		RawOutput     json.RawMessage   `json:"rawOutput"`
 	} `json:"update"`
 }
 
@@ -103,6 +128,8 @@ func (a *acpEvents) update(params json.RawMessage) {
 		a.handleChunk(acpMessageID(p.MessageID, u.MessageID), "thinking", u.Content)
 	case "tool_call", "tool_call_update":
 		a.handleTool(&p)
+	case "plan":
+		a.handlePlan(u.Entries)
 	default:
 		// user_message_chunk and all other session updates carry no assistant output.
 	}
@@ -236,6 +263,63 @@ func (a *acpEvents) buildMessage(blocks []ai.ContentBlock) ai.Message {
 	}
 }
 
+func (a *acpEvents) handlePlan(entries []acpPlanEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	todos := make([]map[string]any, 0, len(entries))
+	for _, entry := range entries {
+		content := strings.TrimSpace(entry.Content)
+		if content == "" {
+			continue
+		}
+		item := map[string]any{
+			"content": content,
+			"status":  acpNormalizeTodoStatus(entry.Status),
+		}
+		if p := acpNormalizeTodoPriority(entry.Priority); p != "" {
+			item["priority"] = p
+		}
+		todos = append(todos, item)
+	}
+	if len(todos) == 0 {
+		return
+	}
+	argsRaw, err := json.Marshal(map[string]any{"todos": todos})
+	if err != nil {
+		return
+	}
+	if string(argsRaw) == a.lastPlanJSON {
+		return
+	}
+	a.lastPlanJSON = string(argsRaw)
+	a.planSeq++
+	id := "acp_plan_" + strconv.Itoa(a.planSeq)
+
+	a.flushSegment()
+	block := ai.ToolCallBlock(id, "todo_write", argsRaw)
+	msg := a.buildMessage([]ai.ContentBlock{block})
+	a.all = append(a.all, block)
+	a.emitEvent(agent.Event{Type: agent.EventMessageStart})
+	a.emitEvent(agent.Event{Type: agent.EventMessageEnd, Message: &msg})
+	a.emitEvent(agent.Event{
+		Type:       agent.EventToolExecutionStart,
+		ToolCallID: id,
+		ToolName:   "todo_write",
+		ToolArgs:   argsRaw,
+	})
+	res := tools.Result{
+		Metadata: map[string]any{"todos": todos},
+	}
+	a.emitEvent(agent.Event{
+		Type:       agent.EventToolExecutionEnd,
+		ToolCallID: id,
+		ToolName:   "todo_write",
+		ToolArgs:   argsRaw,
+		ToolResult: &res,
+	})
+}
+
 func (a *acpEvents) handleTool(p *acpUpdateParams) {
 	u := p.Update
 	id := u.ToolCallID
@@ -247,14 +331,20 @@ func (a *acpEvents) handleTool(p *acpUpdateParams) {
 		// Terminal tool calls are emitted exactly once.
 		return
 	}
+	metaChanged := false
 	if !ok {
 		// A tool call always starts a new segment: flush pending text first.
 		a.flushSegment()
 		st = &acpToolState{
-			id:   id,
-			name: acpToolName(u.Name, u.Title, u.Kind),
-			args: acpToolArgs(u.RawInput),
+			id:        id,
+			rawName:   strings.TrimSpace(u.Name),
+			title:     strings.TrimSpace(u.Title),
+			kind:      strings.TrimSpace(u.Kind),
+			locations: u.Locations,
+			rawInput:  acpCleanRawJSON(u.RawInput),
 		}
+		st.name = acpToolName(st.rawName, st.title, st.kind)
+		st.args = acpNormalizeToolArgs(st.name, st.title, st.rawInput, st.locations, "")
 		a.tools[id] = st
 		a.order = append(a.order, id)
 
@@ -272,35 +362,71 @@ func (a *acpEvents) handleTool(p *acpUpdateParams) {
 			ToolArgs:   st.args,
 		})
 	} else {
-		if st.name == "" || st.name == "tool" {
-			if name := acpToolName(u.Name, u.Title, u.Kind); name != "tool" {
-				st.name = name
-			}
+		prevName := st.name
+		prevArgs := string(st.args)
+		if name := strings.TrimSpace(u.Name); name != "" {
+			st.rawName = name
 		}
-		if len(u.RawInput) > 0 && string(u.RawInput) != "null" {
-			st.args = acpToolArgs(u.RawInput)
+		if title := strings.TrimSpace(u.Title); title != "" {
+			st.title = title
 		}
+		if kind := strings.TrimSpace(u.Kind); kind != "" {
+			st.kind = kind
+		}
+		if len(u.Locations) > 0 {
+			st.locations = u.Locations
+		}
+		if rawIn := acpCleanRawJSON(u.RawInput); len(rawIn) > 0 {
+			st.rawInput = rawIn
+		}
+		st.name = acpToolName(st.rawName, st.title, st.kind)
+		st.args = acpNormalizeToolArgs(st.name, st.title, st.rawInput, st.locations, st.diffPath)
+		metaChanged = st.name != prevName || string(st.args) != prevArgs
 	}
 
 	terminal := u.Status == "completed" || u.Status == "failed"
-	if output, diff, has := acpToolResult(u.Content, u.RawOutput); has {
+	parsedRes, hasRes := acpToolResult(u.Content, u.RawOutput)
+	if hasRes {
 		// ACP tool content replaces the previous content wholesale.
-		st.result.Output = output
-		st.result.Diff = diff
-		if !terminal {
-			res := st.result
-			a.emitEvent(agent.Event{
-				Type:       agent.EventToolExecutionUpdate,
-				ToolCallID: st.id,
-				ToolName:   st.name,
-				ToolArgs:   st.args,
-				ToolResult: &res,
-			})
+		st.result.Output = parsedRes.output
+		st.result.Diff = parsedRes.diff
+		st.result.Additions = parsedRes.additions
+		st.result.Deletions = parsedRes.deletions
+		st.result.ExtraBlocks = parsedRes.images
+		if parsedRes.diffPath != "" {
+			st.diffPath = parsedRes.diffPath
+			st.args = acpNormalizeToolArgs(st.name, st.title, st.rawInput, st.locations, st.diffPath)
 		}
+	}
+
+	if !terminal && (hasRes || metaChanged) {
+		res := st.result
+		a.emitEvent(agent.Event{
+			Type:       agent.EventToolExecutionUpdate,
+			ToolCallID: st.id,
+			ToolName:   st.name,
+			ToolArgs:   st.args,
+			ToolResult: &res,
+		})
 	}
 
 	if terminal {
 		st.result.IsError = u.Status == "failed"
+		if !st.result.IsError && st.result.Diff == "" && (st.name == "edit" || st.name == "write") {
+			if diff, adds, dels := acpSynthesizeDiffFromArgs(st.name, st.args); diff != "" {
+				st.result.Diff = diff
+				st.result.Additions = adds
+				st.result.Deletions = dels
+			}
+		}
+		if st.name == "todo_write" {
+			if todos := acpExtractNormalizedTodos(st.args); len(todos) > 0 {
+				if st.result.Metadata == nil {
+					st.result.Metadata = make(map[string]any)
+				}
+				st.result.Metadata["todos"] = todos
+			}
+		}
 		st.done = true
 		res := st.result
 		a.emitEvent(agent.Event{
@@ -320,10 +446,151 @@ func acpMessageID(paramsID, updateID string) string {
 	return paramsID
 }
 
+func acpCleanRawJSON(raw json.RawMessage) json.RawMessage {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	return json.RawMessage(trimmed)
+}
+
+func acpStripToolNamespace(raw string) string {
+	s := strings.TrimSpace(raw)
+	for _, prefix := range []string{"default_api:", "mcp__nex__", "nex__", "functions."} {
+		if len(s) > len(prefix) && strings.EqualFold(s[:len(prefix)], prefix) {
+			return strings.TrimSpace(s[len(prefix):])
+		}
+	}
+	return s
+}
+
+func acpMatchCanonicalToolAlias(raw string) string {
+	cleaned := acpStripToolNamespace(raw)
+	if cleaned == "" || strings.ContainsAny(cleaned, " \t\n") {
+		return ""
+	}
+	key := strings.ToLower(cleaned)
+	compact := strings.NewReplacer("_", "", "-", "").Replace(key)
+
+	switch key {
+	case "read", "read_file", "view_file", "view_file_outline", "view_code_item", "cat", "open_file", "file_read", "read_notebook":
+		return "read"
+	case "write", "write_file", "write_to_file", "create_file", "save_file", "file_write":
+		return "write"
+	case "edit", "edit_file", "multi_edit", "replace_file_content", "multi_replace_file_content", "apply_patch", "patch_file", "str_replace", "str_replace_editor", "update_file", "file_edit", "notebook_edit":
+		return "edit"
+	case "bash", "run_command", "exec_command", "shell", "shell_command", "execute_command", "run_shell_command", "terminal", "command_execution", "local_shell_call":
+		return "bash"
+	case "grep", "grep_search", "ripgrep", "rg", "search_code", "search_files", "text_search", "content_search", "code_search":
+		return "grep"
+	case "glob", "find_by_name", "find_files", "list_dir", "list_directory", "list_files", "ls", "directory_tree":
+		return "glob"
+	case "websearch", "web_search", "search_web", "internet_search", "google_search":
+		return "websearch"
+	case "webfetch", "web_fetch", "fetch_url", "read_url_content", "http_fetch", "curl_url":
+		return "webfetch"
+	case "todo_write", "update_steps", "update_plan", "write_todos", "set_plan":
+		return "todo_write"
+	case "todo_read", "read_todos":
+		return "todo_read"
+	case "subagent", "invoke_subagent", "task", "agent", "spawn_agent", "launch_subagent":
+		return "subagent"
+	case "ask_user_question", "ask_question", "ask_user":
+		return "ask_user_question"
+	case "browser", "browser_action", "computer_browser":
+		return "browser"
+	case "task_output", "command_status":
+		return "task_output"
+	case "task_stop":
+		return "task_stop"
+	case "codemode":
+		return "codemode"
+	case "publish_artifact":
+		return "publish_artifact"
+	}
+
+	switch compact {
+	case "readfile", "viewfile", "openfile", "fileread":
+		return "read"
+	case "writefile", "writetofile", "createfile", "savefile", "filewrite":
+		return "write"
+	case "editfile", "multiedit", "replacefilecontent", "multireplacefilecontent", "applypatch", "patchfile", "strreplace", "strreplaceeditor", "updatefile", "fileedit", "notebookedit":
+		return "edit"
+	case "runcommand", "execcommand", "shellcommand", "executecommand", "runshellcommand", "commandexecution":
+		return "bash"
+	case "grepsearch", "searchcode", "searchfiles", "textsearch", "contentsearch", "codesearch":
+		return "grep"
+	case "findbyname", "findfiles", "listdir", "listdirectory", "listfiles", "directorytree":
+		return "glob"
+	case "websearch", "searchweb", "internetsearch", "googlesearch":
+		return "websearch"
+	case "webfetch", "fetchurl", "readurlcontent", "httpfetch":
+		return "webfetch"
+	case "todowrite", "updatesteps", "updateplan", "writetodos", "setplan":
+		return "todo_write"
+	case "todoread", "readtodos":
+		return "todo_read"
+	case "invokesubagent", "spawnagent", "launchsubagent":
+		return "subagent"
+	case "askuserquestion", "askquestion", "askuser":
+		return "ask_user_question"
+	}
+
+	return ""
+}
+
+func acpToolNameFromKind(kind, title string) string {
+	lowerTitle := strings.ToLower(strings.TrimSpace(title))
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "read":
+		return "read"
+	case "edit":
+		if strings.HasPrefix(lowerTitle, "write ") || strings.HasPrefix(lowerTitle, "create ") {
+			return "write"
+		}
+		return "edit"
+	case "execute":
+		return "bash"
+	case "search":
+		if strings.Contains(lowerTitle, "web") {
+			return "websearch"
+		}
+		if strings.HasPrefix(lowerTitle, "glob") || strings.HasPrefix(lowerTitle, "find file") || strings.HasPrefix(lowerTitle, "list ") {
+			return "glob"
+		}
+		return "grep"
+	case "fetch":
+		return "webfetch"
+	default:
+		return ""
+	}
+}
+
 func acpToolName(name, title, kind string) string {
-	for _, candidate := range []string{name, title, kind} {
+	trimmedName := strings.TrimSpace(name)
+	trimmedTitle := strings.TrimSpace(title)
+	trimmedKind := strings.TrimSpace(kind)
+
+	if canonical := acpMatchCanonicalToolAlias(trimmedName); canonical != "" {
+		return canonical
+	}
+	if canonical := acpMatchCanonicalToolAlias(trimmedTitle); canonical != "" {
+		return canonical
+	}
+
+	// Preserve explicit third-party MCP tool names (e.g. mcp__github__create_issue)
+	// rather than collapsing them to generic ACP kinds.
+	isExplicitMCP := strings.HasPrefix(strings.ToLower(trimmedName), "mcp__") &&
+		!strings.HasPrefix(strings.ToLower(trimmedName), "mcp__nex__")
+	if !isExplicitMCP && (trimmedName == "" || strings.EqualFold(trimmedName, "tool") || strings.Contains(trimmedName, " ")) {
+		if fromKind := acpToolNameFromKind(trimmedKind, trimmedTitle); fromKind != "" {
+			return fromKind
+		}
+	}
+
+	for _, candidate := range []string{acpStripToolNamespace(trimmedName), trimmedTitle, trimmedKind} {
 		if strings.TrimSpace(candidate) != "" {
-			return candidate
+			return strings.TrimSpace(candidate)
 		}
 	}
 	return "tool"
@@ -334,6 +601,314 @@ func acpToolArgs(raw json.RawMessage) json.RawMessage {
 		return json.RawMessage(`{}`)
 	}
 	return raw
+}
+
+func acpNormalizeFileURI(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "file://") {
+		rest := trimmed[7:]
+		if strings.HasPrefix(strings.ToLower(rest), "localhost/") {
+			rest = rest[len("localhost"):]
+		}
+		if idx := strings.IndexAny(rest, "?#"); idx >= 0 {
+			rest = rest[:idx]
+		}
+		if decoded, err := url.PathUnescape(rest); err == nil {
+			rest = decoded
+		}
+		if len(rest) >= 3 && rest[0] == '/' && ((rest[1] >= 'A' && rest[1] <= 'Z') || (rest[1] >= 'a' && rest[1] <= 'z')) && rest[2] == ':' {
+			rest = rest[1:]
+		}
+		return strings.TrimSpace(rest)
+	}
+	return trimmed
+}
+
+func acpFirstString(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	return ""
+}
+
+func acpExtractPathFromTitle(title string) string {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return ""
+	}
+	// Match patterns like "Read pkg/ai/models.go", "Edit /abs/path/a.go", "Write `foo.ts`"
+	parts := strings.Fields(t)
+	if len(parts) < 2 {
+		return ""
+	}
+	for i := len(parts) - 1; i >= 1; i-- {
+		cand := strings.Trim(parts[i], "`\"'()[].,;:")
+		cand = acpNormalizeFileURI(cand)
+		if cand == "" || strings.HasPrefix(cand, "-") {
+			continue
+		}
+		if strings.Contains(cand, "/") || strings.Contains(cand, "\\") || strings.Contains(cand, ".") {
+			return cand
+		}
+	}
+	return ""
+}
+
+func acpExtractCommandFromTitle(title string) string {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return ""
+	}
+	if acpMatchCanonicalToolAlias(t) != "" {
+		return ""
+	}
+	for _, prefix := range []string{"Run ", "Execute ", "Shell ", "Bash ", "$ "} {
+		if strings.HasPrefix(t, prefix) && len(t) > len(prefix) {
+			return strings.Trim(strings.TrimSpace(t[len(prefix):]), "`")
+		}
+	}
+	return strings.Trim(t, "`")
+}
+
+func acpNormalizeTodoStatus(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "completed", "done", "finished", "success":
+		return "completed"
+	case "in_progress", "in-progress", "running", "active":
+		return "in_progress"
+	default:
+		return "pending"
+	}
+}
+
+func acpNormalizeTodoPriority(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "high", "medium", "low":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+func acpExtractNormalizedTodos(raw json.RawMessage) []map[string]any {
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return nil
+	}
+	var list []any
+	for _, key := range []string{"todos", "steps", "plan", "entries"} {
+		if arr, ok := obj[key].([]any); ok && len(arr) > 0 {
+			list = arr
+			break
+		}
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(list))
+	for _, item := range list {
+		rec, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		content := acpFirstString(rec, "content", "title", "step", "description", "text", "name")
+		if content == "" {
+			continue
+		}
+		entry := map[string]any{
+			"content": content,
+			"status":  acpNormalizeTodoStatus(acpFirstString(rec, "status", "state")),
+		}
+		if p := acpNormalizeTodoPriority(acpFirstString(rec, "priority")); p != "" {
+			entry["priority"] = p
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func acpNormalizeToolArgs(canonicalName, title string, rawInput json.RawMessage, locations []acpToolLocation, diffPath string) json.RawMessage {
+	base := acpToolArgs(rawInput)
+	var obj map[string]any
+	if err := json.Unmarshal(base, &obj); err != nil || obj == nil {
+		if len(locations) == 0 && diffPath == "" && strings.TrimSpace(title) == "" {
+			return base
+		}
+		obj = make(map[string]any)
+	}
+
+	mutated := false
+	setIfMissing := func(key, val string) {
+		val = strings.TrimSpace(val)
+		if val == "" {
+			return
+		}
+		if existing, ok := obj[key].(string); ok && strings.TrimSpace(existing) != "" {
+			return
+		}
+		obj[key] = val
+		mutated = true
+	}
+
+	switch canonicalName {
+	case "read", "edit", "write":
+		fp := acpNormalizeFileURI(acpFirstString(obj,
+			"file_path", "path", "Path", "FilePath", "TargetFile",
+			"AbsolutePath", "AbsoluteFilePath", "file", "filename", "uri",
+		))
+		if fp == "" && len(locations) > 0 {
+			fp = acpNormalizeFileURI(locations[0].Path)
+		}
+		if fp == "" && diffPath != "" {
+			fp = acpNormalizeFileURI(diffPath)
+		}
+		if fp == "" {
+			fp = acpExtractPathFromTitle(title)
+		}
+		setIfMissing("file_path", fp)
+
+	case "bash":
+		cmd := acpFirstString(obj, "command", "Command", "CommandLine", "command_line", "cmd", "Cmd", "script")
+		if cmd == "" {
+			cmd = acpExtractCommandFromTitle(title)
+		}
+		setIfMissing("command", cmd)
+
+	case "grep", "glob":
+		pat := acpFirstString(obj, "pattern", "Pattern", "query", "Query", "regex", "search", "SearchQuery", "GlobPattern")
+		if pat == "" && canonicalName == "glob" {
+			pat = acpFirstString(obj, "path", "Path", "SearchDirectory", "DirectoryPath")
+		}
+		setIfMissing("pattern", pat)
+
+	case "websearch":
+		q := acpFirstString(obj, "query", "Query", "q", "search_query", "pattern")
+		setIfMissing("query", q)
+
+	case "webfetch":
+		u := acpFirstString(obj, "url", "Url", "URL", "uri")
+		setIfMissing("url", u)
+
+	case "todo_write":
+		if _, hasTodos := obj["todos"]; !hasTodos {
+			if todos := acpExtractNormalizedTodos(base); len(todos) > 0 {
+				obj["todos"] = todos
+				mutated = true
+			}
+		}
+
+	case "subagent":
+		setIfMissing("prompt", acpFirstString(obj, "prompt", "Prompt", "description", "task", "instructions"))
+		setIfMissing("agent_type", acpFirstString(obj, "agent_type", "Role", "role", "TypeName", "subagent_type", "agent", "name"))
+		setIfMissing("model", acpFirstString(obj, "model", "Model"))
+
+	case "ask_user_question":
+		if q := acpFirstString(obj, "question", "Question"); q != "" {
+			setIfMissing("question", q)
+		}
+
+	default:
+		if fp := acpNormalizeFileURI(acpFirstString(obj, "file_path", "path", "Path", "FilePath", "TargetFile")); fp != "" {
+			setIfMissing("file_path", fp)
+		} else if len(locations) > 0 {
+			setIfMissing("file_path", acpNormalizeFileURI(locations[0].Path))
+		}
+		if cmd := acpFirstString(obj, "command", "Command", "CommandLine", "command_line", "cmd"); cmd != "" {
+			setIfMissing("command", cmd)
+		}
+		if title != "" && !strings.EqualFold(title, canonicalName) {
+			setIfMissing("_title", title)
+		}
+	}
+
+	if !mutated {
+		return base
+	}
+	encoded, err := json.Marshal(obj)
+	if err != nil {
+		return base
+	}
+	return encoded
+}
+
+func acpNormalizeLF(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+}
+
+func acpSynthesizeDiffFromArgs(canonicalName string, argsRaw json.RawMessage) (string, int, int) {
+	var obj map[string]any
+	if err := json.Unmarshal(argsRaw, &obj); err != nil || obj == nil {
+		return "", 0, 0
+	}
+	filePath := acpFirstString(obj, "file_path", "path", "Path", "FilePath", "TargetFile")
+	if filePath == "" {
+		filePath = "file"
+	}
+
+	if canonicalName == "write" {
+		content := acpFirstString(obj, "content", "Content", "CodeContent", "text")
+		if content == "" {
+			return "", 0, 0
+		}
+		return tools.GenerateUnifiedDiff(filePath, "", acpNormalizeLF(content))
+	}
+
+	// Single replacement pair: edit_file(Target/Replacement) or Edit(old_string/new_string)
+	oldText, hasOld := acpRawString(obj, "Target", "old_string", "old_text", "oldText", "TargetContent")
+	newText, hasNew := acpRawString(obj, "Replacement", "new_string", "new_text", "newText", "ReplacementContent")
+	if hasOld && hasNew && oldText != newText {
+		return tools.GenerateUnifiedDiff(filePath, acpNormalizeLF(oldText), acpNormalizeLF(newText))
+	}
+
+	// Multi-edit list: Edits / edits / ReplacementChunks
+	for _, listKey := range []string{"Edits", "edits", "ReplacementChunks"} {
+		arr, ok := obj[listKey].([]any)
+		if !ok || len(arr) == 0 {
+			continue
+		}
+		var diffs []string
+		totalAdds, totalDels := 0, 0
+		for _, item := range arr {
+			rec, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			o, ho := acpRawString(rec, "Target", "old_string", "old_text", "oldText", "TargetContent")
+			n, hn := acpRawString(rec, "Replacement", "new_string", "new_text", "newText", "ReplacementContent")
+			if !ho || !hn || o == n {
+				continue
+			}
+			d, adds, dels := tools.GenerateUnifiedDiff(filePath, acpNormalizeLF(o), acpNormalizeLF(n))
+			if d != "" {
+				diffs = append(diffs, d)
+				totalAdds += adds
+				totalDels += dels
+			}
+		}
+		if len(diffs) > 0 {
+			return strings.Join(diffs, "\n"), totalAdds, totalDels
+		}
+	}
+	return "", 0, 0
+}
+
+func acpRawString(m map[string]any, keys ...string) (string, bool) {
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			if s, ok := v.(string); ok {
+				return s, true
+			}
+		}
+	}
+	return "", false
 }
 
 // acpBlockText extracts text from a chunk content block (object or array form).
@@ -399,27 +974,49 @@ func mustMarshal(v any) json.RawMessage {
 	return out
 }
 
-// acpToolResult renders ACP tool content items into a tools.Result payload.
+type acpParsedToolResult struct {
+	output    string
+	diff      string
+	additions int
+	deletions int
+	diffPath  string
+	images    []ai.ContentBlock
+}
+
+// acpToolResult renders ACP tool content items into a structured tool result payload.
 // The content array fully replaces any previously accumulated result.
-func acpToolResult(content, rawOutput json.RawMessage) (output, diff string, ok bool) {
+func acpToolResult(content, rawOutput json.RawMessage) (acpParsedToolResult, bool) {
 	if len(content) > 0 && string(content) != "null" {
 		var items []acpContentBlock
 		if err := json.Unmarshal(content, &items); err != nil {
 			var one acpContentBlock
 			if err2 := json.Unmarshal(content, &one); err2 != nil {
-				return "", "", false
+				return acpParsedToolResult{}, false
 			}
 			items = []acpContentBlock{one}
 		}
+		var res acpParsedToolResult
 		var outs, diffs []string
 		for _, item := range items {
 			switch item.Type {
 			case "diff":
-				diffs = append(diffs, acpFormatDiff(item.Path, item.OldText, item.NewText))
+				diffPath := acpNormalizeFileURI(item.Path)
+				if res.diffPath == "" && diffPath != "" {
+					res.diffPath = diffPath
+				}
+				d, adds, dels := tools.GenerateUnifiedDiff(diffPath, acpNormalizeLF(item.OldText), acpNormalizeLF(item.NewText))
+				if d != "" {
+					diffs = append(diffs, d)
+					res.additions += adds
+					res.deletions += dels
+				}
 			case "content":
 				if len(item.Content) > 0 {
 					if text := acpBlockText(item.Content); text != "" {
 						outs = append(outs, text)
+					}
+					if imgs := acpBlockImages(item.Content); len(imgs) > 0 {
+						res.images = append(res.images, imgs...)
 					}
 				} else if item.Text != "" {
 					outs = append(outs, item.Text)
@@ -428,43 +1025,51 @@ func acpToolResult(content, rawOutput json.RawMessage) (output, diff string, ok 
 				if item.Text != "" {
 					outs = append(outs, item.Text)
 				}
+			case "image":
+				if item.Data != "" {
+					mime := item.MimeType
+					if mime == "" {
+						mime = "image/png"
+					}
+					res.images = append(res.images, ai.ContentBlock{
+						Type:     ai.BlockImage,
+						MimeType: mime,
+						DataB64:  item.Data,
+					})
+				}
 			}
 		}
-		return strings.Join(outs, "\n"), strings.Join(diffs, "\n"), true
+		res.output = strings.Join(outs, "\n")
+		res.diff = strings.Join(diffs, "\n")
+		return res, true
 	}
 	if len(rawOutput) > 0 && string(rawOutput) != "null" {
 		var s string
 		if err := json.Unmarshal(rawOutput, &s); err == nil {
-			return s, "", true
+			return acpParsedToolResult{output: s}, true
 		}
-		return string(rawOutput), "", true
+		var obj map[string]any
+		if err := json.Unmarshal(rawOutput, &obj); err == nil && obj != nil {
+			if out := acpFormatRawOutputObject(obj); out != "" {
+				return acpParsedToolResult{output: out}, true
+			}
+		}
+		return acpParsedToolResult{output: string(rawOutput)}, true
 	}
-	return "", "", false
+	return acpParsedToolResult{}, false
 }
 
-func acpFormatDiff(path, oldText, newText string) string {
-	var b strings.Builder
-	if path != "" {
-		b.WriteString("--- a/" + path + "\n")
-		b.WriteString("+++ b/" + path + "\n")
+func acpFormatRawOutputObject(obj map[string]any) string {
+	stdout := acpFirstString(obj, "stdout")
+	stderr := acpFirstString(obj, "stderr")
+	if stdout != "" || stderr != "" {
+		if stdout != "" && stderr != "" {
+			return stdout + "\n" + stderr
+		}
+		if stdout != "" {
+			return stdout
+		}
+		return stderr
 	}
-	b.WriteString("@@\n")
-	for _, line := range acpSplitLines(oldText) {
-		b.WriteString("-" + line + "\n")
-	}
-	for _, line := range acpSplitLines(newText) {
-		b.WriteString("+" + line + "\n")
-	}
-	return strings.TrimRight(b.String(), "\n")
-}
-
-func acpSplitLines(s string) []string {
-	if s == "" {
-		return nil
-	}
-	lines := strings.Split(s, "\n")
-	if n := len(lines); n > 0 && lines[n-1] == "" {
-		lines = lines[:n-1]
-	}
-	return lines
+	return acpFirstString(obj, "output", "content", "text", "result", "message")
 }

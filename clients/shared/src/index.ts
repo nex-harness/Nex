@@ -6,5 +6,6 @@ export * from './core/reducer';
 export * from './core/effort';
 export * from './core/passwordPolicy';
 export * from './core/turnTimeline';
+export * from './core/toolNormalization';
 export * from './core/composerAutocomplete';
 export * from './i18n';

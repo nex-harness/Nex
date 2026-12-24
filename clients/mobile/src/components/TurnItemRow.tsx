@@ -22,7 +22,15 @@ import {
 } from 'lucide-react-native';
 import {
   buildTurnTimeline,
+  extractToolCommand,
+  extractToolFilePath,
+  extractToolPattern,
+  extractToolSummary,
+  extractToolTodos,
+  extractToolUrl,
+  normalizeToolName,
   partitionTurnTimeline,
+  resolveToolDiffInfo,
   formatMsg,
   type ChatTurnItem,
   type LocaleCode,
@@ -50,28 +58,41 @@ function shortPath(raw: string): string {
 
 function summarizeTool(tc: ToolCallCard): { label: string; detail: string } {
   const a = parseToolArgs(tc);
-  if (tc.name === 'bash') {
-    const cmd = typeof a.command === 'string' ? a.command.trim().split('\n')[0] : '';
+  const name = normalizeToolName(tc.name);
+  if (name === 'bash') {
+    const cmd = extractToolCommand(a).split('\n')[0] || '';
     return { label: tc.status === 'running' ? 'Running' : 'Ran', detail: cmd };
   }
-  if (tc.name === 'read') {
-    return { label: 'Read', detail: shortPath(String(a.file_path || a.path || '')) };
+  if (name === 'read') {
+    return { label: 'Read', detail: shortPath(extractToolFilePath(a)) };
   }
-  if (tc.name === 'edit' || tc.name === 'write') {
+  if (name === 'edit' || name === 'write') {
     return {
-      label: tc.name === 'edit' ? 'Edited' : 'Wrote',
-      detail: shortPath(String(a.file_path || a.path || '')),
+      label: name === 'edit' ? 'Edited' : 'Wrote',
+      detail: shortPath(extractToolFilePath(a)),
     };
   }
-  if (tc.name === 'grep' || tc.name === 'glob') {
-    return { label: 'Search', detail: String(a.pattern || a.query || '') };
+  if (name === 'grep' || name === 'glob' || name === 'websearch') {
+    return { label: 'Search', detail: extractToolPattern(a, name) };
   }
-  if (tc.name === 'browser') {
+  if (name === 'webfetch') {
+    return { label: 'Fetch', detail: extractToolUrl(a) };
+  }
+  if (name === 'todo_write' || name === 'todo_read') {
+    const todos = extractToolTodos(a) || [];
+    const done = todos.filter((t) => t.status === 'completed').length;
+    const active = todos.find((t) => t.status === 'in_progress') || todos[0];
+    return {
+      label: 'Updated plan',
+      detail: active?.content ? `${active.content}${todos.length > 0 ? ` (${done}/${todos.length})` : ''}` : '',
+    };
+  }
+  if (name === 'browser') {
     const act = String(a.action || '');
     const target = String(a.url || a.selector || a.ref || '');
     return { label: `Browser ${act}`.trim(), detail: target };
   }
-  return { label: tc.name, detail: '' };
+  return { label: name || tc.name, detail: extractToolSummary(a) };
 }
 
 function ToolRow({
@@ -85,15 +106,17 @@ function ToolRow({
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
   const open = manualOpen ?? tc.status === 'error';
   const { label, detail } = useMemo(() => summarizeTool(tc), [tc]);
+  const toolName = normalizeToolName(tc.name);
+  const diffInfo = useMemo(() => resolveToolDiffInfo(tc), [tc]);
 
   const Icon =
-    tc.name === 'bash'
+    toolName === 'bash'
       ? Terminal
-      : tc.name === 'read' || tc.name === 'edit' || tc.name === 'write'
+      : toolName === 'read' || toolName === 'edit' || toolName === 'write'
         ? FileCode2
-        : tc.name === 'grep' || tc.name === 'glob'
+        : toolName === 'grep' || toolName === 'glob'
           ? Search
-          : tc.name === 'browser'
+          : toolName === 'browser' || toolName === 'websearch' || toolName === 'webfetch'
             ? Globe
             : Wrench;
 
@@ -128,13 +151,13 @@ function ToolRow({
           {label}
           {detail ? `  ${detail}` : ''}
         </Text>
-        {(tc.additions || tc.deletions) ? (
+        {(diffInfo.additions || diffInfo.deletions) ? (
           <View style={styles.diffBadges}>
-            {Boolean(tc.additions) && (
-              <Text style={[styles.diffAdd, { color: colors.diffAddedFg }]}>+{tc.additions}</Text>
+            {Boolean(diffInfo.additions) && (
+              <Text style={[styles.diffAdd, { color: colors.diffAddedFg }]}>+{diffInfo.additions}</Text>
             )}
-            {Boolean(tc.deletions) && (
-              <Text style={[styles.diffDel, { color: colors.diffRemovedFg }]}>-{tc.deletions}</Text>
+            {Boolean(diffInfo.deletions) && (
+              <Text style={[styles.diffDel, { color: colors.diffRemovedFg }]}>-{diffInfo.deletions}</Text>
             )}
           </View>
         ) : null}
@@ -169,10 +192,10 @@ function ToolRow({
             },
           ]}
         >
-          {tc.diff ? (
+          {diffInfo.diff ? (
             <ScrollView horizontal showsHorizontalScrollIndicator={false}>
               <Text selectable style={[styles.monoDetail, { color: colors.foreground }]}>
-                {tc.diff}
+                {diffInfo.diff}
               </Text>
             </ScrollView>
           ) : (
@@ -272,8 +295,9 @@ function ExploreGroupRow({
     let searches = 0;
     let other = 0;
     for (const tc of tools) {
-      if (tc.name === 'read') reads++;
-      else if (tc.name === 'grep' || tc.name === 'glob' || tc.name === 'websearch') searches++;
+      const name = normalizeToolName(tc.name);
+      if (name === 'read') reads++;
+      else if (name === 'grep' || name === 'glob' || name === 'websearch') searches++;
       else other++;
     }
     const parts: string[] = [];

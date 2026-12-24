@@ -29,6 +29,7 @@ import { formatMsg } from '../i18n/messages';
 import { formatEffortValue } from '../core/effort';
 import { filterPluginStatusEntries, resolveSubagentChildSession, resolveSubagentModelLabel } from '../core/sessionRefs';
 import { useNexStore } from '../core/store';
+import { extractToolCommand, normalizeToolName } from '../core/toolNormalization';
 import { ChatTurnItem, GitSummary, GoalEntry, ToolCallCard, TodoItem } from '../core/types';
 
 export type StatusPanelMode = 'auto' | 'panel' | 'mini';
@@ -53,11 +54,12 @@ function extractBackgroundBashEntries(items: ChatTurnItem[], sessionRunning: boo
       stoppedTaskIds.add(item.backgroundNotice.taskId);
     }
     for (const tc of item.toolCalls) {
-      if (tc.name === 'task_stop' && tc.status === 'completed') {
+      const toolName = normalizeToolName(tc.name);
+      if (toolName === 'task_stop' && tc.status === 'completed') {
         const args = parseToolArgs(tc);
         const tid = String(args.task_id || '').trim();
         if (tid) stoppedTaskIds.add(tid);
-      } else if (tc.name === 'task_output' && tc.status === 'completed') {
+      } else if (toolName === 'task_output' && tc.status === 'completed') {
         const out = tc.finalOutput || tc.streamOutput || '';
         const m = /Task\s+([A-Za-z0-9_-]+)\s+\[(completed|failed|stopped|killed|exited)\]/i.exec(out);
         if (m?.[1]) stoppedTaskIds.add(m[1]);
@@ -68,13 +70,13 @@ function extractBackgroundBashEntries(items: ChatTurnItem[], sessionRunning: boo
   const list: BackgroundBashEntry[] = [];
   for (const item of items) {
     for (const tc of item.toolCalls) {
-      if (tc.name !== 'bash') continue;
+      if (normalizeToolName(tc.name) !== 'bash') continue;
       const args = parseToolArgs(tc);
       if (!args.run_in_background) continue;
       if (tc.status === 'running') {
         list.push({
           tc,
-          command: String(args.command || ''),
+          command: extractToolCommand(args),
           description: String(args.description || '').trim(),
         });
         continue;
@@ -85,7 +87,7 @@ function extractBackgroundBashEntries(items: ChatTurnItem[], sessionRunning: boo
         if (tid && !stoppedTaskIds.has(tid)) {
           list.push({
             tc,
-            command: String(args.command || ''),
+            command: extractToolCommand(args),
             description: String(args.description || '').trim(),
           });
         }
@@ -140,7 +142,7 @@ export function useConversationStatusPanelHasContent(): boolean {
   if (extractBackgroundBashEntries(stream?.items || [], Boolean(stream?.running)).length > 0) return true;
   for (const item of stream?.items || []) {
     for (const tc of item.toolCalls) {
-      if (tc.name === 'subagent') return true;
+      if (normalizeToolName(tc.name) === 'subagent') return true;
     }
   }
   return false;

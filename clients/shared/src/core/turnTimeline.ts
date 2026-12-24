@@ -1,4 +1,5 @@
 import type { AssistantTimelinePart, ChatTurnItem, ToolCallCard } from './types';
+import { extractToolFilePath, normalizeToolName, resolveToolDiffInfo } from './toolNormalization';
 
 /** Read-only workspace exploration tools that are safely coalesced when appearing consecutively. */
 const EXPLORE_TOOL_NAMES = new Set([
@@ -17,7 +18,7 @@ const EXPLORE_TOOL_NAMES = new Set([
 ]);
 
 export function isExploreTool(tc: ToolCallCard): boolean {
-  if (!EXPLORE_TOOL_NAMES.has(tc.name)) return false;
+  if (!EXPLORE_TOOL_NAMES.has(normalizeToolName(tc.name))) return false;
   // Tool calls that produced images (e.g. reading an image file) or errored stay surfaced
   if (tc.images && tc.images.length > 0) return false;
   if (tc.status === 'error') return false;
@@ -25,7 +26,7 @@ export function isExploreTool(tc: ToolCallCard): boolean {
 }
 
 export function isBrowserTool(tc: ToolCallCard): boolean {
-  return tc.name === 'browser';
+  return normalizeToolName(tc.name) === 'browser';
 }
 
 export type TurnTimelineNode =
@@ -239,9 +240,9 @@ function imageSrcFromAttachment(img: { mime_type?: string; data_b64?: string; im
 
 function filePathFromTool(tc: ToolCallCard): string {
   try {
-    const a = JSON.parse(tc.argsText || '{}') as Record<string, unknown>;
-    const p = a.file_path ?? a.path;
-    return typeof p === 'string' ? p.trim() : '';
+    const a = JSON.parse(tc.argsText || '{}');
+    if (!a || typeof a !== 'object') return '';
+    return extractToolFilePath(a as Record<string, unknown>);
   } catch {
     return '';
   }
@@ -282,16 +283,18 @@ export function summarizeTimelineNodes(
       toolCount += 1;
       lastToolErrored = tc.status === 'error';
       if (tc.status === 'error') errorCount += 1;
-      if (tc.additions) additions += tc.additions;
-      if (tc.deletions) deletions += tc.deletions;
-      if (tc.name === 'edit' || tc.name === 'write' || tc.additions || tc.deletions) {
+      const canonical = normalizeToolName(tc.name);
+      const diffInfo = resolveToolDiffInfo(tc);
+      if (diffInfo.additions) additions += diffInfo.additions;
+      if (diffInfo.deletions) deletions += diffInfo.deletions;
+      if (canonical === 'edit' || canonical === 'write' || diffInfo.additions || diffInfo.deletions) {
         const fp = filePathFromTool(tc);
         if (fp) editedFileSet.add(fp);
       }
       if (tc.images && tc.images.length > 0) {
         for (const img of tc.images) {
           const src = imageSrcFromAttachment(img);
-          if (src) pinnedImages.push({ src, toolName: tc.name });
+          if (src) pinnedImages.push({ src, toolName: canonical || tc.name });
         }
       }
     }
