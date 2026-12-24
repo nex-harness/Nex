@@ -9402,11 +9402,11 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       render(<App />);
       const banner = screen.getByTestId('runner-offline-banner');
       expect(banner.textContent).toContain('OfflineMac');
-      expect(banner.textContent).toContain('请先重新连接 Runner 再发送消息');
+      expect(banner.textContent).toContain('请先重新连接设备后再发送消息');
 
       const sendBtn = screen.getByTestId('send-btn') as HTMLButtonElement;
       expect(sendBtn.disabled).toBe(true);
-      expect(sendBtn.title).toBe('请先重新连接 Runner 再发送消息。');
+      expect(sendBtn.title).toBe('请先重新连接设备后再发送消息。');
 
       const sentPrompts = () =>
         sendSpy.mock.calls.filter(([type]) => type === 'session.prompt' || type === 'session.steer');
