@@ -347,15 +347,55 @@ func (s *Server) resolveMemoryModel(ctx context.Context, reqProvID, reqModelID s
 	if err != nil {
 		return nil, "", err
 	}
-	var chosen *store.ProviderRecord
+	enabledByID := make(map[string]*store.ProviderRecord, len(provs))
 	for i := range provs {
-		if provID != "" && provs[i].ID == provID {
-			chosen = &provs[i]
-			break
+		if provs[i].Enabled {
+			enabledByID[provs[i].ID] = &provs[i]
 		}
-		if provID == "" && provs[i].Enabled {
-			if chosen == nil || (chosen.APIKey == "" && provs[i].APIKey != "") {
+	}
+
+	// When no dedicated memory model is configured, prefer the most recently active non-ACP session's
+	// provider/model (if still enabled), so background consolidation tracks the user's primary model.
+	if provID == "" && modelID == "" {
+		if sessions, sErr := s.store.ListSessions(ctx, "", false); sErr == nil {
+			for _, sess := range sessions {
+				sp := strings.TrimSpace(sess.ProviderID)
+				sm := strings.TrimSpace(sess.ModelID)
+				if sp == "" || sm == "" || strings.HasPrefix(sp, "acp:") {
+					continue
+				}
+				if _, ok := enabledByID[sp]; ok {
+					provID = sp
+					modelID = sm
+					break
+				}
+			}
+		}
+	}
+
+	var chosen *store.ProviderRecord
+	if provID != "" {
+		for i := range provs {
+			if provs[i].ID == provID {
 				chosen = &provs[i]
+				break
+			}
+		}
+	}
+	if chosen == nil {
+		for _, orderedID := range prefs.ProviderOrder {
+			if p, ok := enabledByID[strings.TrimSpace(orderedID)]; ok {
+				chosen = p
+				break
+			}
+		}
+	}
+	if chosen == nil {
+		for i := range provs {
+			if provs[i].Enabled {
+				if chosen == nil || (chosen.APIKey == "" && provs[i].APIKey != "") {
+					chosen = &provs[i]
+				}
 			}
 		}
 	}
@@ -375,7 +415,21 @@ func (s *Server) resolveMemoryModel(ctx context.Context, reqProvID, reqModelID s
 	if modelID == "" {
 		mods, _ := s.store.ListModels(ctx, chosen.ID)
 		if len(mods) > 0 {
-			modelID = mods[0].ID
+			if orderedModels := prefs.ModelOrder[chosen.ID]; len(orderedModels) > 0 {
+				modSet := make(map[string]bool, len(mods))
+				for _, m := range mods {
+					modSet[m.ID] = true
+				}
+				for _, om := range orderedModels {
+					if modSet[om] {
+						modelID = om
+						break
+					}
+				}
+			}
+			if modelID == "" {
+				modelID = mods[0].ID
+			}
 		} else if chosen.Driver == ai.DriverAnthropic {
 			modelID = "claude-sonnet-4-5"
 		} else {

@@ -1356,6 +1356,8 @@ const DEFAULT_PREFS: UserPreferences = {
   expand_thinking: false,
   show_live_process: false,
   auto_archive_after_days: 30,
+  memory_auto_extract: true,
+  memory_auto_dream: true,
   notify_enabled: true,
   notify_on_complete: true,
   notify_on_input: true,

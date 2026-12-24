@@ -27,6 +27,9 @@ func TestStoreBlobsRegistriesArchiveAndStats(t *testing.T) {
 	if prefs.GoalMaxRounds != 8 || prefs.GoalMaxTurnsPerRound != 40 || prefs.GoalMaxConsecutiveNoProgress != 2 || prefs.ShowLiveProcess {
 		t.Fatalf("unexpected default goal/display preferences: %+v", prefs)
 	}
+	if !prefs.MemoryAutoExtract || !prefs.MemoryAutoDream {
+		t.Fatalf("expected memory auto-extract and auto-dream enabled by default: %+v", prefs)
+	}
 	prefs.AutoArchiveAfterDays = 14
 	prefs.Theme = "light"
 	prefs.ShowLiveProcess = true

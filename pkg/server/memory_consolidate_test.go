@@ -256,3 +256,61 @@ func TestMemoryAPISecretGuardPinAndRestore(t *testing.T) {
 		t.Fatalf("expected restored pinned active memory, got %+v", got)
 	}
 }
+
+func TestResolveMemoryModelFallbackOrder(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_ = st.UpsertProvider(ctx, store.ProviderRecord{
+		ID: "openai", Name: "OpenAI", Driver: ai.DriverOpenAIChat, BaseURL: "https://api.openai.com/v1", APIKey: "sk-oai", Enabled: true,
+	})
+	_ = st.UpsertProvider(ctx, store.ProviderRecord{
+		ID: "anthropic", Name: "Anthropic", Driver: ai.DriverAnthropic, BaseURL: "https://api.anthropic.com/v1", APIKey: "sk-ant", Enabled: true,
+	})
+	_ = st.UpsertModelsBatch(ctx, []ai.ModelMeta{
+		{ID: "gpt-4.1-mini", ProviderID: "openai", DisplayName: "GPT-4.1 Mini"},
+		{ID: "gpt-5", ProviderID: "openai", DisplayName: "GPT-5"},
+		{ID: "claude-haiku-4-5", ProviderID: "anthropic", DisplayName: "Claude Haiku"},
+		{ID: "claude-sonnet-4-5", ProviderID: "anthropic", DisplayName: "Claude Sonnet"},
+	}, true)
+
+	// 1. Respects ProviderOrder + ModelOrder when no sessions or explicit memory model exist.
+	prefs := store.DefaultUserPreferences()
+	prefs.ProviderOrder = []string{"anthropic", "openai"}
+	prefs.ModelOrder = map[string][]string{"anthropic": {"claude-sonnet-4-5", "claude-haiku-4-5"}}
+	_ = st.SaveUserPreferences(ctx, prefs)
+
+	prov, mod, err := srv.resolveMemoryModel(ctx, "", "")
+	if err != nil || prov.Driver() != ai.DriverAnthropic || mod != "claude-sonnet-4-5" {
+		t.Fatalf("expected ordered provider/model anthropic/claude-sonnet-4-5, got driver=%v mod=%q err=%v", prov, mod, err)
+	}
+
+	// 2. Prefers most recently active non-ACP session's model over ProviderOrder fallback.
+	_, _ = st.CreateOrUpdateSession(ctx, store.SessionRecord{
+		ID: "sess_recent_real", RunnerID: "run_1", Title: "Recent Real", ProviderID: "openai", ModelID: "gpt-4.1-mini", LastActiveAt: 2000,
+	})
+	_, _ = st.CreateOrUpdateSession(ctx, store.SessionRecord{
+		ID: "sess_recent_acp", RunnerID: "run_1", Title: "Recent ACP", ProviderID: "acp:codex", ModelID: "default", LastActiveAt: 3000,
+	})
+	prov, mod, err = srv.resolveMemoryModel(ctx, "", "")
+	if err != nil || prov.Driver() != ai.DriverOpenAIChat || mod != "gpt-4.1-mini" {
+		t.Fatalf("expected recent non-ACP session model openai/gpt-4.1-mini, got driver=%v mod=%q err=%v", prov, mod, err)
+	}
+
+	// 3. Explicit dedicated memory model in preferences wins over recent session.
+	prefs.MemoryProviderID = "anthropic"
+	prefs.MemoryModelID = "claude-haiku-4-5"
+	_ = st.SaveUserPreferences(ctx, prefs)
+	prov, mod, err = srv.resolveMemoryModel(ctx, "", "")
+	if err != nil || prov.Driver() != ai.DriverAnthropic || mod != "claude-haiku-4-5" {
+		t.Fatalf("expected dedicated memory model anthropic/claude-haiku-4-5, got driver=%v mod=%q err=%v", prov, mod, err)
+	}
+}
