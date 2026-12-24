@@ -6,6 +6,7 @@ import {
   Database,
   Download,
   FolderInput,
+  FolderOpen,
   Globe,
   KeyRound,
   Play,
@@ -13,6 +14,7 @@ import {
   Puzzle,
   RefreshCw,
   Search,
+  Server,
   Settings,
   ShieldCheck,
   Trash2,
@@ -30,6 +32,7 @@ import {
   PluginCatalogSourceStatus,
 } from '../core/types';
 import { formatMsg, formatRelativeTimeShort, type MessageKey } from '../i18n/messages';
+import { DirectoryBrowserModal } from './DirectoryBrowserModal';
 import { CodeEditorWithHighlight } from './MarkdownRenderer';
 import { SettingsBrowserSection } from './SettingsBrowser';
 import { SettingsComputerSection } from './SettingsComputer';
@@ -273,6 +276,7 @@ export function SettingsAppPlugins({
   const [newSourceMode, setNewSourceMode] = useState<'url' | 'runner'>('url');
   const [newSourceRunnerId, setNewSourceRunnerId] = useState('');
   const [newSourceRunnerPath, setNewSourceRunnerPath] = useState('');
+  const [sourceDirBrowserOpen, setSourceDirBrowserOpen] = useState(false);
   const [newSourceName, setNewSourceName] = useState('');
   const [newSourceUrl, setNewSourceUrl] = useState('');
   const [addingSource, setAddingSource] = useState(false);
@@ -2222,37 +2226,68 @@ export function SettingsAppPlugins({
                   </div>
                 ) : (
                   <div className="space-y-2.5">
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                      <select
-                        data-testid="app-plugins-source-runner-select"
-                        value={resolvedRunnerIdForSource}
-                        onChange={(e) => setNewSourceRunnerId(e.target.value)}
-                        className={settingsSelectClass}
+                    {runners.length === 0 ? (
+                      <div className="rounded-lg border border-border bg-surface/50 px-3 py-2 text-ui-xs text-foreground-subtlest">
+                        {formatMsg(locale, 'appPlugins.scopeNoRunners')}
+                      </div>
+                    ) : (
+                      <div
+                        data-testid="app-plugins-source-runner-picker"
+                        className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-surface/40 px-2.5 py-2"
                       >
-                        {runners.length === 0 ? (
-                          <option value="">{formatMsg(locale, 'appPlugins.scopeNoRunners')}</option>
-                        ) : (
-                          runners.map((r) => (
-                            <option key={r.id} value={r.id}>
-                              {r.name || r.id} ({r.status === 'online' ? '●' : '○'})
-                            </option>
-                          ))
-                        )}
-                      </select>
+                        <Server className="mr-0.5 size-3.5 shrink-0 text-foreground-subtlest" />
+                        {runners.map((r) => {
+                          const active = r.id === resolvedRunnerIdForSource;
+                          return (
+                            <button
+                              key={r.id}
+                              type="button"
+                              data-testid={`app-plugins-source-runner-pill-${r.id}`}
+                              onClick={() => setNewSourceRunnerId(r.id)}
+                              className={`inline-flex h-6 items-center gap-1.5 rounded-full border px-2.5 text-ui-xs transition-colors ${
+                                active
+                                  ? 'border-primary/40 bg-selected font-medium text-foreground shadow-2xs'
+                                  : 'border-transparent text-foreground-subtle hover:bg-hover hover:text-foreground'
+                              }`}
+                            >
+                              <span
+                                className={`size-1.5 rounded-full ${
+                                  r.status === 'online' ? 'bg-success' : 'bg-foreground-subtlest'
+                                }`}
+                              />
+                              <span>{r.name || r.id}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-2">
                       <input
-                        data-testid="app-plugins-source-name-input"
-                        value={newSourceName}
-                        onChange={(e) => setNewSourceName(e.target.value)}
-                        placeholder={formatMsg(locale, 'appPlugins.sourcesNamePlaceholder')}
-                        className={settingsInputClass}
+                        data-testid="app-plugins-source-runner-path-input"
+                        value={newSourceRunnerPath}
+                        onChange={(e) => setNewSourceRunnerPath(e.target.value)}
+                        placeholder={formatMsg(locale, 'appPlugins.sourcesRunnerPathPlaceholder')}
+                        className={`${settingsMonoInputClass} min-w-0 flex-1`}
                       />
+                      <button
+                        type="button"
+                        data-testid="app-plugins-source-browse-dir-btn"
+                        disabled={runners.length === 0}
+                        onClick={() => setSourceDirBrowserOpen(true)}
+                        className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-xs font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
+                      >
+                        <FolderOpen className="size-3.5 text-foreground-subtle" />
+                        <span>{formatMsg(locale, 'dirBrowser.chooseFolder')}</span>
+                      </button>
                     </div>
+
                     <input
-                      data-testid="app-plugins-source-runner-path-input"
-                      value={newSourceRunnerPath}
-                      onChange={(e) => setNewSourceRunnerPath(e.target.value)}
-                      placeholder={formatMsg(locale, 'appPlugins.sourcesRunnerPathPlaceholder')}
-                      className={settingsMonoInputClass}
+                      data-testid="app-plugins-source-name-input"
+                      value={newSourceName}
+                      onChange={(e) => setNewSourceName(e.target.value)}
+                      placeholder={formatMsg(locale, 'appPlugins.sourcesNamePlaceholder')}
+                      className={settingsInputClass}
                     />
                   </div>
                 )}
@@ -2307,6 +2342,24 @@ export function SettingsAppPlugins({
           </div>
         </div>
       )}
+
+      <DirectoryBrowserModal
+        open={sourceDirBrowserOpen}
+        initialRunnerId={resolvedRunnerIdForSource || runners[0]?.id}
+        initialPath={
+          newSourceRunnerPath.trim() ||
+          runners.find((r) => r.id === resolvedRunnerIdForSource)?.workspace_default ||
+          ''
+        }
+        onSelect={(rid, pickedPath) => {
+          if (rid) {
+            setNewSourceRunnerId(rid);
+          }
+          setNewSourceRunnerPath(pickedPath);
+          setSourceDirBrowserOpen(false);
+        }}
+        onClose={() => setSourceDirBrowserOpen(false)}
+      />
 
       {/* Catalog Plugin Detail Modal */}
       {selectedCatalogItem && (
