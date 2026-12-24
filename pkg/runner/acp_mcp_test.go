@@ -503,3 +503,21 @@ func TestACPMCPBrowserPermissionHonorsACPMode(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildACPMCPPromptReminder(t *testing.T) {
+	cfgWithQuestions := acp.Config{AgentID: "agy", Enabled: true, Tools: []string{"sessions", "questions"}}
+	cfgWithoutQuestions := acp.Config{AgentID: "agy", Enabled: true, Tools: []string{"sessions"}}
+
+	if got := buildACPMCPPromptReminder(cfgWithQuestions, false); got != "" {
+		t.Fatalf("headless run must not inject UI question reminder, got %q", got)
+	}
+	if got := buildACPMCPPromptReminder(cfgWithoutQuestions, true); got != "" {
+		t.Fatalf("config without questions tool group must not inject reminder, got %q", got)
+	}
+	got := buildACPMCPPromptReminder(cfgWithQuestions, true)
+	if !strings.Contains(got, "<system-reminder>") ||
+		!strings.Contains(got, "ask_user_question") ||
+		!strings.Contains(got, `ServerName: "nex"`) {
+		t.Fatalf("unexpected reminder content: %q", got)
+	}
+}

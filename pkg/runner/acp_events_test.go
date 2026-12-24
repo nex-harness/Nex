@@ -520,3 +520,71 @@ func TestACPEventsNormalizesToolsArgsDiffsAndPlan(t *testing.T) {
 		t.Fatalf("plan todo_write end events = %d, want 1 (deduplicated)", planEnds)
 	}
 }
+
+func TestACPEventsUnwrapsCallMCPTool(t *testing.T) {
+	a, evs := collectACPEvents()
+
+	a.update(updateParams(t, map[string]any{
+		"sessionId": "sess-1",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "c-ask",
+			"title":         "call_mcp_tool",
+			"status":        "completed",
+			"rawInput": map[string]any{
+				"ServerName": "nex",
+				"ToolName":   "ask_user_question",
+				"Arguments": map[string]any{
+					"questions": []any{
+						map[string]any{
+							"header":   "Architecture",
+							"question": "Which share mode?",
+							"options":  []any{"Option A", "Option B"},
+						},
+					},
+				},
+			},
+		},
+	}))
+
+	a.update(updateParams(t, map[string]any{
+		"sessionId": "sess-1",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "c-gh",
+			"title":         "call_mcp_tool",
+			"status":        "completed",
+			"rawInput": map[string]any{
+				"ServerName": "github",
+				"ToolName":   "list_issues",
+				"Arguments":  map[string]any{"repo": "nex"},
+			},
+		},
+	}))
+
+	a.finish()
+
+	byEnd := make(map[string]agent.Event)
+	for _, ev := range *evs {
+		if ev.Type == agent.EventToolExecutionEnd {
+			byEnd[ev.ToolCallID] = ev
+		}
+	}
+
+	askEnd := byEnd["c-ask"]
+	if askEnd.ToolName != "ask_user_question" {
+		t.Fatalf("unwrapped nex MCP tool name = %q, want ask_user_question", askEnd.ToolName)
+	}
+	var askArgs map[string]any
+	if err := json.Unmarshal(askEnd.ToolArgs, &askArgs); err != nil {
+		t.Fatalf("unmarshal unwrapped args: %v", err)
+	}
+	if _, ok := askArgs["questions"]; !ok {
+		t.Fatalf("expected unwrapped questions key, got %s", string(askEnd.ToolArgs))
+	}
+
+	ghEnd := byEnd["c-gh"]
+	if ghEnd.ToolName != "mcp__github__list_issues" {
+		t.Fatalf("third-party call_mcp_tool name = %q, want mcp__github__list_issues", ghEnd.ToolName)
+	}
+}

@@ -387,6 +387,9 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 				blocks = append(blocks, map[string]any{"type": "text", "text": reminder})
 			}
 		}
+		if reminder := buildACPMCPPromptReminder(cfg, hasUI); reminder != "" {
+			blocks = append(blocks, map[string]any{"type": "text", "text": reminder})
+		}
 		emit(agent.Event{Type: agent.EventTurnStart})
 		r.mu.Lock()
 		r.id, r.events = binding.SessionID, newACPEvents(emit)

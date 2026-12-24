@@ -175,3 +175,21 @@ func (n *Node) startACPMCP(ctx context.Context, sess store.SessionRecord, cfg ac
 	}
 	return servers, func() { stop(); release() }, nil
 }
+
+// buildACPMCPPromptReminder returns a lightweight system reminder appended to ACP
+// prompt blocks when interactive Nex MCP tools (such as `ask_user_question`) are
+// enabled for the session. Many ACP CLIs expose their own built-in question tools
+// that degrade to plain numbered text over ACP stdio; this nudges them to use the
+// connected `nex` MCP server so Nex renders native interactive question cards.
+func buildACPMCPPromptReminder(cfg acp.Config, hasUI bool) string {
+	if !hasUI || !slices.Contains(cfg.Tools, "questions") {
+		return ""
+	}
+	return "<system-reminder>\n" +
+		"You are running inside Nex with an interactive UI connected via the `nex` MCP server.\n" +
+		"Whenever you need to ask the user clarifying or multiple-choice questions, ALWAYS call the `nex` MCP tool `ask_user_question` " +
+		"(for example via `call_mcp_tool` with `ServerName: \"nex\"`, `ToolName: \"ask_user_question\"`, " +
+		"`Arguments: {\"questions\": [{\"header\": \"...\", \"question\": \"...\", \"options\": [{\"label\": \"...\", \"description\": \"...\"}], \"multi_select\": false}]}`).\n" +
+		"Do NOT call your built-in `ask_question` / `AskUserQuestion` tool or print plain-text `[1] [2]` option lists, because built-in question tools cannot render interactive UI cards over ACP.\n" +
+		"</system-reminder>"
+}

@@ -216,9 +216,9 @@ export interface TurnProcessSummary {
 }
 
 export interface PartitionedTurnTimeline {
-  /** All nodes before (and including) the final tool execution — thinking, tool calls, and interim prose. */
+  /** All non-prose execution nodes (thinking, exploration/browser groups, tool calls). */
   processNodes: TurnTimelineNode[];
-  /** Final user-facing answer prose (plus trailing error tool if the turn ended with an error and no prose). */
+  /** All user-facing assistant prose nodes (never folded into the process collapse). */
   finalNodes: TurnTimelineNode[];
   /** Compact summary metrics for rendering a collapsed process pill/card. */
   summary: TurnProcessSummary;
@@ -318,10 +318,29 @@ export function summarizeTimelineNodes(
   };
 }
 
+function isNonWorkTailTool(node: TurnTimelineNode): boolean {
+  if (node.kind !== 'tool') return false;
+  const name = normalizeToolName(node.tool.name);
+  return name === 'ask_user_question' || name === 'todo_write' || name === 'todo_read';
+}
+
+function isSubstantiveProse(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (trimmed.length >= 240) return true;
+  if (/\n\s*\n/.test(trimmed)) return true;
+  if (/^#{1,6}\s/m.test(trimmed)) return true;
+  if (/^\s*(?:[-*+]|\d+\.)\s/m.test(trimmed)) return true;
+  if (/```/.test(trimmed)) return true;
+  const nonEmptyLines = trimmed.split('\n').filter((l) => l.trim().length > 0);
+  return nonEmptyLines.length >= 3;
+}
+
 /**
  * Splits a turn's chronological timeline into:
- * - `processNodes`: thinking, tool executions, and interim prose leading up to the final response
- * - `finalNodes`: final user-facing prose (always surfaced outside any process collapse)
+ * - `processNodes`: thinking, tool execution steps, and brief 1-line transitional narration before work tools
+ * - `finalNodes`: all user-facing assistant prose (final answers, substantive multi-line/Markdown outputs,
+ *   and prose before/after trailing `ask_user_question` or `todo_write` calls — never folded or hidden)
  * - `summary`: step count, thinking duration, file diff stats, error flag, and pinned images
  *
  * Designed so both Web (auto-collapsing historical turns) and Mobile (live 2-step tail +
@@ -332,12 +351,17 @@ export function partitionTurnTimeline(
   options?: { streaming?: boolean },
 ): PartitionedTurnTimeline {
   let lastNonTextIdx = -1;
+  let lastWorkIdx = -1;
   let lastTextIdx = -1;
   for (let i = 0; i < nodes.length; i++) {
-    if (nodes[i].kind === 'text') {
+    const node = nodes[i];
+    if (node.kind === 'text') {
       lastTextIdx = i;
     } else {
       lastNonTextIdx = i;
+      if (!isNonWorkTailTool(node)) {
+        lastWorkIdx = i;
+      }
     }
   }
 
@@ -347,24 +371,29 @@ export function partitionTurnTimeline(
   if (lastNonTextIdx === -1) {
     // Pure prose turn — nothing to collapse
     finalNodes = nodes;
-  } else if (lastTextIdx > lastNonTextIdx) {
-    // Normal tool/thinking turn followed by final answer prose
-    processNodes = nodes.slice(0, lastNonTextIdx + 1);
-    finalNodes = nodes.slice(lastNonTextIdx + 1);
-  } else if (lastTextIdx >= 0) {
-    // Turn ended with tools/thinking after an earlier text block: keep the latest prose surfaced
-    // unless the turn is still streaming (when more output is coming after the active tool).
-    if (options?.streaming) {
-      processNodes = nodes;
-      finalNodes = [];
-    } else {
-      processNodes = nodes.filter((_, idx) => idx !== lastTextIdx);
-      finalNodes = [nodes[lastTextIdx]];
-    }
   } else {
-    // Turn has only thinking/tools and no prose at all
-    processNodes = nodes;
-    finalNodes = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      if (node.kind !== 'text') {
+        processNodes.push(node);
+        continue;
+      }
+      const afterWork = i > lastWorkIdx;
+      const substantive = isSubstantiveProse(node.text);
+      if (substantive || (afterWork && (!options?.streaming || i > lastNonTextIdx))) {
+        finalNodes.push(node);
+      } else {
+        processNodes.push(node);
+      }
+    }
+
+    // If a completed turn ended with a work tool after a short text block and produced no
+    // subsequent prose, still surface that latest text block outside the collapse.
+    if (finalNodes.length === 0 && !options?.streaming && lastTextIdx >= 0) {
+      const target = nodes[lastTextIdx];
+      processNodes = processNodes.filter((n) => n !== target);
+      finalNodes = [target];
+    }
   }
 
   const summary = summarizeTimelineNodes(processNodes, {

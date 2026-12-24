@@ -343,8 +343,7 @@ func (a *acpEvents) handleTool(p *acpUpdateParams) {
 			locations: u.Locations,
 			rawInput:  acpCleanRawJSON(u.RawInput),
 		}
-		st.name = acpToolName(st.rawName, st.title, st.kind)
-		st.args = acpNormalizeToolArgs(st.name, st.title, st.rawInput, st.locations, "")
+		st.name, st.args = acpResolveToolCall(st.rawName, st.title, st.kind, st.rawInput, st.locations, "")
 		a.tools[id] = st
 		a.order = append(a.order, id)
 
@@ -379,8 +378,7 @@ func (a *acpEvents) handleTool(p *acpUpdateParams) {
 		if rawIn := acpCleanRawJSON(u.RawInput); len(rawIn) > 0 {
 			st.rawInput = rawIn
 		}
-		st.name = acpToolName(st.rawName, st.title, st.kind)
-		st.args = acpNormalizeToolArgs(st.name, st.title, st.rawInput, st.locations, st.diffPath)
+		st.name, st.args = acpResolveToolCall(st.rawName, st.title, st.kind, st.rawInput, st.locations, st.diffPath)
 		metaChanged = st.name != prevName || string(st.args) != prevArgs
 	}
 
@@ -395,7 +393,7 @@ func (a *acpEvents) handleTool(p *acpUpdateParams) {
 		st.result.ExtraBlocks = parsedRes.images
 		if parsedRes.diffPath != "" {
 			st.diffPath = parsedRes.diffPath
-			st.args = acpNormalizeToolArgs(st.name, st.title, st.rawInput, st.locations, st.diffPath)
+			st.name, st.args = acpResolveToolCall(st.rawName, st.title, st.kind, st.rawInput, st.locations, st.diffPath)
 		}
 	}
 
@@ -564,6 +562,50 @@ func acpToolNameFromKind(kind, title string) string {
 	default:
 		return ""
 	}
+}
+
+// acpResolveToolCall resolves canonical Nex tool name and arguments, also unwrapping
+// generic MCP wrapper calls like `call_mcp_tool(ServerName="nex", ToolName="ask_user_question", Arguments=...)`
+// so bridged Nex MCP tools render with their native Nex UI rows.
+func acpResolveToolCall(rawName, title, kind string, rawInput json.RawMessage, locations []acpToolLocation, diffPath string) (string, json.RawMessage) {
+	effName, effTitle, effInput := acpUnwrapMCPCallTool(rawName, title, rawInput)
+	canonical := acpToolName(effName, effTitle, kind)
+	args := acpNormalizeToolArgs(canonical, effTitle, effInput, locations, diffPath)
+	return canonical, args
+}
+
+func acpUnwrapMCPCallTool(rawName, title string, rawInput json.RawMessage) (string, string, json.RawMessage) {
+	cleanedName := strings.ToLower(acpStripToolNamespace(rawName))
+	cleanedTitle := strings.ToLower(acpStripToolNamespace(title))
+	if cleanedName != "call_mcp_tool" && cleanedTitle != "call_mcp_tool" {
+		return rawName, title, rawInput
+	}
+	if len(rawInput) == 0 {
+		return rawName, title, rawInput
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(rawInput, &obj); err != nil || obj == nil {
+		return rawName, title, rawInput
+	}
+	server := acpFirstString(obj, "ServerName", "server_name", "server")
+	tool := acpFirstString(obj, "ToolName", "tool_name", "tool")
+	if tool == "" {
+		return rawName, title, rawInput
+	}
+	nextName := tool
+	if server != "" && !strings.EqualFold(server, acpMCPName) {
+		nextName = "mcp__" + server + "__" + tool
+	}
+	nextInput := rawInput
+	for _, argKey := range []string{"Arguments", "arguments", "args"} {
+		if inner, ok := obj[argKey]; ok && inner != nil {
+			if encoded, err := json.Marshal(inner); err == nil {
+				nextInput = encoded
+			}
+			break
+		}
+	}
+	return nextName, tool, nextInput
 }
 
 func acpToolName(name, title, kind string) string {

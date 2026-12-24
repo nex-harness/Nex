@@ -446,4 +446,126 @@ describe('ACP execution timeline parity with native Nex turns', () => {
       useNexStore.setState({ openFileInPreviewTab: originalOpenFile });
     }
   });
+
+  it('never folds earlier assistant prose into the collapsed process pill when a trailing tool call follows it', () => {
+    const sid = 'sess_acp_no_fold_prose';
+    const events: RawSessionEventRow[] = [
+      { session_id: sid, seq: 1, turn_idx: 1, event_type: 'agent_start', payload: {} },
+      {
+        session_id: sid,
+        seq: 2,
+        turn_idx: 1,
+        event_type: 'message_end',
+        payload: { message: { role: 'user', content: [{ type: 'text', text: 'Design share feature' }] } },
+      },
+      {
+        session_id: sid,
+        seq: 3,
+        turn_idx: 1,
+        event_type: 'message_end',
+        payload: {
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'tool_call', tool_call_id: 'r1', tool_name: 'read', arguments: { file_path: 'auth.go' } },
+            ],
+          },
+        },
+      },
+      {
+        session_id: sid,
+        seq: 4,
+        turn_idx: 1,
+        event_type: 'tool_execution_end',
+        payload: { tool_call_id: 'r1', tool_name: 'read', tool_result: { output: 'ok', is_error: false } },
+      },
+      {
+        session_id: sid,
+        seq: 5,
+        turn_idx: 1,
+        event_type: 'message_end',
+        payload: {
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: '四、关键安全与工程边界：这是完整的方案说明。' }],
+          },
+        },
+      },
+      {
+        session_id: sid,
+        seq: 6,
+        turn_idx: 1,
+        event_type: 'message_end',
+        payload: {
+          message: {
+            role: 'assistant',
+            content: [
+              {
+                type: 'tool_call',
+                tool_call_id: 'q1',
+                tool_name: 'ask_user_question',
+                arguments: { question: '链接分享你希望采用哪种架构路线？' },
+              },
+            ],
+          },
+        },
+      },
+      {
+        session_id: sid,
+        seq: 7,
+        turn_idx: 1,
+        event_type: 'tool_execution_end',
+        payload: { tool_call_id: 'q1', tool_name: 'ask_user_question', tool_result: { output: '', is_error: false } },
+      },
+      {
+        session_id: sid,
+        seq: 8,
+        turn_idx: 1,
+        event_type: 'message_end',
+        payload: {
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: '[1] (Recommended) 方案 A + B' }],
+          },
+        },
+      },
+      { session_id: sid, seq: 9, turn_idx: 1, event_type: 'agent_end', payload: { reason: 'completed' } },
+    ];
+
+    const stream = applySessionEvents(emptyStreamState(), 'run_1', events);
+    useNexStore.setState({
+      locale: 'zh-CN',
+      mainView: 'workspace',
+      activeSessionId: sid,
+      selectedRunnerId: 'run_1',
+      selectedWorkspacePath: '/ws',
+      preferences: { ...useNexStore.getState().preferences, expand_thinking: false },
+      sessions: [
+        {
+          id: sid,
+          runner_id: 'run_1',
+          title: 'No Fold Prose',
+          workspace_path: '/ws',
+          provider_id: 'acp:agy',
+          model_id: 'default',
+          status: 'idle',
+          created_at: 1000,
+          updated_at: 2000,
+        } as never,
+      ],
+      streams: { [sid]: stream },
+    });
+
+    render(<ConversationPane />);
+
+    // Process pill is collapsed by default
+    expect(screen.getByTestId('turn-process-toggle')).toBeTruthy();
+    expect(screen.queryByTestId('turn-process-expanded')).toBeNull();
+
+    // BOTH the design report written before ask_user_question AND the options written after it remain visible!
+    const proseBlocks = screen.getAllByTestId('assistant-prose');
+    expect(proseBlocks.length).toBe(2);
+    expect(proseBlocks[0].textContent).toContain('四、关键安全与工程边界：这是完整的方案说明');
+    expect(proseBlocks[1].textContent).toContain('[1] (Recommended) 方案 A + B');
+  });
 });
