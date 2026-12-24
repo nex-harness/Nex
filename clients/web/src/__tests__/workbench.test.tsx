@@ -1729,12 +1729,14 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     expect(screen.getByTestId('memory-model-select')).toBeTruthy();
     expect(screen.getByText('纯 Go 静态构建')).toBeTruthy();
 
-    // Expand inline Markdown preview on a memory card
+    // Clicking eye icon opens read-only Markdown preview modal (no inline accordion)
     fireEvent.click(screen.getByTestId('memory-preview-btn-mem_1'));
-    expect(screen.getByTestId('memory-rendered-preview-mem_1')).toBeTruthy();
+    expect(screen.getByTestId('memory-preview-modal')).toBeTruthy();
+    expect(screen.getByTestId('memory-preview-markdown')).toBeTruthy();
 
-    // Click edit on mem_1 -> opens modal prefilled with that memory and supports Edit/Preview tabs
-    fireEvent.click(screen.getByTestId('memory-edit-btn-mem_1'));
+    // Switching from preview modal to edit modal prefills that memory and supports Edit/Preview tabs
+    fireEvent.click(screen.getByTestId('memory-preview-to-edit-btn'));
+    expect(screen.queryByTestId('memory-preview-modal')).toBeNull();
     expect((screen.getByTestId('memory-title-input') as HTMLInputElement).value).toBe('纯 Go 静态构建');
     fireEvent.click(screen.getByTestId('memory-editor-tab-preview'));
     expect(screen.getByTestId('memory-editor-preview')).toBeTruthy();

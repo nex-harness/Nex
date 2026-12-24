@@ -1960,8 +1960,7 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
   const [anchorsInput, setAnchorsInput] = useState('');
   const [ttlDaysInput, setTtlDaysInput] = useState('');
 
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [cardViewMode, setCardViewMode] = useState<'rendered' | 'raw'>('rendered');
+  const [previewingMemory, setPreviewingMemory] = useState<(typeof memories)[number] | null>(null);
   const [filterStatus, setFilterStatus] = useState<'active' | 'dormant' | 'archived'>('active');
   const [filterScope, setFilterScope] = useState<'all' | 'global' | 'project'>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -1984,15 +1983,16 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
   }, [memories.length]);
 
   useEffect(() => {
-    if (!modalOpen) return;
+    if (!modalOpen && !previewingMemory) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setModalOpen(false);
+        if (modalOpen) setModalOpen(false);
+        if (previewingMemory) setPreviewingMemory(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modalOpen]);
+  }, [modalOpen, previewingMemory]);
 
   const enabledProviderIds = new Set(providers.filter((p) => p.enabled).map((p) => p.id));
   const selectableModels = models.filter((m) => enabledProviderIds.size === 0 || enabledProviderIds.has(m.provider_id));
@@ -2110,6 +2110,7 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
   };
 
   const startEdit = (m: (typeof memories)[number]) => {
+    setPreviewingMemory(null);
     setEditingId(m.id);
     setEditingWorkspacePath(m.workspace_path || '');
     setEditingProjectKey(m.project_key || '');
@@ -2152,8 +2153,8 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
     if (editingId === id) {
       closeModal();
     }
-    if (expandedId === id) {
-      setExpandedId(null);
+    if (previewingMemory?.id === id) {
+      setPreviewingMemory(null);
     }
     await refreshRegistries();
   };
@@ -2204,10 +2205,6 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
       (m.project_key || '').toLowerCase().includes(qLower)
     );
   });
-
-  const toggleExpand = (id: string) => {
-    setExpandedId((prev) => (prev === id ? null : id));
-  };
 
   return (
     <div className="space-y-6">
@@ -2378,7 +2375,7 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
         </div>
       </div>
 
-      {/* Saved Memories List with Expandable Markdown Preview */}
+      {/* Saved Memories List */}
       <SettingsGroupCard>
         {visibleMemories.length === 0 ? (
           <EmptyRow>
@@ -2390,188 +2387,117 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
             const vitalityPct = Math.round((typeof m.vitality === 'number' ? m.vitality : 1) * 100);
             const isRecoverable = st === 'dormant' || st === 'archived' || st === 'superseded';
             const isArchivedView = filterStatus === 'archived';
-            const isExpanded = expandedId === m.id;
             const remainingTtlDays =
               m.ttl_expires_at && m.ttl_expires_at > Date.now()
                 ? Math.max(1, Math.ceil((m.ttl_expires_at - Date.now()) / (24 * 60 * 60 * 1000)))
                 : 0;
 
             return (
-              <div key={m.id} data-testid={`memory-row-${m.id}`} className="px-5 py-3.5">
-                <div className="flex items-start justify-between gap-3">
-                  <button
-                    type="button"
-                    onClick={() => toggleExpand(m.id)}
-                    className="flex min-w-0 flex-1 items-start gap-2 text-left"
-                  >
-                    <ChevronRight
-                      className={`mt-1 size-3.5 shrink-0 text-foreground-subtlest transition-transform ${
-                        isExpanded ? 'rotate-90' : ''
-                      }`}
-                    />
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-ui-base font-medium text-foreground">{m.title}</span>
-                        {m.pinned ? <MetaBadge>{formatMsg(locale, 'capabilities.memoryPinned')}</MetaBadge> : null}
-                        <MetaBadge mono>{m.scope}</MetaBadge>
-                        <MetaBadge mono>{m.category}</MetaBadge>
-                        <MetaBadge mono>{formatMsg(locale, 'capabilities.memoryVitality', { pct: vitalityPct })}</MetaBadge>
-                        {(m.hit_count ?? 0) > 0 ? (
-                          <MetaBadge mono>{formatMsg(locale, 'capabilities.memoryHits', { count: m.hit_count ?? 0 })}</MetaBadge>
-                        ) : null}
-                        {(m.reinforce_count ?? 0) > 0 ? (
-                          <MetaBadge mono>{formatMsg(locale, 'capabilities.memoryReinforced', { count: m.reinforce_count ?? 0 })}</MetaBadge>
-                        ) : null}
-                        {remainingTtlDays > 0 ? (
-                          <MetaBadge mono>{formatMsg(locale, 'capabilities.memoryExpiresInDays', { days: remainingTtlDays })}</MetaBadge>
-                        ) : null}
-                        {m.stale_reason ? (
-                          <MetaBadge>{formatMsg(locale, 'capabilities.memoryStaleBadge', { reason: m.stale_reason })}</MetaBadge>
-                        ) : null}
-                        {m.superseded_by ? (
-                          <MetaBadge mono>{formatMsg(locale, 'capabilities.memorySupersededBy', { id: m.superseded_by })}</MetaBadge>
-                        ) : null}
-                      </div>
-                      {!isExpanded ? (
-                        <p className="line-clamp-2 text-ui-sm text-foreground-subtle">{m.content}</p>
+              <div key={m.id} data-testid={`memory-row-${m.id}`} className="flex items-start justify-between gap-3 px-5 py-3.5">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-ui-base font-medium text-foreground">{m.title}</span>
+                    {m.pinned ? <MetaBadge>{formatMsg(locale, 'capabilities.memoryPinned')}</MetaBadge> : null}
+                    <MetaBadge mono>{m.scope}</MetaBadge>
+                    <MetaBadge mono>{m.category}</MetaBadge>
+                    <MetaBadge mono>{formatMsg(locale, 'capabilities.memoryVitality', { pct: vitalityPct })}</MetaBadge>
+                    {(m.hit_count ?? 0) > 0 ? (
+                      <MetaBadge mono>{formatMsg(locale, 'capabilities.memoryHits', { count: m.hit_count ?? 0 })}</MetaBadge>
+                    ) : null}
+                    {(m.reinforce_count ?? 0) > 0 ? (
+                      <MetaBadge mono>{formatMsg(locale, 'capabilities.memoryReinforced', { count: m.reinforce_count ?? 0 })}</MetaBadge>
+                    ) : null}
+                    {remainingTtlDays > 0 ? (
+                      <MetaBadge mono>{formatMsg(locale, 'capabilities.memoryExpiresInDays', { days: remainingTtlDays })}</MetaBadge>
+                    ) : null}
+                    {m.stale_reason ? (
+                      <MetaBadge>{formatMsg(locale, 'capabilities.memoryStaleBadge', { reason: m.stale_reason })}</MetaBadge>
+                    ) : null}
+                    {m.superseded_by ? (
+                      <MetaBadge mono>{formatMsg(locale, 'capabilities.memorySupersededBy', { id: m.superseded_by })}</MetaBadge>
+                    ) : null}
+                  </div>
+                  <p className="line-clamp-2 text-ui-sm text-foreground-subtle">{m.content}</p>
+                  {m.project_key || m.workspace_path || (Array.isArray(m.anchors) && m.anchors.length > 0) ? (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-ui-xs text-foreground-subtlest">
+                      {m.project_key || m.workspace_path ? (
+                        <span className="truncate">{m.project_key || m.workspace_path}</span>
+                      ) : null}
+                      {Array.isArray(m.anchors) && m.anchors.length > 0 ? (
+                        <span className="truncate">anchors: {m.anchors.join(', ')}</span>
                       ) : null}
                     </div>
+                  ) : null}
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid={`memory-preview-btn-${m.id}`}
+                    onClick={() => setPreviewingMemory(m)}
+                    aria-label={formatMsg(locale, 'capabilities.memoryPreviewToggle')}
+                    title={formatMsg(locale, 'capabilities.memoryPreviewToggle')}
+                    className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground"
+                  >
+                    <Eye className="size-3.5" />
                   </button>
-                  <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => void togglePin(m)}
+                    aria-label={
+                      m.pinned
+                        ? formatMsg(locale, 'capabilities.memoryUnpin')
+                        : formatMsg(locale, 'capabilities.memoryPin')
+                    }
+                    title={
+                      m.pinned
+                        ? formatMsg(locale, 'capabilities.memoryUnpin')
+                        : formatMsg(locale, 'capabilities.memoryPin')
+                    }
+                    className={`flex size-7 items-center justify-center rounded-md transition-colors hover:bg-hover ${
+                      m.pinned ? 'text-brand-blue' : 'text-foreground-subtlest hover:text-foreground'
+                    }`}
+                  >
+                    <Pin className="size-3.5" />
+                  </button>
+                  {isRecoverable ? (
                     <button
                       type="button"
-                      data-testid={`memory-preview-btn-${m.id}`}
-                      onClick={() => toggleExpand(m.id)}
-                      aria-label={
-                        isExpanded
-                          ? formatMsg(locale, 'capabilities.memoryCollapsePreview')
-                          : formatMsg(locale, 'capabilities.memoryPreviewToggle')
-                      }
-                      title={
-                        isExpanded
-                          ? formatMsg(locale, 'capabilities.memoryCollapsePreview')
-                          : formatMsg(locale, 'capabilities.memoryPreviewToggle')
-                      }
-                      className={`flex size-7 items-center justify-center rounded-md transition-colors hover:bg-hover ${
-                        isExpanded ? 'text-brand-blue' : 'text-foreground-subtlest hover:text-foreground'
-                      }`}
-                    >
-                      <Eye className="size-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void togglePin(m)}
-                      aria-label={
-                        m.pinned
-                          ? formatMsg(locale, 'capabilities.memoryUnpin')
-                          : formatMsg(locale, 'capabilities.memoryPin')
-                      }
-                      title={
-                        m.pinned
-                          ? formatMsg(locale, 'capabilities.memoryUnpin')
-                          : formatMsg(locale, 'capabilities.memoryPin')
-                      }
-                      className={`flex size-7 items-center justify-center rounded-md transition-colors hover:bg-hover ${
-                        m.pinned ? 'text-brand-blue' : 'text-foreground-subtlest hover:text-foreground'
-                      }`}
-                    >
-                      <Pin className="size-3.5" />
-                    </button>
-                    {isRecoverable ? (
-                      <button
-                        type="button"
-                        onClick={() => void restoreMemory(m.id)}
-                        aria-label={formatMsg(locale, 'capabilities.memoryRestore')}
-                        title={formatMsg(locale, 'capabilities.memoryRestore')}
-                        className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground"
-                      >
-                        <RotateCcw className="size-3.5" />
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      data-testid={`memory-edit-btn-${m.id}`}
-                      onClick={() => startEdit(m)}
-                      aria-label={formatMsg(locale, 'capabilities.editMemory')}
-                      title={formatMsg(locale, 'capabilities.editMemory')}
+                      onClick={() => void restoreMemory(m.id)}
+                      aria-label={formatMsg(locale, 'capabilities.memoryRestore')}
+                      title={formatMsg(locale, 'capabilities.memoryRestore')}
                       className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground"
                     >
-                      <Pencil className="size-3.5" />
+                      <RotateCcw className="size-3.5" />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => void removeMemory(m.id, isArchivedView)}
-                      aria-label={
-                        isArchivedView
-                          ? formatMsg(locale, 'capabilities.memoryDeletePermanent')
-                          : formatMsg(locale, 'capabilities.deleteMemory')
-                      }
-                      title={
-                        isArchivedView
-                          ? formatMsg(locale, 'capabilities.memoryDeletePermanent')
-                          : formatMsg(locale, 'capabilities.deleteMemory')
-                      }
-                      className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-destructive-surface hover:text-destructive-surface-fg"
-                    >
-                      <Trash2 className="size-4" />
-                    </button>
-                  </div>
+                  ) : null}
+                  <button
+                    type="button"
+                    data-testid={`memory-edit-btn-${m.id}`}
+                    onClick={() => startEdit(m)}
+                    aria-label={formatMsg(locale, 'capabilities.editMemory')}
+                    title={formatMsg(locale, 'capabilities.editMemory')}
+                    className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground"
+                  >
+                    <Pencil className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void removeMemory(m.id, isArchivedView)}
+                    aria-label={
+                      isArchivedView
+                        ? formatMsg(locale, 'capabilities.memoryDeletePermanent')
+                        : formatMsg(locale, 'capabilities.deleteMemory')
+                    }
+                    title={
+                      isArchivedView
+                        ? formatMsg(locale, 'capabilities.memoryDeletePermanent')
+                        : formatMsg(locale, 'capabilities.deleteMemory')
+                    }
+                    className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-destructive-surface hover:text-destructive-surface-fg"
+                  >
+                    <Trash2 className="size-4" />
+                  </button>
                 </div>
-
-                {isExpanded ? (
-                  <div className="mt-3 space-y-2.5 border-t border-border/60 pt-3 pl-5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-ui-xs text-foreground-subtlest">
-                        <span>{m.id}</span>
-                        {m.project_key || m.workspace_path ? (
-                          <span className="break-all">{m.project_key || m.workspace_path}</span>
-                        ) : null}
-                        {Array.isArray(m.anchors) && m.anchors.length > 0 ? (
-                          <span className="break-all">anchors: {m.anchors.join(', ')}</span>
-                        ) : null}
-                      </div>
-                      <div className="inline-flex rounded-lg border border-border bg-surface p-0.5 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => setCardViewMode('rendered')}
-                          className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
-                            cardViewMode === 'rendered'
-                              ? 'bg-popover text-foreground shadow-xs'
-                              : 'text-foreground-subtle hover:text-foreground'
-                          }`}
-                        >
-                          {formatMsg(locale, 'capabilities.memoryRenderedView')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setCardViewMode('raw')}
-                          className={`rounded-md px-2 py-0.5 font-medium transition-colors ${
-                            cardViewMode === 'raw'
-                              ? 'bg-popover text-foreground shadow-xs'
-                              : 'text-foreground-subtle hover:text-foreground'
-                          }`}
-                        >
-                          {formatMsg(locale, 'capabilities.memoryRawView')}
-                        </button>
-                      </div>
-                    </div>
-
-                    {cardViewMode === 'rendered' ? (
-                      <div
-                        data-testid={`memory-rendered-preview-${m.id}`}
-                        className="max-h-96 overflow-y-auto rounded-lg border border-border bg-surface/60 px-4 py-3 text-ui-sm"
-                      >
-                        <MarkdownRenderer content={m.content} streaming={false} />
-                      </div>
-                    ) : (
-                      <HighlightedCode
-                        code={m.content}
-                        language="markdown"
-                        className="max-h-96 text-ui-xs"
-                      />
-                    )}
-                  </div>
-                ) : null}
               </div>
             );
           })
@@ -2635,6 +2561,89 @@ export function MemoriesSettingsSection({ onFlash }: { onFlash: (msg: string) =>
           </div>
         ) : null}
       </SettingsGroupCard>
+
+      {/* Read-only Markdown Preview Modal */}
+      {previewingMemory && (
+        <div
+          data-testid="memory-preview-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          onClick={() => setPreviewingMemory(null)}
+        >
+          <div
+            className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-border bg-popover shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-3.5">
+              <div className="min-w-0 space-y-1.5">
+                <h3 className="text-ui-base font-semibold text-foreground">{previewingMemory.title}</h3>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <MetaBadge mono>{previewingMemory.id}</MetaBadge>
+                  {previewingMemory.pinned ? <MetaBadge>{formatMsg(locale, 'capabilities.memoryPinned')}</MetaBadge> : null}
+                  <MetaBadge mono>{previewingMemory.scope}</MetaBadge>
+                  <MetaBadge mono>{previewingMemory.category}</MetaBadge>
+                  <MetaBadge mono>
+                    {formatMsg(locale, 'capabilities.memoryVitality', {
+                      pct: Math.round((typeof previewingMemory.vitality === 'number' ? previewingMemory.vitality : 1) * 100),
+                    })}
+                  </MetaBadge>
+                  {previewingMemory.ttl_expires_at && previewingMemory.ttl_expires_at > Date.now() ? (
+                    <MetaBadge mono>
+                      {formatMsg(locale, 'capabilities.memoryExpiresInDays', {
+                        days: Math.max(1, Math.ceil((previewingMemory.ttl_expires_at - Date.now()) / (24 * 60 * 60 * 1000))),
+                      })}
+                    </MetaBadge>
+                  ) : null}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewingMemory(null)}
+                aria-label={formatMsg(locale, 'common.close')}
+                className="flex size-7 shrink-0 items-center justify-center rounded-md text-foreground-subtle hover:bg-hover hover:text-foreground"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4 overflow-y-auto px-5 py-4">
+              <div data-testid="memory-preview-markdown" className="text-ui-sm">
+                <MarkdownRenderer content={previewingMemory.content} streaming={false} />
+              </div>
+              {previewingMemory.project_key ||
+              previewingMemory.workspace_path ||
+              (Array.isArray(previewingMemory.anchors) && previewingMemory.anchors.length > 0) ? (
+                <div className="space-y-1 border-t border-border/60 pt-3 font-mono text-ui-xs text-foreground-subtlest">
+                  {previewingMemory.project_key || previewingMemory.workspace_path ? (
+                    <div className="break-all">{previewingMemory.project_key || previewingMemory.workspace_path}</div>
+                  ) : null}
+                  {Array.isArray(previewingMemory.anchors) && previewingMemory.anchors.length > 0 ? (
+                    <div className="break-all">anchors: {previewingMemory.anchors.join(', ')}</div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
+              <button
+                type="button"
+                data-testid="memory-preview-to-edit-btn"
+                onClick={() => startEdit(previewingMemory)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-3.5 text-ui-sm text-foreground transition-colors hover:bg-hover"
+              >
+                <Pencil className="size-3.5" />
+                <span>{formatMsg(locale, 'capabilities.editMemory')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewingMemory(null)}
+                className="h-8 rounded-lg bg-primary px-3.5 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
+              >
+                {formatMsg(locale, 'common.close')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Create / Edit Memory Modal with Markdown Editor & Preview */}
       {modalOpen && (
