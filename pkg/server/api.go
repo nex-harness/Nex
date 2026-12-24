@@ -294,10 +294,12 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			prefs = store.DefaultUserPreferences()
 		}
+		prevModelsDevURL := strings.TrimSpace(prefs.ModelsDevURL)
 		if err := json.NewDecoder(r.Body).Decode(&prefs); err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
+		prefs.ModelsDevURL = strings.TrimSpace(prefs.ModelsDevURL)
 		if prefs.ChatMaxTurns < 0 {
 			prefs.ChatMaxTurns = 0
 		} else if prefs.ChatMaxTurns > 500 {
@@ -366,6 +368,9 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 		if err := s.store.SaveUserPreferences(r.Context(), prefs); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
+		}
+		if prefs.ModelsDevURL != prevModelsDevURL {
+			s.invalidateModelsCatalogCache()
 		}
 		s.syncBuiltinsFromPrefs(r.Context(), prefs)
 		if prefs.AutoArchiveAfterDays > 0 {
@@ -641,10 +646,18 @@ func (s *Server) handleModelsSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.BroadcastConfigSync(r.Context())
+	resolvedSourceURL := reqURL
+	if resolvedSourceURL == "" {
+		resolvedSourceURL = s.configuredModelsDevURL(r.Context())
+	}
+	if resolvedSourceURL == "" {
+		resolvedSourceURL = ai.DefaultModelsDevURL
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"synced":          len(filtered),
 		"synced_count":    len(filtered),
 		"total_catalog":   len(catalog),
+		"source_url":      resolvedSourceURL,
 		"fallback":        fallback,
 		"fallback_reason": fallbackReason,
 	})

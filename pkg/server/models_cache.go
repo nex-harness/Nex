@@ -14,8 +14,8 @@ import (
 const (
 	modelsDevCacheTTL      = 12 * time.Hour
 	modelsDevFetchTimeout  = 20 * time.Second
-	modelsDevLookupTimeout = 5 * time.Second
-	modelsDevFailCooldown  = 10 * time.Minute
+	modelsDevLookupTimeout = 12 * time.Second
+	modelsDevFailCooldown  = 3 * time.Minute
 	modelsDevCacheFileName = "models_dev_cache.json"
 )
 
@@ -90,6 +90,19 @@ func (s *Server) saveModelsCatalogToDisk(raw []byte) {
 	tmp := p + ".tmp"
 	if err := os.WriteFile(tmp, raw, 0o600); err == nil {
 		_ = os.Rename(tmp, p)
+	}
+}
+
+func (s *Server) invalidateModelsCatalogCache() {
+	s.modelsCache.mu.Lock()
+	s.modelsCache.catalog = nil
+	s.modelsCache.fetchedAt = time.Time{}
+	s.modelsCache.lastFailAt = time.Time{}
+	s.modelsCache.diskLoaded = false
+	s.modelsCache.mu.Unlock()
+
+	if p := s.modelsDevCachePath(); p != "" {
+		_ = os.Remove(p)
 	}
 }
 

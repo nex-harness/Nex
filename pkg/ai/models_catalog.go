@@ -418,9 +418,9 @@ func providerMatchPriority(providerID, preferredProviderID string) int {
 		return 0
 	}
 	switch p {
-	case "openai", "anthropic", "google", "deepseek", "zai", "xai", "mistral", "qwen", "moonshotai", "minimax", "cohere", "meta":
+	case "openai", "anthropic", "google", "deepseek", "zai", "zhipuai", "xai", "mistral", "qwen", "alibaba", "alibaba-cn", "moonshotai", "moonshotai-cn", "minimax", "minimax-cn", "volcengine", "xiaomi", "stepfun", "cohere", "meta":
 		return 1
-	case "google-vertex", "google-vertex-anthropic", "amazon-bedrock", "azure", "openrouter":
+	case "google-vertex", "google-vertex-anthropic", "amazon-bedrock", "azure", "openrouter", "siliconflow", "siliconflow-cn", "byteplus", "tencent-tokenhub":
 		return 2
 	case "github-copilot", "cloudflare-ai-gateway", "vercel", "fireworks-ai", "togetherai", "groq":
 		return 3

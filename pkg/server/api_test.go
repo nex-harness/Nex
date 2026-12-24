@@ -620,6 +620,93 @@ func TestModelsDevCatalogCacheSharedAcrossLookupAndFetchRemote(t *testing.T) {
 	}
 }
 
+func TestModelsDevURLChangeInvalidatesCacheAndCooldown(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/fail.json":
+			w.WriteHeader(http.StatusBadGateway)
+		case "/mirror-a.json":
+			_, _ = w.Write([]byte(`{
+				"openai": {
+					"id": "openai",
+					"models": {
+						"mirror-a-model": {
+							"id": "mirror-a-model",
+							"name": "Mirror A Model",
+							"limit": {"context": 256000, "output": 32768}
+						}
+					}
+				}
+			}`))
+		case "/mirror-b.json":
+			_, _ = w.Write([]byte(`{
+				"openai": {
+					"id": "openai",
+					"models": {
+						"mirror-b-model": {
+							"id": "mirror-b-model",
+							"name": "Mirror B Model",
+							"limit": {"context": 512000, "output": 65536}
+						}
+					}
+				}
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+
+	client := &http.Client{
+		Transport: rewriteModelsDevTransport{
+			modelsDevURL: upstream.URL + "/fail.json",
+			base:         upstream.Client().Transport,
+		},
+	}
+	_, ts, st := newTestServer(t, client)
+
+	// 1. Default endpoint fails -> triggers failure cooldown and falls back to embedded seed
+	rFail := postJSON(t, ts.URL+"/api/v1/models/lookup", map[string]string{"model_id": "mirror-a-model"})
+	if !strings.Contains(string(rFail), `"found":false`) {
+		t.Fatalf("expected miss while default URL failing, got %s", string(rFail))
+	}
+
+	// 2. Switching models_dev_url via /api/v1/preferences must immediately clear failure cooldown
+	reqA, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/preferences", strings.NewReader(
+		fmt.Sprintf(`{"models_dev_url":%q}`, upstream.URL+"/mirror-a.json"),
+	))
+	reqA.Header.Set("Content-Type", "application/json")
+	respA, err := http.DefaultClient.Do(reqA)
+	if err != nil || respA.StatusCode != http.StatusOK {
+		t.Fatalf("PUT preferences mirror-a failed: err=%v resp=%v", err, respA)
+	}
+	_ = respA.Body.Close()
+
+	rA := postJSON(t, ts.URL+"/api/v1/models/lookup", map[string]string{"model_id": "mirror-a-model"})
+	if !strings.Contains(string(rA), `"Mirror A Model"`) {
+		t.Fatalf("expected immediate fetch from mirror-a after preference change, got %s", string(rA))
+	}
+	if _, err := os.Stat(filepath.Join(st.DataDir(), modelsDevCacheFileName)); err != nil {
+		t.Fatalf("expected mirror-a disk cache written: %v", err)
+	}
+
+	// 3. Switching to mirror-b must invalidate both memory and disk cache immediately
+	reqB, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/preferences", strings.NewReader(
+		fmt.Sprintf(`{"models_dev_url":%q}`, upstream.URL+"/mirror-b.json"),
+	))
+	reqB.Header.Set("Content-Type", "application/json")
+	respB, err := http.DefaultClient.Do(reqB)
+	if err != nil || respB.StatusCode != http.StatusOK {
+		t.Fatalf("PUT preferences mirror-b failed: err=%v resp=%v", err, respB)
+	}
+	_ = respB.Body.Close()
+
+	rB := postJSON(t, ts.URL+"/api/v1/models/lookup", map[string]string{"model_id": "mirror-b-model"})
+	if !strings.Contains(string(rB), `"Mirror B Model"`) {
+		t.Fatalf("expected immediate fetch from mirror-b after cache invalidation, got %s", string(rB))
+	}
+}
+
 func TestGzipCompressionAndStaticAssetCacheHeaders(t *testing.T) {
 	st, err := store.Open(t.TempDir())
 	if err != nil {

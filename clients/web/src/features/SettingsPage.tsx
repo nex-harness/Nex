@@ -1442,10 +1442,123 @@ function ProvidersAndModelsSection({
     await refreshInitialData();
   };
 
+  const MODELS_DEV_PRESETS = [
+    {
+      id: 'official',
+      labelKey: 'settings.modelsDevPresetOfficial',
+      url: '',
+      displayUrl: 'https://models.dev/api.json',
+    },
+    {
+      id: 'jsdelivr-fastly',
+      labelKey: 'settings.modelsDevPresetFastly',
+      url: 'https://fastly.jsdelivr.net/gh/symfony/models-dev@main/models-dev.json',
+      displayUrl: 'https://fastly.jsdelivr.net/gh/symfony/models-dev@main/models-dev.json',
+    },
+    {
+      id: 'jsdelivr-gcore',
+      labelKey: 'settings.modelsDevPresetGcore',
+      url: 'https://gcore.jsdelivr.net/gh/symfony/models-dev@main/models-dev.json',
+      displayUrl: 'https://gcore.jsdelivr.net/gh/symfony/models-dev@main/models-dev.json',
+    },
+    {
+      id: 'jsdelivr-cdn',
+      labelKey: 'settings.modelsDevPresetJsdelivr',
+      url: 'https://cdn.jsdelivr.net/gh/symfony/models-dev@main/models-dev.json',
+      displayUrl: 'https://cdn.jsdelivr.net/gh/symfony/models-dev@main/models-dev.json',
+    },
+  ] as const;
+
+  type ModelsDevPresetId = (typeof MODELS_DEV_PRESETS)[number]['id'] | 'custom';
+
+  const detectModelsDevPreset = (rawUrl: string): ModelsDevPresetId => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed || trimmed === 'https://models.dev/api.json') return 'official';
+    const hit = MODELS_DEV_PRESETS.find((p) => p.url && p.url === trimmed);
+    return hit ? hit.id : 'custom';
+  };
+
+  const [modelsDevModalOpen, setModelsDevModalOpen] = useState(false);
+  const [modelsDevPreset, setModelsDevPreset] = useState<ModelsDevPresetId>(() =>
+    detectModelsDevPreset(preferences.models_dev_url || ''),
+  );
   const [modelsDevUrlDraft, setModelsDevUrlDraft] = useState(preferences.models_dev_url || '');
+  const [modelsDevSyncing, setModelsDevSyncing] = useState(false);
+  const [modelsDevSyncStatus, setModelsDevSyncStatus] = useState<{
+    tone: 'ok' | 'warn' | 'err';
+    text: string;
+  } | null>(null);
+
   useEffect(() => {
-    setModelsDevUrlDraft(preferences.models_dev_url || '');
+    const cur = preferences.models_dev_url || '';
+    setModelsDevUrlDraft(cur);
+    setModelsDevPreset(detectModelsDevPreset(cur));
   }, [preferences.models_dev_url]);
+
+  const openModelsDevModal = () => {
+    const cur = preferences.models_dev_url || '';
+    setModelsDevUrlDraft(cur);
+    setModelsDevPreset(detectModelsDevPreset(cur));
+    setModelsDevSyncStatus(null);
+    setModelsDevModalOpen(true);
+  };
+
+  const resolvedModelsDevURL = (): string => {
+    if (modelsDevPreset === 'custom') return modelsDevUrlDraft.trim();
+    const preset = MODELS_DEV_PRESETS.find((p) => p.id === modelsDevPreset);
+    return preset ? preset.url : '';
+  };
+
+  const saveModelsDevSource = async () => {
+    const nextUrl = resolvedModelsDevURL();
+    if (nextUrl !== (preferences.models_dev_url || '').trim()) {
+      await savePreferences({ models_dev_url: nextUrl });
+    }
+    setModelsDevModalOpen(false);
+    onFlash(formatMsg(locale, 'settings.modelsDevSourceSaved'));
+  };
+
+  const syncModelsDevCatalog = async () => {
+    setModelsDevSyncing(true);
+    setModelsDevSyncStatus(null);
+    try {
+      const nextUrl = resolvedModelsDevURL();
+      if (nextUrl !== (preferences.models_dev_url || '').trim()) {
+        await savePreferences({ models_dev_url: nextUrl });
+      }
+      const res = await apiFetch<{
+        synced?: number;
+        synced_count?: number;
+        total_catalog?: number;
+        fallback?: boolean;
+        fallback_reason?: string;
+      }>('/api/v1/models/sync', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      await refreshInitialData();
+      const syncedCount = res.synced_count ?? res.synced ?? 0;
+      const totalCatalog = res.total_catalog ?? syncedCount;
+      const text = res.fallback
+        ? formatMsg(locale, 'settings.modelsDevSyncFallbackDetail', {
+            total_catalog: totalCatalog,
+          })
+        : formatMsg(locale, 'settings.modelsDevSyncLoaded', {
+            total_catalog: totalCatalog,
+            synced_count: syncedCount,
+          });
+      setModelsDevSyncStatus({ tone: res.fallback ? 'warn' : 'ok', text });
+      onFlash(text);
+    } catch (e) {
+      const text = formatMsg(locale, 'settings.modelsDevSyncFailed', {
+        message: (e as Error).message,
+      });
+      setModelsDevSyncStatus({ tone: 'err', text });
+      onFlash(text);
+    } finally {
+      setModelsDevSyncing(false);
+    }
+  };
 
   const [providersTab, setProvidersTab] = useState<'chat' | 'acp' | 'image' | 'classifier' | 'voice'>('chat');
   const [draft, setDraft] = useState<ProviderDraft | null>(null);
@@ -1904,6 +2017,16 @@ function ProvidersAndModelsSection({
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
+              data-testid="settings-models-dev-source-btn"
+              onClick={openModelsDevModal}
+              title={formatMsg(locale, 'settings.modelsDevModalTitle')}
+              className="flex h-8 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-ui-sm font-medium text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+            >
+              <Database className="size-3.5" />
+              <span>{formatMsg(locale, 'settings.modelsDevSourceButton')}</span>
+            </button>
+            <button
+              type="button"
               onClick={startNewProvider}
               className="flex h-8 items-center gap-1 rounded-lg bg-primary px-3.5 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
             >
@@ -1959,25 +2082,6 @@ function ProvidersAndModelsSection({
         <VoiceInputSettingsCard onFlash={onFlash} />
       ) : (
       <>
-      <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5">
-        <span className="shrink-0 text-ui-xs font-medium text-foreground-subtle">
-          {formatMsg(locale, 'settings.modelsDevUrlLabel')}
-        </span>
-        <input
-          type="url"
-          data-testid="settings-models-dev-url"
-          value={modelsDevUrlDraft}
-          onChange={(e) => setModelsDevUrlDraft(e.target.value)}
-          onBlur={() => {
-            const trimmed = modelsDevUrlDraft.trim();
-            if (trimmed !== (preferences.models_dev_url || '').trim()) {
-              void savePreferences({ models_dev_url: trimmed });
-            }
-          }}
-          placeholder="https://models.dev/api.json"
-          className={`${settingsMonoInputClass} h-8 min-w-[240px] flex-1`}
-        />
-      </div>
       <div className="mt-4 grid grid-cols-1 overflow-hidden rounded-2xl border border-border bg-card md:grid-cols-[220px_minmax(0,1fr)]">
         {/* Left: custom providers */}
         <div className="space-y-1 border-b border-border p-3 md:border-r md:border-b-0">
@@ -2724,6 +2828,174 @@ function ProvidersAndModelsSection({
         </div>
       </div>
       </>
+      )}
+
+      {modelsDevModalOpen && (
+        <div
+          className="nex-dialog-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setModelsDevModalOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={formatMsg(locale, 'settings.modelsDevModalTitle')}
+            data-testid="settings-models-dev-modal"
+            className="nex-dialog-content flex w-full max-w-lg flex-col rounded-2xl border border-border bg-card p-5 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-ui-lg font-semibold text-foreground">
+                  {formatMsg(locale, 'settings.modelsDevModalTitle')}
+                </h3>
+                <p className="mt-1 text-ui-xs text-foreground-subtle">
+                  {formatMsg(locale, 'settings.modelsDevModalDesc')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModelsDevModalOpen(false)}
+                className="rounded-md px-2 py-1 text-ui-sm text-foreground-subtle hover:bg-hover"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-2">
+              {MODELS_DEV_PRESETS.map((preset) => {
+                const selected = modelsDevPreset === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-testid={`settings-models-dev-preset-${preset.id}`}
+                    onClick={() => {
+                      setModelsDevPreset(preset.id);
+                      setModelsDevUrlDraft(preset.url);
+                      setModelsDevSyncStatus(null);
+                    }}
+                    className={`flex w-full items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                      selected
+                        ? 'border-primary bg-primary/5'
+                        : 'border-border bg-surface/40 hover:bg-hover/50'
+                    }`}
+                  >
+                    <span
+                      className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border ${
+                        selected ? 'border-primary bg-primary text-primary-foreground' : 'border-border'
+                      }`}
+                    >
+                      {selected ? <Check className="size-2.5" /> : null}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-ui-sm font-medium text-foreground">
+                        {formatMsg(locale, preset.labelKey)}
+                      </div>
+                      <div className="mt-0.5 truncate font-mono text-ui-2xs text-foreground-subtlest">
+                        {preset.displayUrl}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+
+              <div
+                className={`rounded-xl border px-3 py-2.5 transition-colors ${
+                  modelsDevPreset === 'custom'
+                    ? 'border-primary bg-primary/5'
+                    : 'border-border bg-surface/40 hover:bg-hover/50'
+                }`}
+              >
+                <button
+                  type="button"
+                  data-testid="settings-models-dev-preset-custom"
+                  onClick={() => {
+                    setModelsDevPreset('custom');
+                    setModelsDevSyncStatus(null);
+                  }}
+                  className="flex w-full items-center gap-2.5 text-left"
+                >
+                  <span
+                    className={`flex size-4 shrink-0 items-center justify-center rounded-full border ${
+                      modelsDevPreset === 'custom'
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-border'
+                    }`}
+                  >
+                    {modelsDevPreset === 'custom' ? <Check className="size-2.5" /> : null}
+                  </span>
+                  <span className="text-ui-sm font-medium text-foreground">
+                    {formatMsg(locale, 'settings.modelsDevPresetCustom')}
+                  </span>
+                </button>
+                {modelsDevPreset === 'custom' && (
+                  <input
+                    type="url"
+                    data-testid="settings-models-dev-url"
+                    value={modelsDevUrlDraft}
+                    onChange={(e) => setModelsDevUrlDraft(e.target.value)}
+                    placeholder="https://models.dev/api.json"
+                    className={`${settingsMonoInputClass} mt-2.5 h-8 w-full`}
+                  />
+                )}
+              </div>
+            </div>
+
+            <p className="mt-3 text-ui-xs text-foreground-subtlest">
+              {formatMsg(locale, 'settings.modelsDevMirrorHint')}
+            </p>
+
+            {modelsDevSyncStatus && (
+              <div
+                data-testid="settings-models-dev-sync-status"
+                className={`mt-3 rounded-lg border px-3 py-2 text-ui-xs ${
+                  modelsDevSyncStatus.tone === 'ok'
+                    ? 'border-success/30 bg-success/10 text-success'
+                    : modelsDevSyncStatus.tone === 'warn'
+                      ? 'border-warning/30 bg-warning/10 text-warning'
+                      : 'border-destructive/30 bg-destructive-surface text-destructive-surface-fg'
+                }`}
+              >
+                {modelsDevSyncStatus.text}
+              </div>
+            )}
+
+            <div className="mt-4 flex items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                data-testid="settings-models-dev-sync-btn"
+                disabled={modelsDevSyncing}
+                onClick={() => void syncModelsDevCatalog()}
+                className="flex h-8 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
+              >
+                <RefreshCw className={`size-3.5 ${modelsDevSyncing ? 'animate-spin' : ''}`} />
+                <span>
+                  {modelsDevSyncing
+                    ? formatMsg(locale, 'settings.modelsDevSyncing')
+                    : formatMsg(locale, 'settings.modelsDevSyncNow')}
+                </span>
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setModelsDevModalOpen(false)}
+                  className="h-8 rounded-lg border border-border px-3 text-ui-sm text-foreground-subtle hover:bg-hover hover:text-foreground"
+                >
+                  {formatMsg(locale, 'common.cancel')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="settings-models-dev-save-btn"
+                  onClick={() => void saveModelsDevSource()}
+                  className="h-8 rounded-lg bg-primary px-3.5 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
+                >
+                  {formatMsg(locale, 'common.save')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </>
   );

@@ -340,8 +340,13 @@ func TestProviderErrorAndCancellation(t *testing.T) {
 
 func TestModelsCatalogAndPricing(t *testing.T) {
 	seed, err := EmbeddedModelsCatalog()
-	if err != nil || len(seed) < 5 {
+	if err != nil || len(seed) < 100 {
 		t.Fatalf("EmbeddedModelsCatalog failed: len=%d err=%v", len(seed), err)
+	}
+	for _, wantID := range []string{"claude-sonnet-4-5", "claude-opus-4-6", "gpt-5", "gemini-4-neon", "deepseek-v4-pro"} {
+		if _, ok := LookupModelMeta(seed, wantID); !ok {
+			t.Fatalf("expected embedded seed to include %q", wantID)
+		}
 	}
 
 	sampleModelsDev := []byte(`{
