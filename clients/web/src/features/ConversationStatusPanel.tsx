@@ -103,6 +103,7 @@ export function useConversationStatusPanelAutoCollapsed(): boolean {
   const stream = useNexStore((s) => (s.activeSessionId ? s.streams[s.activeSessionId] : undefined));
   const childSessionsByParent = useNexStore((s) => s.childSessionsByParent);
   const gitSummary = useNexStore((s) => s.gitSummary);
+  const selectedWorkspacePath = useNexStore((s) => s.selectedWorkspacePath);
   const bottomTerminals = useNexStore((s) => s.bottomTerminals);
   const rightTabs = useNexStore((s) => s.rightTabs);
 
@@ -129,6 +130,7 @@ export function useConversationStatusPanelHasContent(): boolean {
   const childSessionsByParent = useNexStore((s) => s.childSessionsByParent);
   const models = useNexStore((s) => s.models);
   const gitSummary = useNexStore((s) => s.gitSummary);
+  const selectedWorkspacePath = useNexStore((s) => s.selectedWorkspacePath);
   const bottomTerminals = useNexStore((s) => s.bottomTerminals);
   const rightTabs = useNexStore((s) => s.rightTabs);
 
@@ -197,6 +199,7 @@ export function ConversationStatusPanel({
   const childSessionsByParent = useNexStore((s) => s.childSessionsByParent);
   const models = useNexStore((s) => s.models);
   const gitSummary = useNexStore((s) => s.gitSummary);
+  const selectedWorkspacePath = useNexStore((s) => s.selectedWorkspacePath);
   const bottomTerminals = useNexStore((s) => s.bottomTerminals);
   const rightTabs = useNexStore((s) => s.rightTabs);
   const openRightTab = useNexStore((s) => s.openRightTab);
@@ -211,14 +214,27 @@ export function ConversationStatusPanel({
   const abortActiveSession = useNexStore((s) => s.abortActiveSession);
   const stopBackgroundTask = useNexStore((s) => s.stopBackgroundTask);
 
-  const [internalMode, setInternalMode] = useState<StatusPanelMode>('auto');
-  const mode = controlledMode ?? internalMode;
+  const sessionKey = activeSessionId || '__draft__';
+  const [internalModeBySession, setInternalModeBySession] = useState<Record<string, StatusPanelMode>>({});
+  const mode = controlledMode ?? (internalModeBySession[sessionKey] ?? 'auto');
   const setMode = useCallback(
     (next: StatusPanelMode) => {
-      if (onModeChange) onModeChange(next);
-      else setInternalMode(next);
+      if (onModeChange) {
+        onModeChange(next);
+        return;
+      }
+      setInternalModeBySession((prev) => {
+        if ((prev[sessionKey] ?? 'auto') === next) return prev;
+        if (next === 'auto') {
+          if (!(sessionKey in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[sessionKey];
+          return copy;
+        }
+        return { ...prev, [sessionKey]: next };
+      });
     },
-    [onModeChange],
+    [onModeChange, sessionKey],
   );
 
   const [menuOpen, setMenuOpen] = useState(false);
@@ -229,7 +245,11 @@ export function ConversationStatusPanel({
   const [, setTick] = useState(0);
   const panelRef = useRef<HTMLElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const prevGitChangesRef = useRef(0);
+  const prevGitChangesRef = useRef<{ sessionId: string; workspaceKey: string; changes: number }>({
+    sessionId: '',
+    workspaceKey: '',
+    changes: 0,
+  });
   const terminalSeenRef = useRef<Record<string, number>>({});
   const bashSeenRef = useRef<Record<string, number>>({});
   const defaultCommitPrompt =
@@ -428,12 +448,18 @@ export function ConversationStatusPanel({
 
   useEffect(() => {
     const changes = (gitSummary?.additions || 0) + (gitSummary?.deletions || 0);
+    const workspaceKey = `${selectedWorkspacePath}::${gitSummary?.branch || ''}`;
     const prev = prevGitChangesRef.current;
-    prevGitChangesRef.current = changes;
-    if (autoExpand && mode === 'mini' && changes > prev) {
+    prevGitChangesRef.current = { sessionId: activeSessionId, workspaceKey, changes };
+    // Never auto-expand due to switching sessions or workspaces — only when new
+    // git changes arrive inside the same active conversation & workspace.
+    if (prev.sessionId !== activeSessionId || prev.workspaceKey !== workspaceKey) {
+      return;
+    }
+    if (autoExpand && mode === 'mini' && changes > prev.changes) {
       setMode('auto');
     }
-  }, [gitSummary?.additions, gitSummary?.deletions, autoExpand, mode, setMode]);
+  }, [activeSessionId, selectedWorkspacePath, gitSummary?.branch, gitSummary?.additions, gitSummary?.deletions, autoExpand, mode, setMode]);
 
   if (!activeSessionId || !(hasGit || hasGoal || hasProgress || hasTerminals || hasAgents || hasPlugins)) return null;
 

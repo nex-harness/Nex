@@ -5102,7 +5102,24 @@ export function ConversationPane() {
   const [activeTurnId, setActiveTurnId] = useState('');
   const [visibleTurnLimit, setVisibleTurnLimit] = useState(INITIAL_VISIBLE_TURNS);
   const [pendingJumpId, setPendingJumpId] = useState('');
-  const [statusPanelMode, setStatusPanelMode] = useState<StatusPanelMode>('auto');
+  const [statusPanelModeBySession, setStatusPanelModeBySession] = useState<Record<string, StatusPanelMode>>({});
+  const statusPanelSessionKey = activeSessionId || '__draft__';
+  const statusPanelMode: StatusPanelMode = statusPanelModeBySession[statusPanelSessionKey] ?? 'auto';
+  const setStatusPanelMode = useCallback(
+    (next: StatusPanelMode) => {
+      setStatusPanelModeBySession((prev) => {
+        if ((prev[statusPanelSessionKey] ?? 'auto') === next) return prev;
+        if (next === 'auto') {
+          if (!(statusPanelSessionKey in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[statusPanelSessionKey];
+          return copy;
+        }
+        return { ...prev, [statusPanelSessionKey]: next };
+      });
+    },
+    [statusPanelSessionKey],
+  );
   const [timelineHeight, setTimelineHeight] = useState(0);
   const [stageMinHeight, setStageMinHeight] = useState(0);
   const [stageSessionId, setStageSessionId] = useState('');
