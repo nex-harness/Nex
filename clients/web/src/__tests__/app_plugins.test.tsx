@@ -1980,8 +1980,12 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
       expect(deletedSourceIds).toContain('src-mirror');
     });
 
-    // Switch to Runner Path mode and add a runner:// source
+    // Switch to Runner Path mode, verify custom Runner pill picker & DirectoryBrowserModal trigger, and add a runner:// source
     fireEvent.click(screen.getByTestId('app-plugins-source-mode-runner'));
+    expect(screen.getByTestId('app-plugins-source-runner-picker')).toBeTruthy();
+    expect(screen.getByTestId('app-plugins-source-runner-pill-dev-mac')).toBeTruthy();
+    expect(screen.getByTestId('app-plugins-source-browse-dir-btn')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('app-plugins-source-runner-pill-dev-mac'));
     fireEvent.change(screen.getByTestId('app-plugins-source-runner-path-input'), {
       target: { value: '~/Developer/Projects/nex-plugins' },
     });
