@@ -68,9 +68,14 @@ func (s *Server) runRunnerLatencyProbe(ctx context.Context, runnerID string, rc 
 		}
 		if err != nil {
 			// Evict it so prompts are never written into a black hole and the Runner
-			// reconnects cleanly.
+			// reconnects cleanly. If this runner was attached over a Server -> Runner
+			// reverse-dial tunnel, recycle that tunnel immediately so VPN / route
+			// changes recover without waiting for yamux keepalive expiry.
 			if ctx.Err() == nil {
 				_ = rc.ws.CloseNow()
+				if rc.reverseTargetID != "" && s.reverseDial != nil {
+					s.reverseDial.NotifyTunnelUnhealthy(rc.reverseTargetID, rc.connectedAt)
+				}
 			}
 			return
 		}

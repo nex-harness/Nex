@@ -17,11 +17,19 @@ import (
 	"github.com/nex-harness/nex/pkg/store"
 )
 
+const (
+	defaultReverseRunnerWatchdogInterval = 5 * time.Second
+	defaultReverseRunnerOfflineGrace     = 15 * time.Second
+	defaultReverseWakeMinSessionAge      = 2 * time.Second
+)
+
 type reverseDialWorker struct {
-	targetID    string
-	cancel      context.CancelFunc
-	reconnectCh chan struct{}
-	done        chan struct{}
+	targetID        string
+	cancel          context.CancelFunc
+	reconnectCh     chan struct{}
+	done            chan struct{}
+	sessCancel      context.CancelFunc
+	sessConnectedAt time.Time
 }
 
 type reverseDialRuntimeState struct {
@@ -44,6 +52,32 @@ type reverseDialManager struct {
 	states  map[string]reverseDialRuntimeState
 	started bool
 	closed  bool
+
+	// Optional overrides for deterministic tests; zero values fall back to defaults.
+	runnerWatchdogInterval time.Duration
+	runnerOfflineGrace     time.Duration
+	wakeMinSessionAge      time.Duration
+}
+
+func (m *reverseDialManager) effectiveRunnerWatchdogInterval() time.Duration {
+	if m.runnerWatchdogInterval > 0 {
+		return m.runnerWatchdogInterval
+	}
+	return defaultReverseRunnerWatchdogInterval
+}
+
+func (m *reverseDialManager) effectiveRunnerOfflineGrace() time.Duration {
+	if m.runnerOfflineGrace > 0 {
+		return m.runnerOfflineGrace
+	}
+	return defaultReverseRunnerOfflineGrace
+}
+
+func (m *reverseDialManager) effectiveWakeMinSessionAge() time.Duration {
+	if m.wakeMinSessionAge > 0 {
+		return m.wakeMinSessionAge
+	}
+	return defaultReverseWakeMinSessionAge
 }
 
 func newReverseDialManager(s *Server) *reverseDialManager {
@@ -160,13 +194,41 @@ func (m *reverseDialManager) ReconnectNow(ctx context.Context, targetID string) 
 	return nil
 }
 
+// NotifyTunnelUnhealthy tears down the active reverse-dial session for targetID when a
+// runner WebSocket running over that tunnel fails keepalive/liveness probes (e.g., VPN
+// connect/disconnect black-holing the TCP flow). The wsConnectedAt timestamp guards against
+// accidentally tearing down a freshly-established replacement tunnel.
+func (m *reverseDialManager) NotifyTunnelUnhealthy(targetID string, wsConnectedAt time.Time) {
+	targetID = strings.TrimSpace(targetID)
+	if targetID == "" {
+		return
+	}
+	var cancelSess context.CancelFunc
+	m.mu.Lock()
+	if !m.closed {
+		w := m.workers[targetID]
+		if w != nil && w.sessCancel != nil && !w.sessConnectedAt.IsZero() {
+			if wsConnectedAt.IsZero() || !w.sessConnectedAt.After(wsConnectedAt) {
+				cancelSess = w.sessCancel
+			}
+		}
+	}
+	m.mu.Unlock()
+	if cancelSess != nil {
+		log.Printf("nex-server: reverse-dial target %s runner WebSocket probe failed; recycling tunnel to auto-reconnect", targetID)
+		cancelSess()
+	}
+}
+
 // WakeTarget nudges an existing reverse-dial worker to retry immediately without
-// tearing down a healthy tunnel, or starts a worker if none exists. This is the
+// tearing down a freshly-established tunnel, recycles a stale/wedged "connected"
+// tunnel whose runner is offline, or starts a worker if none exists. This is the
 // preferred on-demand trigger from prompt/control dispatch paths.
 func (m *reverseDialManager) WakeTarget(target store.ReverseDialTargetRecord) {
 	if !target.Enabled || strings.TrimSpace(target.DialAddr) == "" {
 		return
 	}
+	var cancelStale context.CancelFunc
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -175,7 +237,16 @@ func (m *reverseDialManager) WakeTarget(target store.ReverseDialTargetRecord) {
 	w := m.workers[target.ID]
 	alive := w != nil && !chanClosed(w.done)
 	if alive {
+		st := m.states[target.ID]
+		if st.Status == "connected" && w.sessCancel != nil && !w.sessConnectedAt.IsZero() &&
+			time.Since(w.sessConnectedAt) >= m.effectiveWakeMinSessionAge() {
+			cancelStale = w.sessCancel
+		}
 		m.mu.Unlock()
+		if cancelStale != nil {
+			log.Printf("nex-server: reverse-dial target %s is connected while runner is offline; recycling tunnel on wake", target.ID)
+			cancelStale()
+		}
 		select {
 		case w.reconnectCh <- struct{}{}:
 		default:
@@ -252,7 +323,13 @@ func (m *reverseDialManager) dialLoop(ctx context.Context, w *reverseDialWorker,
 		attemptStart := time.Now()
 		connectedAt := int64(0)
 
-		err = remote.DialReverseRunnerTunnel(ctx, remote.ReverseDialOptions{
+		sessCtx, sessCancel := context.WithCancel(ctx)
+		m.mu.Lock()
+		w.sessCancel = sessCancel
+		w.sessConnectedAt = time.Time{}
+		m.mu.Unlock()
+
+		err = remote.DialReverseRunnerTunnel(sessCtx, remote.ReverseDialOptions{
 			DialAddr:         target.DialAddr,
 			ExpectedRunnerFP: target.ExpectedFP,
 			Token:            secret,
@@ -261,25 +338,55 @@ func (m *reverseDialManager) dialLoop(ctx context.Context, w *reverseDialWorker,
 			Handler:          m.srv.Handler(),
 			TargetID:         target.ID,
 			OnConnected: func(meta remote.ReverseTunnelMeta) {
-				now := time.Now().UnixMilli()
+				nowTime := time.Now()
+				now := nowTime.UnixMilli()
 				connectedAt = now
 				latency := time.Since(attemptStart).Milliseconds()
 				if latency < 0 {
 					latency = 0
 				}
+				m.mu.Lock()
+				if m.workers[targetID] == w {
+					w.sessConnectedAt = nowTime
+				}
+				m.mu.Unlock()
 				// TOFU pin runner Ed25519 fingerprint on first verified connection (if expected_fp is empty).
 				_ = m.srv.store.PinReverseDialTargetIdentity(context.Background(), target.ID, meta.RunnerID, meta.RunnerFP)
 				m.setStatus(target.ID, "connected", "", now, latency)
 				log.Printf("nex-server: reverse-dial connected to %s (target=%s runner=%s fp=%s)", target.DialAddr, target.ID, meta.RunnerID, remote.ShortFingerprint(meta.RunnerFP))
+
+				// Guard against silent tunnel/WS desync (e.g., VPN switch leaves a tunnel
+				// claiming "connected" while the Runner WebSocket is offline): if the
+				// bound runner stays offline past the grace window, recycle the tunnel so
+				// the Runner's loopback proxy drops any stale session and reconnects.
+				watchRunnerID := strings.TrimSpace(meta.RunnerID)
+				if watchRunnerID == "" {
+					watchRunnerID = strings.TrimSpace(target.RunnerID)
+				}
+				if watchRunnerID != "" {
+					go m.watchRunnerLiveness(sessCtx, sessCancel, target.ID, target.DialAddr, watchRunnerID)
+				}
 			},
 		})
+		sessRecycled := sessCtx.Err() != nil && ctx.Err() == nil
+		sessCancel()
+		m.mu.Lock()
+		if m.workers[targetID] == w {
+			w.sessCancel = nil
+			w.sessConnectedAt = time.Time{}
+		}
+		m.mu.Unlock()
+
 		if ctx.Err() != nil {
 			return
 		}
 		if connectedAt > 0 && time.Since(attemptStart) > 5*time.Second {
 			backoff = 200 * time.Millisecond
 		}
-		if err != nil {
+		if sessRecycled {
+			backoff = 200 * time.Millisecond
+			m.setStatus(targetID, "connecting", "tunnel recycled; reconnecting", 0, -1)
+		} else if err != nil {
 			m.setStatus(targetID, "error", err.Error(), 0, -1)
 		} else {
 			m.setStatus(targetID, "connecting", "tunnel closed; reconnecting", 0, -1)
@@ -297,6 +404,41 @@ func (m *reverseDialManager) dialLoop(ctx context.Context, w *reverseDialWorker,
 			}
 		case <-ctx.Done():
 			return
+		}
+	}
+}
+
+// watchRunnerLiveness ensures a connected reverse-dial tunnel cannot stay permanently
+// wedged in "connected" while its bound runner WebSocket is offline (e.g., after a VPN
+// toggle or stream drop). Once the runner has been offline continuously for
+// runnerOfflineGrace, it cancels the tunnel session so dialLoop immediately redials.
+func (m *reverseDialManager) watchRunnerLiveness(
+	sessCtx context.Context,
+	sessCancel context.CancelFunc,
+	targetID, dialAddr, runnerID string,
+) {
+	ticker := time.NewTicker(m.effectiveRunnerWatchdogInterval())
+	defer ticker.Stop()
+
+	var offlineSince time.Time
+	for {
+		select {
+		case <-sessCtx.Done():
+			return
+		case <-ticker.C:
+			if m.srv.isRunnerOnline(runnerID) {
+				offlineSince = time.Time{}
+				continue
+			}
+			now := time.Now()
+			if offlineSince.IsZero() {
+				offlineSince = now
+			}
+			if now.Sub(offlineSince) >= m.effectiveRunnerOfflineGrace() {
+				log.Printf("nex-server: reverse-dial target %s (%s) tunnel is connected but runner %s remained offline for %s; recycling tunnel to auto-reconnect", targetID, dialAddr, runnerID, now.Sub(offlineSince).Round(time.Second))
+				sessCancel()
+				return
+			}
 		}
 	}
 }

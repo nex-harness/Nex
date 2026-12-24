@@ -13,6 +13,7 @@ import (
 	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/appplugin"
 	"github.com/nex-harness/nex/pkg/protocol"
+	"github.com/nex-harness/nex/pkg/remote"
 	"github.com/nex-harness/nex/pkg/store"
 )
 
@@ -91,20 +92,39 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 	s.evaluateRunnerUpdate(ctx, meta)
 	s.setRunnerRuntimeMeta(meta)
 
-	rc := &runnerConn{id: hello.RunnerID, ws: ws, ready: make(chan struct{})}
+	var reverseTargetID string
+	if peerInfo, ok := remote.PeerFromContext(r.Context()); ok && peerInfo.Transport == "reverse_dial" {
+		reverseTargetID = strings.TrimSpace(peerInfo.DeviceID)
+	}
+	rc := &runnerConn{
+		id:              hello.RunnerID,
+		ws:              ws,
+		reverseTargetID: reverseTargetID,
+		connectedAt:     time.Now(),
+		ready:           make(chan struct{}),
+	}
+	var replacedRC *runnerConn
 	s.mu.Lock()
+	if prev := s.runners[hello.RunnerID]; prev != nil && prev != rc {
+		prev.evicted = true
+		replacedRC = prev
+	}
 	s.runners[hello.RunnerID] = rc
 	s.mu.Unlock()
+	if replacedRC != nil && replacedRC.ws != nil {
+		_ = replacedRC.ws.CloseNow()
+	}
 	s.onRunnerConnectedTeamTasks(hello.RunnerID)
 
 	defer func() {
 		s.mu.Lock()
 		evicted := rc.evicted
-		if s.runners[hello.RunnerID] == rc {
+		stillCurrent := s.runners[hello.RunnerID] == rc
+		if stillCurrent {
 			delete(s.runners, hello.RunnerID)
 		}
 		s.mu.Unlock()
-		if evicted {
+		if evicted || !stillCurrent {
 			return
 		}
 		s.onRunnerDisconnectedTeamTasks(hello.RunnerID)

@@ -37,8 +37,8 @@ const (
 func reverseYamuxConfig() *yamux.Config {
 	cfg := yamuxConfig()
 	cfg.MaxStreamWindowSize = ReverseYamuxStreamWindow
-	cfg.KeepAliveInterval = 30 * time.Second
-	cfg.ConnectionWriteTimeout = 60 * time.Second
+	cfg.KeepAliveInterval = 10 * time.Second
+	cfg.ConnectionWriteTimeout = 15 * time.Second
 	return cfg
 }
 

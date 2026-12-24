@@ -56,10 +56,12 @@ type Config struct {
 }
 
 type runnerConn struct {
-	id      string
-	ws      *websocket.Conn
-	sendMu  sync.Mutex
-	evicted bool
+	id              string
+	ws              *websocket.Conn
+	sendMu          sync.Mutex
+	evicted         bool
+	reverseTargetID string
+	connectedAt     time.Time
 	// ready is closed once runner.welcome has been written; dispatch paths wait on it
 	// so no session/control frame is sent ahead of welcome.
 	ready chan struct{}

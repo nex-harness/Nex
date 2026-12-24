@@ -11,10 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/nex-harness/nex/pkg/ai"
+	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/remote"
 	"github.com/nex-harness/nex/pkg/runner"
 	"github.com/nex-harness/nex/pkg/store"
@@ -381,4 +384,158 @@ func TestReverseDial_RESTAPI_And_DeployScripts(t *testing.T) {
 	}
 
 	_ = ctx
+}
+
+func TestReverseDial_RecyclesConnectedTunnelWhenRunnerRemainsOffline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	srv, err := New(Config{
+		Store:         st,
+		PairingSecret: "watchdog-secret",
+		Version:       "0.13.5",
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	defer srv.Close()
+
+	srv.reverseDial.runnerWatchdogInterval = 30 * time.Millisecond
+	srv.reverseDial.runnerOfflineGrace = 100 * time.Millisecond
+	srv.reverseDial.wakeMinSessionAge = 50 * time.Millisecond
+
+	serverID := srv.RemoteManager().Identity()
+	runnerDir := t.TempDir()
+	runnerIdentity, err := remote.LoadOrCreateIdentity(filepath.Join(runnerDir, "remote_identity.json"), "run_watchdog_1")
+	if err != nil {
+		t.Fatalf("LoadOrCreateIdentity: %v", err)
+	}
+
+	var sessionCount atomic.Int32
+	proxy, err := remote.NewReverseLoopbackProxy(runnerIdentity, remote.ReverseLoopbackOptions{
+		RunnerID:         "run_watchdog_1",
+		ExpectedServerFP: serverID.Fingerprint,
+		ExpectedToken:    "watchdog-secret",
+		OnSessionReady: func(remote.ReverseTunnelMeta) {
+			sessionCount.Add(1)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewReverseLoopbackProxy: %v", err)
+	}
+	defer proxy.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	listenCtx, listenCancel := context.WithCancel(ctx)
+	defer listenCancel()
+	go func() {
+		_ = proxy.ServeListener(listenCtx, ln, nil)
+	}()
+
+	savedTarget, err := st.UpsertReverseDialTarget(ctx, store.ReverseDialTargetRecord{
+		Name:     "Watchdog Runner",
+		RunnerID: "run_watchdog_1",
+		DialAddr: ln.Addr().String(),
+		Enabled:  true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertReverseDialTarget: %v", err)
+	}
+	srv.reverseDial.SyncTarget(savedTarget)
+
+	// 1. Tunnel connects first (without any runner WebSocket yet). Because the runner stays
+	// offline past runnerOfflineGrace, the watchdog must automatically recycle the tunnel.
+	waitUntil(t, 4*time.Second, func() bool {
+		return sessionCount.Load() >= 2
+	}, "reverse-dial watchdog to recycle wedged connected tunnel")
+
+	// 2. Once the runner connects over the tunnel, NotifyTunnelUnhealthy with an older
+	// wsConnectedAt must be ignored, while a matching wsConnectedAt recycles the tunnel.
+	node, err := runner.NewNode(runner.Config{
+		RunnerID:          "run_watchdog_1",
+		Name:              "Watchdog Runner",
+		AuthToken:         "watchdog-secret",
+		ServerWSURL:       proxy.LocalWSURL(),
+		DataDir:           runnerDir,
+		WorkspaceDefault:  runnerDir,
+		Version:           "0.13.5",
+		TunnelReadyCheck:  proxy.HasActiveSession,
+		TunnelReadySignal: proxy.ReadySignal(),
+	})
+	if err != nil {
+		t.Fatalf("runner.NewNode: %v", err)
+	}
+	defer node.Close()
+
+	nodeCtx, nodeCancel := context.WithCancel(ctx)
+	defer nodeCancel()
+	go node.StartConnectLoop(nodeCtx)
+
+	waitUntil(t, 5*time.Second, func() bool {
+		return srv.isRunnerOnline("run_watchdog_1")
+	}, "runner to register online")
+
+	countBeforeStale := sessionCount.Load()
+	srv.reverseDial.NotifyTunnelUnhealthy(savedTarget.ID, time.Now().Add(-10*time.Minute))
+	time.Sleep(120 * time.Millisecond)
+	if sessionCount.Load() != countBeforeStale {
+		t.Fatalf("stale NotifyTunnelUnhealthy unexpectedly recycled newer tunnel: before=%d after=%d", countBeforeStale, sessionCount.Load())
+	}
+
+	srv.reverseDial.NotifyTunnelUnhealthy(savedTarget.ID, time.Now())
+	waitUntil(t, 4*time.Second, func() bool {
+		return sessionCount.Load() > countBeforeStale && srv.isRunnerOnline("run_watchdog_1")
+	}, "NotifyTunnelUnhealthy to recycle tunnel and bring runner back online")
+}
+
+func TestHandleRunnerWS_SupersededConnectionDoesNotMarkRunnerOffline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	srv, ts, st := newTestServer(t, nil)
+	t.Cleanup(func() { _ = srv.Close() })
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/runner"
+	hello := protocol.RunnerHelloPayload{
+		RunnerID: "run_replace_1",
+		Name:     "Replaceable Runner",
+		OS:       "linux",
+		Arch:     "amd64",
+		Version:  "0.13.5",
+	}
+
+	ws1, _ := dialTestRunnerHello(t, ctx, wsURL, hello)
+	waitUntil(t, 2*time.Second, func() bool { return srv.isRunnerOnline("run_replace_1") }, "first runner online")
+
+	// Connect a replacement WS for the same runner BEFORE closing ws1.
+	ws2, _ := dialTestRunnerHello(t, ctx, wsURL, hello)
+	defer ws2.Close(websocket.StatusNormalClosure, "")
+
+	// ws1 must be evicted/closed by the server without marking run_replace_1 offline.
+	readCtx, readCancel := context.WithTimeout(ctx, 2*time.Second)
+	_, _, err := ws1.Read(readCtx)
+	readCancel()
+	if err == nil {
+		t.Fatalf("expected superseded ws1 to be closed by server")
+	}
+
+	// Give ws1's defer goroutine a moment to settle, then verify run_replace_1 stays online
+	// in both live map and SQLite store.
+	time.Sleep(80 * time.Millisecond)
+	if !srv.isRunnerOnline("run_replace_1") {
+		t.Fatalf("expected run_replace_1 to remain online after superseded ws1 closed")
+	}
+	rec, err := st.GetRunner(ctx, "run_replace_1")
+	if err != nil || rec == nil || rec.Status != "online" {
+		t.Fatalf("expected SQLite runner status=online, got rec=%+v err=%v", rec, err)
+	}
 }
