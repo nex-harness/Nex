@@ -81,3 +81,34 @@ func TestGenerateImageToolSavesAndReturnsInlineBlock(t *testing.T) {
 		t.Fatalf("expected output to mention saved path, got: %s", res.Output)
 	}
 }
+
+func TestGenerateImageToolDefinitionListsModelsAndDefault(t *testing.T) {
+	tool := NewGenerateImageToolWithModels(nil, []ImageModelOption{
+		{ID: "google/gemini-2.5-flash-image", Provider: "OpenRouter", Default: true},
+		{ID: "gpt-image-1", Provider: "OpenAI"},
+		{ID: "acp:agy", Provider: "Antigravity (Nano Banana)", Description: "Antigravity built-in Nano Banana image generation & editing (ACP)"},
+	})
+	def := tool.Definition()
+	for _, want := range []string{
+		"`google/gemini-2.5-flash-image` (default)",
+		"`gpt-image-1`",
+		"`acp:agy`",
+		"Nano Banana",
+	} {
+		if !strings.Contains(def.Description, want) {
+			t.Fatalf("expected description to contain %q, got:\n%s", want, def.Description)
+		}
+	}
+	var schema struct {
+		Properties map[string]struct {
+			Description string `json:"description"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(def.InputSchema, &schema); err != nil {
+		t.Fatalf("unmarshal schema: %v", err)
+	}
+	modelDesc := schema.Properties["model"].Description
+	if !strings.Contains(modelDesc, "google/gemini-2.5-flash-image") || !strings.Contains(modelDesc, "acp:agy") {
+		t.Fatalf("expected model param description to list available models, got %q", modelDesc)
+	}
+}

@@ -638,6 +638,93 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
     });
   });
 
+  it('exposes enabled ACP agents as virtual image models with toggle, test, and set-default', async () => {
+    const putPayloads: Array<Record<string, unknown>> = [];
+    const testPayloads: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/image/test')) {
+        testPayloads.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
+        return Promise.resolve(
+          new Response(JSON.stringify({ ok: true, latency_ms: 456, images: 1, model: 'acp:agy' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      if (url.includes('/api/v1/preferences') && init?.method === 'PUT') {
+        putPayloads.push(JSON.parse(String(init.body || '{}')) as Record<string, unknown>);
+        return Promise.resolve(
+          new Response(String(init.body || '{}'), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    });
+    vi.spyOn(useNexStore.getState(), 'refreshInitialData').mockResolvedValue();
+
+    useNexStore.setState({
+      locale: 'zh-CN',
+      selectedRunnerId: 'run_m4',
+      runners: [
+        { id: 'run_m4', name: 'Mac M4', status: 'online', os: 'darwin', arch: 'arm64' } as never,
+      ],
+      acpAgents: [
+        { runner_id: 'run_m4', agent_id: 'agy', enabled: true, tools: [] },
+        { runner_id: 'run_m4', agent_id: 'grok', enabled: true, tools: [] },
+        { runner_id: 'run_m4', agent_id: 'claude', enabled: true, tools: [] },
+      ],
+      preferences: {
+        ...useNexStore.getState().preferences,
+        image_providers: [
+          {
+            id: 'img_p1',
+            name: 'OpenRouter',
+            driver: 'openrouter_images',
+            base_url: 'https://openrouter.ai/api/v1',
+            api_key: 'sk-test',
+            models: ['google/gemini-2.5-flash-image'],
+          },
+        ],
+        active_image_provider_id: 'img_p1',
+        active_image_model_id: 'google/gemini-2.5-flash-image',
+        image_acp_agents: undefined,
+      },
+    });
+
+    const onFlash = vi.fn();
+    render(<ImageGenerationSettingsCard onFlash={onFlash} />);
+
+    // Renders virtual model IDs for enabled ACP agents
+    expect(screen.getByTestId('multimodal-image-acp-agy').textContent).toContain('acp:agy');
+    expect(screen.getByTestId('multimodal-image-acp-grok').textContent).toContain('acp:grok');
+    expect(screen.getByTestId('multimodal-image-acp-claude').textContent).toContain('acp:claude');
+
+    // claude defaults to OFF so its set-default button is disabled
+    expect((screen.getByTestId('multimodal-image-acp-default-btn-claude') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('multimodal-image-acp-default-btn-agy') as HTMLButtonElement).disabled).toBe(false);
+
+    // Clicking Set Default on agy persists active_image_provider_id & active_image_model_id = 'acp:agy'
+    fireEvent.click(screen.getByTestId('multimodal-image-acp-default-btn-agy'));
+    await waitFor(() => {
+      expect(
+        putPayloads.some(
+          (p) => p.active_image_provider_id === 'acp:agy' && p.active_image_model_id === 'acp:agy',
+        ),
+      ).toBe(true);
+    });
+
+    // Clicking Test on agy calls POST /api/v1/image/test with driver=acp_image and model_id=acp:agy
+    fireEvent.click(screen.getByTestId('multimodal-image-acp-test-btn-agy'));
+    await waitFor(() => {
+      expect(testPayloads.some((p) => p.driver === 'acp_image' && p.model_id === 'acp:agy')).toBe(true);
+      expect(screen.getByTestId('multimodal-image-acp-test-result-agy').textContent).toContain('456ms');
+    });
+  });
+
   it('auto-collapses latest finished turn including process thumbnails, strips markdown from thinking preview, and auto-collapses finished Progress without strikethrough', () => {
     const sid = 'sess_finish_collapse';
     let st = emptyStreamState();

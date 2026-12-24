@@ -2,7 +2,9 @@ package runner
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -137,6 +139,62 @@ func (n *Node) handleACPUsage(ctx context.Context, env protocol.Envelope) {
 		res = acp.ProbeUsage(usageCtx, req.AgentID, customCmd, agentCmd, n.cfg.WorkspaceDefault)
 	}
 	reply, _ := protocol.NewEnvelope(protocol.TypeACPUsage, res)
+	reply.ReplyTo = env.ID
+	_ = n.sendEnvelope(ctx, reply)
+}
+
+func (n *Node) handleACPImageGen(ctx context.Context, env protocol.Envelope) {
+	var req protocol.ACPImageGenPayload
+	var res protocol.ACPImageGenResult
+	if err := json.Unmarshal(env.Payload, &req); err != nil {
+		res.Error = "invalid acp.image.gen payload: " + err.Error()
+	} else if !acp.ValidAgent(req.AgentID) {
+		res.Error = fmt.Sprintf("unknown ACP agent %q", req.AgentID)
+	} else if cfg, ok := n.acpAgentConfig(ctx, req.AgentID); !ok {
+		res.Error = fmt.Sprintf("ACP agent %q is not enabled on this runner", req.AgentID)
+	} else {
+		refs := make([]acp.ImageInput, 0, len(req.RefImages))
+		var decErr error
+		for i, r := range req.RefImages {
+			if r.DataB64 == "" {
+				continue
+			}
+			raw, err := base64.StdEncoding.DecodeString(r.DataB64)
+			if err != nil {
+				decErr = fmt.Errorf("invalid reference image %d: %w", i+1, err)
+				break
+			}
+			refs = append(refs, acp.ImageInput{Data: raw, MimeType: r.MimeType})
+		}
+		if decErr != nil {
+			res.Error = decErr.Error()
+		} else {
+			genCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
+			defer cancel()
+			out, err := acp.GenerateImage(genCtx, acp.ImageGenOptions{
+				AgentID:     req.AgentID,
+				Command:     cfg.Command,
+				Prompt:      req.Prompt,
+				RefImages:   refs,
+				Size:        req.Size,
+				AspectRatio: req.AspectRatio,
+				Quality:     req.Quality,
+				Count:       req.Count,
+			})
+			if err != nil {
+				res.Error = err.Error()
+			} else {
+				for _, img := range out.Images {
+					res.Images = append(res.Images, protocol.ACPImageData{
+						DataB64:  base64.StdEncoding.EncodeToString(img.Data),
+						MimeType: img.MimeType,
+					})
+				}
+				res.Notes = out.Notes
+			}
+		}
+	}
+	reply, _ := protocol.NewEnvelope(protocol.TypeACPImageGen, res)
 	reply.ReplyTo = env.ID
 	_ = n.sendEnvelope(ctx, reply)
 }

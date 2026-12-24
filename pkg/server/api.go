@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/nex-harness/nex/pkg/acp"
 	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/appplugin"
@@ -364,6 +365,16 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 		prefs.WebSearchBackend = normalizeWebSearchBackend(prefs.WebSearchBackend)
 		prefs.WebSearchSearxURL = strings.TrimSpace(prefs.WebSearchSearxURL)
 		prefs.WebSearchProviderID = strings.TrimSpace(prefs.WebSearchProviderID)
+		if len(prefs.ImageACPAgents) > 0 {
+			cleanACPImg := make(map[string]bool, len(prefs.ImageACPAgents))
+			for k, v := range prefs.ImageACPAgents {
+				id := strings.ToLower(strings.TrimSpace(k))
+				if acp.ValidAgent(id) {
+					cleanACPImg[id] = v
+				}
+			}
+			prefs.ImageACPAgents = cleanACPImg
+		}
 		normalizeWorktreePreferences(&prefs)
 		if err := s.store.SaveUserPreferences(r.Context(), prefs); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)

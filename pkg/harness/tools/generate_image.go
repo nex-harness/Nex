@@ -16,14 +16,32 @@ import (
 // ImageModelResolver resolves an ImageProvider and default model ID at execution time.
 type ImageModelResolver func(ctx context.Context, requestedModel string) (ai.ImageProvider, string, error)
 
+// ImageModelOption describes one image model available to the LLM in generate_image.
+type ImageModelOption struct {
+	ID          string `json:"id"`
+	ProviderID  string `json:"provider_id,omitempty"`
+	Provider    string `json:"provider,omitempty"`
+	Default     bool   `json:"default,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
 // GenerateImageTool exposes one-shot image generation & editing directly to the agent.
 type GenerateImageTool struct {
 	resolve ImageModelResolver
+	models  []ImageModelOption
 }
 
 // NewGenerateImageTool constructs a built-in generate_image tool backed by resolve.
 func NewGenerateImageTool(resolve ImageModelResolver) *GenerateImageTool {
-	return &GenerateImageTool{resolve: resolve}
+	return NewGenerateImageToolWithModels(resolve, nil)
+}
+
+// NewGenerateImageToolWithModels constructs generate_image and advertises the configured
+// image models (with the user's default marked) so the LLM can choose when appropriate.
+func NewGenerateImageToolWithModels(resolve ImageModelResolver, models []ImageModelOption) *GenerateImageTool {
+	copied := make([]ImageModelOption, len(models))
+	copy(copied, models)
+	return &GenerateImageTool{resolve: resolve, models: copied}
 }
 
 func (t *GenerateImageTool) Name() string     { return "generate_image" }
@@ -33,47 +51,87 @@ func (t *GenerateImageTool) IsReadOnly(_ json.RawMessage) bool {
 }
 
 func (t *GenerateImageTool) Definition() ai.ToolDefinition {
-	return ai.ToolDefinition{
-		Name:     "generate_image",
-		Category: "media",
-		Description: "Generate or edit images using the configured image generation model.\n\n" +
-			"- Pass `prompt` describing the desired image, and optionally `reference_images` (local file paths) to edit or use as visual references.\n" +
-			"- Generated images are saved to `save_path` (or `.nex/generated/` under the workspace) and returned inline so both you and the user can inspect them.",
-		InputSchema: json.RawMessage(`{
-			"type": "object",
-			"properties": {
-				"prompt": {
-					"type": "string",
-					"description": "Text description of the image to generate or the edit to apply"
-				},
-				"reference_images": {
-					"type": "array",
-					"items": { "type": "string" },
-					"description": "Optional workspace-relative or absolute paths to local PNG/JPEG/WebP/GIF images for editing or reference"
-				},
-				"save_path": {
-					"type": "string",
-					"description": "Optional destination path for the generated image (relative to workspace or absolute)"
-				},
-				"model": {
-					"type": "string",
-					"description": "Optional image model ID override"
-				},
-				"size": {
-					"type": "string",
-					"description": "Optional output size such as 1024x1024 or 1536x1024"
-				},
-				"aspect_ratio": {
-					"type": "string",
-					"description": "Optional aspect ratio such as 1:1, 16:9, or 4:3"
-				},
-				"quality": {
-					"type": "string",
-					"description": "Optional quality hint such as standard, hd, or high"
-				}
+	var desc strings.Builder
+	desc.WriteString("Generate or edit images using the configured image generation model(s).\n\n")
+	desc.WriteString("- Pass `prompt` describing the desired image, and optionally `reference_images` (local file paths) to edit or use as visual references.\n")
+	desc.WriteString("- Generated images are saved to `save_path` (or `.nex/generated/` under the workspace) and returned inline so both you and the user can inspect them.")
+
+	modelParamDesc := "Optional image model ID override"
+	if len(t.models) > 0 {
+		desc.WriteString("\n- Omit `model` to use the user's default model, or pass one of the configured model IDs below when the user requests a specific model or it better fits the task:\n")
+		ids := make([]string, 0, len(t.models))
+		for _, m := range t.models {
+			id := strings.TrimSpace(m.ID)
+			if id == "" {
+				continue
+			}
+			ids = append(ids, id)
+			desc.WriteString("  - `")
+			desc.WriteString(id)
+			desc.WriteByte('`')
+			if m.Default {
+				desc.WriteString(" (default)")
+			}
+			var meta []string
+			if p := strings.TrimSpace(m.Provider); p != "" {
+				meta = append(meta, p)
+			}
+			if d := strings.TrimSpace(m.Description); d != "" {
+				meta = append(meta, d)
+			}
+			if len(meta) > 0 {
+				desc.WriteString(" — ")
+				desc.WriteString(strings.Join(meta, ": "))
+			}
+			desc.WriteByte('\n')
+		}
+		if len(ids) > 0 {
+			modelParamDesc = "Optional image model ID override (omit for default). Available: " + strings.Join(ids, ", ")
+		}
+	}
+
+	schemaObj := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"prompt": map[string]any{
+				"type":        "string",
+				"description": "Text description of the image to generate or the edit to apply",
 			},
-			"required": ["prompt"]
-		}`),
+			"reference_images": map[string]any{
+				"type":        "array",
+				"items":       map[string]any{"type": "string"},
+				"description": "Optional workspace-relative or absolute paths to local PNG/JPEG/WebP/GIF images for editing or reference",
+			},
+			"save_path": map[string]any{
+				"type":        "string",
+				"description": "Optional destination path for the generated image (relative to workspace or absolute)",
+			},
+			"model": map[string]any{
+				"type":        "string",
+				"description": modelParamDesc,
+			},
+			"size": map[string]any{
+				"type":        "string",
+				"description": "Optional output size such as 1024x1024 or 1536x1024",
+			},
+			"aspect_ratio": map[string]any{
+				"type":        "string",
+				"description": "Optional aspect ratio such as 1:1, 16:9, or 4:3",
+			},
+			"quality": map[string]any{
+				"type":        "string",
+				"description": "Optional quality hint such as standard, hd, or high",
+			},
+		},
+		"required": []string{"prompt"},
+	}
+	schemaBytes, _ := json.Marshal(schemaObj)
+
+	return ai.ToolDefinition{
+		Name:        "generate_image",
+		Category:    "media",
+		Description: strings.TrimSpace(desc.String()),
+		InputSchema: json.RawMessage(schemaBytes),
 	}
 }
 

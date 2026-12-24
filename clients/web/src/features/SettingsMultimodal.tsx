@@ -1,5 +1,6 @@
 import { Cable, Check, Eye, EyeOff, GripVertical, Package, Pencil, Plus, Trash2, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { acpCatalogAllRunners, acpDisplayName } from '../core/acp';
 import { apiFetch } from '../core/protocol';
 import { useNexStore } from '../core/store';
 import { MultimodalProviderProfile, ProviderRecord, UserPreferences } from '../core/types';
@@ -79,6 +80,28 @@ function inferDriverFromChatProvider(kind: ModalityKind, p: ProviderRecord): Dri
   return IMAGE_DRIVERS[1];
 }
 
+const ACP_BUILTIN_IMAGE_ORDER = ['agy', 'grok', 'codex'] as const;
+const EMPTY_PROFILES: MultimodalProviderProfile[] = [];
+const EMPTY_ACP_IMAGE_MAP: Record<string, boolean> = {};
+
+function acpSupportsBuiltinImageGen(agentId: string): boolean {
+  const id = (agentId || '').trim().toLowerCase();
+  return id === 'agy' || id === 'grok' || id === 'codex';
+}
+
+function acpImageHintKey(agentId: string): MessageKey {
+  switch ((agentId || '').trim().toLowerCase()) {
+    case 'agy':
+      return 'settings.imageAcpHintAgy';
+    case 'grok':
+      return 'settings.imageAcpHintGrok';
+    case 'codex':
+      return 'settings.imageAcpHintCodex';
+    default:
+      return 'settings.imageAcpHintCustom';
+  }
+}
+
 function MultimodalProviderManager({
   kind,
   onFlash,
@@ -86,11 +109,19 @@ function MultimodalProviderManager({
   kind: ModalityKind;
   onFlash: (msg: string) => void;
 }) {
-  const { locale, providers: chatProviders, preferences, refreshInitialData } = useNexStore();
+  const {
+    locale,
+    providers: chatProviders,
+    preferences,
+    acpAgents,
+    runners,
+    selectedRunnerId,
+    refreshInitialData,
+  } = useNexStore();
   const drivers = kind === 'image' ? IMAGE_DRIVERS : CLASSIFIER_DRIVERS;
 
   const storedProfiles: MultimodalProviderProfile[] =
-    kind === 'image' ? preferences.image_providers ?? [] : preferences.classifier_providers ?? [];
+    kind === 'image' ? preferences.image_providers ?? EMPTY_PROFILES : preferences.classifier_providers ?? EMPTY_PROFILES;
   const storedActiveProviderId =
     kind === 'image'
       ? preferences.active_image_provider_id ?? ''
@@ -99,11 +130,14 @@ function MultimodalProviderManager({
     kind === 'image'
       ? preferences.active_image_model_id ?? ''
       : preferences.active_classifier_model_id ?? '';
+  const storedAcpImageMap: Record<string, boolean> =
+    kind === 'image' ? preferences.image_acp_agents ?? EMPTY_ACP_IMAGE_MAP : EMPTY_ACP_IMAGE_MAP;
 
   const [profiles, setProfiles] = useState<MultimodalProviderProfile[]>(storedProfiles);
   const [selectedId, setSelectedId] = useState<string>(storedActiveProviderId || storedProfiles[0]?.id || '');
   const [activeProviderId, setActiveProviderId] = useState<string>(storedActiveProviderId);
   const [activeModelId, setActiveModelId] = useState<string>(storedActiveModelId);
+  const [acpImageOverrides, setAcpImageOverrides] = useState<Record<string, boolean>>(storedAcpImageMap);
   const [showKey, setShowKey] = useState(false);
   const [newModelInput, setNewModelInput] = useState('');
   const [saving, setSaving] = useState(false);
@@ -120,28 +154,70 @@ function MultimodalProviderManager({
     setProfiles(storedProfiles);
     setActiveProviderId(storedActiveProviderId);
     setActiveModelId(storedActiveModelId);
+    setAcpImageOverrides(storedAcpImageMap);
     if (!selectedId && storedProfiles.length > 0) {
-      setSelectedId(storedActiveProviderId || storedProfiles[0].id);
+      const hasStoredInList = storedProfiles.some((p) => p.id === storedActiveProviderId);
+      setSelectedId(hasStoredInList ? storedActiveProviderId : storedProfiles[0].id);
     }
-  }, [storedProfiles, storedActiveProviderId, storedActiveModelId]);
+  }, [storedProfiles, storedActiveProviderId, storedActiveModelId, storedAcpImageMap]);
 
   const selected = profiles.find((p) => p.id === selectedId) || null;
   const selectedDriver = drivers.find((d) => d.id === selected?.driver) || drivers[0];
+
+  const acpImageEntries = useMemo(() => {
+    if (kind !== 'image') return [];
+    const catalog = acpCatalogAllRunners(acpAgents, selectedRunnerId);
+    const runnerNameById = new Map<string, string>();
+    for (const r of runners) {
+      runnerNameById.set(r.id, (r.name || r.id).trim());
+    }
+    const items = catalog.providers.map((entry) => {
+      const agentId = entry.config.agent_id.trim().toLowerCase();
+      const virtualModelId = `acp:${agentId}`;
+      const enabled =
+        Object.prototype.hasOwnProperty.call(acpImageOverrides, agentId)
+          ? Boolean(acpImageOverrides[agentId])
+          : acpSupportsBuiltinImageGen(agentId);
+      const runnerLabels = entry.allowed_runner_ids.map((rid) => runnerNameById.get(rid) || rid);
+      return {
+        agentId,
+        virtualModelId,
+        displayName: acpDisplayName(entry.config),
+        hintKey: acpImageHintKey(agentId),
+        enabled,
+        runnerIds: entry.allowed_runner_ids,
+        runnerLabels,
+      };
+    });
+    const orderRank = (id: string) => {
+      const idx = ACP_BUILTIN_IMAGE_ORDER.indexOf(id as (typeof ACP_BUILTIN_IMAGE_ORDER)[number]);
+      return idx >= 0 ? idx : 99;
+    };
+    return items.sort((a, b) => {
+      const ra = orderRank(a.agentId);
+      const rb = orderRank(b.agentId);
+      if (ra !== rb) return ra - rb;
+      return a.agentId.localeCompare(b.agentId);
+    });
+  }, [kind, acpAgents, selectedRunnerId, runners, acpImageOverrides]);
 
   const persist = async (
     nextProfiles: MultimodalProviderProfile[],
     nextActivePid: string,
     nextActiveMid: string,
     flashKey?: MessageKey,
+    nextAcpOverrides?: Record<string, boolean>,
   ) => {
     setSaving(true);
     try {
+      const effectiveAcpOverrides = nextAcpOverrides ?? acpImageOverrides;
       const patch: Partial<UserPreferences> =
         kind === 'image'
           ? {
               image_providers: nextProfiles,
               active_image_provider_id: nextActivePid,
               active_image_model_id: nextActiveMid,
+              image_acp_agents: effectiveAcpOverrides,
             }
           : {
               classifier_providers: nextProfiles,
@@ -341,6 +417,68 @@ function MultimodalProviderManager({
       modelId,
       kind === 'image' ? 'settings.imageSaved' : 'settings.classifierSaved',
     );
+  };
+
+  const toggleAcpImageAgent = (agentId: string, nextEnabled: boolean) => {
+    const virtualId = `acp:${agentId}`;
+    const nextOverrides = { ...acpImageOverrides, [agentId]: nextEnabled };
+    let nextActivePid = activeProviderId;
+    let nextActiveMid = activeModelId;
+    if (!nextEnabled && (activeProviderId === virtualId || activeModelId === virtualId)) {
+      nextActivePid = profiles[0]?.id || '';
+      nextActiveMid = profiles[0]?.models?.[0] || '';
+    }
+    setAcpImageOverrides(nextOverrides);
+    setActiveProviderId(nextActivePid);
+    setActiveModelId(nextActiveMid);
+    void persist(profiles, nextActivePid, nextActiveMid, 'settings.imageSaved', nextOverrides);
+  };
+
+  const testAcpImageAgent = async (agentId: string) => {
+    const virtualId = `acp:${agentId}`;
+    const key = `acp:${agentId}`;
+    setTestResults((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setTestingModel(key);
+    try {
+      const res = await apiFetch<{ ok: boolean; latency_ms?: number; error?: string; summary?: string }>(
+        '/api/v1/image/test',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            driver: 'acp_image',
+            model_id: virtualId,
+            runner_id: selectedRunnerId || undefined,
+          }),
+        },
+      );
+      if (res.ok) {
+        const msg = formatMsg(locale, 'settings.multimodalTestPassed', { ms: String(res.latency_ms ?? 0) });
+        setTestResults((prev) => ({
+          ...prev,
+          [key]: { ok: true, msg: res.summary ? `${msg} · ${res.summary}` : msg },
+        }));
+      } else {
+        setTestResults((prev) => ({
+          ...prev,
+          [key]: {
+            ok: false,
+            msg: formatMsg(locale, 'settings.multimodalTestFailed', { error: res.error || 'unknown' }),
+          },
+        }));
+      }
+    } catch (err) {
+      setTestResults((prev) => ({
+        ...prev,
+        [key]: { ok: false, msg: formatMsg(locale, 'settings.multimodalTestFailed', { error: String(err) }) },
+      }));
+    } finally {
+      setTestingModel(null);
+    }
   };
 
   const testModel = async (modelId: string) => {
@@ -612,7 +750,7 @@ function MultimodalProviderManager({
               {/* Models under this provider */}
               <div className="space-y-2 border-t border-border pt-4">
                 <div className="text-ui-xs font-medium text-foreground-subtle">
-                  {formatMsg(locale, 'settings.multimodalModelsTitle')}
+                  {formatMsg(locale, kind === 'image' ? 'settings.imageModelsTitle' : 'settings.multimodalModelsTitle')}
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -779,7 +917,13 @@ function MultimodalProviderManager({
                               <span>
                                 {formatMsg(
                                   locale,
-                                  isActive ? 'settings.multimodalActiveBadge' : 'settings.multimodalSetActive',
+                                  kind === 'image'
+                                    ? isActive
+                                      ? 'settings.imageDefaultBadge'
+                                      : 'settings.imageSetDefault'
+                                    : isActive
+                                      ? 'settings.multimodalActiveBadge'
+                                      : 'settings.multimodalSetActive',
                                 )}
                               </span>
                             </button>
@@ -802,6 +946,114 @@ function MultimodalProviderManager({
           )}
         </div>
       </div>
+
+      {kind === 'image' ? (
+        <div
+          data-testid="multimodal-image-acp-section"
+          className="overflow-hidden rounded-2xl border border-border bg-card"
+        >
+          <div className="border-b border-border px-5 py-3.5">
+            <h4 className="text-ui-base font-medium text-foreground">
+              {formatMsg(locale, 'settings.imageAcpTitle')}
+            </h4>
+            <p className="mt-0.5 text-ui-xs leading-relaxed text-foreground-subtle">
+              {formatMsg(locale, 'settings.imageAcpDesc')}
+            </p>
+          </div>
+          {acpImageEntries.length === 0 ? (
+            <p className="px-5 py-4 text-ui-xs text-foreground-subtlest">
+              {formatMsg(locale, 'settings.imageAcpEmpty')}
+            </p>
+          ) : (
+            <div className="divide-y divide-border">
+              {acpImageEntries.map((item) => {
+                const isDefault =
+                  item.enabled &&
+                  (activeProviderId === item.virtualModelId || activeModelId === item.virtualModelId);
+                const testKey = item.virtualModelId;
+                const testing = testingModel === testKey;
+                const tRes = testResults[testKey];
+                return (
+                  <div
+                    key={item.agentId}
+                    data-testid={`multimodal-image-acp-${item.agentId}`}
+                    className="flex flex-col gap-1.5 px-5 py-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex min-w-0 flex-1 items-start gap-3">
+                        <div className="pt-0.5">
+                          <Toggle
+                            checked={item.enabled}
+                            onChange={(next) => toggleAcpImageAgent(item.agentId, next)}
+                            label={formatMsg(locale, 'settings.imageAcpToggleLabel', {
+                              model: item.virtualModelId,
+                            })}
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-ui-sm font-medium text-foreground">{item.displayName}</span>
+                            <span className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-ui-xs text-foreground-subtle">
+                              {item.virtualModelId}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-ui-xs text-foreground-subtle">
+                            {formatMsg(locale, item.hintKey)}
+                            {item.runnerLabels.length > 0
+                              ? ` · ${formatMsg(locale, 'settings.imageAcpRunners', {
+                                  runners: item.runnerLabels.join(', '),
+                                })}`
+                              : ''}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid={`multimodal-image-acp-test-btn-${item.agentId}`}
+                          disabled={!item.enabled || testing}
+                          onClick={() => void testAcpImageAgent(item.agentId)}
+                          title={formatMsg(locale, 'settings.testModelConnection')}
+                          className="flex size-7 items-center justify-center rounded-md text-foreground-subtlest hover:bg-hover hover:text-foreground disabled:opacity-40"
+                        >
+                          <Cable className={`size-3.5 ${testing ? 'animate-pulse text-primary' : ''}`} />
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`multimodal-image-acp-default-btn-${item.agentId}`}
+                          disabled={!item.enabled}
+                          onClick={() => activateModel(item.virtualModelId, item.virtualModelId)}
+                          className={`flex h-7 items-center gap-1 rounded-md px-2.5 text-ui-xs font-medium transition-colors disabled:opacity-40 ${
+                            isDefault
+                              ? 'bg-primary text-primary-foreground'
+                              : 'border border-border bg-card text-foreground-subtle hover:text-foreground'
+                          }`}
+                        >
+                          {isDefault ? <Check className="size-3" /> : null}
+                          <span>
+                            {formatMsg(
+                              locale,
+                              isDefault ? 'settings.imageDefaultBadge' : 'settings.imageSetDefault',
+                            )}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                    {tRes ? (
+                      <div
+                        data-testid={`multimodal-image-acp-test-result-${item.agentId}`}
+                        className={`pl-12 text-ui-xs ${tRes.ok ? 'text-emerald-500' : 'text-destructive-surface-fg'}`}
+                      >
+                        {tRes.msg}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }

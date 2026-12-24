@@ -210,6 +210,7 @@ export interface UserPreferences {
   image_providers?: MultimodalProviderProfile[];
   active_image_provider_id?: string;
   active_image_model_id?: string;
+  image_acp_agents?: Record<string, boolean>;
   classifier_providers?: MultimodalProviderProfile[];
   active_classifier_provider_id?: string;
   active_classifier_model_id?: string;
