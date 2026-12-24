@@ -519,11 +519,7 @@ func (m *Manager) SyncBase(ctx context.Context, req Request) (*SyncBaseResult, e
 		rec.BaseCommit = strings.TrimSpace(newBaseSHA)
 	}
 	stats := collectWorktreeStats(ctx, rec.WorktreePath, baseRef, rec.BaseCommit)
-	rec.ChangedFiles = stats.ChangedFiles
-	rec.Additions = stats.Additions
-	rec.Deletions = stats.Deletions
-	rec.AheadCount = stats.AheadCount
-	rec.BehindCount = stats.BehindCount
+	applyLiveStats(ctx, rec, stats)
 	rec.UpdatedAt = time.Now().UnixMilli()
 	m.storeRecord(*rec)
 	m.emit(protocol.WorktreeEventPayload{Kind: "updated", WorktreeID: rec.ID, Worktree: rec})
@@ -657,6 +653,8 @@ func (m *Manager) Merge(ctx context.Context, req Request) (*MergeResult, error) 
 	}
 
 	mergeSHA, _ := runGit(ctx, rec.RepoRootPath, "rev-parse", "--short", "HEAD")
+	postStats := collectWorktreeStats(ctx, rec.WorktreePath, rec.BaseRef, rec.BaseCommit)
+	applyLiveStats(ctx, rec, postStats)
 	rec.Status = "merged"
 	rec.AheadCount = 0
 	rec.UpdatedAt = time.Now().UnixMilli()

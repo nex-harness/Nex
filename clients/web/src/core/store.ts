@@ -3272,11 +3272,34 @@ export const useNexStore = create<AppState>((set, get) => ({
               };
             }
             if (ev.kind === 'removed' && ev.worktree_id) {
+              const removedWT = state.worktrees.find((w) => w.id === ev.worktree_id);
               const nextLogs = { ...state.worktreeSetupLogs };
               delete nextLogs[ev.worktree_id];
+              const hadBoundSession = state.sessions.some((it) => it.worktree_id === ev.worktree_id);
+              const nextSessions = hadBoundSession
+                ? state.sessions.map((it) =>
+                    it.worktree_id === ev.worktree_id
+                      ? {
+                          ...it,
+                          worktree_id: '',
+                          workspace_path: it.project_path || removedWT?.repo_root_path || it.workspace_path,
+                        }
+                      : it,
+                  )
+                : state.sessions;
+              const activeSession = nextSessions.find((it) => it.id === state.activeSessionId);
+              const activeWasBound =
+                hadBoundSession && state.sessions.some((it) => it.id === state.activeSessionId && it.worktree_id === ev.worktree_id);
               return {
                 worktrees: state.worktrees.filter((w) => w.id !== ev.worktree_id),
                 worktreeSetupLogs: nextLogs,
+                ...(hadBoundSession ? { sessions: nextSessions } : {}),
+                ...(activeWasBound && activeSession?.workspace_path
+                  ? { selectedWorkspacePath: activeSession.workspace_path }
+                  : {}),
+                ...(state.draftWorktreeId === ev.worktree_id
+                  ? { draftWorktreeId: '', draftWorktreeMode: 'local' as const }
+                  : {}),
               };
             }
             if ((ev.kind === 'created' || ev.kind === 'updated') && ev.worktree) {

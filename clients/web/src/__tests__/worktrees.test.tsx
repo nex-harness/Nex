@@ -434,4 +434,111 @@ describe('Worktree Option C UI & Settings', () => {
     expect(st.selectedProviderId).toBe('acp:claude');
     expect(st.acpMode).toBe('acceptEdits');
   });
+
+  it('shows Merged status instead of diff stats for clean merged worktrees, and shows diffs again when dirty', () => {
+    const repoPath = '/Users/dev/Nex-v3';
+    const mergedClean: WorktreeRecord = {
+      id: 'wt_merged_clean',
+      runner_id: 'run_m4',
+      repo_root_path: repoPath,
+      worktree_path: '/Users/dev/.nex/worktrees/nex-v3/wt_merged_clean',
+      name: 'memory',
+      branch_mode: 'branch',
+      branch_name: 'nex/memory',
+      base_ref: 'origin/main',
+      origin: 'user',
+      status: 'merged',
+      keep_policy: 'auto',
+      setup_status: 'ok',
+      changed_files: 0,
+      additions: 28,
+      deletions: 14,
+      ahead_count: 0,
+      behind_count: 0,
+      session_count: 1,
+      created_at: Date.now(),
+      updated_at: Date.now(),
+      last_used_at: Date.now(),
+    };
+    const mergedDirty: WorktreeRecord = {
+      ...mergedClean,
+      id: 'wt_merged_dirty',
+      worktree_path: '/Users/dev/.nex/worktrees/nex-v3/wt_merged_dirty',
+      branch_name: 'nex/memory-v2',
+      changed_files: 2,
+      additions: 5,
+      deletions: 1,
+    };
+
+    const sessClean: SessionRecord = {
+      id: 'sess_clean_merged',
+      runner_id: 'run_m4',
+      depth: 0,
+      title: 'Merged memory fix',
+      workspace_path: mergedClean.worktree_path,
+      worktree_id: mergedClean.id,
+      project_path: repoPath,
+      agent_profile_slug: 'main',
+      model_id: 'm1',
+      provider_id: 'p1',
+      permission_mode: 'interactive',
+      status: 'idle',
+      latest_context_tokens: 0,
+      context_window_limit: 128000,
+      created_at: Date.now(),
+      updated_at: Date.now(),
+      last_active_at: Date.now(),
+    };
+    const sessDirty: SessionRecord = {
+      ...sessClean,
+      id: 'sess_dirty_merged',
+      title: 'Follow-up edits',
+      workspace_path: mergedDirty.worktree_path,
+      worktree_id: mergedDirty.id,
+    };
+
+    useNexStore.setState({
+      locale: 'en-US',
+      mainView: 'workspace',
+      activeSessionId: sessClean.id,
+      runners: [
+        {
+          id: 'run_m4',
+          name: 'M4',
+          hostname: 'm4',
+          os: 'darwin',
+          arch: 'arm64',
+          shell: 'zsh',
+          version: '1.0',
+          tags: [],
+          status: 'online',
+          last_seen_at: Date.now(),
+          synced_config_rev: 1,
+          workspace_default: repoPath,
+        },
+      ],
+      sessions: [sessClean, sessDirty],
+      worktrees: [mergedClean, mergedDirty],
+    });
+
+    render(
+      <>
+        <ProjectSidebar />
+        <WorktreeHeaderControl sessionId={sessClean.id} />
+      </>,
+    );
+
+    const cleanBadge = screen.getByTestId('session-worktree-badge-sess_clean_merged');
+    expect(cleanBadge.textContent).toContain('nex/memory');
+    expect(cleanBadge.textContent).toContain('Merged');
+    expect(cleanBadge.textContent).not.toContain('+28');
+    expect(cleanBadge.textContent).not.toContain('-14');
+
+    const dirtyBadge = screen.getByTestId('session-worktree-badge-sess_dirty_merged');
+    expect(dirtyBadge.textContent).toContain('nex/memory-v2');
+    expect(dirtyBadge.textContent).toContain('+5');
+    expect(dirtyBadge.textContent).toContain('-1');
+
+    expect(screen.getByTestId('session-worktree-merged-tag').textContent).toContain('Merged');
+  });
 });

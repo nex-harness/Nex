@@ -156,6 +156,32 @@ func (s *Server) broadcastSessionUpdated(ctx context.Context, sess store.Session
 	s.broadcastToAllClients(ctx, env)
 }
 
+func (s *Server) finalizeWorktreeRemoved(ctx context.Context, wtID, runnerID, fallbackRepoRoot string) {
+	if strings.TrimSpace(wtID) == "" {
+		return
+	}
+	repoRoot := strings.TrimSpace(fallbackRepoRoot)
+	if existing, err := s.store.GetWorktree(ctx, wtID); err == nil && existing != nil {
+		if repoRoot == "" {
+			repoRoot = existing.RepoRootPath
+		}
+		if runnerID == "" {
+			runnerID = existing.RunnerID
+		}
+		_ = s.store.MarkWorktreeStatus(ctx, wtID, "removed")
+	}
+	if unbound, uErr := s.store.UnbindWorktreeSessions(ctx, wtID, repoRoot); uErr == nil {
+		for _, sess := range unbound {
+			s.broadcastSessionUpdated(ctx, sess)
+		}
+	}
+	s.broadcastWorktreeEvent(ctx, protocol.WorktreeEventPayload{
+		Kind:       "removed",
+		WorktreeID: wtID,
+		RunnerID:   runnerID,
+	})
+}
+
 func (s *Server) handleWorktreeEventFromRunner(ctx context.Context, runnerID string, payload json.RawMessage) {
 	var ev protocol.WorktreeEventPayload
 	if err := json.Unmarshal(payload, &ev); err != nil {
@@ -175,21 +201,19 @@ func (s *Server) handleWorktreeEventFromRunner(ctx context.Context, runnerID str
 				ev.Worktree = &saved
 			}
 		}
+		s.broadcastWorktreeEvent(ctx, ev)
 	case "removed":
-		if ev.WorktreeID != "" {
-			if existing, err := s.store.GetWorktree(ctx, ev.WorktreeID); err == nil && existing != nil {
-				_ = s.store.MarkWorktreeStatus(ctx, ev.WorktreeID, "removed")
-				if unbound, uErr := s.store.UnbindWorktreeSessions(ctx, ev.WorktreeID, existing.RepoRootPath); uErr == nil {
-					for _, sess := range unbound {
-						s.broadcastSessionUpdated(ctx, sess)
-					}
-				}
-			}
+		fallbackRepo := ""
+		if ev.Worktree != nil {
+			fallbackRepo = ev.Worktree.RepoRootPath
 		}
+		s.finalizeWorktreeRemoved(ctx, ev.WorktreeID, ev.RunnerID, fallbackRepo)
 	case "setup_log":
 		// Transient streaming log chunk; final full log persisted on "updated".
+		s.broadcastWorktreeEvent(ctx, ev)
+	default:
+		s.broadcastWorktreeEvent(ctx, ev)
 	}
-	s.broadcastWorktreeEvent(ctx, ev)
 }
 
 func (s *Server) handleSessionUpdatedFromRunner(ctx context.Context, runnerID string, payload json.RawMessage) {
@@ -316,9 +340,14 @@ func (s *Server) handleWorktrees(w http.ResponseWriter, r *http.Request) {
 						if live[i].RunnerID == "" {
 							live[i].RunnerID = runnerID
 						}
-						if live[i].Origin != "external" {
-							_, _ = s.store.UpsertWorktree(r.Context(), live[i])
+						if live[i].Origin == "external" {
+							continue
 						}
+						if live[i].Status == "removed" {
+							s.finalizeWorktreeRemoved(r.Context(), live[i].ID, live[i].RunnerID, live[i].RepoRootPath)
+							continue
+						}
+						_, _ = s.store.UpsertWorktree(r.Context(), live[i])
 					}
 					// Reload from store to include accurate session_count, and append external entries.
 					reloaded, _ := s.store.ListWorktrees(r.Context(), store.WorktreeFilter{
@@ -506,7 +535,15 @@ func (s *Server) handleWorktreeSubroutes(w http.ResponseWriter, r *http.Request)
 				}, 15*time.Second); rpcErr == nil {
 					var updated store.WorktreeRecord
 					if json.Unmarshal(raw, &updated) == nil {
-						if saved, sErr := s.store.UpsertWorktree(r.Context(), updated); sErr == nil {
+						if updated.Status == "removed" {
+							s.finalizeWorktreeRemoved(r.Context(), wt.ID, wt.RunnerID, wt.RepoRootPath)
+							wt.Status = "removed"
+							wt.ChangedFiles = 0
+							wt.Additions = 0
+							wt.Deletions = 0
+							wt.AheadCount = 0
+							wt.BehindCount = 0
+						} else if saved, sErr := s.store.UpsertWorktree(r.Context(), updated); sErr == nil {
 							wt = &saved
 						}
 					}

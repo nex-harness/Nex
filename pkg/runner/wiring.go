@@ -50,6 +50,9 @@ func AttachDefaultSubsystems(n *Node) *DefaultRuntimeWiring {
 	if n.cfg.Worktree == nil {
 		wsSvc, _ := n.cfg.WorkspaceRPC.(*workspace.Service)
 		worktreeMgr = worktree.NewManager(n.cfg.RunnerID, n.cfg.DataDir, wsSvc, func(ev protocol.WorktreeEventPayload) {
+			if ev.Kind == "removed" && ev.WorktreeID != "" && n.store != nil {
+				_, _ = n.store.UnbindWorktreeSessions(context.Background(), ev.WorktreeID, n.cfg.WorkspaceDefault)
+			}
 			env, err := protocol.NewEnvelope(protocol.TypeWorktreeEvent, ev)
 			if err != nil {
 				return

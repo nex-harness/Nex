@@ -387,3 +387,98 @@ func TestWorktreeM3DiffBaseApplyHandoffSyncMergeAndPush(t *testing.T) {
 		t.Fatalf("expected handoff.txt back in main after to_local")
 	}
 }
+
+func TestWorktreeReconcileAndSyncExternalDeleteAndGitMerge(t *testing.T) {
+	ctx := context.Background()
+	repoDir, _ := initTestRepoWithOrigin(t)
+	dataDir := t.TempDir()
+
+	var events []protocol.WorktreeEventPayload
+	var mu sync.Mutex
+	mgr := NewManager("run_test", dataDir, nil, func(ev protocol.WorktreeEventPayload) {
+		mu.Lock()
+		events = append(events, ev)
+		mu.Unlock()
+	})
+	defer mgr.Close()
+
+	// 1. Create a worktree, make uncommitted edits so stale stats (+adds/-dels) are non-zero, then delete externally via `git worktree remove`.
+	wtDel, err := mgr.Create(ctx, CreateOptions{RepoPath: repoDir, Name: "ext-del"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(wtDel.WorktreePath, "README.md"), []byte("hello\nextra line\n"), 0o644)
+	reconciledBefore, err := mgr.ReconcileList(ctx, repoDir, nil, false)
+	if err != nil || len(reconciledBefore) != 1 || reconciledBefore[0].Additions == 0 {
+		t.Fatalf("expected dirty stats before delete, got %+v err=%v", reconciledBefore, err)
+	}
+	// Simulate an agent deleting the worktree via shell `git worktree remove --force`.
+	mustGit(t, repoDir, "worktree", "remove", "--force", wtDel.WorktreePath)
+	mustGit(t, repoDir, "branch", "-D", wtDel.BranchName)
+
+	reconciledAfter, err := mgr.ReconcileList(ctx, repoDir, reconciledBefore, false)
+	if err != nil || len(reconciledAfter) != 1 {
+		t.Fatalf("expected 1 reconciled entry, got %+v err=%v", reconciledAfter, err)
+	}
+	if reconciledAfter[0].Status != "removed" || reconciledAfter[0].Additions != 0 || reconciledAfter[0].ChangedFiles != 0 {
+		t.Fatalf("expected externally deleted worktree marked removed with cleared stats, got %+v", reconciledAfter[0])
+	}
+
+	// 2. External `rm -rf` (prunable worktree) is also detected as removed on ReconcileList & SyncWorktree.
+	wtPrunable, err := mgr.Create(ctx, CreateOptions{RepoPath: repoDir, Name: "ext-rmrf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(wtPrunable.WorktreePath); err != nil {
+		t.Fatal(err)
+	}
+	removed, _ := mgr.SyncWorktree(ctx, wtPrunable.ID, wtPrunable.WorktreePath, repoDir)
+	if !removed {
+		t.Fatalf("expected SyncWorktree to detect rm -rf deletion")
+	}
+
+	// 3. Chat-style local `git merge` into main (without pushing to origin/main) clears diff stats and marks status=merged.
+	wtMerge, err := mgr.Create(ctx, CreateOptions{RepoPath: repoDir, Name: "chat-merge"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(wtMerge.WorktreePath, "README.md"), []byte("hello\nmerged from chat\n"), 0o644)
+	_, dirtyRec := mgr.SyncWorktree(ctx, wtMerge.ID, wtMerge.WorktreePath, repoDir)
+	if dirtyRec == nil || dirtyRec.Additions == 0 || dirtyRec.Status != "ready" {
+		t.Fatalf("expected dirty ready state before merge, got %+v", dirtyRec)
+	}
+	mustGit(t, wtMerge.WorktreePath, "add", "README.md")
+	mustGit(t, wtMerge.WorktreePath, "commit", "-m", "feat: chat commit")
+	mustGit(t, repoDir, "merge", "--no-ff", "--no-edit", wtMerge.BranchName)
+
+	removed, mergedRec := mgr.SyncWorktree(ctx, wtMerge.ID, wtMerge.WorktreePath, repoDir)
+	if removed || mergedRec == nil {
+		t.Fatalf("expected live merged record, removed=%v rec=%+v", removed, mergedRec)
+	}
+	if mergedRec.Status != "merged" || mergedRec.ChangedFiles != 0 || mergedRec.Additions != 0 || mergedRec.Deletions != 0 || mergedRec.AheadCount != 0 {
+		t.Fatalf("expected clean merged status with zeroed stats, got %+v", mergedRec)
+	}
+
+	// Subsequent new edit on the merged worktree flips it back to ready with live diff counts.
+	_ = os.WriteFile(filepath.Join(wtMerge.WorktreePath, "README.md"), []byte("hello\nmerged from chat\nnew edit\n"), 0o644)
+	_, reEdited := mgr.SyncWorktree(ctx, wtMerge.ID, wtMerge.WorktreePath, repoDir)
+	if reEdited == nil || reEdited.Status != "ready" || reEdited.ChangedFiles == 0 || reEdited.Additions == 0 {
+		t.Fatalf("expected merged worktree to flip back to ready after new edits, got %+v", reEdited)
+	}
+
+	// 4. UI-style Merge(..., AutoCommit: true, RemoveAfter: false) clears stale pre-merge Additions/Deletions.
+	mergeRes, err := mgr.Merge(ctx, Request{
+		WorktreeID:    wtMerge.ID,
+		TargetBranch:  "main",
+		Strategy:      "squash",
+		CommitMessage: "feat: squash re-edit",
+		AutoCommit:    true,
+		RemoveAfter:   false,
+	})
+	if err != nil || !mergeRes.OK || mergeRes.Worktree == nil {
+		t.Fatalf("merge with auto_commit failed: %+v err=%v", mergeRes, err)
+	}
+	if mergeRes.Worktree.Status != "merged" || mergeRes.Worktree.ChangedFiles != 0 || mergeRes.Worktree.Additions != 0 || mergeRes.Worktree.Deletions != 0 {
+		t.Fatalf("expected Merge to clear stale diff stats, got %+v", mergeRes.Worktree)
+	}
+}

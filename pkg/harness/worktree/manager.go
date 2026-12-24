@@ -332,8 +332,87 @@ func (m *Manager) Create(ctx context.Context, opts CreateOptions) (*store.Worktr
 	return &rec, nil
 }
 
+// applyLiveStats updates a worktree record's Git diff/ahead/behind metrics, branch info, and merged status.
+func applyLiveStats(ctx context.Context, rec *store.WorktreeRecord, stats worktreeGitStats) {
+	if rec == nil {
+		return
+	}
+	rec.ChangedFiles = stats.ChangedFiles
+	rec.Additions = stats.Additions
+	rec.Deletions = stats.Deletions
+	rec.AheadCount = stats.AheadCount
+	rec.BehindCount = stats.BehindCount
+	if stats.Detached {
+		rec.BranchMode = "detached"
+		rec.BranchName = ""
+	} else if stats.BranchName != "" {
+		rec.BranchMode = "branch"
+		rec.BranchName = stats.BranchName
+	}
+
+	if stats.Dirty {
+		if rec.Status == "merged" || rec.Status == "orphaned" {
+			rec.Status = "ready"
+		}
+		return
+	}
+
+	if rec.Status == "orphaned" {
+		rec.Status = "ready"
+	}
+	if rec.Status != "merged" && rec.RepoRootPath != "" && rec.WorktreePath != "" {
+		if isWorktreeMergedIntoTarget(ctx, rec.RepoRootPath, rec.WorktreePath, rec.BaseRef, rec.BaseCommit) {
+			rec.Status = "merged"
+		}
+	}
+	if rec.Status == "merged" {
+		rec.AheadCount = 0
+	}
+}
+
+// isWorktreeMergedIntoTarget reports whether a clean worktree has commits beyond its base
+// that are already reachable from the local target branch (e.g. merged via chat or git CLI).
+func isWorktreeMergedIntoTarget(ctx context.Context, repoRoot, wtPath, baseRef, baseCommit string) bool {
+	baseCommit = strings.TrimSpace(baseCommit)
+	baseRef = strings.TrimSpace(baseRef)
+	if baseCommit == "" && baseRef == "" {
+		return false
+	}
+	headRaw, err := runGit(ctx, wtPath, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return false
+	}
+	headSHA := strings.TrimSpace(headRaw)
+	if headSHA == "" {
+		return false
+	}
+	// A brand-new untouched worktree sitting at its initial base commit has not merged any work.
+	if baseCommit != "" && headSHA == baseCommit {
+		return false
+	}
+	if baseCommit == "" && baseRef != "" {
+		if baseRaw, bErr := runGit(ctx, repoRoot, "rev-parse", "--verify", baseRef+"^{commit}"); bErr == nil {
+			if headSHA == strings.TrimSpace(baseRaw) {
+				return false
+			}
+		}
+	}
+	target := deriveLocalTargetBranch(ctx, repoRoot, baseRef)
+	if target == "" {
+		return false
+	}
+	if brRaw, err := runGit(ctx, wtPath, "rev-parse", "--abbrev-ref", "HEAD"); err == nil && strings.TrimSpace(brRaw) == target {
+		return false
+	}
+	if _, err := runGit(ctx, repoRoot, "merge-base", "--is-ancestor", headSHA, target); err != nil {
+		return false
+	}
+	return true
+}
+
 // ReconcileList reconciles known WorktreeRecords against live `git worktree list --porcelain`
-// on disk, refreshes Git stats, marks missing directories as `orphaned`, and optionally adds external worktrees.
+// on disk, refreshes Git stats and merged status, marks deleted directories as `removed`
+// (or `orphaned` when the parent repository itself is unavailable), and optionally adds external worktrees.
 func (m *Manager) ReconcileList(ctx context.Context, repoPath string, known []store.WorktreeRecord, includeExternal bool) ([]store.WorktreeRecord, error) {
 	// Seed/refresh in-memory map with known records from Server.
 	byID := make(map[string]store.WorktreeRecord, len(known))
@@ -378,16 +457,27 @@ func (m *Manager) ReconcileList(ctx context.Context, repoPath string, known []st
 	m.mu.RUnlock()
 
 	livePaths := make(map[string]gitWorktreePorcelainEntry)
+	inspectedRepos := make(map[string]bool, len(repos))
+	prunableRepos := make(map[string]bool)
 	for repoRoot := range repos {
 		entries, err := listGitWorktreesPorcelain(ctx, repoRoot)
 		if err != nil {
 			continue
 		}
 		normMain := normalizeRealPath(repoRoot)
+		inspectedRepos[normMain] = true
 		for _, e := range entries {
 			np := normalizeRealPath(e.Path)
 			if np == normMain || e.Bare {
 				continue // skip main checkout
+			}
+			if e.Prunable {
+				prunableRepos[repoRoot] = true
+				continue
+			}
+			if _, statErr := os.Stat(e.Path); os.IsNotExist(statErr) {
+				prunableRepos[repoRoot] = true
+				continue
 			}
 			livePaths[np] = e
 			if id, ok := byPath[np]; ok {
@@ -399,15 +489,8 @@ func (m *Manager) ReconcileList(ctx context.Context, repoPath string, known []st
 					rec.BranchMode = "branch"
 					rec.BranchName = e.Branch
 				}
-				if rec.Status == "orphaned" {
-					rec.Status = "ready"
-				}
 				stats := collectWorktreeStats(ctx, e.Path, rec.BaseRef, rec.BaseCommit)
-				rec.ChangedFiles = stats.ChangedFiles
-				rec.Additions = stats.Additions
-				rec.Deletions = stats.Deletions
-				rec.AheadCount = stats.AheadCount
-				rec.BehindCount = stats.BehindCount
+				applyLiveStats(ctx, &rec, stats)
 				byID[id] = rec
 				m.storeRecord(rec)
 			} else if includeExternal {
@@ -444,19 +527,204 @@ func (m *Manager) ReconcileList(ctx context.Context, repoPath string, known []st
 		}
 	}
 
-	// Mark missing worktrees as orphaned.
+	// Best-effort prune stale git worktree administrative metadata for deleted directories.
+	for repoRoot := range prunableRepos {
+		_, _ = runGit(ctx, repoRoot, "worktree", "prune")
+	}
+
+	// Reconcile records that are no longer present on disk.
 	out := make([]store.WorktreeRecord, 0, len(byID))
 	for _, rec := range byID {
 		np := normalizeRealPath(rec.WorktreePath)
-		if _, alive := livePaths[np]; !alive {
-			if _, statErr := os.Stat(rec.WorktreePath); statErr != nil {
+		if _, alive := livePaths[np]; !alive && rec.Status != "creating" {
+			_, statErr := os.Stat(rec.WorktreePath)
+			repoInspected := rec.RepoRootPath != "" && inspectedRepos[normalizeRealPath(rec.RepoRootPath)]
+			if os.IsNotExist(statErr) && (repoInspected || rec.RepoRootPath == "") {
+				rec.Status = "removed"
+				rec.ChangedFiles = 0
+				rec.Additions = 0
+				rec.Deletions = 0
+				rec.AheadCount = 0
+				rec.BehindCount = 0
+				rec.UpdatedAt = time.Now().UnixMilli()
+				m.mu.Lock()
+				delete(m.records, rec.ID)
+				m.mu.Unlock()
+			} else if statErr != nil {
 				rec.Status = "orphaned"
+				rec.ChangedFiles = 0
+				rec.Additions = 0
+				rec.Deletions = 0
+				rec.AheadCount = 0
+				rec.BehindCount = 0
 				m.storeRecord(rec)
 			}
 		}
 		out = append(out, rec)
 	}
 	return out, nil
+}
+
+// SyncWorktree inspects a single worktree on disk (e.g. right after an agent turn finishes).
+// If the worktree directory was deleted on disk, it removes the cached record, prunes git metadata,
+// emits a "removed" worktree event, and returns removed=true. Otherwise it refreshes live Git stats
+// and merged status, emits an "updated" event, and returns the refreshed record.
+func (m *Manager) SyncWorktree(ctx context.Context, wtID, wtPath, repoRoot string) (removed bool, updated *store.WorktreeRecord) {
+	var rec *store.WorktreeRecord
+	if strings.TrimSpace(wtID) != "" {
+		if r, ok := m.getRecord(strings.TrimSpace(wtID)); ok {
+			rec = r
+		}
+	}
+	if rec == nil && strings.TrimSpace(wtPath) != "" {
+		if r, ok := m.findRecordByPath(wtPath); ok {
+			rec = r
+		}
+	}
+	if rec != nil {
+		if wtID == "" {
+			wtID = rec.ID
+		}
+		if wtPath == "" {
+			wtPath = rec.WorktreePath
+		}
+		if repoRoot == "" {
+			repoRoot = rec.RepoRootPath
+		}
+	}
+	wtID = strings.TrimSpace(wtID)
+	wtPath = strings.TrimSpace(wtPath)
+	repoRoot = strings.TrimSpace(repoRoot)
+	if wtPath == "" && wtID == "" {
+		return false, nil
+	}
+
+	missingOnDisk := false
+	if wtPath != "" {
+		if _, statErr := os.Stat(wtPath); os.IsNotExist(statErr) {
+			missingOnDisk = true
+		}
+	}
+	if !missingOnDisk && wtPath != "" && repoRoot != "" {
+		if entries, err := listGitWorktreesPorcelain(ctx, repoRoot); err == nil {
+			normWT := normalizeRealPath(wtPath)
+			normMain := normalizeRealPath(repoRoot)
+			if normWT != normMain {
+				foundAlive := false
+				for _, e := range entries {
+					if !e.Bare && !e.Prunable && normalizeRealPath(e.Path) == normWT {
+						foundAlive = true
+						break
+					}
+				}
+				if !foundAlive {
+					if _, gitErr := os.Stat(filepath.Join(wtPath, ".git")); os.IsNotExist(gitErr) {
+						missingOnDisk = true
+					}
+				}
+			}
+		}
+	}
+
+	if missingOnDisk {
+		if repoRoot != "" {
+			if info, err := os.Stat(repoRoot); err == nil && info.IsDir() {
+				_, _ = runGit(ctx, repoRoot, "worktree", "prune")
+			}
+		}
+		if wtID != "" {
+			m.mu.Lock()
+			delete(m.records, wtID)
+			m.mu.Unlock()
+			m.emit(protocol.WorktreeEventPayload{
+				Kind:       "removed",
+				WorktreeID: wtID,
+			})
+		}
+		return true, nil
+	}
+
+	if rec == nil {
+		if wtID == "" {
+			return false, nil
+		}
+		resolvedRoot := repoRoot
+		if resolvedRoot == "" && wtPath != "" {
+			if r, err := ResolveRepoRoot(ctx, wtPath); err == nil {
+				resolvedRoot = r
+			}
+		}
+		rec = &store.WorktreeRecord{
+			ID:           wtID,
+			RunnerID:     m.runnerID,
+			ProjectKey:   store.ResolveProjectKey(resolvedRoot),
+			RepoRootPath: resolvedRoot,
+			WorktreePath: wtPath,
+			Name:         SanitizeSlug(filepath.Base(wtPath), wtID),
+			Status:       "ready",
+		}
+	}
+
+	stats := collectWorktreeStats(ctx, rec.WorktreePath, rec.BaseRef, rec.BaseCommit)
+	applyLiveStats(ctx, rec, stats)
+	rec.UpdatedAt = time.Now().UnixMilli()
+	m.storeRecord(*rec)
+	m.emit(protocol.WorktreeEventPayload{
+		Kind:       "updated",
+		WorktreeID: rec.ID,
+		Worktree:   rec,
+	})
+	return false, rec
+}
+
+// SweepMissingForRepo checks cached worktrees belonging to repoPath with fast os.Stat calls
+// and emits "removed" events for any worktree whose directory has disappeared while the parent repo exists.
+func (m *Manager) SweepMissingForRepo(ctx context.Context, repoPath string) []string {
+	repoPath = strings.TrimSpace(repoPath)
+	if repoPath == "" {
+		return nil
+	}
+	repoRoot := repoPath
+	if resolved, err := ResolveRepoRoot(ctx, repoPath); err == nil {
+		repoRoot = resolved
+	}
+	if info, err := os.Stat(repoRoot); err != nil || !info.IsDir() {
+		return nil
+	}
+	normRepo := normalizeRealPath(repoRoot)
+
+	var candidates []store.WorktreeRecord
+	m.mu.RLock()
+	for _, r := range m.records {
+		if r == nil || r.Status == "creating" || r.Status == "removed" {
+			continue
+		}
+		if r.RepoRootPath != "" && normalizeRealPath(r.RepoRootPath) == normRepo {
+			candidates = append(candidates, *r)
+		}
+	}
+	m.mu.RUnlock()
+
+	var removedIDs []string
+	for _, rec := range candidates {
+		if rec.WorktreePath == "" {
+			continue
+		}
+		if _, statErr := os.Stat(rec.WorktreePath); os.IsNotExist(statErr) {
+			m.mu.Lock()
+			delete(m.records, rec.ID)
+			m.mu.Unlock()
+			removedIDs = append(removedIDs, rec.ID)
+			m.emit(protocol.WorktreeEventPayload{
+				Kind:       "removed",
+				WorktreeID: rec.ID,
+			})
+		}
+	}
+	if len(removedIDs) > 0 {
+		_, _ = runGit(ctx, repoRoot, "worktree", "prune")
+	}
+	return removedIDs
 }
 
 // MaterializeBranch creates and checks out a named branch on a detached-HEAD worktree.
@@ -698,21 +966,32 @@ func (m *Manager) HandleRequest(ctx context.Context, defaultWorkspace string, ra
 		if rErr != nil {
 			return nil, rErr
 		}
-		stats := collectWorktreeStats(ctx, rec.WorktreePath, rec.BaseRef, rec.BaseCommit)
-		rec.ChangedFiles = stats.ChangedFiles
-		rec.Additions = stats.Additions
-		rec.Deletions = stats.Deletions
-		rec.AheadCount = stats.AheadCount
-		rec.BehindCount = stats.BehindCount
-		if stats.Detached {
-			rec.BranchMode = "detached"
-			rec.BranchName = ""
-		} else if stats.BranchName != "" {
-			rec.BranchMode = "branch"
-			rec.BranchName = stats.BranchName
+		if _, statErr := os.Stat(rec.WorktreePath); os.IsNotExist(statErr) {
+			rec.Status = "removed"
+			rec.ChangedFiles = 0
+			rec.Additions = 0
+			rec.Deletions = 0
+			rec.AheadCount = 0
+			rec.BehindCount = 0
+			rec.UpdatedAt = time.Now().UnixMilli()
+			if rec.ID != "" {
+				m.mu.Lock()
+				delete(m.records, rec.ID)
+				m.mu.Unlock()
+			}
+			result = rec
+		} else {
+			if rec.BaseRef == "" {
+				rec.BaseRef = req.BaseRef
+			}
+			if rec.BaseCommit == "" {
+				rec.BaseCommit = req.BaseCommit
+			}
+			stats := collectWorktreeStats(ctx, rec.WorktreePath, rec.BaseRef, rec.BaseCommit)
+			applyLiveStats(ctx, rec, stats)
+			m.storeRecord(*rec)
+			result = rec
 		}
-		m.storeRecord(*rec)
-		result = rec
 
 	case "retry_setup":
 		result, err = m.RetrySetup(ctx, req.WorktreeID, req.WorktreePath, req.RepoPath)
