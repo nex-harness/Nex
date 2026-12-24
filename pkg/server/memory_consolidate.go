@@ -575,7 +575,7 @@ func (s *Server) runShardDream(ctx context.Context, prov ai.Provider, modelID, s
 		"Rules:\n" +
 		"1. `merge`: Combine 2+ duplicate or overlapping memories into one concise self-contained memory. Reuse the most relevant/newest content, merge anchors, and keep language consistent.\n" +
 		"2. `supersede`: When a newer memory contradicts an older one, replace `old_id` with a clean consolidated `result`.\n" +
-		"3. `archive`: Archive trivial one-off debugging noise, expired/obsolete facts, or secrets/credentials. NEVER archive `pinned: true` memories.\n" +
+		"3. `archive`: Archive low-value noise or obsolete entries, including: one-off debugging/grep/bundle investigation notes, ephemeral runtime/env-var/config snapshots (e.g. 'env var X is unset', local config JSON contents, or transient UI provider/model settings), generated internal provider/resource IDs, code trivia easily verified from the repo, expired facts, or secrets/credentials. NEVER archive `pinned: true` memories.\n" +
 		"4. `promote_hint`: Flag highly reinforced, stable project conventions that belong in AGENTS.md.\n" +
 		"5. If nothing needs changing, return `{\"summary\":\"No changes needed.\",\"ops\":[]}`.\n" +
 		"Return ONLY valid JSON:\n" +

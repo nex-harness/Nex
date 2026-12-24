@@ -408,15 +408,23 @@ func (n *Node) extractMemoriesAsync(sessionID, workDir, userText, assistantText,
 	uTrim = truncateUTF8Safe(uTrim, 1800)
 	aTrim = truncateUTF8Safe(aTrim, 2200)
 
-	sysPrompt := "You are a background memory extractor for a coding assistant. " +
-		"Inspect the latest user/assistant turn and extract ONLY durable, reusable facts worth remembering in future sessions: " +
-		"explicit user preferences, coding conventions, architectural decisions, deployment facts, or recurring constraints. " +
-		"NEVER extract transient debugging steps, one-off questions, or secrets/API keys/passwords. " +
-		"If nothing durable should be saved, output exactly []. " +
+	sysPrompt := "You are a strict background memory extractor for a coding assistant. " +
+		"Most turns contain NOTHING worth saving — default to [] unless there is a clear, durable cross-session signal. " +
+		"EXTRACT ONLY: " +
+		"(1) explicit user preferences, workflow habits, or corrections ('don't do X, always do Y'), " +
+		"(2) stable project conventions or external deployment/environment constraints that cannot be trivially inferred by reading code, " +
+		"(3) explicit time-bounded rules (with `ttl_days`, e.g. 'freeze deploys this week'). " +
+		"NEVER EXTRACT: " +
+		"- ephemeral runtime/machine state or config snapshots (e.g. an env var currently unset, local config JSON contents, or which provider/model is currently selected in app settings); " +
+		"- generated internal resource/provider/session IDs (e.g. `image-openai-xxxx`, `new-provider`); " +
+		"- one-off debugging steps, grep/bundle inspection findings, error traces, or transient task status; " +
+		"- code implementation details easily verified by reading the repository; " +
+		"- assistant-only analysis/speculation not confirmed as a durable rule by the user; " +
+		"- secrets, API keys, tokens, or passwords. " +
+		"If nothing meets this high bar, output exactly []. " +
 		"If an existing memory should be updated in place, reuse its exact `id`. " +
 		"If the user explicitly corrected or replaced an older memory, set `supersede_id` to the replaced ID. " +
 		"For project facts tied to specific files, include relative paths in `anchors`. " +
-		"For temporary time-bounded constraints (e.g. 'freeze deploys this week'), set `ttl_days`. " +
 		"Output ONLY a valid JSON array (at most 3 items) with schema: " +
 		`[{"id":"optional","supersede_id":"optional","scope":"global|project","category":"preference|architecture|convention|fact","title":"short title","content":"concise self-contained fact","anchors":["optional/file"],"ttl_days":0}].`
 

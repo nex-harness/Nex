@@ -12,14 +12,16 @@ import (
 )
 
 type stubTextProvider struct {
-	text          string
-	lastSessionID string
+	text             string
+	lastSessionID    string
+	lastSystemPrompt string
 }
 
 func (p *stubTextProvider) Driver() ai.Driver { return ai.DriverOpenAIChat }
 func (p *stubTextProvider) Stream(_ context.Context, req *ai.StreamRequest) (<-chan ai.StreamEvent, error) {
 	if req != nil {
 		p.lastSessionID = req.SessionID
+		p.lastSystemPrompt = req.SystemPrompt
 	}
 	ch := make(chan ai.StreamEvent, 2)
 	ch <- ai.StreamEvent{Type: ai.StreamEventTextDelta, TextDelta: p.text}
@@ -82,6 +84,9 @@ func TestExtractMemoriesAsyncAndSecretFilter(t *testing.T) {
 	node.extractMemoriesAsync("sess_mem_extract_1", "/tmp/ws", "Please remember to commit promptly after every batch of features.", "Understood, I will commit after each batch.", "openai", "gpt-5")
 	if stubProv.lastSessionID != "sess_mem_extract_1" {
 		t.Fatalf("expected extractMemoriesAsync to propagate SessionID, got %q", stubProv.lastSessionID)
+	}
+	if !strings.Contains(stubProv.lastSystemPrompt, "default to []") || !strings.Contains(stubProv.lastSystemPrompt, "ephemeral runtime/machine state") {
+		t.Fatalf("expected strict anti-noise extraction prompt, got %q", stubProv.lastSystemPrompt)
 	}
 
 	mems, err := node.store.ListMemories(context.Background(), "/tmp/ws")
