@@ -51,6 +51,12 @@ type acpConfigState struct {
 			ModelID string `json:"modelId"`
 			ID      string `json:"id"`
 			Name    string `json:"name"`
+			Meta    struct {
+				TotalContextTokens int   `json:"totalContextTokens"`
+				ContextWindow      int   `json:"contextWindow"`
+				ContextWindowSnake int   `json:"context_window"`
+				ContextWindows     []int `json:"contextWindows"`
+			} `json:"_meta"`
 		} `json:"availableModels"`
 		CurrentModelID string `json:"currentModelId"`
 	} `json:"models"`
@@ -62,6 +68,45 @@ type acpConfigState struct {
 			Description string `json:"description"`
 		} `json:"availableModes"`
 	} `json:"modes"`
+}
+
+// acpReportedContextWindow extracts the active model's advertised context window
+// from a session/new | session/resume | session/load result (e.g. Grok's
+// `models.availableModels[]._meta.totalContextTokens`). Returns 0 when absent.
+func acpReportedContextWindow(raw json.RawMessage, wantedModel string) int {
+	state, err := parseACPConfig(raw)
+	if err != nil || state.Models == nil || len(state.Models.AvailableModels) == 0 {
+		return 0
+	}
+	target := strings.TrimSpace(wantedModel)
+	if target == "" || strings.EqualFold(target, "default") {
+		target = strings.TrimSpace(state.Models.CurrentModelID)
+	}
+	modelWindow := func(idx int) int {
+		m := state.Models.AvailableModels[idx].Meta
+		if w := firstPositiveInt(m.TotalContextTokens, m.ContextWindow, m.ContextWindowSnake); w > 0 {
+			return w
+		}
+		if len(m.ContextWindows) > 0 && m.ContextWindows[0] > 0 {
+			return m.ContextWindows[0]
+		}
+		return 0
+	}
+	if target != "" {
+		for i, m := range state.Models.AvailableModels {
+			if strings.EqualFold(m.ModelID, target) || strings.EqualFold(m.ID, target) || strings.EqualFold(m.Name, target) {
+				if w := modelWindow(i); w > 0 {
+					return w
+				}
+			}
+		}
+	}
+	for i := range state.Models.AvailableModels {
+		if w := modelWindow(i); w > 0 {
+			return w
+		}
+	}
+	return 0
 }
 
 // acpEffortAliases maps a Nex thinking effort onto the closest ACP values when

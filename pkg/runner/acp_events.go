@@ -3,6 +3,7 @@ package runner
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/harness/tools"
+	"github.com/nex-harness/nex/pkg/store"
 )
 
 const (
@@ -47,6 +49,108 @@ type acpEvents struct {
 	order        []string
 	planSeq      int
 	lastPlanJSON string
+
+	firstDeltaAt     time.Time
+	hasUsageUpdate   bool
+	usageUsed        int
+	usageSize        int
+	hasCost          bool
+	costAmount       float64
+	costCurrency     string
+	updateTokenUsage *acpTokenUsage
+}
+
+type acpCost struct {
+	Amount   float64 `json:"amount"`
+	Currency string  `json:"currency,omitempty"`
+}
+
+// acpTokenUsage accepts standard ACP v1 camelCase fields as well as common
+// snake_case aliases and provider `_meta.usage` extensions (such as Grok's
+// `cacheCreationTokens` and `costUsdTicks`).
+type acpTokenUsage struct {
+	TotalTokens         int   `json:"totalTokens,omitempty"`
+	InputTokens         int   `json:"inputTokens,omitempty"`
+	OutputTokens        int   `json:"outputTokens,omitempty"`
+	ThoughtTokens       int   `json:"thoughtTokens,omitempty"`
+	ReasoningTokens     int   `json:"reasoningTokens,omitempty"`
+	CachedReadTokens    int   `json:"cachedReadTokens,omitempty"`
+	CachedWriteTokens   int   `json:"cachedWriteTokens,omitempty"`
+	CacheCreationTokens int   `json:"cacheCreationTokens,omitempty"`
+	CostUsdTicks        int64 `json:"costUsdTicks,omitempty"`
+	TotalTokensSnake    int   `json:"total_tokens,omitempty"`
+	InputTokensSnake    int   `json:"input_tokens,omitempty"`
+	OutputTokensSnake   int   `json:"output_tokens,omitempty"`
+	ThoughtTokensSnake  int   `json:"thought_tokens,omitempty"`
+	ReasonTokensSnake   int   `json:"reasoning_tokens,omitempty"`
+	CacheReadSnake      int   `json:"cache_read_tokens,omitempty"`
+	CachedReadSnake     int   `json:"cached_read_tokens,omitempty"`
+	CacheWriteSnake     int   `json:"cache_write_tokens,omitempty"`
+	CachedWriteSnake    int   `json:"cached_write_tokens,omitempty"`
+	CacheCreateSnake    int   `json:"cache_creation_input_tokens,omitempty"`
+	CostInUsdTicksSnake int64 `json:"cost_in_usd_ticks,omitempty"`
+}
+
+func (u *acpTokenUsage) hasAny() bool {
+	if u == nil {
+		return false
+	}
+	return firstPositiveInt(
+		u.TotalTokens, u.TotalTokensSnake,
+		u.InputTokens, u.InputTokensSnake,
+		u.OutputTokens, u.OutputTokensSnake,
+		u.ThoughtTokens, u.ReasoningTokens, u.ThoughtTokensSnake, u.ReasonTokensSnake,
+		u.CachedReadTokens, u.CachedReadSnake, u.CacheReadSnake,
+		u.CachedWriteTokens, u.CacheCreationTokens, u.CachedWriteSnake, u.CacheWriteSnake, u.CacheCreateSnake,
+	) > 0 || u.CostUsdTicks > 0 || u.CostInUsdTicksSnake > 0
+}
+
+func (u *acpTokenUsage) ticksCostUSD() (float64, bool) {
+	if u == nil {
+		return 0, false
+	}
+	ticks := u.CostUsdTicks
+	if ticks <= 0 {
+		ticks = u.CostInUsdTicksSnake
+	}
+	if ticks <= 0 {
+		return 0, false
+	}
+	// xAI / Grok ticks: 1 USD = 10,000,000,000 (1e10) ticks.
+	return float64(ticks) / 1e10, true
+}
+
+// acpPromptMeta captures provider-specific usage extensions returned under
+// `session/prompt`'s `_meta` object (e.g. Grok Build `_meta.usage`).
+type acpPromptMeta struct {
+	Usage *acpTokenUsage `json:"usage,omitempty"`
+	Cost  *acpCost       `json:"cost,omitempty"`
+	acpTokenUsage
+}
+
+func (m *acpPromptMeta) resolveUsage() *acpTokenUsage {
+	if m == nil {
+		return nil
+	}
+	if m.Usage != nil && m.Usage.hasAny() {
+		return m.Usage
+	}
+	if m.acpTokenUsage.hasAny() {
+		cp := m.acpTokenUsage
+		return &cp
+	}
+	return nil
+}
+
+type acpUsageSnapshot struct {
+	hasUsageUpdate   bool
+	used             int
+	size             int
+	hasCost          bool
+	costAmount       float64
+	costCurrency     string
+	updateTokenUsage *acpTokenUsage
+	firstDeltaAt     time.Time
 }
 
 // acpToolLocation mirrors ACP v1 tool call location items.
@@ -84,6 +188,7 @@ type acpUpdateParams struct {
 	MessageID string `json:"messageId"`
 	Update    struct {
 		SessionUpdate string            `json:"sessionUpdate"`
+		Type          string            `json:"type"`
 		MessageID     string            `json:"messageId"`
 		Content       json.RawMessage   `json:"content"`
 		ToolCallID    string            `json:"toolCallId"`
@@ -95,6 +200,16 @@ type acpUpdateParams struct {
 		Entries       []acpPlanEntry    `json:"entries"`
 		RawInput      json.RawMessage   `json:"rawInput"`
 		RawOutput     json.RawMessage   `json:"rawOutput"`
+		Used          int               `json:"used"`
+		Size          int               `json:"size"`
+		Cost          *acpCost          `json:"cost,omitempty"`
+		Usage         *acpTokenUsage    `json:"usage,omitempty"`
+		Meta          *struct {
+			Antigravity *struct {
+				TurnUsage *acpTokenUsage `json:"turnUsage,omitempty"`
+			} `json:"antigravity,omitempty"`
+			Usage *acpTokenUsage `json:"usage,omitempty"`
+		} `json:"_meta,omitempty"`
 	} `json:"update"`
 }
 
@@ -131,7 +246,11 @@ func (a *acpEvents) update(params json.RawMessage) {
 		a.sessionID = p.SessionID
 	}
 	u := p.Update
-	switch u.SessionUpdate {
+	kind := u.SessionUpdate
+	if kind == "" {
+		kind = u.Type
+	}
+	switch kind {
 	case "agent_message_chunk":
 		a.handleChunk(acpMessageID(p.MessageID, u.MessageID), "text", u.Content)
 	case "agent_thought_chunk":
@@ -140,6 +259,16 @@ func (a *acpEvents) update(params json.RawMessage) {
 		a.handleTool(&p)
 	case "plan":
 		a.handlePlan(u.Entries)
+	case "usage_update":
+		usageObj := u.Usage
+		if usageObj == nil && u.Meta != nil {
+			if u.Meta.Antigravity != nil && u.Meta.Antigravity.TurnUsage != nil {
+				usageObj = u.Meta.Antigravity.TurnUsage
+			} else if u.Meta.Usage != nil {
+				usageObj = u.Meta.Usage
+			}
+		}
+		a.handleUsageUpdate(u.Used, u.Size, u.Cost, usageObj)
 	default:
 		// user_message_chunk and all other session updates carry no assistant output.
 	}
@@ -202,6 +331,9 @@ func (a *acpEvents) handleChunk(messageID, kind string, content json.RawMessage)
 	}
 	a.ensureOpen()
 	if text != "" {
+		if a.firstDeltaAt.IsZero() {
+			a.firstDeltaAt = time.Now()
+		}
 		a.appendBlock(kind, text)
 		a.emitEvent(agent.Event{
 			Type:      agent.EventMessageUpdate,
@@ -1239,4 +1371,207 @@ func acpFormatRawOutputObject(obj map[string]any) string {
 		return stderr
 	}
 	return acpFirstString(obj, "output", "content", "text", "result", "message")
+}
+
+func (a *acpEvents) handleUsageUpdate(used, size int, cost *acpCost, usage *acpTokenUsage) {
+	if used < 0 {
+		used = 0
+	}
+	if size < 0 {
+		size = 0
+	}
+	if used == 0 && size == 0 && cost == nil && usage == nil {
+		return
+	}
+	a.hasUsageUpdate = true
+	if used > 0 || a.usageUsed == 0 {
+		a.usageUsed = used
+	}
+	if size > 0 {
+		a.usageSize = size
+	}
+	if cost != nil {
+		a.hasCost = true
+		a.costAmount = cost.Amount
+		a.costCurrency = strings.TrimSpace(cost.Currency)
+	}
+	if usage != nil {
+		copied := *usage
+		a.updateTokenUsage = &copied
+	}
+}
+
+func (a *acpEvents) usageSnapshot() acpUsageSnapshot {
+	if a == nil {
+		return acpUsageSnapshot{}
+	}
+	return acpUsageSnapshot{
+		hasUsageUpdate:   a.hasUsageUpdate,
+		used:             a.usageUsed,
+		size:             a.usageSize,
+		hasCost:          a.hasCost,
+		costAmount:       a.costAmount,
+		costCurrency:     a.costCurrency,
+		updateTokenUsage: a.updateTokenUsage,
+		firstDeltaAt:     a.firstDeltaAt,
+	}
+}
+
+func firstPositiveInt(vals ...int) int {
+	for _, v := range vals {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+func normalizeACPUsage(u *acpTokenUsage) (ai.Usage, int) {
+	if u == nil {
+		return ai.Usage{}, 0
+	}
+	total := firstPositiveInt(u.TotalTokens, u.TotalTokensSnake)
+	input := firstPositiveInt(u.InputTokens, u.InputTokensSnake)
+	output := firstPositiveInt(u.OutputTokens, u.OutputTokensSnake)
+	thought := firstPositiveInt(u.ThoughtTokens, u.ReasoningTokens, u.ThoughtTokensSnake, u.ReasonTokensSnake)
+	cacheRead := firstPositiveInt(u.CachedReadTokens, u.CachedReadSnake, u.CacheReadSnake)
+	cacheWrite := firstPositiveInt(u.CachedWriteTokens, u.CacheCreationTokens, u.CachedWriteSnake, u.CacheWriteSnake, u.CacheCreateSnake)
+
+	// Normalize between ACP/OpenAI inclusive inputTokens (where inputTokens already includes
+	// cachedReadTokens/cachedWriteTokens) and Anthropic exclusive input_tokens.
+	uncachedInput := input
+	if cacheRead+cacheWrite > 0 && input >= cacheRead+cacheWrite {
+		if total > 0 && input+output == total {
+			uncachedInput = input - cacheRead - cacheWrite
+		} else if total > 0 && input+output+thought == total {
+			uncachedInput = input - cacheRead - cacheWrite
+		}
+	}
+	return ai.Usage{
+		InputTokens:      uncachedInput,
+		OutputTokens:     output,
+		ReasoningTokens:  thought,
+		CacheReadTokens:  cacheRead,
+		CacheWriteTokens: cacheWrite,
+	}, total
+}
+
+func isUSDOrEmpty(currency string) bool {
+	c := strings.ToUpper(strings.TrimSpace(currency))
+	return c == "" || c == "USD"
+}
+
+// buildACPTurnTelemetry converts ACP usage_update and PromptResponse.usage into a standard
+// Nex TurnTelemetry record. Returns nil when the agent reported no usage/window/cost metrics
+// so non-reporting agents never display fabricated numbers.
+func buildACPTurnTelemetry(
+	sess store.SessionRecord,
+	turnIdx int,
+	triggerSource string,
+	snap acpUsageSnapshot,
+	respUsage *acpTokenUsage,
+	respCost *acpCost,
+	prevWindow int,
+	prevCumulativeCostUSD float64,
+	turnStart time.Time,
+) (*store.TurnTelemetry, int, float64) {
+	chosenUsage := respUsage
+	if chosenUsage == nil {
+		chosenUsage = snap.updateTokenUsage
+	}
+	normUsage, rawTotal := normalizeACPUsage(chosenUsage)
+	totalInput := normUsage.TotalInputTokens()
+	hasTokenData := totalInput > 0 || normUsage.OutputTokens > 0 || normUsage.ReasoningTokens > 0 || rawTotal > 0
+
+	nextWindow := prevWindow
+	if snap.size > 0 {
+		nextWindow = snap.size
+	}
+
+	used := snap.used
+	if used <= 0 {
+		if totalInput > 0 {
+			used = totalInput
+		} else if rawTotal > 0 {
+			used = rawTotal
+		}
+	}
+
+	nextCumulativeCost := prevCumulativeCostUSD
+	var turnCostUSD float64
+	hasReportedCost := false
+	if snap.hasCost && isUSDOrEmpty(snap.costCurrency) && snap.costAmount >= 0 {
+		hasReportedCost = true
+		if snap.costAmount >= prevCumulativeCostUSD {
+			turnCostUSD = snap.costAmount - prevCumulativeCostUSD
+		} else {
+			// Counter reset (e.g. fresh process or new agent session)
+			turnCostUSD = snap.costAmount
+		}
+		nextCumulativeCost = snap.costAmount
+	} else if respCost != nil && isUSDOrEmpty(respCost.Currency) && respCost.Amount >= 0 {
+		hasReportedCost = true
+		turnCostUSD = respCost.Amount
+		nextCumulativeCost = prevCumulativeCostUSD + respCost.Amount
+	} else if tickCost, ok := chosenUsage.ticksCostUSD(); ok {
+		hasReportedCost = true
+		turnCostUSD = tickCost
+		nextCumulativeCost = prevCumulativeCostUSD + tickCost
+	}
+
+	if !snap.hasUsageUpdate && !hasTokenData && !hasReportedCost {
+		return nil, nextWindow, nextCumulativeCost
+	}
+
+	winPct := 0.0
+	if nextWindow > 0 && used > 0 {
+		winPct = math.Round(float64(used)*1000.0/float64(nextWindow)) / 10.0
+	}
+	cacheHitPct := math.Round(normUsage.CacheHitRatePct()*10.0) / 10.0
+	if cacheHitPct > 100 {
+		cacheHitPct = 100
+	}
+	if cacheHitPct < 0 {
+		cacheHitPct = 0
+	}
+
+	var ttftMS int64
+	if !snap.firstDeltaAt.IsZero() && !turnStart.IsZero() && snap.firstDeltaAt.After(turnStart) {
+		ttftMS = snap.firstDeltaAt.Sub(turnStart).Milliseconds()
+	}
+	var durationMS int64
+	if !turnStart.IsZero() {
+		durationMS = time.Since(turnStart).Milliseconds()
+		if durationMS < 0 {
+			durationMS = 0
+		}
+	}
+
+	if triggerSource == "" {
+		triggerSource = "chat"
+	}
+
+	tel := &store.TurnTelemetry{
+		SessionID:            sess.ID,
+		TurnIdx:              turnIdx,
+		RunnerID:             sess.RunnerID,
+		ProviderID:           sess.ProviderID,
+		ModelID:              sess.ModelID,
+		TriggerSource:        triggerSource,
+		ContextWindow:        nextWindow,
+		TotalContextTokens:   used,
+		WindowUtilizationPct: winPct,
+		InputTokens:          normUsage.InputTokens,
+		OutputTokens:         normUsage.OutputTokens,
+		ReasoningTokens:      normUsage.ReasoningTokens,
+		CacheReadTokens:      normUsage.CacheReadTokens,
+		CacheWriteTokens:     normUsage.CacheWriteTokens,
+		CacheHitRatePct:      cacheHitPct,
+		EstimatedCostUSD:     turnCostUSD,
+		Breakdown:            []store.ContextCategoryItem{},
+		TTFTMS:               ttftMS,
+		DurationMS:           durationMS,
+		RecordedAt:           time.Now().Unix(),
+	}
+	return tel, nextWindow, nextCumulativeCost
 }

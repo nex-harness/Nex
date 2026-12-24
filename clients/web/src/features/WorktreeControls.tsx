@@ -16,6 +16,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { isACP } from '../core/acp';
 import { useNexStore } from '../core/store';
 import { RepoRefsInfo } from '../core/types';
 import { formatMsg } from '../i18n/messages';
@@ -39,6 +40,7 @@ export function WorktreeHeaderControl({ sessionId }: { sessionId: string }) {
   const removeWorktree = useNexStore((s) => s.removeWorktree);
   const retryWorktreeSetup = useNexStore((s) => s.retryWorktreeSetup);
   const handoffSession = useNexStore((s) => s.handoffSession);
+  const pushNotificationToast = useNexStore((s) => s.pushNotificationToast);
   const openRightTab = useNexStore((s) => s.openRightTab);
   const loadWorktreeDiff = useNexStore((s) => s.loadWorktreeDiff);
 
@@ -65,6 +67,8 @@ export function WorktreeHeaderControl({ sessionId }: { sessionId: string }) {
 
   if (!sess) return null;
 
+  const acpSession = isACP(sess.provider_id);
+
   const notify = (ok: boolean, text: string) => {
     setFeedback({ ok, text });
     window.setTimeout(() => setFeedback((cur) => (cur?.text === text ? null : cur)), 4500);
@@ -79,21 +83,42 @@ export function WorktreeHeaderControl({ sessionId }: { sessionId: string }) {
           type="button"
           data-testid="session-move-to-worktree-btn"
           disabled={busy}
-          title={formatMsg(locale, 'worktree.handoffToWorktree')}
+          title={
+            acpSession
+              ? formatMsg(locale, 'worktree.acpHandoffToWorktreeHint')
+              : formatMsg(locale, 'worktree.handoffToWorktree')
+          }
           onClick={async () => {
             setBusy(true);
             try {
               const res = await handoffSession(sess.id, {
                 direction: 'to_worktree',
                 carry_dirty: (gitSummary?.changed_files || 0) > 0,
+                preserve_session: acpSession || undefined,
               });
-              if (res.ok) {
+              if (!res.ok) {
+                const msg = res.message || '';
+                notify(false, msg);
+                pushNotificationToast({
+                  kind: 'task_completed',
+                  sessionId: sess.id,
+                  title: formatMsg(locale, 'worktree.handoffToWorktree'),
+                  body: msg,
+                });
+              } else if (!acpSession) {
                 notify(true, formatMsg(locale, 'worktree.handoffSuccess'));
-              } else {
-                notify(false, res.message || '');
               }
             } catch (err) {
-              notify(false, formatMsg(locale, 'worktree.actionFailed', { error: err instanceof Error ? err.message : String(err) }));
+              const msg = formatMsg(locale, 'worktree.actionFailed', {
+                error: err instanceof Error ? err.message : String(err),
+              });
+              notify(false, msg);
+              pushNotificationToast({
+                kind: 'task_completed',
+                sessionId: sess.id,
+                title: formatMsg(locale, 'worktree.handoffToWorktree'),
+                body: msg,
+              });
             } finally {
               setBusy(false);
             }
@@ -301,11 +326,17 @@ export function WorktreeHeaderControl({ sessionId }: { sessionId: string }) {
 
             <button
               type="button"
+              data-testid="session-handoff-to-local-btn"
               disabled={busy}
+              title={acpSession ? formatMsg(locale, 'worktree.acpHandoffToLocalHint') : undefined}
               onClick={async () => {
                 setBusy(true);
                 try {
-                  const res = await handoffSession(sess.id, { direction: 'to_local', remove_after: false });
+                  const res = await handoffSession(sess.id, {
+                    direction: 'to_local',
+                    remove_after: false,
+                    preserve_session: acpSession || undefined,
+                  });
                   if (res.ok) {
                     setOpen(false);
                   } else {
@@ -320,7 +351,11 @@ export function WorktreeHeaderControl({ sessionId }: { sessionId: string }) {
               className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-foreground hover:bg-hover"
             >
               <Home className="size-3.5 text-foreground-subtle" />
-              <span>{formatMsg(locale, 'worktree.handoffToLocal')}</span>
+              <span>
+                {acpSession
+                  ? formatMsg(locale, 'worktree.acpHandoffToLocalBtn')
+                  : formatMsg(locale, 'worktree.handoffToLocal')}
+              </span>
             </button>
 
             {wt && (
@@ -443,9 +478,12 @@ export function WorktreeDraftBar() {
   const existingForRepo = useMemo(() => {
     const repoRoot = refs?.repo_root_path || selectedWorkspacePath;
     return worktrees.filter(
-      (w) => w.status !== 'removed' && w.runner_id === selectedRunnerId && w.repo_root_path === repoRoot,
+      (w) =>
+        w.status !== 'removed' &&
+        w.runner_id === selectedRunnerId &&
+        (w.repo_root_path === repoRoot || w.id === draftWorktreeId || w.worktree_path === selectedWorkspacePath),
     );
-  }, [worktrees, selectedRunnerId, refs?.repo_root_path, selectedWorkspacePath]);
+  }, [worktrees, selectedRunnerId, refs?.repo_root_path, selectedWorkspacePath, draftWorktreeId]);
 
   const baseChoices = useMemo(() => {
     const out: string[] = [];

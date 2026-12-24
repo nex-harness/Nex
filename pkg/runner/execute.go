@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -397,7 +398,7 @@ func (n *Node) ExecutePrompt(
 	}
 
 	if strings.HasPrefix(p.ProviderID, "acp:") || (sessRec != nil && strings.HasPrefix(sessRec.ProviderID, "acp:")) {
-		return n.executeACPPrompt(parentCtx, p, workDir, hasUI, sessRec, lookupErr)
+		return n.executeACPPrompt(parentCtx, p, workDir, triggerSource, hasUI, sessRec, lookupErr)
 	}
 
 	prov, provID, modelID, modelMeta, err := n.resolveProviderAndModel(parentCtx, p.ProviderID, p.ModelID)
@@ -476,6 +477,17 @@ func (n *Node) ExecutePrompt(
 		}
 		if strings.TrimSpace(p.PermissionMode) != "" || strings.TrimSpace(sessRec.PermissionMode) == "" {
 			sessRec.PermissionMode = string(permMode)
+		}
+		if strings.TrimSpace(p.WorkspacePath) != "" && (filepath.Clean(sessRec.WorkspacePath) != filepath.Clean(workDir) || sessRec.WorktreeID != strings.TrimSpace(p.WorktreeID)) {
+			projPath := strings.TrimSpace(p.ProjectPath)
+			if projPath == "" {
+				projPath = sessRec.ProjectPath
+			}
+			if bound, bErr := n.store.BindSessionWorktree(parentCtx, sessRec.ID, strings.TrimSpace(p.WorktreeID), workDir, projPath); bErr == nil && bound != nil {
+				sessRec.WorkspacePath = bound.WorkspacePath
+				sessRec.WorktreeID = bound.WorktreeID
+				sessRec.ProjectPath = bound.ProjectPath
+			}
 		}
 		updated, updateErr := n.store.CreateOrUpdateSession(parentCtx, *sessRec)
 		if updateErr != nil {

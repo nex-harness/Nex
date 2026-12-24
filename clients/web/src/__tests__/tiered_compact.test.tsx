@@ -160,4 +160,81 @@ describe('Tiered pricing & auto-compact threshold display', () => {
       });
     }
   });
+
+  it('renders compact ACP context ring and hides native-only auto-compact, breakdown, and trace rows', () => {
+    useNexStore.setState({ locale: 'en-US' });
+
+    const t1 = {
+      id: 'acp_t1',
+      session_id: 's_acp',
+      turn_idx: 1,
+      runner_id: 'run1',
+      provider_id: 'acp:claude',
+      model_id: 'default',
+      trigger_source: 'chat',
+      context_window: 200000,
+      total_context_tokens: 42000,
+      window_utilization_pct: 21.0,
+      input_tokens: 8400,
+      output_tokens: 1000,
+      reasoning_tokens: 250,
+      cache_read_tokens: 33600,
+      cache_write_tokens: 0,
+      cache_hit_rate_pct: 80.0,
+      estimated_cost_usd: 0.012,
+      cache_saved_usd: 0,
+      breakdown: [],
+      ttft_ms: 200,
+      duration_ms: 1500,
+      recorded_at: 1700000000,
+    };
+    const t2 = {
+      ...t1,
+      id: 'acp_t2',
+      turn_idx: 2,
+      total_context_tokens: 64000,
+      window_utilization_pct: 32.0,
+      input_tokens: 6400,
+      output_tokens: 1500,
+      reasoning_tokens: 0,
+      cache_read_tokens: 57600,
+      cache_hit_rate_pct: 90.0,
+      estimated_cost_usd: 0.018,
+      recorded_at: 1700000060,
+    };
+
+    render(
+      <ContextWindowsButton
+        isACP
+        telemetry={t2}
+        turnTelemetries={[t1, t2]}
+        contextLimit={0}
+      />,
+    );
+
+    const ringBtn = screen.getByTestId('context-ring-btn');
+    expect(ringBtn.getAttribute('title')).toContain('64.0K / 200.0K (32%)');
+    expect(ringBtn.getAttribute('title')).not.toContain('Auto-compact');
+
+    fireEvent.click(ringBtn);
+
+    const popover = screen.getByTestId('context-popover');
+    expect(popover.textContent).toContain('64.0K/200.0K (32%)');
+    expect(screen.queryByTestId('context-compact-marker')).toBeNull();
+    expect(screen.queryByTestId('context-compact-threshold')).toBeNull();
+    expect(screen.queryByTestId('context-cat-messages')).toBeNull();
+    expect(screen.queryByTestId('open-trajectory-btn')).toBeNull();
+
+    // Aggregated cost ($0.012 + $0.018 = $0.0300) and cache hit rate across turns
+    const metricsBar = screen.getByTestId('context-acp-metrics-bar');
+    expect(metricsBar.textContent).toContain('$0.0300');
+    expect(metricsBar.textContent).toContain('86.0%');
+
+    const summary = screen.getByTestId('context-acp-summary');
+    expect(summary.textContent).toContain('Input tokens');
+    expect(summary.textContent).toContain('Output tokens');
+    expect(summary.textContent).toContain('Cache read');
+    expect(summary.textContent).toContain('Reasoning tokens');
+    expect(summary.textContent).toContain('Recorded turns');
+  });
 });

@@ -23,10 +23,12 @@ import (
 // A CLI owns its own conversation. Only bind the opaque ID locally, never
 // replay the transcript from Nex into a new (possibly different) account.
 type acpBinding struct {
-	SessionID string `json:"session_id"`
-	Provider  string `json:"provider"`
-	Workspace string `json:"workspace"`
-	Turn      int    `json:"turn"`
+	SessionID     string  `json:"session_id"`
+	Provider      string  `json:"provider"`
+	Workspace     string  `json:"workspace"`
+	Turn          int     `json:"turn"`
+	ContextWindow int     `json:"context_window,omitempty"`
+	LastCostUSD   float64 `json:"last_cost_usd,omitempty"`
 }
 
 type acpInput struct {
@@ -196,7 +198,7 @@ func (r *acpRun) handle(ctx context.Context, method string, params json.RawMessa
 	return acpDecision(deny), nil
 }
 
-func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, dir string, hasUI bool, old *store.SessionRecord, lookupErr error) (reply *ai.Message, runErr error) {
+func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, dir, triggerSource string, hasUI bool, old *store.SessionRecord, lookupErr error) (reply *ai.Message, runErr error) {
 	var sess store.SessionRecord
 	var binding acpBinding
 	var started bool
@@ -248,9 +250,22 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 		if sess.RunnerID != n.cfg.RunnerID || sess.ProviderID != p.ProviderID || filepath.Clean(sess.WorkspacePath) != filepath.Clean(dir) {
 			return nil, errors.New("ACP: start a new session to change execution backend, runner or workspace")
 		}
+		if sess.WorktreeID == "" && strings.TrimSpace(p.WorktreeID) != "" {
+			sess.WorktreeID = strings.TrimSpace(p.WorktreeID)
+		}
+		if sess.ProjectPath == "" && strings.TrimSpace(p.ProjectPath) != "" {
+			sess.ProjectPath = strings.TrimSpace(p.ProjectPath)
+		}
 	} else {
 		title, _ := buildUserTurnText(p.Text)
-		sess = store.SessionRecord{ID: p.SessionID, RunnerID: n.cfg.RunnerID, Title: title, AgentProfileSlug: p.AgentProfileSlug}
+		sess = store.SessionRecord{
+			ID:               p.SessionID,
+			RunnerID:         n.cfg.RunnerID,
+			Title:            title,
+			WorktreeID:       strings.TrimSpace(p.WorktreeID),
+			ProjectPath:      strings.TrimSpace(p.ProjectPath),
+			AgentProfileSlug: p.AgentProfileSlug,
+		}
 	}
 	if p.PermissionMode == string(agent.PermissionReadOnly) || p.PermissionMode == string(agent.PermissionPlan) {
 		return nil, errors.New("ACP: this backend cannot guarantee Nex read-only or plan mode")
@@ -375,6 +390,12 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 	if err = configureACPSession(setupCtx, client, binding.SessionID, result, p.ModelID, string(p.ThinkingEffort), effectiveACPMode); err != nil {
 		return nil, err
 	}
+	if w := acpReportedContextWindow(result, p.ModelID); w > 0 && binding.ContextWindow != w {
+		binding.ContextWindow = w
+		if encoded, mErr := json.Marshal(binding); mErr == nil {
+			_ = n.store.SetKVSetting(ctx, key, string(encoded))
+		}
+	}
 	r.setEffectivePermissionMode(acpToolPermissionMode(launchCmd, wantACPMode, acpReportedMode(result)))
 	done()
 	for {
@@ -391,11 +412,15 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 			blocks = append(blocks, map[string]any{"type": "text", "text": reminder})
 		}
 		emit(agent.Event{Type: agent.EventTurnStart})
+		turnStart := time.Now()
 		r.mu.Lock()
 		r.id, r.events = binding.SessionID, newACPEvents(emit)
 		r.mu.Unlock()
 		var response struct {
-			StopReason string `json:"stopReason"`
+			StopReason string         `json:"stopReason"`
+			Usage      *acpTokenUsage `json:"usage,omitempty"`
+			Cost       *acpCost       `json:"cost,omitempty"`
+			Meta       *acpPromptMeta `json:"_meta,omitempty"`
 		}
 		err = client.Call(ctx, "session/prompt", map[string]any{"sessionId": binding.SessionID, "prompt": blocks}, &response)
 		if ctx.Err() != nil {
@@ -403,10 +428,46 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 			err = ctx.Err()
 		}
 		r.mu.Lock()
+		usageSnap := r.events.usageSnapshot()
 		reply = r.events.finishWithError(err != nil || response.StopReason == "cancelled")
 		r.events = nil
 		r.mu.Unlock()
-		emit(agent.Event{Type: agent.EventTurnEnd, Reason: response.StopReason})
+		respUsage := response.Usage
+		if respUsage == nil && response.Meta != nil {
+			respUsage = response.Meta.resolveUsage()
+		}
+		respCost := response.Cost
+		if respCost == nil && response.Meta != nil {
+			respCost = response.Meta.Cost
+		}
+		tel, nextWindow, nextLastCost := buildACPTurnTelemetry(
+			sess,
+			binding.Turn,
+			triggerSource,
+			usageSnap,
+			respUsage,
+			respCost,
+			binding.ContextWindow,
+			binding.LastCostUSD,
+			turnStart,
+		)
+		if tel != nil {
+			if nextWindow != binding.ContextWindow || nextLastCost != binding.LastCostUSD {
+				binding.ContextWindow = nextWindow
+				binding.LastCostUSD = nextLastCost
+				if encoded, mErr := json.Marshal(binding); mErr == nil {
+					_ = n.store.SetKVSetting(persist, key, string(encoded))
+				}
+			}
+			if tel.TotalContextTokens > 0 {
+				sess.LatestContextTokens = tel.TotalContextTokens
+			}
+			if tel.ContextWindow > 0 {
+				sess.ContextWindowLimit = tel.ContextWindow
+			}
+			_ = n.store.RecordTurnTelemetry(persist, *tel)
+		}
+		emit(agent.Event{Type: agent.EventTurnEnd, Reason: response.StopReason, Telemetry: tel})
 		if err != nil {
 			return reply, err
 		}

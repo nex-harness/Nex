@@ -1266,6 +1266,7 @@ export interface WorktreeHandoffResult {
   worktree?: WorktreeRecord;
   conflicts?: string[];
   message?: string;
+  session_preserved?: boolean;
 }
 
 export interface WorktreePruneResult {

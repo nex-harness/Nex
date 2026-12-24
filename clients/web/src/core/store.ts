@@ -1310,6 +1310,7 @@ export interface AppState {
     clean_source_dirty?: boolean;
     remove_after?: boolean;
     force?: boolean;
+    preserve_session?: boolean;
   }) => Promise<WorktreeHandoffResult>;
   spawnBottomTerminal: () => Promise<void>;
   closeBottomTerminal: (id: string) => void;
@@ -6617,29 +6618,115 @@ export const useNexStore = create<AppState>((set, get) => ({
   },
 
   handoffSession: async (sessionId, req) => {
+    const srcSess = get().sessions.find((it) => it.id === sessionId);
+    const preserveSession = Boolean(req.preserve_session || isACP(srcSess?.provider_id));
     const res = await apiFetch<WorktreeHandoffResult>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/handoff`, {
       method: 'POST',
-      body: JSON.stringify(req),
+      body: JSON.stringify({
+        ...req,
+        ...(preserveSession ? { preserve_session: true } : {}),
+      }),
     });
     if (res.ok) {
-      set((state) => ({
-        sessions: state.sessions.map((it) =>
-          it.id === sessionId
-            ? {
-                ...it,
-                workspace_path: res.workspace_path,
-                worktree_id: res.worktree_id || '',
-                project_path: res.project_path || it.project_path,
-              }
-            : it,
-        ),
-        ...(state.activeSessionId === sessionId ? { selectedWorkspacePath: res.workspace_path } : {}),
-        ...(res.worktree
-          ? { worktrees: [res.worktree, ...state.worktrees.filter((w) => w.id !== res.worktree!.id)] }
-          : {}),
-      }));
-      if (get().activeSessionId === sessionId) {
+      if (res.session_preserved || preserveSession) {
+        if (res.worktree) {
+          set((state) => ({
+            worktrees: [res.worktree!, ...state.worktrees.filter((w) => w.id !== res.worktree!.id)],
+          }));
+        }
+        const runnerId = srcSess?.runner_id || get().selectedRunnerId;
+        const targetWorkspace =
+          res.worktree?.worktree_path || res.workspace_path || res.project_path || get().selectedWorkspacePath;
+        if (res.worktree) {
+          get().startNewConversationInWorktree(res.worktree);
+        } else {
+          get().startNewSession(runnerId, targetWorkspace);
+          set({
+            selectedRunnerId: runnerId,
+            selectedWorkspacePath: targetWorkspace,
+            draftWorktreeMode: 'local',
+            draftWorktreeId: '',
+            draftWorktreeName: '',
+            draftWorktreeBaseRef: '',
+            draftWorktreeCarryDirty: false,
+          });
+        }
+        if (srcSess) {
+          const nextProviderId = srcSess.provider_id || get().selectedProviderId;
+          const nextModelId = srcSess.model_id || get().selectedModelId;
+          const nextEffort = decodeStoredEffort(srcSess.thinking_effort) ?? get().thinkingEffort;
+          const nextAcpMode = srcSess.acp_mode || '';
+          persistDraftModel(nextProviderId, nextModelId);
+          safeStorageSet(DRAFT_EFFORT_STORAGE_KEY, encodeStoredEffort(nextEffort));
+          if (nextAcpMode) safeStorageSet(DRAFT_ACP_MODE_STORAGE_KEY, nextAcpMode);
+          else safeStorageRemove(DRAFT_ACP_MODE_STORAGE_KEY);
+
+          const agentId = nextProviderId.startsWith('acp:') ? nextProviderId.slice(4) : '';
+          const acpCfg = agentId
+            ? get().acpAgents.find((a) => a.runner_id === runnerId && a.agent_id === agentId)
+            : undefined;
+          const canReadSessions = Boolean(acpCfg?.tools?.includes('sessions'));
+          const curDraft = get().composerText;
+          let nextComposerPatch: { composerText: string; composerSessionRefs: Record<string, string> } | null = null;
+          if (canReadSessions && !curDraft.trim()) {
+            const wire = `#${srcSess.id} `;
+            const converted = wireTextToComposerDisplay(wire, get().sessions);
+            persistComposerDraft('', wire);
+            nextComposerPatch = {
+              composerText: converted.text,
+              composerSessionRefs: { ...get().composerSessionRefs, ...converted.refMap },
+            };
+          }
+
+          set((state) => ({
+            selectedProviderId: nextProviderId,
+            selectedModelId: nextModelId,
+            draftProviderId: nextProviderId,
+            draftModelId: nextModelId,
+            thinkingEffort: nextEffort,
+            draftThinkingEffort: nextEffort,
+            acpMode: nextAcpMode,
+            ...(nextComposerPatch || {}),
+            selectedWorkspacePath: targetWorkspace || state.selectedWorkspacePath,
+          }));
+        }
         void get().refreshGitSummary(true);
+        const locale = get().locale;
+        const targetLabel = res.worktree?.branch_name || res.worktree?.name || '';
+        get().pushNotificationToast({
+          kind: 'task_completed',
+          sessionId: '',
+          title:
+            res.direction === 'to_local'
+              ? formatMsg(locale, 'worktree.acpHandoffToLocalTitle')
+              : formatMsg(locale, 'worktree.acpHandoffToWorktreeTitle'),
+          body:
+            res.direction === 'to_local'
+              ? formatMsg(locale, 'worktree.acpHandoffToLocalBody')
+              : formatMsg(locale, 'worktree.acpHandoffToWorktreeBody', {
+                  branch: targetLabel || formatMsg(locale, 'worktree.detached'),
+                }),
+        });
+      } else {
+        set((state) => ({
+          sessions: state.sessions.map((it) =>
+            it.id === sessionId
+              ? {
+                  ...it,
+                  workspace_path: res.workspace_path,
+                  worktree_id: res.worktree_id || '',
+                  project_path: res.project_path || it.project_path,
+                }
+              : it,
+          ),
+          ...(state.activeSessionId === sessionId ? { selectedWorkspacePath: res.workspace_path } : {}),
+          ...(res.worktree
+            ? { worktrees: [res.worktree, ...state.worktrees.filter((w) => w.id !== res.worktree!.id)] }
+            : {}),
+        }));
+        if (get().activeSessionId === sessionId) {
+          void get().refreshGitSummary(true);
+        }
       }
     }
     return res;

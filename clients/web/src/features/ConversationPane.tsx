@@ -3589,14 +3589,15 @@ function Composer({
 
       {/* Right: context ring + model/effort + send */}
       <div className="flex min-w-0 shrink items-center gap-0.5">
-        {!external && <ContextWindowsButton
+        {(!external || Boolean(stream.latestTelemetry)) && <ContextWindowsButton
+          isACP={external}
           telemetry={stream.latestTelemetry}
           turnTelemetries={stream.turnTelemetries}
           lastCompactedAt={stream.lastCompactedAt}
           sessionTitle={activeSessionTitle}
-          contextLimit={activeModelLimit}
-          autoCompactThresholdPct={activeModelAutoCompactPct}
-          pricing={activeModelPricing}
+          contextLimit={external ? 0 : activeModelLimit}
+          autoCompactThresholdPct={external ? undefined : activeModelAutoCompactPct}
+          pricing={external ? undefined : activeModelPricing}
         />}
 
         <div className="min-w-0 shrink">

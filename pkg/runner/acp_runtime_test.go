@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -168,9 +169,43 @@ def main():
                     "content": {"type": "text", "text": REPLY},
                 },
             }})
+            result_obj = {"stopReason": "end_turn"}
+            if "usage-turn-1" in text.lower():
+                write({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "used": 42000,
+                        "size": 200000,
+                        "cost": {"amount": 0.012, "currency": "USD"},
+                    },
+                }})
+                result_obj["usage"] = {
+                    "totalTokens": 43000,
+                    "inputTokens": 42000,
+                    "outputTokens": 1000,
+                    "thoughtTokens": 250,
+                    "cachedReadTokens": 33600,
+                }
+            elif "usage-turn-2" in text.lower():
+                write({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "used": 64000,
+                        "size": 200000,
+                        "cost": {"amount": 0.030, "currency": "USD"},
+                    },
+                }})
+                result_obj["usage"] = {
+                    "totalTokens": 65500,
+                    "inputTokens": 64000,
+                    "outputTokens": 1500,
+                    "cachedReadTokens": 57600,
+                }
             log("reply " + REPLY)
             if mid is not None:
-                write({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+                write({"jsonrpc": "2.0", "id": mid, "result": result_obj})
         elif method == "session/cancel":
             log("cancel-received")
             if pending is not None:
@@ -492,5 +527,244 @@ func TestACPSubagentChildSessionEndToEnd(t *testing.T) {
 		Text:          "follow-up after lost binding",
 	}, "subagent", false); err == nil || !strings.Contains(err.Error(), "missing session binding") {
 		t.Fatalf("expected missing binding failure on child with prior events, got %v", err)
+	}
+}
+
+func TestACPRuntimeNewSessionPreservesWorktreeMetadata(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	binDir := t.TempDir()
+	writeACPFakeCLI(t, binDir)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+filepath.Dir(py))
+
+	repoDir := t.TempDir()
+	wtDir := t.TempDir()
+	n, err := NewNode(Config{RunnerID: "run_test", DataDir: t.TempDir(), WorkspaceDefault: repoDir})
+	if err != nil {
+		t.Fatalf("NewNode: %v", err)
+	}
+	defer n.store.Close()
+
+	ctx := context.Background()
+	n.syncACPAgents(ctx, []acp.Config{{RunnerID: "run_test", AgentID: "grok", Enabled: true}})
+
+	reply, err := n.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID:     "sess_acp_wt_new",
+		ProviderID:    "acp:grok",
+		ModelID:       "default",
+		WorkspacePath: wtDir,
+		WorktreeID:    "wt_acp_1",
+		ProjectPath:   repoDir,
+		Text:          "start inside worktree",
+	}, "chat", true)
+	if err != nil {
+		t.Fatalf("new ACP worktree session failed: %v", err)
+	}
+	if reply == nil || !strings.Contains(reply.PlainText(), acpFakeReply) {
+		t.Fatalf("unexpected reply: %#v", reply)
+	}
+	rec, err := n.store.GetSession(ctx, "sess_acp_wt_new")
+	if err != nil || rec == nil {
+		t.Fatalf("GetSession: %+v err=%v", rec, err)
+	}
+	wantWTDir, _ := filepath.Abs(wtDir)
+	if rec.WorktreeID != "wt_acp_1" || rec.ProjectPath != repoDir || rec.WorkspacePath != wantWTDir {
+		t.Fatalf("expected ACP session worktree metadata persisted, got %+v", rec)
+	}
+
+	// Follow-up in the same worktree succeeds cleanly.
+	if _, err := n.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID:     "sess_acp_wt_new",
+		ProviderID:    "acp:grok",
+		ModelID:       "default",
+		WorkspacePath: wtDir,
+		WorktreeID:    "wt_acp_1",
+		ProjectPath:   repoDir,
+		Text:          "follow-up in worktree",
+	}, "chat", true); err != nil {
+		t.Fatalf("follow-up in same ACP worktree failed: %v", err)
+	}
+}
+
+func TestACPRuntimeCapturesUsageUpdateAndTurnTelemetry(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	binDir := t.TempDir()
+	writeACPFakeCLI(t, binDir)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+filepath.Dir(py))
+
+	ws := t.TempDir()
+	n, err := NewNode(Config{RunnerID: "run_test", DataDir: t.TempDir(), WorkspaceDefault: ws})
+	if err != nil {
+		t.Fatalf("NewNode: %v", err)
+	}
+	defer n.store.Close()
+
+	ctx := context.Background()
+	n.syncACPAgents(ctx, []acp.Config{{RunnerID: "run_test", AgentID: "grok", Enabled: true}})
+
+	// 1) Non-reporting prompt produces zero telemetry rows (never fabricates numbers).
+	if _, err := n.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID:  "sess_acp_no_usage",
+		ProviderID: "acp:grok",
+		ModelID:    "default",
+		Text:       "plain prompt without usage",
+	}, "chat", true); err != nil {
+		t.Fatalf("plain prompt failed: %v", err)
+	}
+	noTels, err := n.store.ListSessionTelemetry(ctx, "sess_acp_no_usage")
+	if err != nil || len(noTels) != 0 {
+		t.Fatalf("expected 0 telemetry rows for non-reporting ACP agent, got %+v err=%v", noTels, err)
+	}
+
+	// 2) Turn 1 reports usage_update (42K/200K, cumulative $0.012) + PromptResponse.usage (80% cache hit).
+	if _, err := n.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID:  "sess_acp_usage",
+		ProviderID: "acp:grok",
+		ModelID:    "default",
+		Text:       "usage-turn-1",
+	}, "chat", true); err != nil {
+		t.Fatalf("usage turn 1 failed: %v", err)
+	}
+
+	// 3) Turn 2 reports usage_update (64K/200K, cumulative $0.030 -> delta $0.018) + PromptResponse.usage (90% cache hit).
+	if _, err := n.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID:  "sess_acp_usage",
+		ProviderID: "acp:grok",
+		ModelID:    "default",
+		Text:       "usage-turn-2",
+	}, "chat", true); err != nil {
+		t.Fatalf("usage turn 2 failed: %v", err)
+	}
+
+	tels, err := n.store.ListSessionTelemetry(ctx, "sess_acp_usage")
+	if err != nil || len(tels) != 2 {
+		t.Fatalf("expected 2 telemetry rows, got %d (%+v) err=%v", len(tels), tels, err)
+	}
+	t1, t2 := tels[0], tels[1]
+	if t1.TotalContextTokens != 42000 || t1.ContextWindow != 200000 || t1.WindowUtilizationPct != 21.0 {
+		t.Fatalf("unexpected turn 1 context metrics: %+v", t1)
+	}
+	if t1.InputTokens != 8400 || t1.CacheReadTokens != 33600 || t1.OutputTokens != 1000 || t1.ReasoningTokens != 250 || t1.CacheHitRatePct != 80.0 {
+		t.Fatalf("unexpected turn 1 normalized usage: %+v", t1)
+	}
+	if t1.EstimatedCostUSD < 0.0119 || t1.EstimatedCostUSD > 0.0121 {
+		t.Fatalf("expected turn 1 cost ~0.012, got %v", t1.EstimatedCostUSD)
+	}
+	if t2.TotalContextTokens != 64000 || t2.ContextWindow != 200000 || t2.WindowUtilizationPct != 32.0 {
+		t.Fatalf("unexpected turn 2 context metrics: %+v", t2)
+	}
+	if t2.CacheHitRatePct != 90.0 {
+		t.Fatalf("expected turn 2 cache hit rate 90.0%%, got %v", t2.CacheHitRatePct)
+	}
+	if t2.EstimatedCostUSD < 0.0179 || t2.EstimatedCostUSD > 0.0181 {
+		t.Fatalf("expected turn 2 delta cost ~0.018 (0.030 - 0.012), got %v", t2.EstimatedCostUSD)
+	}
+
+	sess, err := n.store.GetSession(ctx, "sess_acp_usage")
+	if err != nil || sess == nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if sess.LatestContextTokens != 64000 || sess.ContextWindowLimit != 200000 {
+		t.Fatalf("expected session context updated to 64000/200000, got %d/%d", sess.LatestContextTokens, sess.ContextWindowLimit)
+	}
+}
+
+// TestACPRealPayloadsGrokAndAgy verifies telemetry extraction against real wire payloads
+// captured from Grok Build (v1.0.116) and Antigravity ACP Server (v1.6.3).
+func TestACPRealPayloadsGrokAndAgy(t *testing.T) {
+	// 1) Grok Build: advertises context window in session/new models._meta.totalContextTokens
+	// and reports tokens + costUsdTicks inside session/prompt _meta.usage (no usage_update).
+	grokNew := json.RawMessage(`{
+		"sessionId": "01a2a8d1-db02-71c2-bc24-9ed47057600f",
+		"models": {
+			"currentModelId": "grok-4.7",
+			"availableModels": [{
+				"modelId": "grok-4.7",
+				"name": "Grok 4.7",
+				"_meta": {"totalContextTokens": 256000, "contextWindows": [256000, 500000]}
+			}]
+		}
+	}`)
+	grokWin := acpReportedContextWindow(grokNew, "default")
+	if grokWin != 256000 {
+		t.Fatalf("grok context window = %d, want 256000", grokWin)
+	}
+	var grokResp struct {
+		StopReason string         `json:"stopReason"`
+		Usage      *acpTokenUsage `json:"usage,omitempty"`
+		Cost       *acpCost       `json:"cost,omitempty"`
+		Meta       *acpPromptMeta `json:"_meta,omitempty"`
+	}
+	grokPromptRaw := `{
+		"stopReason": "end_turn",
+		"_meta": {
+			"totalTokens": 18637,
+			"modelId": "grok-4.7",
+			"inputTokens": 18605,
+			"outputTokens": 25,
+			"cachedReadTokens": 1664,
+			"reasoningTokens": 24,
+			"usage": {
+				"inputTokens": 18605,
+				"outputTokens": 25,
+				"totalTokens": 18630,
+				"cachedReadTokens": 1664,
+				"cacheCreationTokens": 0,
+				"reasoningTokens": 24,
+				"costUsdTicks": 118537600
+			}
+		}
+	}`
+	if err := json.Unmarshal([]byte(grokPromptRaw), &grokResp); err != nil {
+		t.Fatal(err)
+	}
+	grokTel, nextWin, nextCost := buildACPTurnTelemetry(
+		store.SessionRecord{ID: "s_grok", RunnerID: "r1", ProviderID: "acp:grok", ModelID: "grok-4.7"},
+		1, "chat", acpUsageSnapshot{}, grokResp.Meta.resolveUsage(), grokResp.Meta.Cost, grokWin, 0, time.Now(),
+	)
+	if grokTel == nil {
+		t.Fatal("expected non-nil telemetry for grok real payload")
+	}
+	if nextWin != 256000 || grokTel.ContextWindow != 256000 || grokTel.TotalContextTokens != 18605 {
+		t.Fatalf("unexpected grok context metrics: %+v", grokTel)
+	}
+	if grokTel.InputTokens != 16941 || grokTel.CacheReadTokens != 1664 || grokTel.OutputTokens != 25 || grokTel.ReasoningTokens != 24 {
+		t.Fatalf("unexpected grok normalized tokens: %+v", grokTel)
+	}
+	if grokTel.CacheHitRatePct != 8.9 {
+		t.Fatalf("expected grok cache hit rate 8.9%%, got %v", grokTel.CacheHitRatePct)
+	}
+	if grokTel.EstimatedCostUSD < 0.01185 || grokTel.EstimatedCostUSD > 0.01186 || nextCost < 0.01185 {
+		t.Fatalf("expected grok cost ~$0.01185376, got tel=%v next=%v", grokTel.EstimatedCostUSD, nextCost)
+	}
+
+	// 2) Antigravity (agy): sends usage_update (used/size + _meta.antigravity.turnUsage) and PromptResponse.usage.
+	ev := newACPEvents(nil)
+	ev.update(json.RawMessage(`{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":0,"size":1048576}}`))
+	ev.update(json.RawMessage(`{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":14026,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":14003,"outputTokens":23,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":21,"totalTokens":14026}}}}}`))
+	var agyResp struct {
+		StopReason string         `json:"stopReason"`
+		Usage      *acpTokenUsage `json:"usage,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(`{"stopReason":"end_turn","usage":{"inputTokens":14003,"outputTokens":23,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":21,"totalTokens":14026}}`), &agyResp); err != nil {
+		t.Fatal(err)
+	}
+	agyTel, agyWin, _ := buildACPTurnTelemetry(
+		store.SessionRecord{ID: "s_agy", RunnerID: "r1", ProviderID: "acp:agy", ModelID: "gemini-4-neon-high"},
+		1, "chat", ev.usageSnapshot(), agyResp.Usage, nil, 0, 0, time.Now(),
+	)
+	if agyTel == nil {
+		t.Fatal("expected non-nil telemetry for agy real payload")
+	}
+	if agyWin != 1048576 || agyTel.ContextWindow != 1048576 || agyTel.TotalContextTokens != 14026 || agyTel.WindowUtilizationPct != 1.3 {
+		t.Fatalf("unexpected agy context metrics: %+v", agyTel)
+	}
+	if agyTel.InputTokens != 14003 || agyTel.OutputTokens != 23 || agyTel.ReasoningTokens != 21 || agyTel.EstimatedCostUSD != 0 {
+		t.Fatalf("unexpected agy token metrics: %+v", agyTel)
 	}
 }

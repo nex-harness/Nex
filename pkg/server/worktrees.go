@@ -365,6 +365,12 @@ func (s *Server) handleWorktrees(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, errors.New("runner_id is required"))
 			return
 		}
+		if attachID := strings.TrimSpace(body.AttachSessionID); attachID != "" {
+			if attachSess, sErr := s.store.GetSession(r.Context(), attachID); sErr == nil && attachSess != nil && strings.HasPrefix(attachSess.ProviderID, "acp:") {
+				writeErr(w, http.StatusBadRequest, errors.New("ACP sessions cannot be attached to a worktree after creation; start a new session in the worktree instead"))
+				return
+			}
+		}
 		raw, err := s.callWorktreeRPC(r.Context(), body.RunnerID, worktree.Request{
 			Action:             "create",
 			RepoPath:           body.RepoPath,
@@ -907,11 +913,18 @@ func (s *Server) handleSessionHandoff(w http.ResponseWriter, r *http.Request, se
 		CleanSourceDirty bool   `json:"clean_source_dirty,omitempty"`
 		RemoveAfter      bool   `json:"remove_after,omitempty"`
 		Force            bool   `json:"force,omitempty"`
+		PreserveSession  bool   `json:"preserve_session,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
+	isACPSession := strings.HasPrefix(sess.ProviderID, "acp:")
+	if isACPSession && !body.PreserveSession {
+		writeErr(w, http.StatusBadRequest, errors.New("ACP sessions cannot switch workspace in place; start a new session in the target workspace or pass preserve_session=true"))
+		return
+	}
+	removeAfter := body.RemoveAfter && !body.PreserveSession
 	repoPath := firstNonEmpty(sess.ProjectPath, sess.WorkspacePath)
 	raw, err := s.callWorktreeRPC(r.Context(), sess.RunnerID, worktree.Request{
 		Action:             "handoff",
@@ -924,7 +937,7 @@ func (s *Server) handleSessionHandoff(w http.ResponseWriter, r *http.Request, se
 		BranchMode:         body.BranchMode,
 		CarryDirty:         body.CarryDirty,
 		CleanSourceDirty:   body.CleanSourceDirty,
-		RemoveAfter:        body.RemoveAfter,
+		RemoveAfter:        removeAfter,
 		Force:              body.Force,
 		CreatedBySessionID: sess.ID,
 	}, 60*time.Second)
@@ -953,16 +966,20 @@ func (s *Server) handleSessionHandoff(w http.ResponseWriter, r *http.Request, se
 				})
 			}
 		}
-		if res.Direction == "to_local" && body.RemoveAfter && sess.WorktreeID != "" {
-			_ = s.store.MarkWorktreeStatus(r.Context(), sess.WorktreeID, "removed")
-			s.broadcastWorktreeEvent(r.Context(), protocol.WorktreeEventPayload{
-				Kind:       "removed",
-				WorktreeID: sess.WorktreeID,
-				RunnerID:   sess.RunnerID,
-			})
-		}
-		if updatedSess, bErr := s.store.BindSessionWorktree(r.Context(), sess.ID, res.WorktreeID, res.WorkspacePath, res.ProjectPath); bErr == nil && updatedSess != nil {
-			s.broadcastSessionUpdated(r.Context(), *updatedSess)
+		if body.PreserveSession {
+			res.SessionPreserved = true
+		} else {
+			if res.Direction == "to_local" && removeAfter && sess.WorktreeID != "" {
+				_ = s.store.MarkWorktreeStatus(r.Context(), sess.WorktreeID, "removed")
+				s.broadcastWorktreeEvent(r.Context(), protocol.WorktreeEventPayload{
+					Kind:       "removed",
+					WorktreeID: sess.WorktreeID,
+					RunnerID:   sess.RunnerID,
+				})
+			}
+			if updatedSess, bErr := s.store.BindSessionWorktree(r.Context(), sess.ID, res.WorktreeID, res.WorkspacePath, res.ProjectPath); bErr == nil && updatedSess != nil {
+				s.broadcastSessionUpdated(r.Context(), *updatedSess)
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, res)

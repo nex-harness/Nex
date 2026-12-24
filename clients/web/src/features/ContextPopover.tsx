@@ -48,6 +48,7 @@ export function ContextWindowsButton({
   contextLimit,
   autoCompactThresholdPct,
   pricing,
+  isACP = false,
 }: {
   telemetry: TurnTelemetry | null;
   turnTelemetries?: TurnTelemetry[];
@@ -56,6 +57,7 @@ export function ContextWindowsButton({
   contextLimit: number;
   autoCompactThresholdPct?: number;
   pricing?: ModelPricing;
+  isACP?: boolean;
 }) {
   const locale = useNexStore((s) => s.locale);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -92,15 +94,18 @@ export function ContextWindowsButton({
   }, [open]);
 
   const used = telemetry?.total_context_tokens || 0;
-  const limit = telemetry?.context_window || contextLimit || 200000;
-  const pct = limit > 0 ? Math.min(100, Number(((used * 100) / limit).toFixed(1))) : 0;
+  const limit = isACP
+    ? telemetry?.context_window || contextLimit || 0
+    : telemetry?.context_window || contextLimit || 200000;
+  const hasWindow = limit > 0;
+  const pct = hasWindow ? Math.min(100, Number(((used * 100) / limit).toFixed(1))) : 0;
   const effectiveCompactPct =
     autoCompactThresholdPct && autoCompactThresholdPct > 0
       ? Math.min(95, Math.max(10, Math.round(autoCompactThresholdPct)))
       : 80;
   const compactTokens = Math.round((limit * effectiveCompactPct) / 100);
-  const nearCompact = used > 0 && pct >= effectiveCompactPct * 0.85;
-  const pricingCliff = findPrimaryPricingCliff(pricing, limit);
+  const nearCompact = hasWindow && used > 0 && pct >= (isACP ? 80 : effectiveCompactPct * 0.85);
+  const pricingCliff = !isACP ? findPrimaryPricingCliff(pricing, limit) : null;
   const compactSummary = formatMsg(locale, 'chat.contextUsage.autoCompactSummary', {
     pct: effectiveCompactPct,
     tokens: formatCompactTokens(compactTokens),
@@ -114,7 +119,32 @@ export function ContextWindowsButton({
       : allTelemetries;
   const displayTrajectoryCount =
     currentCycleTelemetries.length > 0 ? currentCycleTelemetries.length : allTelemetries.length;
-  const hasTrajectory = allTelemetries.some((t) => Boolean(t.raw_trace_blob_hash));
+  const hasTrajectory = !isACP && allTelemetries.some((t) => Boolean(t.raw_trace_blob_hash));
+
+  const acpTotals = isACP
+    ? allTelemetries.reduce(
+        (acc, t) => {
+          acc.input += (t.input_tokens || 0) + (t.cache_read_tokens || 0) + (t.cache_write_tokens || 0);
+          acc.output += t.output_tokens || 0;
+          acc.cacheRead += t.cache_read_tokens || 0;
+          acc.reasoning += t.reasoning_tokens || 0;
+          acc.costUSD += t.estimated_cost_usd || 0;
+          return acc;
+        },
+        { input: 0, output: 0, cacheRead: 0, reasoning: 0, costUSD: 0 },
+      )
+    : null;
+  const acpCacheHitPct =
+    acpTotals && acpTotals.input > 0 && acpTotals.cacheRead > 0
+      ? Math.min(100, (acpTotals.cacheRead * 100) / acpTotals.input)
+      : telemetry?.cache_hit_rate_pct || 0;
+  const ringTitle = isACP
+    ? hasWindow
+      ? `${formatMsg(locale, 'chat.contextUsage.title')}: ${formatCompactTokens(used)} / ${formatCompactTokens(limit)} (${pct}%)`
+      : `${formatMsg(locale, 'chat.contextUsage.title')}: ${formatCompactTokens(used)}`
+    : `${formatMsg(locale, 'chat.contextUsage.title')}: ${formatCompactTokens(used)} / ${formatCompactTokens(
+        limit,
+      )} (${pct}%) · ${compactSummary}`;
 
   const inspectCategory = async (
     category: string,
@@ -174,9 +204,7 @@ export function ContextWindowsButton({
         data-testid="context-ring-btn"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        title={`${formatMsg(locale, 'chat.contextUsage.title')}: ${formatCompactTokens(used)} / ${formatCompactTokens(
-          limit,
-        )} (${pct}%) · ${compactSummary}`}
+        title={ringTitle}
         className={`flex size-7 items-center justify-center rounded-lg transition-colors hover:bg-hover hover:text-foreground ${
           open ? 'bg-hover text-foreground' : 'text-foreground-subtle'
         }`}
@@ -191,7 +219,7 @@ export function ContextWindowsButton({
             strokeWidth="1.6"
             fill="none"
             strokeDasharray={circ}
-            strokeDashoffset={dashOffset}
+            strokeDashoffset={hasWindow ? dashOffset : circ * 0.75}
             strokeLinecap="round"
           />
         </svg>
@@ -205,42 +233,50 @@ export function ContextWindowsButton({
           <div className="flex items-center justify-between text-ui-sm">
             <span className="font-semibold text-foreground">{formatMsg(locale, 'chat.contextUsage.title')}</span>
             <span className="font-mono text-ui-xs tabular-nums text-foreground-subtle">
-              {formatCompactTokens(used)}/{formatCompactTokens(limit)} ({pct}%)
+              {hasWindow
+                ? `${formatCompactTokens(used)}/${formatCompactTokens(limit)} (${pct}%)`
+                : formatCompactTokens(used)}
             </span>
           </div>
 
-          <div className="relative mt-2.5 h-1.5 w-full rounded-full bg-surface">
+          {(!isACP || hasWindow) && (
+            <div className="relative mt-2.5 h-1.5 w-full rounded-full bg-surface">
+              <div
+                className={`h-full rounded-full transition-all ${nearCompact ? 'bg-warning' : 'bg-brand-blue'}`}
+                style={{ width: `${Math.max(pct, 2)}%` }}
+              />
+              {!isACP && (
+                <span
+                  data-testid="context-compact-marker"
+                  title={compactSummary}
+                  className="pointer-events-none absolute -top-0.5 h-2.5 w-0.5 -translate-x-1/2 rounded-full bg-foreground-subtle/75"
+                  style={{ left: `${effectiveCompactPct}%` }}
+                />
+              )}
+            </div>
+          )}
+
+          {!isACP && (
             <div
-              className={`h-full rounded-full transition-all ${nearCompact ? 'bg-warning' : 'bg-brand-blue'}`}
-              style={{ width: `${Math.max(pct, 2)}%` }}
-            />
-            <span
-              data-testid="context-compact-marker"
-              title={compactSummary}
-              className="pointer-events-none absolute -top-0.5 h-2.5 w-0.5 -translate-x-1/2 rounded-full bg-foreground-subtle/75"
-              style={{ left: `${effectiveCompactPct}%` }}
-            />
-          </div>
+              data-testid="context-compact-threshold"
+              className="mt-2 flex items-center justify-between gap-2 text-ui-xs tabular-nums text-foreground-subtle"
+            >
+              <span>{compactSummary}</span>
+              {pricingCliff && (
+                <span
+                  data-testid="context-tiered-pricing-hint"
+                  className="shrink-0 rounded bg-surface px-1.5 py-0.5 font-mono text-ui-2xs text-foreground-subtlest"
+                >
+                  {formatMsg(locale, 'chat.contextUsage.tieredPricingHint', {
+                    tokens: formatCompactTokens(pricingCliff.tokens),
+                    multiplier: pricingCliff.multiplier,
+                  })}
+                </span>
+              )}
+            </div>
+          )}
 
-          <div
-            data-testid="context-compact-threshold"
-            className="mt-2 flex items-center justify-between gap-2 text-ui-xs tabular-nums text-foreground-subtle"
-          >
-            <span>{compactSummary}</span>
-            {pricingCliff && (
-              <span
-                data-testid="context-tiered-pricing-hint"
-                className="shrink-0 rounded bg-surface px-1.5 py-0.5 font-mono text-ui-2xs text-foreground-subtlest"
-              >
-                {formatMsg(locale, 'chat.contextUsage.tieredPricingHint', {
-                  tokens: formatCompactTokens(pricingCliff.tokens),
-                  multiplier: pricingCliff.multiplier,
-                })}
-              </span>
-            )}
-          </div>
-
-          {telemetry && (
+          {!isACP && telemetry && (
             <div className="mt-1 flex items-center justify-between text-ui-xs tabular-nums text-foreground-subtle">
               <span>
                 {formatMsg(locale, 'chat.contextUsage.cacheHitRate')}: {telemetry.cache_hit_rate_pct.toFixed(1)}%
@@ -249,46 +285,98 @@ export function ContextWindowsButton({
             </div>
           )}
 
-          <div className="-mx-2 mt-3 space-y-0.5 text-ui-sm">
-            {CATEGORY_META.map(({ key, meta }) => {
-              const found = telemetry?.breakdown?.find((b) => b.category === key);
-              const itemPct = found ? found.pct : 0;
-              const inlineContent = found?.inline_content;
-              const blobHash =
-                found?.blob_hash || (key === 'system_prompt' ? telemetry?.system_prompt_blob_hash : undefined);
-              const fallbackTrace = key === 'messages' ? telemetry?.raw_trace_blob_hash : undefined;
-              const clickable = Boolean(inlineContent || blobHash || fallbackTrace);
-              const label = formatMsg(locale, meta.labelKey);
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  disabled={!clickable || loadingBlob}
-                  data-testid={`context-cat-${key}`}
-                  onClick={() =>
-                    clickable &&
-                    void inspectCategory(key, label, meta.colorVar, found?.tokens, blobHash, fallbackTrace, inlineContent)
-                  }
-                  title={
-                    found?.tokens
-                      ? `${label}: ${formatCompactTokens(found.tokens)} tokens (${itemPct.toFixed(1)}%)`
-                      : label
-                  }
-                  className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors ${
-                    clickable ? 'cursor-pointer hover:bg-menu-hover' : 'cursor-default opacity-65'
-                  }`}
-                >
-                  <span className="flex min-w-0 items-center gap-2 text-foreground">
-                    <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: meta.colorVar }} />
-                    <span className="truncate">{label}</span>
-                  </span>
-                  <span className="shrink-0 font-mono text-ui-xs tabular-nums text-foreground-subtle">
-                    {itemPct.toFixed(1)}%
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+          {isACP && acpTotals && (acpCacheHitPct > 0 || acpTotals.costUSD > 0) && (
+            <div
+              data-testid="context-acp-metrics-bar"
+              className="mt-2 flex items-center justify-between text-ui-xs tabular-nums text-foreground-subtle"
+            >
+              <span>
+                {acpCacheHitPct > 0
+                  ? `${formatMsg(locale, 'chat.contextUsage.cacheHitRate')}: ${acpCacheHitPct.toFixed(1)}%`
+                  : ''}
+              </span>
+              {acpTotals.costUSD > 0 && <span>${acpTotals.costUSD.toFixed(4)}</span>}
+            </div>
+          )}
+
+          {isACP && acpTotals ? (
+            <div data-testid="context-acp-summary" className="mt-3 space-y-1.5 border-t border-border/60 pt-2.5 text-ui-sm">
+              {acpTotals.input > 0 && (
+                <div className="flex items-center justify-between text-ui-xs">
+                  <span className="text-foreground-subtle">{formatMsg(locale, 'chat.contextUsage.acpInputTokens')}</span>
+                  <span className="font-mono tabular-nums text-foreground">{formatCompactTokens(acpTotals.input)}</span>
+                </div>
+              )}
+              {acpTotals.output > 0 && (
+                <div className="flex items-center justify-between text-ui-xs">
+                  <span className="text-foreground-subtle">{formatMsg(locale, 'chat.contextUsage.acpOutputTokens')}</span>
+                  <span className="font-mono tabular-nums text-foreground">{formatCompactTokens(acpTotals.output)}</span>
+                </div>
+              )}
+              {acpTotals.cacheRead > 0 && (
+                <div className="flex items-center justify-between text-ui-xs">
+                  <span className="text-foreground-subtle">{formatMsg(locale, 'chat.contextUsage.acpCacheReadTokens')}</span>
+                  <span className="font-mono tabular-nums text-foreground">{formatCompactTokens(acpTotals.cacheRead)}</span>
+                </div>
+              )}
+              {acpTotals.reasoning > 0 && (
+                <div className="flex items-center justify-between text-ui-xs">
+                  <span className="text-foreground-subtle">{formatMsg(locale, 'chat.contextUsage.acpReasoningTokens')}</span>
+                  <span className="font-mono tabular-nums text-foreground">{formatCompactTokens(acpTotals.reasoning)}</span>
+                </div>
+              )}
+              {allTelemetries.length > 0 && (
+                <div className="flex items-center justify-between text-ui-xs">
+                  <span className="text-foreground-subtle">{formatMsg(locale, 'chat.contextUsage.acpTurns')}</span>
+                  <span className="font-mono tabular-nums text-foreground">{allTelemetries.length}</span>
+                </div>
+              )}
+              <p className="pt-1.5 text-ui-2xs leading-relaxed text-foreground-subtlest">
+                {formatMsg(locale, 'chat.contextUsage.acpNote')}
+              </p>
+            </div>
+          ) : (
+            <div className="-mx-2 mt-3 space-y-0.5 text-ui-sm">
+              {CATEGORY_META.map(({ key, meta }) => {
+                const found = telemetry?.breakdown?.find((b) => b.category === key);
+                const itemPct = found ? found.pct : 0;
+                const inlineContent = found?.inline_content;
+                const blobHash =
+                  found?.blob_hash || (key === 'system_prompt' ? telemetry?.system_prompt_blob_hash : undefined);
+                const fallbackTrace = key === 'messages' ? telemetry?.raw_trace_blob_hash : undefined;
+                const clickable = Boolean(inlineContent || blobHash || fallbackTrace);
+                const label = formatMsg(locale, meta.labelKey);
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    disabled={!clickable || loadingBlob}
+                    data-testid={`context-cat-${key}`}
+                    onClick={() =>
+                      clickable &&
+                      void inspectCategory(key, label, meta.colorVar, found?.tokens, blobHash, fallbackTrace, inlineContent)
+                    }
+                    title={
+                      found?.tokens
+                        ? `${label}: ${formatCompactTokens(found.tokens)} tokens (${itemPct.toFixed(1)}%)`
+                        : label
+                    }
+                    className={`flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors ${
+                      clickable ? 'cursor-pointer hover:bg-menu-hover' : 'cursor-default opacity-65'
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2 text-foreground">
+                      <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: meta.colorVar }} />
+                      <span className="truncate">{label}</span>
+                    </span>
+                    <span className="shrink-0 font-mono text-ui-xs tabular-nums text-foreground-subtle">
+                      {itemPct.toFixed(1)}%
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {hasTrajectory && (
             <div className="mt-3 border-t border-border/70 pt-2.5">

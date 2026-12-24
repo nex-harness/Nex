@@ -246,14 +246,15 @@ type PRResult struct {
 
 // HandoffResult reports bidirectional Local <-> Worktree handoff.
 type HandoffResult struct {
-	OK            bool                  `json:"ok"`
-	Direction     string                `json:"direction"`
-	WorkspacePath string                `json:"workspace_path"`
-	ProjectPath   string                `json:"project_path"`
-	WorktreeID    string                `json:"worktree_id,omitempty"`
-	Worktree      *store.WorktreeRecord `json:"worktree,omitempty"`
-	Conflicts     []string              `json:"conflicts,omitempty"`
-	Message       string                `json:"message,omitempty"`
+	OK               bool                  `json:"ok"`
+	Direction        string                `json:"direction"`
+	WorkspacePath    string                `json:"workspace_path"`
+	ProjectPath      string                `json:"project_path"`
+	WorktreeID       string                `json:"worktree_id,omitempty"`
+	Worktree         *store.WorktreeRecord `json:"worktree,omitempty"`
+	Conflicts        []string              `json:"conflicts,omitempty"`
+	Message          string                `json:"message,omitempty"`
+	SessionPreserved bool                  `json:"session_preserved,omitempty"`
 }
 
 // PruneResult summarizes removed worktrees during prune/GC.
