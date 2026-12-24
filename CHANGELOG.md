@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-24
+
+### Added
+- **Models Metadata Source Modal & CDN Presets**: Settings → Models now includes a metadata source modal with Official (`models.dev`), jsDelivr Fastly / Gcore / Global CDN mirror presets, custom URL input, and one-click **Sync now** with full en-US / zh-CN copy (`clients/web/src/features/SettingsPage.tsx`, `clients/shared/src/i18n/locales/`). `handleModelsSync` also returns the resolved `source_url`, and updating `ModelsDevURL` invalidates the Server's in-memory catalog cache.
+- **Models Seed Refresh Script (`scripts/update-models-seed.go`)**: added a standalone generator and refreshed `pkg/ai/models_seed.json` with the past 1 year of models across global and Chinese providers, expanding provider matching priority for `zhipuai`, `alibaba`/`alibaba-cn`, `moonshotai-cn`, `minimax-cn`, `volcengine`, `xiaomi`, `stepfun`, `siliconflow`/`siliconflow-cn`, `byteplus`, and `tencent-tokenhub`.
+- **Unified ACP Tool Execution Timeline**: added shared `toolNormalization` helpers (`clients/shared/src/core/toolNormalization.ts`) to canonicalize tool names, file paths, commands, patterns, URLs, summaries, todos, and diff stats, and updated the Runner ACP event normalizer (`pkg/runner/acp_events.go`), shared reducer/timeline, Web UI, and Mobile `TurnItemRow` so ACP tool calls render with the same grouped exploration cards, diff stats, and execution timeline as native tools.
+
+### Changed
+- **Top-Anchored Active Turn Stage**: while a turn is actively running, the latest user turn stage is top-anchored and stays steady after completion to prevent layout jumps; idle historical sessions no longer reserve blank stage space. Duplicate live loading spinners during running turns were also removed (`clients/web/src/features/ConversationPane.tsx`).
+
+### Fixed
+- **Clickable `file://` Links in Markdown & Workspace Previews**: `MarkdownRenderer` and `pkg/harness/workspace/service.go` (`resolvePreviewPath`) now handle `file://` URLs (including `localhost`, query/fragment stripping, URL decoding, and Windows drive-letter paths) so file links open cleanly inside the workspace previewer.
+
 ## [0.14.0] - 2026-12-24
 
 ### Added
