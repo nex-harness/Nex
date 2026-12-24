@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-24
+
+### Added
+- **External Git Worktree Management (`docs/25-worktree-management-spec.md`)**: a unified `pkg/harness/worktree` manager creates worktrees **outside** the repository (no more `.nex/worktrees/<id>` dirt inside the main checkout), with branch/detached modes, optional dirty-carry, `.worktreeinclude` file copying and `.nex/worktrees.json` `setup` / `teardown` lifecycle hooks. The Server persists worktree records and exposes REST + WebSocket lifecycle events, `ConfigSnapshot.WorktreeSettings` syncs Runner policy, and the Web UI adds a sidebar `[⎇ N]` worktree drill-down, a session-header status capsule with quick actions, Workbench sidebar integration, Settings → Worktrees, and an inline draft-worktree toggle in the composer workspace header strip. Agents get `enter_worktree` / `exit_worktree` tools (with `keep` / `remove` / `apply_and_remove` landing flows), subagent isolation now uses external worktrees so they inherit setup hooks and appear in the worktree list, ACP agents run inside the managed worktree directory, and a safe Runner GC honors pinned / running / dirty / unmerged exemptions.
+- **Bidirectional IM Channel Plugin Architecture (`docs/25-im-channel-plugin-spec.md`)**: plugins can declare an `im.channel` manifest block with `ws:*` permissions, compiled-JS caching, multi-instance isolated execution and `nex.media.downloadToTemp`. The Server persists `channel_instances` (one plugin → many bots, with encrypted secrets and policies) and `channel_bindings`, runs a `pkg/channel` Hub with host-managed `http_poll`, `websocket` and `webhook` transports, `/bind` auth, a running-session guard, streaming throttle + interaction seal, cross-client sync and slash commands, and adds headless session dispatch, abort, approval/UI-prompt resolution, audio transcription and an in-process event bus. New REST API under `/api/v1/channels/*` (plus a WebAuth-exempt `POST /api/v1/channels/webhook/{id}` ingress) and a Settings → **IM Channels** UI with full en-US / zh-CN parity.
+- **Per-Bot Channel Defaults**: each channel bot can configure a default workspace (via the shared `DirectoryBrowserModal`), model, and thinking effort used for conversations it starts.
+- **Live Process Folding Preference**: new `show_live_process` preference folds completed process steps during live turns, with a Settings toggle.
+- **Sidebar Session Pagination**: sessions under each workspace are paged in batches of 10 with an "show more" control that displays the full count.
+
+### Changed
+- **UI Copy Polish (en-US / zh-CN)**: removed internal jargon and unified terminology across both locales.
+- **Wider Settings Modals**: the IM channel settings modal and `DirectoryBrowserModal` were widened.
+- **Composer Draft Worktree Toggle**: moved inline into the composer's workspace header strip instead of a separate control.
+
+### Fixed
+- **Worktree Index Migration Ordering**: `idx_sessions_worktree` is now created after the legacy `ALTER TABLE` migration so existing databases upgrade cleanly.
+- **IM Channels Settings Navigation**: `channels` is now accepted by `VALID_SETTINGS_SECTIONS` so the section can be opened directly.
+- **Model List Refresh**: re-added models now refresh immediately after a delete.
+- **Per-Session Bottom Terminal**: the bottom terminal panel is scoped per session instead of leaking across sessions.
+- **Wedged Reverse-Dial Tunnels**: the Server now auto-recycles stuck reverse-dial tunnels after a network change (plus a refined zh-CN fingerprint label).
+- **Offline-Runner Guard Test**: hardened the web test that asserts the send button re-enables after switching to an online Runner.
+
 ## [0.13.5] - 2026-12-23
 
 ### Added
