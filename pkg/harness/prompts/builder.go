@@ -347,7 +347,7 @@ func buildMemoriesSection(memories []string) string {
 	}
 	var sb strings.Builder
 	sb.WriteString("# Long-term memories\n")
-	sb.WriteString("Persistent preferences and project facts recalled from prior sessions. Use `memory_read` (load via `tool_search` if deferred) to inspect indexed or dormant entries, and `memory_save` / `memory_delete` to keep facts accurate (never save secrets/keys).\n")
+	sb.WriteString("Persistent preferences and project facts recalled from prior sessions. Use `memory_read` (load via `tool_search` if deferred) to inspect indexed or dormant entries, and `memory_save` / `memory_delete` ONLY for durable preferences, conventions, or external constraints (never save ephemeral env/config snapshots, generated resource IDs, debugging notes, or secrets).\n")
 	memBudget := maxMemoriesSectionBytes
 	added := 0
 	omitted := 0

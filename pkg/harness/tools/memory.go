@@ -96,10 +96,11 @@ func (t *memorySaveTool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{
 		Name:     "memory_save",
 		Category: "system",
-		Description: "Save or update a durable long-term memory (user preference, project convention, or architecture fact) " +
-			"that will be automatically recalled in future sessions. Supports optional `anchors` (relative file paths for staleness detection), " +
-			"`ttl_days` (for temporary constraints), `pinned` (exempt from decay), and `supersede_id` (replaces an obsolete memory). " +
-			"Never save API keys, tokens, passwords, or transient task noise.",
+		Description: "Save or update a high-signal, durable long-term memory that will be automatically recalled in future sessions. " +
+			"ONLY save: explicit user preferences/corrections, stable cross-session conventions, external deployment/workflow constraints not obvious from code, or time-bounded rules (with `ttl_days`). " +
+			"NEVER save: ephemeral machine/env-var/config snapshots (e.g. missing env vars, local config JSON state, or currently selected UI provider/model settings), " +
+			"generated internal resource/provider IDs, one-off debugging or grep/bundle investigation notes, code details trivially verifiable from the repo, or secrets/API keys/passwords. " +
+			"Supports optional `anchors` (relative file paths for staleness detection), `ttl_days`, `pinned` (exempt from decay), and `supersede_id` (replaces an obsolete memory).",
 		InputSchema: json.RawMessage(`{
 			"type": "object",
 			"properties": {
