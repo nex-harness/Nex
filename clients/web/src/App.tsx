@@ -69,6 +69,7 @@ export function App() {
   const locale = useNexStore((s) => s.locale);
   const mainView = useNexStore((s) => s.mainView);
   const activePluginId = useNexStore((s) => s.activePluginId);
+  const appPlugins = useNexStore((s) => s.appPlugins);
   const sidebarVisible = useNexStore((s) => s.sidebarVisible);
   const sidePaneVisible = useNexStore((s) => s.sidePaneVisible);
   const sidePaneFullscreen = useNexStore((s) => s.sidePaneFullscreen);
@@ -96,6 +97,30 @@ export function App() {
   const [draggingPanel, setDraggingPanel] = useState<'sidebar' | 'sidepane' | 'terminal' | null>(null);
   const [hasOpenedSidePane, setHasOpenedSidePane] = useState(sidePaneVisible);
   const [hasOpenedTerminal, setHasOpenedTerminal] = useState(showBottomPanel);
+  const [mountedPluginIds, setMountedPluginIds] = useState<string[]>(() =>
+    mainView === 'plugin' && activePluginId ? [activePluginId] : [],
+  );
+
+  useEffect(() => {
+    if (mainView === 'plugin' && activePluginId) {
+      setMountedPluginIds((prev) => (prev.includes(activePluginId) ? prev : [...prev, activePluginId]));
+    }
+  }, [mainView, activePluginId]);
+
+  const enabledRailPluginIds = new Set(
+    (appPlugins || [])
+      .filter((p) => p.enabled && p.manifest?.ui?.entry && p.manifest.ui.slots?.includes('rail'))
+      .map((p) => p.id),
+  );
+  const liveMountedPluginIds = mountedPluginIds.filter((id) => enabledRailPluginIds.has(id));
+  if (
+    mainView === 'plugin' &&
+    activePluginId &&
+    enabledRailPluginIds.has(activePluginId) &&
+    !liveMountedPluginIds.includes(activePluginId)
+  ) {
+    liveMountedPluginIds.push(activePluginId);
+  }
 
   useEffect(() => {
     void bootstrap();
@@ -267,7 +292,7 @@ export function App() {
 
   if (mainView === 'settings') {
     return (
-      <div className="nex-view-enter nex-safe-top nex-safe-bottom h-dvh w-screen overflow-hidden">
+      <div key="view-settings" className="nex-view-enter nex-safe-top nex-safe-bottom h-dvh w-screen overflow-hidden">
         <SettingsPage />
         <CommandPaletteModal />
         <ImagePreviewModal />
@@ -278,28 +303,19 @@ export function App() {
     );
   }
 
-  if (mainView === 'plugin' && activePluginId) {
-    return (
-      <div className="nex-view-enter nex-safe-top nex-safe-bottom flex h-dvh w-screen overflow-hidden bg-background text-foreground">
-        <ModeRail withTopInset />
-        <div className="min-w-0 flex-1">
-          <PluginHostFrame pluginId={activePluginId} slot="rail" />
-        </div>
-        <CommandPaletteModal />
-        <ImagePreviewModal />
-        <NotificationToastStack />
-        <UpdateBanner />
-        {pendingApproval && <ApprovalModal approval={pendingApproval} />}
-      </div>
-    );
-  }
+  const isPluginView = mainView === 'plugin' && Boolean(activePluginId);
+  const desktopSidebarWidth = isPluginView ? 50 : sidebarVisible ? sidebarWidth : 0;
+  const desktopSidebarOpen = isPluginView || sidebarVisible;
 
   return (
-    <div className="nex-safe-top nex-safe-bottom relative flex h-dvh w-screen overflow-hidden bg-background text-foreground">
-      {/* Top-Left Floating Controls when Left Sidebar is Collapsed */}
-      <DesktopTopOverlay />
+    <div
+      key="view-main"
+      className="nex-view-enter nex-safe-top nex-safe-bottom relative flex h-dvh w-screen overflow-hidden bg-background text-foreground"
+    >
+      {/* Top-Left Floating Controls when Left Sidebar is Collapsed in Workspace mode */}
+      {!isPluginView && <DesktopTopOverlay />}
 
-      {isCompact && sidebarVisible && (
+      {isCompact && sidebarVisible && !isPluginView && (
         <div
           data-testid="mobile-sidebar-backdrop"
           onClick={() => useNexStore.getState().toggleSidebar()}
@@ -307,26 +323,34 @@ export function App() {
         />
       )}
 
-      {/* Smooth Nex Animated Full-Height Left Sidebar (Drawer on Mobile) */}
+      {/* Compact mobile rail when viewing a rail plugin */}
+      {isCompact && isPluginView && <ModeRail withTopInset />}
+
+      {/* Smooth Nex Animated Full-Height Left Sidebar (shrinks seamlessly to 50px ModeRail in Plugin mode) */}
       <div
         data-testid="sidebar-panel"
-        data-state={sidebarVisible ? 'open' : 'closed'}
-        aria-hidden={!sidebarVisible}
-        style={isCompact ? undefined : { width: sidebarVisible ? `${sidebarWidth}px` : '0px' }}
+        data-state={desktopSidebarOpen ? 'open' : 'closed'}
+        data-rail-only={isPluginView ? 'true' : 'false'}
+        aria-hidden={!isCompact && !desktopSidebarOpen}
+        style={isCompact ? undefined : { width: `${desktopSidebarWidth}px` }}
         className={
           isCompact
             ? `nex-safe-top nex-safe-bottom fixed inset-y-0 left-0 z-40 w-[85vw] max-w-[320px] overflow-hidden shadow-2xl transition-transform duration-200 ease-out ${
-                sidebarVisible ? 'translate-x-0 opacity-100' : 'pointer-events-none -translate-x-full opacity-0'
+                sidebarVisible && !isPluginView
+                  ? 'translate-x-0 opacity-100'
+                  : 'pointer-events-none -translate-x-full opacity-0'
               }`
             : `relative h-full shrink-0 overflow-hidden ${
-                draggingPanel === 'sidebar' ? '' : 'transition-[width,opacity] duration-200 ease-out'
-              } ${sidebarVisible ? 'opacity-100' : 'pointer-events-none opacity-0'}`
+                draggingPanel === 'sidebar'
+                  ? ''
+                  : 'transition-[width,opacity] duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
+              } ${desktopSidebarOpen ? 'opacity-100' : 'pointer-events-none opacity-0'}`
         }
       >
         <div style={isCompact ? undefined : { width: `${sidebarWidth}px` }} className="h-full w-full">
-          <ProjectSidebar />
+          <ProjectSidebar railOnly={isPluginView} />
         </div>
-        {!isCompact && sidebarVisible && (
+        {!isCompact && sidebarVisible && !isPluginView && (
           <div
             role="separator"
             aria-label="Resize sidebar"
@@ -347,9 +371,17 @@ export function App() {
         )}
       </div>
 
-      {/* Seamless Full-Bleed Center Column: Conversation + Smooth Animated Bottom Terminal */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-        <ConversationPane />
+      {/* Unified Cross-Fading Main Stage: Workspace (Chat + Terminal + SidePane) <-> Keep-Alive Plugin Panels */}
+      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background">
+        <div
+          data-testid="workspace-stage"
+          data-active={isPluginView ? 'false' : 'true'}
+          aria-hidden={isPluginView}
+          className="nex-stage-layer absolute inset-0 flex min-h-0 min-w-0 bg-background"
+        >
+          {/* Seamless Full-Bleed Center Column: Conversation + Smooth Animated Bottom Terminal */}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+            <ConversationPane />
 
         {shouldMountTerminal && (
           <section
@@ -466,6 +498,26 @@ export function App() {
           </div>
         </div>
       )}
+        </div>
+
+        {/* Keep-Alive Rail Plugin Panels with smooth cross-fade & slide transitions */}
+        {liveMountedPluginIds.map((pid) => {
+          const isActivePlugin = isPluginView && activePluginId === pid;
+          return (
+            <div
+              key={pid}
+              data-testid={`plugin-stage-${pid}`}
+              data-active={isActivePlugin ? 'true' : 'false'}
+              aria-hidden={!isActivePlugin}
+              className={`nex-stage-layer absolute inset-0 min-h-0 min-w-0 bg-background ${
+                isActivePlugin ? 'z-10' : 'z-0'
+              }`}
+            >
+              <PluginHostFrame pluginId={pid} slot="rail" active={isActivePlugin} />
+            </div>
+          );
+        })}
+      </div>
 
       {/* Command Palette, Image Preview & Blocking Interaction Dialogs */}
       <CommandPaletteModal />

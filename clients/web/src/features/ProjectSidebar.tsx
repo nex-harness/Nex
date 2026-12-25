@@ -166,7 +166,7 @@ function PinnedLeadingSlot({ sessionId, status }: { sessionId: string; status: s
   );
 }
 
-export function ProjectSidebar() {
+export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}) {
   const locale = useNexStore((s) => s.locale);
   const runnerBadgeStyle = useNexStore((s) => s.preferences.runner_badge_style || 'tinted');
   const runnerOrder = useNexStore((s) => s.preferences.runner_order);
@@ -1033,7 +1033,11 @@ export function ProjectSidebar() {
     >
       {/* History Bar */}
       <div className="nex-drag-region nex-titlebar-inset-left flex h-10 shrink-0 items-center justify-between pr-3">
-        <div className="nex-no-drag flex items-center gap-1">
+        <div
+          className={`nex-no-drag flex items-center gap-1 transition-opacity duration-200 ease-out ${
+            railOnly ? 'pointer-events-none opacity-0' : 'opacity-100'
+          }`}
+        >
           <button
             type="button"
             onClick={() => window.history.back()}
@@ -1053,7 +1057,11 @@ export function ProjectSidebar() {
           type="button"
           onClick={toggleSidebar}
           title={formatMsg(locale, 'sidePane.collapse')}
-          className="nex-no-drag flex size-6 items-center justify-center rounded-md text-foreground-subtlest opacity-0 transition-colors hover:bg-hover hover:text-foreground-subtle focus-visible:opacity-100 group-hover/sidebar:opacity-100"
+          className={`nex-no-drag flex size-6 items-center justify-center rounded-md text-foreground-subtlest transition-opacity duration-200 ease-out hover:bg-hover hover:text-foreground-subtle ${
+            railOnly
+              ? 'pointer-events-none opacity-0'
+              : 'opacity-0 focus-visible:opacity-100 group-hover/sidebar:opacity-100'
+          }`}
         >
           <PanelLeftClose className="size-3.5" />
         </button>
@@ -1063,7 +1071,12 @@ export function ProjectSidebar() {
       <div className="flex min-h-0 flex-1">
         <ModeRail onNavigate={maybeCollapseOnMobile} />
 
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div
+          aria-hidden={railOnly}
+          className={`flex min-w-0 flex-1 flex-col transition-opacity duration-200 ease-out ${
+            railOnly ? 'pointer-events-none opacity-0' : 'opacity-100'
+          }`}
+        >
       {(() => {
         if (wtDrillProject) {
           return (
