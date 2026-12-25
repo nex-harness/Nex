@@ -189,4 +189,31 @@ describe('Composer resize and half-screen expanded input', () => {
     expect(enter.defaultPrevented).toBe(true);
     expect(sendSpy).toHaveBeenCalledWith(undefined, 'follow_up');
   });
+
+  it('syncs highlight backdrop scrollbar gutter and scrollTop with textarea to prevent caret drift', () => {
+    useNexStore.setState({
+      composerText: '\u2060#WMS基础服务日志查询异常分析\u2060 多行文本测试\n',
+    });
+
+    render(<ConversationPane />);
+    const textarea = screen.getByTestId('composer-input') as HTMLTextAreaElement;
+    const backdrop = screen.getByTestId('composer-backdrop') as HTMLDivElement;
+
+    // Simulate a 6px custom webkit vertical scrollbar consuming textarea inner width.
+    Object.defineProperty(textarea, 'offsetWidth', { configurable: true, value: 420 });
+    Object.defineProperty(textarea, 'clientWidth', { configurable: true, value: 414 });
+    Object.defineProperty(textarea, 'scrollTop', { configurable: true, value: 24, writable: true });
+
+    fireEvent.scroll(textarea);
+    expect(backdrop.style.paddingRight).toBe('6px');
+    expect(backdrop.scrollTop).toBe(24);
+    // Trailing newline uses a zero-width placeholder rather than an extra blank line.
+    expect(backdrop.textContent?.endsWith('\n\u200b')).toBe(true);
+    expect(backdrop.textContent?.endsWith('\n\n ')).toBe(false);
+
+    // When the scrollbar disappears, backdrop paddingRight resets cleanly.
+    Object.defineProperty(textarea, 'clientWidth', { configurable: true, value: 420 });
+    fireEvent.scroll(textarea);
+    expect(backdrop.style.paddingRight).toBe('');
+  });
 });

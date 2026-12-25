@@ -381,16 +381,22 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
   const diffText = diffInfo.diff;
   const additions = diffInfo.additions;
   const deletions = diffInfo.deletions;
-  const rowClass = dense ? 'text-ui-sm' : 'text-ui-base';
+  const rowClass = dense ? 'text-ui-sm' : 'text-ui-caption';
+  const isError = tc.status === 'error';
+  const iconToneClass = isError ? 'text-amber-600 dark:text-amber-400' : 'text-foreground-subtlest';
 
   const label = (key: MessageKey) =>
     running ? (
       <span className="shrink-0 font-normal animated-gradient-text">{formatMsg(locale, key)}</span>
     ) : (
-      <span className="inline-flex shrink-0 items-center gap-1 font-normal text-foreground-subtle">
+      <span
+        className={`inline-flex shrink-0 items-center gap-1 font-normal ${
+          isError ? 'text-amber-700 dark:text-amber-400' : 'text-foreground-subtle'
+        }`}
+      >
         <span>{formatMsg(locale, key)}</span>
-        {tc.status === 'error' && (
-          <span className="inline-flex items-center gap-0.5 rounded bg-destructive/12 px-1.5 py-0.5 text-[11px] font-medium leading-none text-destructive">
+        {isError && (
+          <span className="inline-flex items-center gap-0.5 rounded bg-warning-surface px-1.5 py-0.5 text-[11px] font-medium leading-none text-warning-surface-fg">
             <AlertCircle className="size-3 shrink-0" />
             <span>{formatMsg(locale, 'common.failed')}</span>
           </span>
@@ -411,7 +417,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
     return (
       <div className="flex max-w-full flex-col">
         <div className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}>
-          <Search className="size-3.5 shrink-0 text-sky-600/85 dark:text-sky-400/85" />
+          <FileText className={`size-3.5 shrink-0 ${iconToneClass}`} />
           {label(running ? 'tool.reading' : 'tool.read')}
           {filePath && (
             <button
@@ -420,7 +426,6 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
               title={filePath}
               className="inline-flex min-w-0 items-center gap-1 text-foreground-subtle transition-colors hover:text-foreground hover:underline"
             >
-              <FileText className="size-3.5 shrink-0" />
               <span className="truncate font-mono text-ui-sm">{baseName(filePath)}</span>
             </button>
           )}
@@ -456,7 +461,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
           onClick={() => setOpen((v) => !v)}
           className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
         >
-          <Search className="size-3.5 shrink-0 text-sky-600/85 dark:text-sky-400/85" />
+          <Search className={`size-3.5 shrink-0 ${iconToneClass}`} />
           {label(running ? 'tool.searching' : 'tool.searched')}
           {summary && <span className="min-w-0 truncate text-foreground-subtle">{summary}</span>}
           {chevron()}
@@ -483,7 +488,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
           onClick={() => setOpen((v) => !v)}
           className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
         >
-          <Globe className="size-3.5 shrink-0 text-sky-600/85 dark:text-sky-400/85" />
+          <Globe className={`size-3.5 shrink-0 ${iconToneClass}`} />
           {label(running ? 'tool.searching' : 'tool.searched')}
           {query && <span className="min-w-0 truncate text-foreground-subtle">{truncateText(query, 72)}</span>}
           {chevron()}
@@ -507,7 +512,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
     return (
       <div className="flex max-w-full flex-col">
         <div className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}>
-          <Pencil className={`size-3.5 shrink-0 ${isWrite ? 'text-emerald-600/85 dark:text-emerald-400/85' : 'text-amber-600/85 dark:text-amber-400/85'}`} />
+          <Pencil className={`size-3.5 shrink-0 ${iconToneClass}`} />
           {label(running ? (isWrite ? 'tool.writing' : 'tool.editing') : isWrite ? 'tool.wrote' : 'tool.edited')}
           {filePath && (
             <button
@@ -516,7 +521,6 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
               title={filePath}
               className="inline-flex min-w-0 items-center gap-1 text-foreground-subtle transition-colors hover:text-foreground hover:underline"
             >
-              <FileText className="size-3.5 shrink-0" />
               <span className="truncate font-mono text-ui-sm">{baseName(filePath)}</span>
             </button>
           )}
@@ -562,7 +566,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
           onClick={() => setOpen((v) => !v)}
           className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
         >
-          <SquareTerminal className="size-3.5 shrink-0 text-violet-600/85 dark:text-violet-400/85" />
+          <SquareTerminal className={`size-3.5 shrink-0 ${iconToneClass}`} />
           {label(running ? 'tool.running' : 'tool.ran')}
           {command && (
             <span className="min-w-0 truncate font-mono text-ui-sm text-foreground-subtle">{truncateText(command, 68)}</span>
@@ -602,7 +606,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
           onClick={() => setOpen((v) => !v)}
           className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
         >
-          <Globe className="size-3.5 shrink-0 text-sky-600/85 dark:text-sky-400/85" />
+          <Globe className={`size-3.5 shrink-0 ${iconToneClass}`} />
           <span className="shrink-0 font-medium text-foreground-subtle">
             {formatMsg(locale, running ? 'tool.browsing' : 'tool.browser')}
           </span>
@@ -666,7 +670,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
           onClick={() => setOpen((v) => !v)}
           className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
         >
-          <Globe className="size-3.5 shrink-0 text-sky-600/85 dark:text-sky-400/85" />
+          <Globe className={`size-3.5 shrink-0 ${iconToneClass}`} />
           <span className="shrink-0 font-medium text-foreground-subtle">
             {running ? (formatMsg(locale, 'chat.fetching')) : formatMsg(locale, 'chat.fetched')}
           </span>
@@ -699,7 +703,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
           onClick={() => setOpen((v) => !v)}
           className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
         >
-          <CircleHelp className="size-3.5 shrink-0 text-amber-600/85 dark:text-amber-400/85" />
+          <CircleHelp className={`size-3.5 shrink-0 ${iconToneClass}`} />
           <span className="shrink-0 font-medium text-foreground-subtle">
             {running ? (formatMsg(locale, 'chat.asking')) : formatMsg(locale, 'chat.asked')}
           </span>
@@ -734,7 +738,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
           onClick={() => setOpen((v) => !v)}
           className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
         >
-          <SquareTerminal className="size-3.5 shrink-0 text-foreground-subtlest" />
+          <SquareTerminal className={`size-3.5 shrink-0 ${iconToneClass}`} />
           <span className="shrink-0 font-medium text-foreground-subtle">{title}</span>
           {taskId && <span className="min-w-0 truncate font-mono text-ui-sm text-foreground-subtle">{taskId}</span>}
           {chevron()}
@@ -761,7 +765,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
           onClick={() => setOpen((v) => !v)}
           className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
         >
-          <Plug className="size-3.5 shrink-0 text-teal-600/85 dark:text-teal-400/85" />
+          <Plug className={`size-3.5 shrink-0 ${iconToneClass}`} />
           <span className="shrink-0 font-medium text-foreground-subtle">{formatMsg(locale, 'tool.mcp')}</span>
           <span className="shrink-0 font-mono text-foreground-subtle">codemode</span>
           {summary && <span className="min-w-0 truncate text-foreground-subtle">{summary}</span>}
@@ -791,7 +795,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
           onClick={() => setOpen((v) => !v)}
           className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
         >
-          <FileText className={`size-3.5 shrink-0 text-brand-blue ${running ? 'animate-pulse' : ''}`} />
+          <FileText className={`size-3.5 shrink-0 ${iconToneClass} ${running ? 'animate-pulse' : ''}`} />
           <span className={`shrink-0 font-medium ${running ? 'animated-gradient-text' : 'text-foreground-subtle'}`}>
             {formatMsg(locale, 'artifact.title')}
           </span>
@@ -825,7 +829,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
           onClick={() => setOpen((v) => !v)}
           className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
         >
-          <Bot className={`size-3.5 shrink-0 text-success ${running ? 'animate-pulse' : ''}`} />
+          <Bot className={`size-3.5 shrink-0 ${iconToneClass} ${running ? 'animate-pulse' : ''}`} />
           <span className={`shrink-0 font-medium ${running ? 'animated-gradient-text' : 'text-foreground-subtle'}`}>
             {formatMsg(locale, 'tool.subagent')}
           </span>
@@ -1221,7 +1225,7 @@ function UserBubble({
         </div>
       )}
       {displayText && (
-        <div className="max-w-full whitespace-pre-wrap break-words rounded-2xl rounded-tr-sm border border-accent-border/55 bg-accent-soft/65 px-4 py-3 text-ui-base leading-[1.55] text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.03)] @min-[624px]/conversation:max-w-xl">
+        <div className="max-w-full whitespace-pre-wrap break-words rounded-2xl rounded-tr-sm border border-border/50 bg-user-bubble px-4 py-3 text-ui-base leading-[1.55] text-foreground @min-[624px]/conversation:max-w-xl">
           {renderRichUserText(displayText)}
         </div>
       )}
@@ -1379,7 +1383,7 @@ function ThinkingDisclosure({
         className="flex min-h-7 w-full max-w-full items-center gap-2 py-0.5 text-left text-ui-sm text-foreground-subtle transition-colors hover:text-foreground"
       >
         <span className="flex size-4 shrink-0 items-center justify-center">
-          <Sparkles className="size-3.5 text-accent/80" />
+          <Sparkles className="size-3.5 text-foreground-subtlest" />
         </span>
         <span className={`shrink-0 truncate ${isStreaming ? 'animated-gradient-text' : ''}`}>{headerLabel}</span>
         <ChevronRight className={`size-3.5 shrink-0 text-foreground-subtlest transition-transform ${open ? 'rotate-90' : ''}`} />
@@ -1414,14 +1418,19 @@ function ExploreToolsGroup({
 }) {
   const [open, setOpen] = useState(false);
 
-  const summary = useMemo(() => {
+  const { summary, detailPreview } = useMemo(() => {
     let reads = 0;
     let searches = 0;
     let other = 0;
+    const readFiles: string[] = [];
     for (const tc of tools) {
       const toolName = normalizeToolName(tc.name);
-      if (toolName === 'read') reads++;
-      else if (toolName === 'grep' || toolName === 'glob' || toolName === 'search_sessions' || toolName === 'websearch') {
+      if (toolName === 'read') {
+        reads++;
+        const fp = extractToolFilePath(parseToolArgs(tc));
+        const bn = fp ? baseName(fp) : '';
+        if (bn && !readFiles.includes(bn)) readFiles.push(bn);
+      } else if (toolName === 'grep' || toolName === 'glob' || toolName === 'search_sessions' || toolName === 'websearch') {
         searches++;
       } else {
         other++;
@@ -1431,7 +1440,11 @@ function ExploreToolsGroup({
     if (reads > 0) parts.push(formatMsg(locale, 'chat.explore.reads', { count: reads }));
     if (searches > 0) parts.push(formatMsg(locale, 'chat.explore.searches', { count: searches }));
     if (other > 0) parts.push(formatMsg(locale, 'chat.explore.other', { count: other }));
-    return parts.join(', ');
+    const preview =
+      readFiles.length > 1
+        ? formatMsg(locale, 'chat.explore.moreFiles', { file: readFiles[0] })
+        : readFiles[0] || '';
+    return { summary: parts.join(' · '), detailPreview: preview };
   }, [tools, locale]);
 
   // A single read-only tool doesn't need an extra wrapper — render it directly.
@@ -1450,17 +1463,78 @@ function ExploreToolsGroup({
         onClick={() => setOpen((v) => !v)}
         className="flex min-h-7 w-full max-w-full items-center gap-2 py-0.5 text-left text-ui-sm text-foreground-subtle transition-colors hover:text-foreground"
       >
-        <span className="flex size-4 shrink-0 items-center justify-center">
-          <Search className="size-3.5 text-sky-600/80 dark:text-sky-400/80" />
-        </span>
+        <ChevronRight className={`size-3.5 shrink-0 text-foreground-subtlest transition-transform ${open ? 'rotate-90' : ''}`} />
+        <FileText className="size-3.5 shrink-0 text-foreground-subtlest" />
         <span className={`shrink-0 ${running ? 'animated-gradient-text' : ''}`}>
           {running ? (activeTool ? toolActivityLabel(activeTool, locale) : formatMsg(locale, 'chat.exploring')) : formatMsg(locale, 'chat.explored')}
         </span>
-        {summary && <span className="min-w-0 truncate text-ui-xs text-foreground-subtlest">{summary}</span>}
-        <ChevronRight className={`size-3.5 shrink-0 text-foreground-subtlest transition-transform ${open ? 'rotate-90' : ''}`} />
+        {summary && <span className="shrink-0 text-ui-xs text-foreground-subtlest">{summary}</span>}
+        {detailPreview && (
+          <span className="min-w-0 truncate font-mono text-ui-xs text-foreground-subtlest/85">
+            · {detailPreview}
+          </span>
+        )}
       </button>
       {open && (
         <div data-testid="explore-group-body" className="nex-collapsible" data-open={true}>
+          <div className="nex-collapsible-inner">
+            <div className="ml-1.5 mb-1.5 mt-1 space-y-1 border-l border-border pl-3.5">
+              {tools.map((tc) => (
+                <ToolSummaryRow key={tc.id} tc={tc} dense />
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CommandToolsGroup({
+  tools,
+  locale,
+}: {
+  tools: ToolCallCard[];
+  locale: LocaleCode;
+}) {
+  const [open, setOpen] = useState(false);
+
+  const preview = useMemo(() => {
+    for (const tc of tools) {
+      const args = parseToolArgs(tc);
+      const desc = String(args.description || args.toolSummary || '').trim();
+      if (desc) return truncateText(desc, 56);
+      const cmd = extractToolCommand(args);
+      if (cmd) return truncateText(cmd, 56);
+    }
+    return '';
+  }, [tools]);
+
+  if (tools.length === 1) {
+    return <ToolSummaryRow tc={tools[0]} dense />;
+  }
+
+  return (
+    <div className="min-w-0" data-testid="command-group">
+      <button
+        type="button"
+        data-testid="command-group-header"
+        onClick={() => setOpen((v) => !v)}
+        className="flex min-h-7 w-full max-w-full items-center gap-2 py-0.5 text-left text-ui-sm text-foreground-subtle transition-colors hover:text-foreground"
+      >
+        <ChevronRight className={`size-3.5 shrink-0 text-foreground-subtlest transition-transform ${open ? 'rotate-90' : ''}`} />
+        <SquareTerminal className="size-3.5 shrink-0 text-foreground-subtlest" />
+        <span className="shrink-0">
+          {formatMsg(locale, 'chat.commands.ran', { count: tools.length })}
+        </span>
+        {preview && (
+          <span className="min-w-0 truncate text-ui-xs text-foreground-subtlest">
+            · {preview}
+          </span>
+        )}
+      </button>
+      {open && (
+        <div data-testid="command-group-body" className="nex-collapsible" data-open={true}>
           <div className="nex-collapsible-inner">
             <div className="ml-1.5 mb-1.5 mt-1 space-y-1 border-l border-border pl-3.5">
               {tools.map((tc) => (
@@ -1611,6 +1685,67 @@ export function renderWebTimelineNode(
   return <ToolSummaryRow key={node.id} tc={node.tool} />;
 }
 
+/**
+ * Coalesces consecutive completed, non-error shell command calls into a compact collapsible
+ * CommandToolsGroup while keeping errored and currently-running commands surfaced inline.
+ */
+function renderWebTimelineNodes(
+  nodes: TurnTimelineNode[],
+  locale: LocaleCode,
+  expandThinking: boolean,
+): ReactNode[] {
+  const out: ReactNode[] = [];
+  let i = 0;
+  while (i < nodes.length) {
+    const cur = nodes[i];
+    if (
+      cur.kind === 'tool' &&
+      normalizeToolName(cur.tool.name) === 'bash' &&
+      cur.tool.status !== 'error' &&
+      cur.tool.status !== 'running'
+    ) {
+      const batch: ToolCallCard[] = [cur.tool];
+      let j = i + 1;
+      while (j < nodes.length) {
+        const nxt = nodes[j];
+        if (
+          nxt.kind === 'tool' &&
+          normalizeToolName(nxt.tool.name) === 'bash' &&
+          nxt.tool.status !== 'error' &&
+          nxt.tool.status !== 'running'
+        ) {
+          batch.push(nxt.tool);
+          j++;
+        } else {
+          break;
+        }
+      }
+      if (batch.length >= 2) {
+        out.push(<CommandToolsGroup key={`cmdgrp_${batch[0].id}`} tools={batch} locale={locale} />);
+        i = j;
+        continue;
+      }
+    }
+    out.push(renderWebTimelineNode(cur, locale, expandThinking));
+    i++;
+  }
+  return out;
+}
+
+function collectErrorToolCalls(nodes: TurnTimelineNode[]): ToolCallCard[] {
+  const errs: ToolCallCard[] = [];
+  for (const node of nodes) {
+    if (node.kind === 'tool' && node.tool.status === 'error') {
+      errs.push(node.tool);
+    } else if (node.kind === 'explore_group' || node.kind === 'browser_group') {
+      for (const t of node.tools) {
+        if (t.status === 'error') errs.push(t);
+      }
+    }
+  }
+  return errs;
+}
+
 function AssistantTurnTimeline({
   item,
   locale,
@@ -1695,16 +1830,16 @@ function AssistantTurnTimeline({
             {expanded && (
               <div
                 data-testid="turn-process-expanded"
-                className="mt-2 space-y-2.5 border-l border-border/80 pl-3"
+                className="mt-2 space-y-2 border-l border-border/80 pl-3"
               >
-                {completedLiveNodes.map((node) => renderWebTimelineNode(node, locale, false))}
+                {renderWebTimelineNodes(completedLiveNodes, locale, false)}
               </div>
             )}
           </div>
         )}
 
-        {activeLiveNodes.map((node) => renderWebTimelineNode(node, locale, false))}
-        {finalNodes.map((node) => renderWebTimelineNode(node, locale, false))}
+        {renderWebTimelineNodes(activeLiveNodes, locale, false)}
+        {renderWebTimelineNodes(finalNodes, locale, false)}
       </div>
     );
   }
@@ -1720,10 +1855,12 @@ function AssistantTurnTimeline({
   if (!shouldCollapseProcess) {
     return (
       <div className="min-w-0 w-full space-y-2.5" data-testid="assistant-timeline">
-        {nodes.map((node) => renderWebTimelineNode(node, locale, expandThinking))}
+        {renderWebTimelineNodes(nodes, locale, expandThinking)}
       </div>
     );
   }
+
+  const collapsedErrors = collectErrorToolCalls(processNodes);
 
   const primaryLabel =
     summary.toolCount === 0
@@ -1744,10 +1881,14 @@ function AssistantTurnTimeline({
           className={`group/proc inline-flex max-w-full items-center gap-2 rounded-lg border px-2.5 py-1 text-left text-ui-xs transition-colors ${
             summary.hasError
               ? 'border-destructive/30 bg-destructive-surface/40 text-destructive hover:bg-destructive-surface/70'
-              : 'border-border/80 bg-surface/60 text-foreground-subtle hover:border-border-hover hover:bg-hover/70 hover:text-foreground'
+              : 'border-transparent bg-surface/60 text-foreground-subtle hover:border-border/80 hover:bg-hover/70 hover:text-foreground'
           }`}
         >
-          <Sparkles className="size-3.5 shrink-0 opacity-75" />
+          <ChevronRight
+            className={`size-3.5 shrink-0 text-foreground-subtlest transition-transform duration-200 ${
+              expanded ? 'rotate-90' : ''
+            }`}
+          />
           <span className="truncate font-medium">{primaryLabel}</span>
           {summary.editedFiles > 0 && (
             <span className="shrink-0 text-foreground-subtlest">
@@ -1769,24 +1910,27 @@ function AssistantTurnTimeline({
           {summary.hasError && (
             <span className="shrink-0 text-destructive">· {formatMsg(locale, 'chat.process.withErrors')}</span>
           )}
-          <ChevronRight
-            className={`size-3.5 shrink-0 text-foreground-subtlest transition-transform duration-200 ${
-              expanded ? 'rotate-90' : ''
-            }`}
-          />
         </button>
+
+        {!expanded && collapsedErrors.length > 0 && (
+          <div data-testid="turn-process-inline-errors" className="mt-1 space-y-1 pl-2">
+            {collapsedErrors.slice(0, 2).map((tc) => (
+              <ToolSummaryRow key={`err_${tc.id}`} tc={tc} dense />
+            ))}
+          </div>
+        )}
 
         {expanded && (
           <div
             data-testid="turn-process-expanded"
-            className="mt-2 space-y-2.5 border-l border-border/80 pl-3"
+            className="mt-2 space-y-2 border-l border-border/80 pl-3"
           >
-            {processNodes.map((node) => renderWebTimelineNode(node, locale, expandThinking))}
+            {renderWebTimelineNodes(processNodes, locale, expandThinking)}
           </div>
         )}
       </div>
 
-      {finalNodes.map((node) => renderWebTimelineNode(node, locale, expandThinking))}
+      {renderWebTimelineNodes(finalNodes, locale, expandThinking)}
     </div>
   );
 }
@@ -1816,13 +1960,13 @@ function permissionTriggerIcon(tone: PermissionModeValue) {
 function permissionTriggerToneClass(tone: PermissionModeValue): string {
   switch (tone) {
     case 'full_access':
-      return 'text-amber-600 hover:text-amber-600 dark:text-amber-400 dark:hover:text-amber-400';
+      return 'text-amber-600 dark:text-amber-400';
     case 'plan':
-      return 'text-violet-600 hover:text-violet-600 dark:text-violet-400 dark:hover:text-violet-400';
+      return 'text-violet-600 dark:text-violet-400';
     case 'read_only':
-      return 'text-brand-blue hover:text-brand-blue';
+      return 'text-brand-blue';
     default:
-      return 'text-foreground-subtle hover:text-foreground';
+      return 'text-foreground-subtle';
   }
 }
 
@@ -1975,6 +2119,8 @@ function readImageFileAsAttachment(file: File): Promise<import('../core/types').
 const COMPOSER_HEIGHT_STORAGE_KEY = 'nex.composer.height.v1';
 const COMPOSER_MANUAL_MIN_HEIGHT = 64;
 const COMPOSER_MANUAL_MAX_HEIGHT = 560;
+const COMPOSER_TEXT_METRICS_CLASS =
+  'm-0 border-0 p-0 whitespace-pre-wrap break-words font-normal text-ui-base leading-relaxed';
 
 function readPersistedComposerHeight(): number | null {
   try {
@@ -2088,6 +2234,17 @@ function Composer({
   isDraftRef.current = isDraft;
 
   const MAX_COMPOSER_HEIGHT = 200;
+  const syncBackdropGeometry = useCallback(() => {
+    const el = textareaRef.current;
+    const bd = backdropRef.current;
+    if (!el || !bd) return;
+    // Mirror any active vertical scrollbar width (e.g. custom 6px webkit scrollbar) so
+    // the highlight backdrop wraps at the exact same column as the transparent textarea.
+    const scrollbarWidth = Math.max(0, el.offsetWidth - el.clientWidth);
+    bd.style.paddingRight = scrollbarWidth > 0 ? `${scrollbarWidth}px` : '';
+    bd.scrollTop = el.scrollTop;
+  }, []);
+
   const syncTextareaHeight = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -2100,14 +2257,17 @@ function Composer({
       );
       el.style.height = `${target}px`;
       el.style.overflowY = 'auto';
+      syncBackdropGeometry();
       return;
     }
     const manual = manualHeightRef.current;
     if (manual != null) {
       el.style.height = `${manual}px`;
       el.style.overflowY = 'auto';
+      syncBackdropGeometry();
       return;
     }
+    const prevScrollTop = el.scrollTop;
     el.style.height = 'auto';
     const scrollH = el.scrollHeight;
     if (scrollH > 0) {
@@ -2115,7 +2275,11 @@ function Composer({
       el.style.height = `${clamped}px`;
     }
     el.style.overflowY = scrollH > MAX_COMPOSER_HEIGHT ? 'auto' : 'hidden';
-  }, []);
+    if (scrollH > MAX_COMPOSER_HEIGHT && prevScrollTop > 0) {
+      el.scrollTop = prevScrollTop;
+    }
+    syncBackdropGeometry();
+  }, [syncBackdropGeometry]);
 
   useLayoutEffect(() => {
     syncTextareaHeight();
@@ -3209,6 +3373,12 @@ function Composer({
     }
     return false;
   }, [composerText, knownSlashCommands]);
+
+  useLayoutEffect(() => {
+    if (hasSpecialTokens) {
+      syncBackdropGeometry();
+    }
+  }, [hasSpecialTokens, composerText, syncBackdropGeometry]);
   const textarea = (
     <>
       <input
@@ -3250,16 +3420,17 @@ function Composer({
         {hasSpecialTokens && (
           <div
             ref={backdropRef}
+            data-testid="composer-backdrop"
             aria-hidden="true"
             className={`${isDraft ? 'min-h-[52px]' : 'min-h-[24px]'} pointer-events-none absolute inset-0 ${
               expanded || manualHeight != null ? 'max-h-none' : 'max-h-[200px]'
-            } overflow-hidden whitespace-pre-wrap break-words text-ui-base leading-relaxed text-foreground`}
+            } overflow-hidden ${COMPOSER_TEXT_METRICS_CLASS} text-foreground`}
           >
             {renderHighlightedSpecialTokens(composerText, {
               forBackdrop: true,
               knownSlashCommands,
             })}
-            {composerText.endsWith('\n') ? '\n ' : ''}
+            {composerText.endsWith('\n') ? '\u200b' : ''}
           </div>
         )}
         <textarea
@@ -3268,10 +3439,11 @@ function Composer({
           rows={isDraft ? 2 : 1}
           value={composerText}
         spellCheck={!hasSpecialTokens}
-        onScroll={(e) => {
-          if (backdropRef.current) {
-            backdropRef.current.scrollTop = e.currentTarget.scrollTop;
-          }
+        onScroll={() => {
+          syncBackdropGeometry();
+        }}
+        onTransitionEnd={() => {
+          syncBackdropGeometry();
         }}
         onChange={(e) => {
           setComposerText(e.target.value);
@@ -3391,7 +3563,7 @@ function Composer({
             ? formatMsg(locale, 'chat.askNexAnythingFileSession')
             : formatMsg(locale, 'chat.askForFollowUpFile')
         }
-        className={`${isDraft ? 'min-h-[52px]' : 'min-h-[24px]'} relative block w-full resize-none bg-transparent text-ui-base leading-relaxed placeholder-foreground-subtlest transition-[height] duration-200 ease-out ${
+        className={`${isDraft ? 'min-h-[52px]' : 'min-h-[24px]'} relative block w-full appearance-none resize-none bg-transparent ${COMPOSER_TEXT_METRICS_CLASS} placeholder-foreground-subtlest transition-[height] duration-200 ease-out ${
           expanded || manualHeight != null ? 'overflow-y-auto' : 'max-h-[200px] overflow-y-hidden'
         } ${hasSpecialTokens ? 'text-transparent caret-foreground' : 'text-foreground'}`}
       />
@@ -3484,14 +3656,14 @@ function Composer({
               data-testid="acp-mode-btn"
               onClick={() => setOpenMenu((m) => (m === 'perm' ? null : 'perm'))}
               title={`${currentAcpModeLabel} · ${formatMsg(locale, 'composer.acp.modeHint')}`}
-              className={`flex h-7 min-w-0 shrink items-center gap-1 rounded-lg px-2 text-ui-sm transition-colors hover:bg-hover ${permissionTriggerToneClass(currentAcpModeTone)}`}
+              className="flex h-7 min-w-0 shrink items-center gap-1.5 rounded-lg px-2 text-ui-sm text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
             >
-              <AcpModeIcon className="size-3.5 shrink-0" />
+              <AcpModeIcon className={`size-3.5 shrink-0 ${permissionTriggerToneClass(currentAcpModeTone)}`} />
               <RollingLabel
                 text={currentAcpModeLabel}
                 className="min-w-0 max-w-[160px] sm:max-w-[200px] font-medium"
               />
-              <ChevronDown className="size-3.5 shrink-0 opacity-70" />
+              <ChevronDown className="size-3.5 shrink-0 opacity-60" />
             </button>
           ) : (
             <span title={formatMsg(locale, 'composer.acp.cliHint')} className="flex h-7 items-center gap-1 px-2 text-ui-sm text-foreground-subtle">
@@ -3503,11 +3675,11 @@ function Composer({
           data-testid="permission-mode-btn"
           onClick={() => setOpenMenu((m) => (m === 'perm' ? null : 'perm'))}
           title={formatMsg(locale, permissionMeta.labelKey)}
-          className={`flex h-7 min-w-0 shrink items-center gap-1 rounded-lg px-2 text-ui-sm transition-colors hover:bg-hover ${permissionTriggerToneClass(permissionMode)}`}
+          className="flex h-7 min-w-0 shrink items-center gap-1.5 rounded-lg px-2 text-ui-sm text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
         >
-          <PermissionIcon className="size-3.5 shrink-0" />
+          <PermissionIcon className={`size-3.5 shrink-0 ${permissionTriggerToneClass(permissionMode)}`} />
           <RollingLabel text={formatMsg(locale, permissionMeta.labelKey)} className="min-w-0 max-w-[160px] sm:max-w-[200px] font-medium" />
-          <ChevronDown className="size-3.5 shrink-0 opacity-70" />
+          <ChevronDown className="size-3.5 shrink-0 opacity-60" />
         </button>}
 
         {!external && openMenu === 'perm' && (
@@ -3611,7 +3783,7 @@ function Composer({
               !hasValidModel ? 'text-amber-600 dark:text-amber-400' : 'text-foreground-subtle'
             }`}
           >
-            {external && <span className="text-ui-xs text-brand-blue">{formatMsg(locale, 'composer.acp.badge')}</span>}
+            {external && <span className="text-ui-xs text-foreground-subtlest">{formatMsg(locale, 'composer.acp.badge')}</span>}
             <span className="min-w-0 truncate">{modelLabel}</span>
             {effortSupported && (
               <RollingLabel
@@ -4053,7 +4225,7 @@ function Composer({
                         ? formatMsg(locale, 'chat.queueFollowUpRunsAfter')
                         : formatMsg(locale, 'chat.send')
                 }
-                className="flex size-7 shrink-0 items-center justify-center rounded-full bg-accent text-accent-foreground shadow-2xs transition-all hover:opacity-90 active:scale-95 disabled:bg-foreground/15 disabled:text-foreground-subtlest"
+                className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-2xs transition-all hover:opacity-90 active:scale-95 disabled:bg-foreground/15 disabled:text-foreground-subtlest"
               >
                 <ArrowUp className="size-4" />
               </button>
@@ -4163,7 +4335,7 @@ function Composer({
     </div>
   ) : null;
 
-  const cardClass = `group/composer relative rounded-2xl border bg-input px-4 transition-all focus-within:border-accent-border focus-within:ring-2 focus-within:ring-accent/10 composer-shadow ${
+  const cardClass = `group/composer relative rounded-2xl border bg-input px-4 transition-all focus-within:border-border-hover focus-within:shadow-[0_2px_12px_rgba(15,23,42,0.08)] dark:focus-within:shadow-[0_4px_18px_rgba(0,0,0,0.42)] composer-shadow ${
     isDraggingImage ? 'border-accent ring-2 ring-accent/25' : 'border-border'
   } ${isDraft ? 'py-3' : 'pb-2.5 pt-3'}`;
 
@@ -5660,8 +5832,15 @@ export function ConversationPane() {
               </div>
               <div className="flex items-center justify-between gap-3">
                 <span>{formatMsg(locale, 'chat.findInConversation')}</span>
-                <kbd className="rounded bg-tag px-1.5 font-mono text-ui-xs">
-                  {isMacOSPlatform() ? '⌘F' : 'Ctrl+F'}
+                <kbd className="inline-flex items-center gap-1 rounded bg-tag px-1.5 font-mono text-ui-xs">
+                  {isMacOSPlatform() ? (
+                    <>
+                      <span>⌘</span>
+                      <span>F</span>
+                    </>
+                  ) : (
+                    'Ctrl+F'
+                  )}
                 </kbd>
               </div>
             </div>
@@ -5774,6 +5953,30 @@ export function ConversationPane() {
                 <PanelLeft className="size-4" />
               </button>
             )}
+            {activeSession && (activeHeaderRunnerTint || activeHeaderProjectLeaf) && (
+              <div
+                data-testid="conversation-header-context"
+                className="nex-no-drag hidden shrink-0 items-center gap-1.5 text-ui-caption text-foreground-subtle md:inline-flex"
+              >
+                {activeHeaderProjectLeaf && (
+                  <span
+                    title={activeSession.project_path || activeSession.workspace_path}
+                    className="inline-flex max-w-[160px] items-center gap-1.5 text-foreground-subtle"
+                  >
+                    <Folder className="size-3.5 shrink-0 text-foreground-subtlest" />
+                    <span className="truncate font-medium">{activeHeaderProjectLeaf}</span>
+                  </span>
+                )}
+                {activeHeaderRunnerTint && activeHeaderRunnerName && (
+                  <span className="inline-flex max-w-[96px] items-center gap-1 text-[11.5px] font-normal text-foreground-subtlest">
+                    <span className={`size-1.5 shrink-0 rounded-full ${activeHeaderRunnerTint.swatch}`} />
+                    <span className="truncate">{activeHeaderRunnerName}</span>
+                  </span>
+                )}
+                <span aria-hidden="true" className="text-foreground-subtlest/55">/</span>
+              </div>
+            )}
+
             {renaming ? (
               <form
                 onSubmit={(e) => {
@@ -5831,30 +6034,6 @@ export function ConversationPane() {
               >
                 {sessionTitle}
               </h1>
-            )}
-
-            {activeSession && (activeHeaderRunnerTint || activeHeaderProjectLeaf) && (
-              <div
-                data-testid="conversation-header-context"
-                className="nex-no-drag hidden shrink-0 items-center gap-1.5 md:inline-flex"
-              >
-                {activeHeaderRunnerTint && activeHeaderRunnerName && (
-                  <span
-                    className={`inline-flex max-w-[96px] items-center rounded px-1.5 py-0.5 text-[11px] font-medium leading-tight ${activeHeaderRunnerTint.badge}`}
-                  >
-                    <span className="truncate">{activeHeaderRunnerName}</span>
-                  </span>
-                )}
-                {activeHeaderProjectLeaf && (
-                  <span
-                    title={activeSession.project_path || activeSession.workspace_path}
-                    className="inline-flex max-w-[140px] items-center gap-1 rounded-md bg-surface px-1.5 py-0.5 text-ui-xs text-foreground-subtle"
-                  >
-                    <Folder className="size-3 shrink-0 opacity-75" />
-                    <span className="truncate">{activeHeaderProjectLeaf}</span>
-                  </span>
-                )}
-              </div>
             )}
 
             {activeSessionId && <WorktreeHeaderControl sessionId={activeSessionId} />}

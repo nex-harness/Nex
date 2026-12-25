@@ -579,11 +579,11 @@ export function ProjectSidebar() {
 
     const hasSubLine = Boolean(contextLabel || wtBranchLabel);
     const rowSurfaceClass = active
-      ? 'bg-card font-medium text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-border/80'
+      ? 'bg-accent-soft/90 font-medium text-foreground dark:bg-accent-soft'
       : indicator === 'awaiting'
         ? 'bg-warning-surface/55 text-foreground hover:bg-warning-surface/80'
         : indicator === 'running'
-          ? 'bg-brand-blue/[0.06] text-foreground hover:bg-brand-blue/[0.11] dark:bg-brand-blue/[0.11] dark:hover:bg-brand-blue/[0.16]'
+          ? 'bg-brand-blue/[0.05] text-foreground hover:bg-brand-blue/[0.10] dark:bg-brand-blue/[0.10] dark:hover:bg-brand-blue/[0.15]'
           : indicator === 'unread'
             ? 'font-medium text-foreground hover:bg-hover'
             : 'text-foreground-subtle hover:bg-hover hover:text-foreground';
@@ -593,16 +593,10 @@ export function ProjectSidebar() {
         key={sess.id}
         data-testid={`session-row-${sess.id}`}
         onClick={() => handleSelectSession(sess.id)}
-        className={`group relative flex cursor-pointer justify-between gap-2 rounded-lg pr-2 transition-all ${
+        className={`group relative flex cursor-pointer justify-between gap-2 rounded-lg pr-2 transition-colors ${
           hasSubLine ? 'items-start py-1.5' : 'h-8.5 items-center'
         } ${indent ? 'pl-4.5' : 'pl-2.5'} ${rowSurfaceClass}`}
       >
-        {active && (
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute left-0.5 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-accent"
-          />
-        )}
         {indent && (
           <span
             className={`pointer-events-none absolute left-1 flex w-3.5 items-center justify-center ${
@@ -625,9 +619,9 @@ export function ProjectSidebar() {
             {wtBranchLabel && (
               <span
                 data-testid={`session-worktree-badge-${sess.id}`}
-                className="mt-1 inline-flex max-w-full items-center gap-1.5 truncate rounded bg-violet-500/10 px-1.5 py-0.5 font-mono text-[11px] leading-tight text-violet-700 dark:bg-violet-400/15 dark:text-violet-300"
+                className="mt-0.5 inline-flex max-w-full items-center gap-1.5 truncate font-mono text-[11px] leading-tight text-foreground-subtlest"
               >
-                <GitBranch className="size-2.5 shrink-0" />
+                <GitBranch className="size-2.5 shrink-0 opacity-80" />
                 <span className="truncate">{wtBranchLabel}</span>
                 {wtIsCleanMerged ? (
                   <span className="shrink-0 font-sans text-success">
@@ -749,11 +743,11 @@ export function ProjectSidebar() {
             : 'idle';
 
     const rowSurfaceClass = active
-      ? 'bg-card font-medium text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-border/80'
+      ? 'bg-accent-soft/90 font-medium text-foreground dark:bg-accent-soft'
       : indicator === 'awaiting'
         ? 'bg-warning-surface/55 text-foreground hover:bg-warning-surface/80'
         : indicator === 'running'
-          ? 'bg-brand-blue/[0.06] text-foreground hover:bg-brand-blue/[0.11] dark:bg-brand-blue/[0.11] dark:hover:bg-brand-blue/[0.16]'
+          ? 'bg-brand-blue/[0.05] text-foreground hover:bg-brand-blue/[0.10] dark:bg-brand-blue/[0.10] dark:hover:bg-brand-blue/[0.15]'
           : indicator === 'unread'
             ? 'font-medium text-foreground hover:bg-hover'
             : 'text-foreground-subtle hover:bg-hover hover:text-foreground';
@@ -763,14 +757,8 @@ export function ProjectSidebar() {
         key={sess.id}
         data-testid={`session-row-${sess.id}`}
         onClick={() => handleSelectSession(sess.id)}
-        className={`group relative flex h-8.5 cursor-pointer items-center justify-between gap-2 rounded-lg px-2 transition-all ${rowSurfaceClass}`}
+        className={`group relative flex h-8.5 cursor-pointer items-center justify-between gap-2 rounded-lg px-2 transition-colors ${rowSurfaceClass}`}
       >
-        {active && (
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute left-0.5 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-accent"
-          />
-        )}
         <span className="flex min-w-0 flex-1 items-center gap-2">
           <span className="flex size-4 shrink-0 items-center justify-center">
             <PinnedLeadingSlot sessionId={sess.id} status={sess.status} />
@@ -875,7 +863,7 @@ export function ProjectSidebar() {
     return (
       <div
         key={group.key}
-        className={`space-y-0.5 ${idx > 0 ? 'border-t border-border/45 pt-1.5' : ''}`}
+        className={`space-y-0.5 ${idx > 0 ? 'mt-2' : ''}`}
       >
         <div
           data-testid={`project-group-${group.key}`}
@@ -886,31 +874,37 @@ export function ProjectSidebar() {
             resetGroupVisibleCount();
           }}
         >
-          <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-base font-semibold text-foreground">
+          <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-base font-medium text-foreground">
             <ChevronRight
               className={`size-3.5 shrink-0 text-foreground-subtlest transition-transform duration-150 ${
                 expanded ? 'rotate-90' : ''
               }`}
             />
             {expanded ? (
-              <FolderOpen className="size-3.5 shrink-0 text-foreground-subtle transition-transform duration-150 group-hover:scale-105" />
+              <FolderOpen className="size-3.5 shrink-0 text-foreground-subtlest transition-colors group-hover:text-foreground-subtle" />
             ) : (
-              <Folder className="size-3.5 shrink-0 text-foreground-subtle transition-transform duration-150 group-hover:scale-105" />
+              <Folder className="size-3.5 shrink-0 text-foreground-subtlest transition-colors group-hover:text-foreground-subtle" />
             )}
-            <span className="truncate">{group.name}</span>
+            <span className="truncate font-semibold">{group.name}</span>
             {projectPinned && (
               <Pin className="size-2.5 shrink-0 text-accent/80" />
             )}
             {effectiveRunnerFilter === 'all' && group.runnerName && (
               <span
                 data-testid={`project-runner-badge-${group.key}`}
+                data-runner-style={runnerBadgeStyle}
                 title={group.workspacePath ? `${group.runnerName}: ${group.workspacePath}` : group.runnerName}
-                className={`inline-flex max-w-[96px] shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium leading-tight ${groupRunnerTint.badge}`}
+                className="inline-flex max-w-[96px] shrink-0 items-center gap-1 text-[11.5px] font-normal leading-tight text-foreground-subtlest"
               >
-                {group.runnerStatus === 'offline' && (
+                {group.runnerStatus === 'offline' ? (
                   <CloudOff
                     data-testid={`project-runner-offline-${group.key}`}
-                    className="size-3 shrink-0 text-foreground-subtlest"
+                    className="size-3 shrink-0 text-foreground-subtlest/80"
+                  />
+                ) : (
+                  <span
+                    data-testid={`project-runner-dot-${group.key}`}
+                    className={`size-1.5 shrink-0 rounded-full ${groupRunnerTint.swatch}`}
                   />
                 )}
                 <span className="truncate">{group.runnerName}</span>
@@ -935,14 +929,14 @@ export function ProjectSidebar() {
                       name: group.name,
                     });
                   }}
-                  className={`inline-flex h-5 shrink-0 items-center gap-0.5 rounded px-1.5 font-mono text-[11px] font-medium transition-colors ${
+                  className={`inline-flex h-5 shrink-0 items-center gap-0.5 rounded px-1 font-mono text-[11px] font-normal transition-colors ${
                     wtCount > 0
-                      ? 'bg-violet-500/12 text-violet-700 ring-1 ring-violet-500/20 hover:bg-violet-500/20 dark:bg-violet-400/18 dark:text-violet-300 dark:ring-violet-400/25'
+                      ? 'text-foreground-subtlest hover:bg-selected hover:text-foreground'
                       : 'hidden text-foreground-subtlest hover:bg-selected hover:text-foreground group-hover:inline-flex'
                   }`}
                 >
-                  <GitBranch className="size-2.5 shrink-0" />
-                  {wtCount > 0 && <span>{wtCount}</span>}
+                  <GitBranch className="size-3 shrink-0 opacity-75" />
+                  {wtCount > 0 && <span className="tabular-nums">{wtCount}</span>}
                 </button>
               );
             })()}
@@ -991,7 +985,7 @@ export function ProjectSidebar() {
 
         <div className="nex-collapsible" data-open={expanded}>
           <div className="nex-collapsible-inner">
-            <div className="ml-2.5 space-y-0.5 border-l border-border/75 pl-1">
+            <div className="ml-2 space-y-0.5 pl-1">
               {group.sessions.length === 0 ? (
                 <button
                   type="button"
@@ -1284,8 +1278,8 @@ export function ProjectSidebar() {
         return (
           <>
 
-      {/* Primary Actions: Compact New Task + Import + Search Bar (Automations & Plugins moved to ModeRail) */}
-      <div className="shrink-0 space-y-1.5 px-2.5 pb-2 pt-0.5">
+      {/* Primary Actions: Clean New Task + Quiet Import + Borderless Search Bar */}
+      <div className="shrink-0 space-y-1 px-2.5 pb-1.5 pt-0.5">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -1298,14 +1292,15 @@ export function ProjectSidebar() {
                 handleStartNewSession();
               }
             }}
-            className="flex h-9 min-w-0 flex-1 items-center justify-between rounded-lg border border-border-hover bg-card px-2.5 text-foreground shadow-2xs transition-colors hover:border-accent-border hover:bg-accent-soft/45"
+            className="flex h-8.5 min-w-0 flex-1 items-center justify-between rounded-lg border border-border-hover/85 bg-card px-2.5 text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-colors hover:border-border-hover hover:bg-card"
           >
             <span className="flex min-w-0 items-center gap-2 text-ui-base font-medium">
-              <CirclePlus className="size-4 shrink-0 text-accent" />
+              <CirclePlus className="size-4 shrink-0 text-foreground-subtle" />
               <span className="truncate">{formatMsg(locale, 'sidebar.newTask')}</span>
             </span>
-            <span className="shrink-0 rounded border border-border bg-surface px-1.5 py-px font-mono text-[11px] leading-tight text-foreground-subtlest">
-              ⌘N
+            <span className="inline-flex shrink-0 items-center gap-1 rounded border border-border/80 bg-surface px-1.5 py-px font-mono text-[11px] leading-tight text-foreground-subtlest">
+              <span>⌘</span>
+              <span>N</span>
             </span>
           </button>
 
@@ -1315,7 +1310,7 @@ export function ProjectSidebar() {
             title={formatMsg(locale, 'sidebar.importSession')}
             aria-label={formatMsg(locale, 'sidebar.importSession')}
             onClick={() => setImportModalOpen(true)}
-            className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-card text-foreground-subtle shadow-2xs transition-colors hover:border-border-hover hover:text-foreground"
+            className="flex size-8.5 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-transparent text-foreground-subtle transition-colors hover:border-border-hover hover:bg-card hover:text-foreground"
           >
             <FileInput className="size-4" />
           </button>
@@ -1325,14 +1320,15 @@ export function ProjectSidebar() {
           type="button"
           data-testid="open-command-palette-btn"
           onClick={() => setQuickSearchOpen(true)}
-          className="flex h-9 w-full items-center justify-between rounded-lg border border-border bg-card/85 px-2.5 text-foreground-subtle shadow-2xs transition-colors hover:border-border-hover hover:bg-card hover:text-foreground"
+          className="flex h-8 w-full items-center justify-between rounded-lg border border-transparent bg-transparent px-2.5 text-foreground-subtle transition-colors hover:bg-hover/80 hover:text-foreground"
         >
           <span className="flex min-w-0 items-center gap-2 text-ui-caption">
             <Search className="size-3.5 shrink-0 text-foreground-subtlest" />
             <span className="truncate">{formatMsg(locale, 'sidebar.searchCommands')}</span>
           </span>
-          <span className="shrink-0 rounded border border-border bg-surface px-1.5 py-px font-mono text-[11px] leading-tight text-foreground-subtlest">
-            ⌘K
+          <span className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-px font-mono text-[11px] leading-tight text-foreground-subtlest">
+            <span>⌘</span>
+            <span>K</span>
           </span>
         </button>
       </div>

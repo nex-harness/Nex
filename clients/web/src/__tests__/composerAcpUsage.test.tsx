@@ -376,7 +376,9 @@ describe('Composer model popover ACP Usage panel', () => {
 
     const { rerender } = render(<ConversationPane />);
     const acpBtn = screen.getByTestId('acp-mode-btn');
-    expect(acpBtn.className).toContain('text-amber-600');
+    const acpBtnClass = acpBtn.className;
+    const acpIconClass = acpBtn.querySelector('svg')?.getAttribute('class') || '';
+    expect(acpIconClass).toContain('text-amber-600');
 
     fireEvent.click(acpBtn);
     expect(screen.getByTestId('acp-mode-menu')).toBeInTheDocument();
@@ -389,7 +391,8 @@ describe('Composer model popover ACP Usage panel', () => {
     });
     rerender(<ConversationPane />);
     const permissionBtn = screen.getByTestId('permission-mode-btn');
-    expect(permissionBtn.className).toBe(acpBtn.className);
+    expect(permissionBtn.className).toBe(acpBtnClass);
+    expect(permissionBtn.querySelector('svg')?.getAttribute('class') || '').toBe(acpIconClass);
   });
 
   it('localizes ACP permission mode labels/descriptions in zh-CN and uses ellipsis truncation', () => {

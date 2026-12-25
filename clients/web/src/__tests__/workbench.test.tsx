@@ -7149,8 +7149,9 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       });
 
       render(<App />);
-      // Tinted mode applies dark-mode contrast classes (`dark:text-`) on project runner badges
-      expect(screen.getByTestId('project-runner-badge-run_hk::/home/tylinux').className).toContain('dark:text-');
+      // Tinted mode uses a colored micro-dot swatch alongside muted runner text
+      expect(screen.getByTestId('project-runner-badge-run_hk::/home/tylinux').getAttribute('data-runner-style')).toBe('tinted');
+      expect(screen.getByTestId('project-runner-dot-run_hk::/home/tylinux').className).not.toContain('bg-foreground-subtlest');
 
       // Switch to Settings -> Appearance and pick Minimal ("极简边框")
       fireEvent.click(screen.getByTestId('sidebar-settings-btn'));
@@ -7161,9 +7162,10 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       expect(useNexStore.getState().preferences.runner_badge_style).toBe('neutral');
       expect(putBodies.some((b) => b.includes('"runner_badge_style":"neutral"'))).toBe(true);
 
-      // Return to workspace -> project runner badge switches to neutral tag style
+      // Return to workspace -> project runner badge switches to neutral dot style
       fireEvent.click(screen.getByTestId('settings-back-btn'));
-      expect(screen.getByTestId('project-runner-badge-run_hk::/home/tylinux').className).toContain('bg-tag');
+      expect(screen.getByTestId('project-runner-badge-run_hk::/home/tylinux').getAttribute('data-runner-style')).toBe('neutral');
+      expect(screen.getByTestId('project-runner-dot-run_hk::/home/tylinux').className).toContain('bg-foreground-subtlest');
     } finally {
       useNexStore.setState({
         appUpdate: null,

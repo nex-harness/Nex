@@ -747,8 +747,15 @@ export function CommandPaletteModal() {
                             </span>
                           )}
                           {item.shortcut && (
-                            <kbd className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtlest">
-                              {item.shortcut}
+                            <kbd className="inline-flex items-center gap-1 rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtlest">
+                              {item.shortcut.startsWith('⌘') && item.shortcut.length > 1 ? (
+                                <>
+                                  <span>⌘</span>
+                                  <span>{item.shortcut.slice(1).trim()}</span>
+                                </>
+                              ) : (
+                                item.shortcut
+                              )}
                             </kbd>
                           )}
                         </div>
