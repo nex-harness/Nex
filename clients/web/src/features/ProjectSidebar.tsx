@@ -39,10 +39,21 @@ function projectLeaf(workspacePath: string, fallback: string): string {
   return workspacePath.split(/[\\/]/).filter(Boolean).pop() || fallback;
 }
 
-const FADE_MASK = {
-  WebkitMaskImage: 'linear-gradient(to right, black 82%, transparent 100%)',
-  maskImage: 'linear-gradient(to right, black 82%, transparent 100%)',
-};
+function sessionRowStyle(active: boolean, indicator: SessionIndicatorState) {
+  const titleWeight = active
+    ? 'font-semibold dark:font-medium'
+    : indicator === 'idle' ? 'font-[450] dark:font-normal' : '';
+  const rowSurfaceClass = active
+    ? 'bg-accent/[0.12] text-foreground dark:bg-accent-soft dark:font-medium'
+    : indicator === 'awaiting'
+      ? 'bg-warning-surface/55 text-foreground hover:bg-warning-surface/80'
+      : indicator === 'running'
+        ? 'bg-brand-blue/[0.05] text-foreground hover:bg-brand-blue/[0.10] dark:bg-brand-blue/[0.10] dark:hover:bg-brand-blue/[0.15]'
+        : indicator === 'unread'
+          ? 'font-medium text-foreground hover:bg-hover'
+          : 'text-foreground-subtle hover:bg-hover hover:text-foreground';
+  return { rowSurfaceClass, titleWeight };
+}
 
 const TASKS_PER_PROJECT = 4;
 const TASKS_LOAD_MORE_STEP = 10;
@@ -578,15 +589,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
     );
 
     const hasSubLine = Boolean(contextLabel || wtBranchLabel);
-    const rowSurfaceClass = active
-      ? 'bg-accent-soft/90 font-medium text-foreground dark:bg-accent-soft'
-      : indicator === 'awaiting'
-        ? 'bg-warning-surface/55 text-foreground hover:bg-warning-surface/80'
-        : indicator === 'running'
-          ? 'bg-brand-blue/[0.05] text-foreground hover:bg-brand-blue/[0.10] dark:bg-brand-blue/[0.10] dark:hover:bg-brand-blue/[0.15]'
-          : indicator === 'unread'
-            ? 'font-medium text-foreground hover:bg-hover'
-            : 'text-foreground-subtle hover:bg-hover hover:text-foreground';
+    const { rowSurfaceClass, titleWeight } = sessionRowStyle(active, indicator);
 
     return (
       <div
@@ -613,7 +616,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
             </span>
           )}
           <span className="min-w-0 flex-1">
-            <span className="block overflow-hidden whitespace-nowrap text-ui-caption leading-snug" style={FADE_MASK}>
+            <span className={`block truncate text-ui-caption leading-snug ${titleWeight}`} title={sess.title}>
               {sess.title}
             </span>
             {wtBranchLabel && (
@@ -621,7 +624,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
                 data-testid={`session-worktree-badge-${sess.id}`}
                 className="mt-0.5 inline-flex max-w-full items-center gap-1.5 truncate font-mono text-[11px] leading-tight text-foreground-subtlest"
               >
-                <GitBranch className="size-2.5 shrink-0 opacity-80" />
+                <GitBranch className="size-2.5 shrink-0 dark:opacity-80" />
                 <span className="truncate">{wtBranchLabel}</span>
                 {wtIsCleanMerged ? (
                   <span className="shrink-0 font-sans text-success">
@@ -742,15 +745,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
             ? 'unread'
             : 'idle';
 
-    const rowSurfaceClass = active
-      ? 'bg-accent-soft/90 font-medium text-foreground dark:bg-accent-soft'
-      : indicator === 'awaiting'
-        ? 'bg-warning-surface/55 text-foreground hover:bg-warning-surface/80'
-        : indicator === 'running'
-          ? 'bg-brand-blue/[0.05] text-foreground hover:bg-brand-blue/[0.10] dark:bg-brand-blue/[0.10] dark:hover:bg-brand-blue/[0.15]'
-          : indicator === 'unread'
-            ? 'font-medium text-foreground hover:bg-hover'
-            : 'text-foreground-subtle hover:bg-hover hover:text-foreground';
+    const { rowSurfaceClass, titleWeight } = sessionRowStyle(active, indicator);
 
     return (
       <div
@@ -763,7 +758,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
           <span className="flex size-4 shrink-0 items-center justify-center">
             <PinnedLeadingSlot sessionId={sess.id} status={sess.status} />
           </span>
-          <span className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ui-caption" style={FADE_MASK}>
+          <span className={`min-w-0 flex-1 truncate text-ui-caption ${titleWeight}`} title={sess.title}>
             {sess.title}
           </span>
         </span>
@@ -899,12 +894,12 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
                 {group.runnerStatus === 'offline' ? (
                   <CloudOff
                     data-testid={`project-runner-offline-${group.key}`}
-                    className="size-3 shrink-0 text-foreground-subtlest/80"
+                    className="size-3 shrink-0 dark:text-foreground-subtlest/80"
                   />
                 ) : (
                   <span
                     data-testid={`project-runner-dot-${group.key}`}
-                    className={`size-1.5 shrink-0 rounded-full ${groupRunnerTint.swatch}`}
+                    className={`size-1.5 shrink-0 rounded-full brightness-85 dark:brightness-100 ${groupRunnerTint.swatch}`}
                   />
                 )}
                 <span className="truncate">{group.runnerName}</span>
@@ -935,7 +930,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
                       : 'hidden text-foreground-subtlest hover:bg-selected hover:text-foreground group-hover:inline-flex'
                   }`}
                 >
-                  <GitBranch className="size-3 shrink-0 opacity-75" />
+                  <GitBranch className="size-3 shrink-0 dark:opacity-75" />
                   {wtCount > 0 && <span className="tabular-nums">{wtCount}</span>}
                 </button>
               );
@@ -1078,7 +1073,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
   return (
     <aside
       data-testid="project-sidebar"
-      className="group/sidebar flex h-full w-full flex-col border-r border-border bg-sidebar text-foreground select-none"
+      className="nex-navigation-contrast group/sidebar flex h-full w-full flex-col border-r border-border bg-sidebar text-foreground select-none"
     >
       {/* History Bar */}
       <div className="nex-drag-region nex-titlebar-inset-left flex h-10 shrink-0 items-center justify-between pr-3">
@@ -1491,7 +1486,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
                 } ${dragOverRunnerId === rt.id ? 'ring-2 ring-accent' : ''}`}
               >
                 <span
-                  className={`size-2 shrink-0 rounded-full ${
+                  className={`size-2 shrink-0 rounded-full brightness-85 dark:brightness-100 ${
                     rt.status === 'online' ? rtTint.swatch : 'bg-foreground-subtlest'
                   }`}
                 />
@@ -1552,7 +1547,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
                         className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                       >
                         <span
-                          className={`size-2 shrink-0 rounded-full ${
+                          className={`size-2 shrink-0 rounded-full brightness-85 dark:brightness-100 ${
                             rt.status === 'online' ? rtTint.swatch : 'bg-foreground-subtlest/50'
                           }`}
                         />

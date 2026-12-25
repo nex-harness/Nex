@@ -136,7 +136,7 @@ export function WorktreeHeaderControl({ sessionId }: { sessionId: string }) {
   const isCleanMerged = Boolean(wt && wt.status === 'merged' && wt.changed_files === 0);
 
   return (
-    <div className="nex-no-drag relative" ref={menuRef}>
+    <div className="nex-no-drag nex-navigation-contrast relative" ref={menuRef}>
       <button
         type="button"
         data-testid="session-worktree-pill"
@@ -155,15 +155,15 @@ export function WorktreeHeaderControl({ sessionId }: { sessionId: string }) {
         )}
         {wt?.setup_status === 'running' && <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-warning" />}
         {wt?.setup_status === 'failed' && <span className="size-1.5 shrink-0 rounded-full bg-destructive" />}
-        <ChevronDown className="size-3 shrink-0 text-foreground-subtlest opacity-80" />
+        <ChevronDown className="size-3 shrink-0 text-foreground-subtlest dark:opacity-80" />
       </button>
 
       {open && (
         <div
           data-testid="session-worktree-menu"
-          className="absolute left-0 top-9 z-50 w-64 rounded-xl border border-border bg-popover p-1.5 text-ui-xs shadow-lg"
+          className="absolute left-0 top-9 z-50 w-64 rounded-xl border border-border-hover bg-popover p-1.5 text-ui-xs font-[450] shadow-lg dark:border-border dark:font-normal"
         >
-          <div className="border-b border-border/60 px-2 py-1.5">
+          <div className="border-b border-border-hover px-2 py-1.5 dark:border-border/60">
             <div className="flex items-center justify-between gap-1 font-mono font-medium text-foreground">
               <span className="truncate">{branchLabel}</span>
               {wt?.pr_url && (
@@ -331,7 +331,7 @@ export function WorktreeHeaderControl({ sessionId }: { sessionId: string }) {
               <span>{formatMsg(locale, 'worktree.createPR')}</span>
             </button>
 
-            <div className="my-1 border-t border-border/60" />
+            <div className="my-1 border-t border-border-hover dark:border-border/60" />
 
             <button
               type="button"

@@ -919,6 +919,12 @@ pre,
 }
 
 @layer components {
+  /* Keep compact navigation labels legible without changing muted text in the conversation. */
+  :root:not(.dark) .nex-navigation-contrast {
+    --color-foreground-subtle: #303440;
+    --color-foreground-subtlest: #555d6c;
+  }
+
   .nex-running-dots {
     display: inline-grid;
     grid-template-columns: repeat(2, 3.5px);
