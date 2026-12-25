@@ -672,6 +672,7 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSectionId>([
   'workflows',
   'automations',
   'usage',
+  'performance',
   'archives',
   'storage',
 ]);

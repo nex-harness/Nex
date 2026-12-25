@@ -1,5 +1,6 @@
 import { isMyGo } from 'mygo-runtime';
 import {
+  type DesktopRuntimeMetrics,
   events,
   type HostInfo,
   NexHost,
@@ -11,7 +12,7 @@ import {
 export type HostKind = 'browser' | 'mygo-desktop' | 'mygo-mobile';
 export type HostPlatform = 'web' | 'darwin' | 'linux' | 'win32' | 'ios' | 'android';
 
-export type { HostInfo, PairedHostProfile, TransportStatus, UpdateDownloadProgress };
+export type { DesktopRuntimeMetrics, HostInfo, PairedHostProfile, TransportStatus, UpdateDownloadProgress };
 
 export interface ApprovalNotification {
   sessionId: string;
@@ -38,6 +39,8 @@ export interface HostBridge {
   readonly kind: HostKind;
   readonly platform: HostPlatform;
   getHostInfo(): Promise<HostInfo | null>;
+  getRuntimeMetrics(): Promise<DesktopRuntimeMetrics | null>;
+  triggerHostGC(): Promise<DesktopRuntimeMetrics | null>;
   setServerUrl(rawUrl: string): Promise<HostInfo>;
   switchConnectionMode(mode: 'local' | 'remote', serverUrl?: string): Promise<HostInfo>;
   pairWithURI(rawURI: string, deviceName?: string): Promise<HostInfo>;
@@ -142,6 +145,28 @@ export function createHostBridge(): HostBridge {
       if (hasNativeMyGo) {
         try {
           return await NexHost.info();
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    },
+
+    async getRuntimeMetrics(): Promise<DesktopRuntimeMetrics | null> {
+      if (hasNativeMyGo) {
+        try {
+          return await NexHost.runtimeMetrics();
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    },
+
+    async triggerHostGC(): Promise<DesktopRuntimeMetrics | null> {
+      if (hasNativeMyGo) {
+        try {
+          return await NexHost.triggerGC();
         } catch {
           return null;
         }

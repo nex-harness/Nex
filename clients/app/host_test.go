@@ -249,3 +249,17 @@ func TestResolveDefaultWorkspace(t *testing.T) {
 		t.Fatalf("expected custom dir %q to be created, err=%v", custom, err)
 	}
 }
+
+func TestHostServiceRuntimeMetricsAndGC(t *testing.T) {
+	svc := NewHostService(HostServiceOptions{
+		ConfigDir: t.TempDir(),
+	})
+	m := svc.RuntimeMetrics()
+	if m.Metrics == nil || m.Metrics.PID <= 0 || m.Metrics.Goroutines <= 0 {
+		t.Fatalf("expected valid host runtime metrics, got %+v", m)
+	}
+	after := svc.TriggerGC()
+	if after.Metrics == nil || after.Metrics.NumGC < m.Metrics.NumGC {
+		t.Fatalf("expected valid post-GC host metrics, got %+v", after)
+	}
+}

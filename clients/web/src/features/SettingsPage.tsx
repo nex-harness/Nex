@@ -1,4 +1,5 @@
 import {
+  Activity,
   AlarmClock,
   Archive,
   ArrowLeft,
@@ -71,6 +72,7 @@ import { SettingsCredentialsSection } from './SettingsCredentials';
 import { SettingsWorkflows } from './SettingsWorkflows';
 import { ClassifierSettingsCard, ImageGenerationSettingsCard, VoiceInputSettingsCard } from './SettingsMultimodal';
 import { SettingsRemoteAccessSection } from './SettingsRemoteAccess';
+import { SettingsPerformanceSection } from './SettingsPerformance';
 import { SettingsStorageBackupSection } from './SettingsStorageBackup';
 import { WebSearchSettingsSection } from './SettingsWebSearch';
 import { RunnersSettingsSection } from './SettingsRunners';
@@ -199,6 +201,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'automations', icon: AlarmClock, titleKey: 'settings.automations.title', descKey: 'settings.automations.desc', groupKey: 'settings.group.agentCapabilities' },
 
   { id: 'usage', icon: BarChart3, titleKey: 'settings.usage.title', descKey: 'settings.usage.desc', groupKey: 'settings.group.dataAndStats' },
+  { id: 'performance', icon: Activity, titleKey: 'settings.performance.title', descKey: 'settings.performance.desc', groupKey: 'settings.group.dataAndStats' },
   { id: 'archives', icon: Archive, titleKey: 'settings.archives.title', descKey: 'settings.archives.desc', groupKey: 'settings.group.dataAndStats' },
   { id: 'storage', icon: Database, titleKey: 'settings.storage.title', descKey: 'settings.storage.desc', groupKey: 'settings.group.dataAndStats' },
 ];
@@ -424,6 +427,7 @@ export function SettingsPage() {
           {activeMeta.id === 'workflows' && <SettingsWorkflows onFlash={showFlash} />}
           {activeMeta.id === 'automations' && <AutomationsSection onFlash={showFlash} />}
           {activeMeta.id === 'usage' && <UsageAnalyticsSection />}
+          {activeMeta.id === 'performance' && <SettingsPerformanceSection onFlash={showFlash} />}
           {activeMeta.id === 'archives' && <ArchivesSettingsSection onFlash={showFlash} />}
           {activeMeta.id === 'storage' && <SettingsStorageBackupSection onFlash={showFlash} />}
         </div>

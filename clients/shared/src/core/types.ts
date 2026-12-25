@@ -1177,6 +1177,7 @@ export type SettingsSectionId =
   | 'workflows'
   | 'automations'
   | 'usage'
+  | 'performance'
   | 'archives'
   | 'storage';
 
@@ -1760,4 +1761,90 @@ export interface PluginCatalogResponse {
   from_cache?: boolean;
   has_updates?: boolean;
   error?: string;
+}
+
+export interface ChildProcessMetric {
+  pid: number;
+  name: string;
+  rss_bytes: number;
+  cpu_pct: number;
+}
+
+export interface ProcessMetricsSnapshot {
+  timestamp_ms: number;
+  pid: number;
+  hostname?: string;
+  os: string;
+  arch: string;
+  go_version: string;
+  uptime_sec: number;
+  cpu_cores: number;
+  process_cpu_pct: number;
+  process_rss_bytes: number;
+  open_fds?: number;
+  child_process_count?: number;
+  child_rss_bytes?: number;
+  child_cpu_pct?: number;
+  top_children?: ChildProcessMetric[];
+  go_heap_alloc_bytes: number;
+  go_heap_inuse_bytes: number;
+  go_heap_sys_bytes: number;
+  go_stack_inuse_bytes: number;
+  go_sys_bytes: number;
+  go_mem_limit_bytes?: number;
+  goroutines: number;
+  num_gc: number;
+  last_gc_pause_us?: number;
+  host_cpu_pct?: number;
+  host_mem_total_bytes?: number;
+  host_mem_used_bytes?: number;
+  host_mem_avail_bytes?: number;
+  host_load_1?: number;
+  host_load_5?: number;
+  host_load_15?: number;
+}
+
+export interface ServerPerformanceInfo {
+  version: string;
+  build_sha?: string;
+  deployment_mode: 'desktop_embedded' | 'standalone' | string;
+  connected_clients: number;
+  online_runners: number;
+  total_runners: number;
+  running_sessions: number;
+  total_sessions: number;
+  active_ptys: number;
+  active_browsers: number;
+  active_computers: number;
+  metrics: ProcessMetricsSnapshot;
+}
+
+export interface RunnerPerformanceInfo {
+  id: string;
+  name: string;
+  hostname?: string;
+  os?: string;
+  arch?: string;
+  version?: string;
+  build_sha?: string;
+  color?: string;
+  status: 'online' | 'offline' | string;
+  last_seen_at?: number;
+  latency_ms?: number;
+  shared_process_with_server?: boolean;
+  active_turns: number;
+  active_sessions: number;
+  active_ptys: number;
+  active_browsers: number;
+  draining?: boolean;
+  unsupported?: boolean;
+  error?: string;
+  environment?: RunnerEnvironmentProfile;
+  metrics?: ProcessMetricsSnapshot;
+}
+
+export interface SystemPerformanceResponse {
+  sampled_at: number;
+  server: ServerPerformanceInfo;
+  runners: RunnerPerformanceInfo[];
 }

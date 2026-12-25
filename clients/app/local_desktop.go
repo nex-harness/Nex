@@ -164,6 +164,7 @@ func StartAllInOne(ctx context.Context, baseDataDir, workspaceDir, listenAddr st
 		ReleaseManifestURL:   server.DefaultRunnerReleaseManifestURL,
 		OnRestartLocalRunner: inst.RestartEmbeddedRunner,
 		LANAccessSupported:   true,
+		IsDesktopEmbedded:    true,
 	})
 	if err != nil {
 		rootCancel()
