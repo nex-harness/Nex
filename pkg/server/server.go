@@ -25,6 +25,7 @@ import (
 	"github.com/nex-harness/nex/pkg/relay"
 	"github.com/nex-harness/nex/pkg/remote"
 	"github.com/nex-harness/nex/pkg/store"
+	"github.com/nex-harness/nex/pkg/sysmetrics"
 )
 
 // RemoteMCPExecutor executes server-hosted MCP tool calls routed from Runners.
@@ -54,6 +55,7 @@ type Config struct {
 	RelayToken             string                                          // Optional shared token protecting /relay/v1/*
 	OnRestartLocalRunner   func(ctx context.Context) error                 // Optional hook registered by Desktop AllInOneInstance to hot-restart the embedded local runner
 	LANAccessSupported     bool                                            // Desktop embedded server: allow opt-in 0.0.0.0 LAN listener guarded by a strong Web password
+	IsDesktopEmbedded      bool                                            // True when running inside the Nex Desktop All-in-One process
 }
 
 type runnerConn struct {
@@ -205,6 +207,8 @@ type Server struct {
 	lanErr  string
 
 	backupMu sync.Mutex
+
+	metricsSampler *sysmetrics.Sampler
 
 	reconcileDelay           time.Duration
 	abortFallbackTimeout     time.Duration
@@ -396,6 +400,7 @@ func New(cfg Config) (*Server, error) {
 		teamStore:          newTeamStorage(cfg.Store.DataDir()),
 		teamSweepStop:      make(chan struct{}),
 		appPluginHost:      appplugin.NewHost(cfg.Store, hc),
+		metricsSampler:     sysmetrics.NewSampler(),
 		appPluginSchedStop: make(chan struct{}),
 		sessionSubs:        make(map[string]func(sessionID string, ev store.SessionEvent)),
 	}

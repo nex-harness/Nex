@@ -10,6 +10,7 @@ import (
 	"github.com/nex-harness/nex/pkg/acp"
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/store"
+	"github.com/nex-harness/nex/pkg/sysmetrics"
 )
 
 const (
@@ -27,8 +28,11 @@ const CapabilityTeamworkV1 = "teamwork_v1"
 // CapabilityACPV1 means the runner supports Agent Client Protocol (ACP) agent probing, login, and execution.
 const CapabilityACPV1 = "acp_v1"
 
+// CapabilityMetricsV1 means the runner supports on-demand process/host resource metrics sampling and GC triggers.
+const CapabilityMetricsV1 = "metrics_v1"
+
 // DefaultRunnerCapabilities advertises core runner capabilities for server-side compatibility gating.
-var DefaultRunnerCapabilities = []string{"self_update_v1", "ask_user_v2", "browser_v1", CapabilityMCPRelay, CapabilityTeamworkV1, CapabilityACPV1}
+var DefaultRunnerCapabilities = []string{"self_update_v1", "ask_user_v2", "browser_v1", CapabilityMCPRelay, CapabilityTeamworkV1, CapabilityACPV1, CapabilityMetricsV1}
 
 // IsDevVersion reports whether a runner or server build string represents a development build.
 func IsDevVersion(version string) bool {
@@ -48,6 +52,8 @@ const (
 	TypeRunnerPermissionResult = "runner.permission_result"
 	TypeRunnerSpeedtest        = "runner.speedtest"
 	TypeRunnerSpeedtestResult  = "runner.speedtest_result"
+	TypeRunnerMetrics          = "runner.metrics"
+	TypeRunnerMetricsResult    = "runner.metrics_result"
 	TypeConfigSync             = "config.sync"
 	TypeOutboxAck              = "outbox.ack"
 	TypeRunnerStatus           = "runner.status"
@@ -479,6 +485,22 @@ type RunnerSpeedtestResultPayload struct {
 	Direction     string `json:"direction"`
 	ReceivedBytes int    `json:"received_bytes,omitempty"`
 	Payload       string `json:"payload,omitempty"`
+}
+
+// RunnerMetricsPayload asks a runner to sample its live resource usage or trigger Go GC.
+type RunnerMetricsPayload struct {
+	Action string `json:"action,omitempty"` // "" | "sample" | "gc"
+}
+
+// RunnerMetricsResultPayload returns live process/host resource usage and active workload counts.
+type RunnerMetricsResultPayload struct {
+	Metrics        *sysmetrics.Snapshot `json:"metrics,omitempty"`
+	ActiveTurns    int                  `json:"active_turns"`
+	ActiveSessions int                  `json:"active_sessions"`
+	ActivePTYs     int                  `json:"active_ptys"`
+	ActiveBrowsers int                  `json:"active_browsers"`
+	Draining       bool                 `json:"draining,omitempty"`
+	Error          string               `json:"error,omitempty"`
 }
 
 // MemoryConfigSync distributes memory automation preferences from Server to Runners.

@@ -34,6 +34,7 @@ import (
 	"github.com/nex-harness/nex/pkg/sessionimport"
 	"github.com/nex-harness/nex/pkg/skills"
 	"github.com/nex-harness/nex/pkg/store"
+	"github.com/nex-harness/nex/pkg/sysmetrics"
 )
 
 // WorkspaceRPCHandler handles workspace.fs_* and workspace.git_* RPCs (wired in M3).
@@ -229,6 +230,8 @@ type Node struct {
 	pluginBundlesMu     sync.RWMutex
 	pluginBundles       map[string]protocol.PluginBundleSync
 	pluginBundlesSynced bool
+
+	metricsSampler *sysmetrics.Sampler
 }
 
 // DefaultWorkspaceDirName is the default workspace folder name created under the user's home directory.
@@ -333,6 +336,7 @@ func NewNode(cfg Config) (*Node, error) {
 		pendingUI:       make(map[string]chan protocol.UIResolvePayload),
 		pendingRPC:      make(map[string]chan protocol.Envelope),
 		pluginBundles:   make(map[string]protocol.PluginBundleSync),
+		metricsSampler:  sysmetrics.NewSampler(),
 	}
 	n.loadPluginBundlesFromDisk()
 	n.updater = newUpdater(n)
@@ -1787,6 +1791,34 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 		reply, _ := protocol.NewEnvelope(protocol.TypeRunnerSpeedtestResult, res)
 		reply.ReplyTo = env.ID
 		_ = n.sendEnvelope(ctx, reply)
+
+	case protocol.TypeRunnerMetrics:
+		go func() {
+			var req protocol.RunnerMetricsPayload
+			_ = json.Unmarshal(env.Payload, &req)
+			sampler := n.metricsSampler
+			if sampler == nil {
+				sampler = sysmetrics.NewSampler()
+			}
+			var snap *sysmetrics.Snapshot
+			if strings.EqualFold(strings.TrimSpace(req.Action), "gc") {
+				snap = sampler.TriggerGC(ctx)
+			} else {
+				snap = sampler.Sample(ctx)
+			}
+			wl := n.ActiveWorkload()
+			res := protocol.RunnerMetricsResultPayload{
+				Metrics:        snap,
+				ActiveTurns:    wl.Turns,
+				ActiveSessions: len(n.ActiveSessionIDs()),
+				ActivePTYs:     wl.PTYs,
+				ActiveBrowsers: wl.Browsers,
+				Draining:       n.IsDraining(),
+			}
+			reply, _ := protocol.NewEnvelope(protocol.TypeRunnerMetricsResult, res)
+			reply.ReplyTo = env.ID
+			_ = n.sendEnvelope(ctx, reply)
+		}()
 
 	case protocol.TypeSessionPrompt:
 		var p protocol.PromptPayload

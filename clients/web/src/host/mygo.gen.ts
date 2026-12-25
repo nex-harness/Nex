@@ -61,6 +61,58 @@ export interface UpdateDownloadProgress {
   error?: string;
 }
 
+/** ChildProcessMetric summarizes a single descendant process (e.g. WebView helper, MCP, PTY). */
+export interface ChildProcessMetric {
+  pid: number;
+  name: string;
+  rss_bytes: number;
+  cpu_pct: number;
+}
+
+/** ProcessMetricsSnapshot mirrors pkg/sysmetrics.Snapshot. */
+export interface ProcessMetricsSnapshot {
+  timestamp_ms: number;
+  pid: number;
+  hostname?: string;
+  os: string;
+  arch: string;
+  go_version: string;
+  uptime_sec: number;
+  cpu_cores: number;
+  process_cpu_pct: number;
+  process_rss_bytes: number;
+  open_fds?: number;
+  child_process_count?: number;
+  child_rss_bytes?: number;
+  child_cpu_pct?: number;
+  top_children?: ChildProcessMetric[];
+  go_heap_alloc_bytes: number;
+  go_heap_inuse_bytes: number;
+  go_heap_sys_bytes: number;
+  go_stack_inuse_bytes: number;
+  go_sys_bytes: number;
+  go_mem_limit_bytes?: number;
+  goroutines: number;
+  num_gc: number;
+  last_gc_pause_us?: number;
+  host_cpu_pct?: number;
+  host_mem_total_bytes?: number;
+  host_mem_used_bytes?: number;
+  host_mem_avail_bytes?: number;
+  host_load_1?: number;
+  host_load_5?: number;
+  host_load_15?: number;
+}
+
+/** DesktopRuntimeMetrics reports live resource metrics for the native Desktop/Mobile host process. */
+export interface DesktopRuntimeMetrics {
+  mode: string;
+  platform: string;
+  form_factor: string;
+  version: string;
+  metrics: ProcessMetricsSnapshot;
+}
+
 // ---- Services ----
 
 /**
@@ -88,6 +140,10 @@ export const NexHost = {
   hasSavedPassword: bind<[string], boolean>("NexHost.HasSavedPassword", (serverURL: string) => [serverURL]),
   /** Info returns runtime host metadata and current connection state. */
   info: bind<[], HostInfo>("NexHost.Info", () => []),
+  /** RuntimeMetrics samples live CPU, memory, goroutine, and child-process metrics of the native host process. */
+  runtimeMetrics: bind<[], DesktopRuntimeMetrics>("NexHost.RuntimeMetrics", () => []),
+  /** TriggerGC runs Go garbage collection in the native host process and returns fresh runtime metrics. */
+  triggerGC: bind<[], DesktopRuntimeMetrics>("NexHost.TriggerGC", () => []),
   /** InstallUpdate launches/opens a downloaded update installer located inside the managed nex-updates folder. */
   installUpdate: bind<[string], void>("NexHost.InstallUpdate", (localPath: string) => [localPath]),
   /** ListPairedHosts returns all paired intranet host profiles saved on this client. */

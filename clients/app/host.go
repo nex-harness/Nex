@@ -20,6 +20,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/nex-harness/nex/pkg/remote"
+	"github.com/nex-harness/nex/pkg/sysmetrics"
 )
 
 // Typed events emitted from the native mygo host to the web frontend.
@@ -50,6 +51,15 @@ type HostInfo struct {
 	NotificationsSupported bool                       `json:"notifications_supported"`
 	BiometricsAvailable    bool                       `json:"biometrics_available,omitempty"`
 	RecentServers          []string                   `json:"recent_servers"`
+}
+
+// DesktopRuntimeMetrics describes resource usage of the native Nex Desktop/Mobile host process.
+type DesktopRuntimeMetrics struct {
+	Mode       string               `json:"mode"`
+	Platform   string               `json:"platform"`
+	FormFactor string               `json:"form_factor"`
+	Version    string               `json:"version"`
+	Metrics    *sysmetrics.Snapshot `json:"metrics"`
 }
 
 // SecretStore persists sensitive per-server tokens.
@@ -99,6 +109,7 @@ type HostService struct {
 	remoteProxy     *remote.LocalProxy
 	pushToken       string
 	appReady        bool
+	metricsSampler  *sysmetrics.Sampler
 }
 
 // NewHostService loads persisted host configuration and initializes secret storage.
@@ -138,6 +149,7 @@ func NewHostService(opts HostServiceOptions) *HostService {
 		secrets:         sec,
 		biometricsAvail: bioAvail,
 		biometricsAuth:  bioAuth,
+		metricsSampler:  sysmetrics.NewSampler(),
 	}
 	h.loadConfigLocked()
 	return h
@@ -266,6 +278,54 @@ func (h *HostService) Info() HostInfo {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.infoLocked()
+}
+
+// RuntimeMetrics samples live CPU, memory, goroutine, and child-process metrics of the native host process.
+func (h *HostService) RuntimeMetrics() DesktopRuntimeMetrics {
+	h.mu.Lock()
+	mode := h.cfg.ConnectionMode
+	sampler := h.metricsSampler
+	if sampler == nil {
+		sampler = sysmetrics.NewSampler()
+		h.metricsSampler = sampler
+	}
+	h.mu.Unlock()
+
+	ver := mygo.App.Version()
+	if ver == "" {
+		ver = "dev"
+	}
+	return DesktopRuntimeMetrics{
+		Mode:       mode,
+		Platform:   PlatformName(),
+		FormFactor: FormFactorName(),
+		Version:    ver,
+		Metrics:    sampler.Sample(context.Background()),
+	}
+}
+
+// TriggerGC runs Go garbage collection in the native host process and returns fresh runtime metrics.
+func (h *HostService) TriggerGC() DesktopRuntimeMetrics {
+	h.mu.Lock()
+	mode := h.cfg.ConnectionMode
+	sampler := h.metricsSampler
+	if sampler == nil {
+		sampler = sysmetrics.NewSampler()
+		h.metricsSampler = sampler
+	}
+	h.mu.Unlock()
+
+	ver := mygo.App.Version()
+	if ver == "" {
+		ver = "dev"
+	}
+	return DesktopRuntimeMetrics{
+		Mode:       mode,
+		Platform:   PlatformName(),
+		FormFactor: FormFactorName(),
+		Version:    ver,
+		Metrics:    sampler.TriggerGC(context.Background()),
+	}
 }
 
 func (h *HostService) infoLocked() HostInfo {
