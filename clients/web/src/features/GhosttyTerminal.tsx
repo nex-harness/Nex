@@ -4,20 +4,28 @@ import { resolveTerminalPrefs, TERMINAL_SMOOTH_SCROLL_DURATION_MS } from '../cor
 import { resolveTerminalTheme } from '../core/terminalThemes';
 import { wsClient } from '../core/wsClient';
 
-let ghosttyInitPromise: Promise<typeof import('ghostty-web')> | null = null;
+let ghosttyModulePromise: Promise<typeof import('ghostty-web')> | null = null;
 
-function ensureGhosttyLoaded() {
-  if (!ghosttyInitPromise) {
-    ghosttyInitPromise = import('ghostty-web').then(async (mod) => {
-      await mod.init();
-      return mod;
-    });
+async function loadIsolatedGhostty() {
+  if (!ghosttyModulePromise) {
+    ghosttyModulePromise = import('ghostty-web');
   }
-  return ghosttyInitPromise;
+  const mod = await ghosttyModulePromise;
+  // Allocate a dedicated Ghostty WASM instance per terminal mount so unzeroed
+  // cell buffers freed by a previous conversation's terminal can never flash
+  // onto a newly opened terminal. Fall back to mod.init() when running under
+  // unit-test mocks that don't expose Ghostty.load.
+  if (typeof mod.Ghostty?.load === 'function') {
+    const ghosttyInstance = await mod.Ghostty.load();
+    return { mod, ghosttyInstance };
+  }
+  await mod.init();
+  return { mod, ghosttyInstance: undefined };
 }
 
-type GhosttyTermInstance = InstanceType<Awaited<ReturnType<typeof ensureGhosttyLoaded>>['Terminal']>;
-type GhosttyFitAddonInstance = InstanceType<Awaited<ReturnType<typeof ensureGhosttyLoaded>>['FitAddon']>;
+type GhosttyModule = Awaited<ReturnType<typeof loadIsolatedGhostty>>['mod'];
+type GhosttyTermInstance = InstanceType<GhosttyModule['Terminal']>;
+type GhosttyFitAddonInstance = InstanceType<GhosttyModule['FitAddon']>;
 
 export function GhosttyTerminal({
   ptyId,
@@ -84,11 +92,12 @@ export function GhosttyTerminal({
       scheduleSettleReplay?.();
     };
 
-    ensureGhosttyLoaded()
-      .then((ghostty) => {
+    loadIsolatedGhostty()
+      .then(({ mod: ghostty, ghosttyInstance }) => {
         if (disposed || !containerRef.current) return;
         const initialPrefs = terminalPrefsRef.current;
         const term = new ghostty.Terminal({
+          ...(ghosttyInstance ? { ghostty: ghosttyInstance } : {}),
           fontSize: initialPrefs.fontSize,
           fontFamily: fontRef.current,
           cursorBlink: initialPrefs.cursorBlink,
@@ -100,6 +109,9 @@ export function GhosttyTerminal({
         const fitAddon = new ghostty.FitAddon();
         term.loadAddon(fitAddon);
         term.open(containerRef.current);
+        if (!ghosttyInstance) {
+          term.write('\x1bc\x1b[3J');
+        }
 
         termInstance = term;
         termRef.current = term;
@@ -173,7 +185,11 @@ export function GhosttyTerminal({
               if (resp.payload?.history) {
                 try {
                   const raw = Uint8Array.from(atob(resp.payload.history), (c) => c.charCodeAt(0));
-                  term.reset();
+                  // Reset in-place via RIS + clear scrollback instead of term.reset():
+                  // ghostty-web's term.reset() frees and reallocates wasmTerm on the same
+                  // WASM heap (re-exposing stale cells) and leaves SelectionManager holding
+                  // the freed wasmTerm reference.
+                  term.write('\x1bc\x1b[3J');
                   term.write(raw);
                 } catch {
                   // ignore malformed base64 history
@@ -334,9 +350,10 @@ export function GhosttyTerminal({
   return (
     <div
       ref={containerRef}
+      data-testid="ghostty-terminal-container"
       onClick={() => termRef.current?.focus()}
-      style={{ backgroundColor: resolvedTheme.theme.background }}
-      className="h-full w-full overflow-hidden p-1"
+      style={{ backgroundColor: resolvedTheme.theme.background, caretColor: 'transparent' }}
+      className="nex-ghostty-terminal relative h-full w-full overflow-hidden p-1 outline-none caret-transparent"
     />
   );
 }

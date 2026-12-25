@@ -8,17 +8,35 @@ import {
   TERMINAL_FONT_SIZE_DEFAULT,
   TERMINAL_SCROLLBACK_DEFAULT,
 } from '../core/terminalPrefs';
+import { TERMINAL_THEMES } from '../core/terminalThemes';
 import { wsClient } from '../core/wsClient';
 import { GhosttyTerminal } from '../features/GhosttyTerminal';
 import { SettingsPage } from '../features/SettingsPage';
 
 const ghosttyMock = vi.hoisted(() => ({
-  instances: [] as Array<{ options: Record<string, unknown> }>,
+  instances: [] as Array<{
+    options: Record<string, unknown>;
+    writes: Array<string | Uint8Array>;
+    resetCount: number;
+  }>,
+  wasmLoads: 0,
 }));
 
 vi.mock('ghostty-web', () => {
+  class FakeGhostty {
+    id: number;
+    constructor(id: number) {
+      this.id = id;
+    }
+    static async load() {
+      ghosttyMock.wasmLoads += 1;
+      return new FakeGhostty(ghosttyMock.wasmLoads);
+    }
+  }
   class FakeTerminal {
     options: Record<string, unknown>;
+    writes: Array<string | Uint8Array> = [];
+    resetCount = 0;
     renderer = {
       setTheme: () => {},
       setFontFamily: () => {},
@@ -48,8 +66,12 @@ vi.mock('ghostty-web', () => {
     onResize() {
       return { dispose() {} };
     }
-    write() {}
-    reset() {}
+    write(data: string | Uint8Array) {
+      this.writes.push(data);
+    }
+    reset() {
+      this.resetCount += 1;
+    }
     focus() {}
     dispose() {}
     resize() {}
@@ -58,7 +80,7 @@ vi.mock('ghostty-web', () => {
     fit() {}
     dispose() {}
   }
-  return { init: async () => {}, Terminal: FakeTerminal, FitAddon: FakeFitAddon };
+  return { init: async () => {}, Ghostty: FakeGhostty, Terminal: FakeTerminal, FitAddon: FakeFitAddon };
 });
 
 describe('terminal preferences', () => {
@@ -373,6 +395,92 @@ describe('terminal preferences', () => {
         activeBottomTermId: '',
         bottomTerminalBySession: {},
       });
+    }
+  });
+
+  it('defines high-contrast selectionBackground and selectionForeground for every terminal theme', () => {
+    const parseHex = (hex: string) => {
+      const clean = hex.replace('#', '');
+      return [
+        Number.parseInt(clean.slice(0, 2), 16) / 255,
+        Number.parseInt(clean.slice(2, 4), 16) / 255,
+        Number.parseInt(clean.slice(4, 6), 16) / 255,
+      ];
+    };
+    const relLum = (hex: string) => {
+      const [r, g, b] = parseHex(hex).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const contrast = (a: string, b: string) => {
+      const la = relLum(a);
+      const lb = relLum(b);
+      return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    };
+
+    for (const preset of TERMINAL_THEMES) {
+      expect(preset.theme.selectionBackground, `${preset.id} selectionBackground`).toBeTruthy();
+      expect(preset.theme.selectionForeground, `${preset.id} selectionForeground`).toBeTruthy();
+      expect(
+        contrast(preset.theme.selectionForeground!, preset.theme.selectionBackground!),
+        `${preset.id} selection fg/bg contrast`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('isolates Ghostty WASM instances per terminal, suppresses native caret, and resets history in-place', async () => {
+    ghosttyMock.instances.length = 0;
+    ghosttyMock.wasmLoads = 0;
+    const prevConnected = wsClient.connected;
+    const prevOnPTYOutput = wsClient.onPTYOutput;
+    const prevOnStatus = wsClient.onStatus;
+    const prevRequestRPC = wsClient.requestRPC;
+    const prevSendEnvelope = wsClient.sendEnvelope;
+    const prevSendPTYStdin = wsClient.sendPTYStdin;
+
+    try {
+      wsClient.connected = true;
+      wsClient.onPTYOutput = () => () => {};
+      wsClient.onStatus = () => () => {};
+      wsClient.requestRPC = vi.fn(async () => ({
+        type: 'pty.opened',
+        payload: { history: btoa('hello\r\n'), history_only: true },
+      })) as unknown as typeof wsClient.requestRPC;
+      wsClient.sendEnvelope = vi.fn();
+      wsClient.sendPTYStdin = vi.fn();
+
+      const first = render(<GhosttyTerminal key="run_1:pty_iso_1" ptyId="pty_iso_1" runnerId="run_1" />);
+      await waitFor(() => expect(ghosttyMock.instances.length).toBe(1));
+
+      const container = screen.getByTestId('ghostty-terminal-container');
+      expect(container.className).toContain('nex-ghostty-terminal');
+      expect(container.className).toContain('caret-transparent');
+      expect(container.className).toContain('outline-none');
+      expect(container.className).toContain('relative');
+      expect(container.style.caretColor).toBe('transparent');
+
+      const term1 = ghosttyMock.instances[0];
+      await waitFor(() => expect(term1.writes.length).toBeGreaterThanOrEqual(2));
+      expect(term1.resetCount).toBe(0);
+      expect(term1.writes[0]).toBe('\x1bc\x1b[3J');
+      expect(new TextDecoder().decode(term1.writes[1] as Uint8Array)).toBe('hello\r\n');
+
+      first.unmount();
+
+      const second = render(<GhosttyTerminal key="run_1:pty_iso_2" ptyId="pty_iso_2" runnerId="run_1" />);
+      await waitFor(() => expect(ghosttyMock.instances.length).toBe(2));
+      const term2 = ghosttyMock.instances[1];
+      expect(ghosttyMock.wasmLoads).toBe(2);
+      expect(term1.options.ghostty).toBeDefined();
+      expect(term2.options.ghostty).toBeDefined();
+      expect(term2.options.ghostty).not.toBe(term1.options.ghostty);
+      second.unmount();
+    } finally {
+      wsClient.connected = prevConnected;
+      wsClient.onPTYOutput = prevOnPTYOutput;
+      wsClient.onStatus = prevOnStatus;
+      wsClient.requestRPC = prevRequestRPC;
+      wsClient.sendEnvelope = prevSendEnvelope;
+      wsClient.sendPTYStdin = prevSendPTYStdin;
     }
   });
 });
