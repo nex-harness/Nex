@@ -32,9 +32,9 @@ function readStandaloneRemoteRunnerId(): string {
 }
 
 const SIDEBAR_WIDTH_KEY = 'nex.sidebar.width.v1';
-const SIDEBAR_DEFAULT_WIDTH = 280;
-const SIDEBAR_MIN_WIDTH = 220;
-const SIDEBAR_MAX_WIDTH = 420;
+const SIDEBAR_DEFAULT_WIDTH = 308;
+const SIDEBAR_MIN_WIDTH = 240;
+const SIDEBAR_MAX_WIDTH = 440;
 
 function readPersistedSidebarWidth(): number {
   try {
