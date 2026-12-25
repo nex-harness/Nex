@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-25
+
+### Added
+- **Real-Time Resource Monitoring Panel**: new cross-platform `pkg/sysmetrics` collectors (macOS, Linux, Windows), Server aggregation/API (`pkg/server/performance.go`), Runner reporting frames, and a Web UI performance panel for Server, Desktop, and connected Runners.
+- **Conversation & External Skill Import**: added `pkg/sessionimport` discovery and importers for **Claude**, **Codex**, **Pi**, and **ZCode** conversations plus `pkg/skills/import.go` for importing external agent skills, wired into `pkg/server/session_transfer.go`, `pkg/server/capabilities_api.go`, and the Web UI.
+- **Multi-Source Plugin Catalog & Marketplace Modal**: plugins now support URL, local directory, and `runner://` catalog sources with conditional HTTP caching (`pkg/server/plugin_catalog_cache.go`, `pkg/runner/plugin_catalog.go`, `pkg/server/app_plugins_api.go`, `pkg/store/app_plugins.go`) and a marketplace modal in the Web UI.
+- **Multi-Model Image Pool & ACP Image Agents**: extended `generate_image` and multimodal providers (`pkg/acp/image.go`, `pkg/runner/multimodal_providers.go`, `pkg/harness/tools/generate_image.go`) to support a multi-model image pool and ACP-backed image generation agents.
+- **Per-Model Thinking Effort Persistence**: thinking effort selections are now persisted per model across switches and devices (`pkg/store`, Web UI).
+- **Accent Color Presets & Multi-Filter Command Palette**: added user-selectable accent color presets synced via Server preferences (`pkg/server/api.go`, `SettingsPage.tsx`) and upgraded `CommandPaletteModal` with multi-filter navigation.
+- **Magpie Auto-Detect, Bulk Clear & Archive Preview**: added Magpie auto-detection, bulk model and archive clearing (`pkg/store/archive.go`), and archive preview in Settings.
+- **ACP Worktree Handoff & Context Telemetry**: handled ACP worktree handoff via a new session and captured ACP context usage telemetry (`pkg/runner/acp_events.go`, `pkg/runner/acp_runtime.go`, `pkg/harness/worktree`).
+
+### Changed
+- **Memory Defaults, Guardrails & Modal UI**: enabled memory auto-extraction by default with refined model fallback, tightened extraction / `memory_save` / Dream consolidation guardrails against ephemeral noise (`pkg/runner/memory_auto.go`, `pkg/server/memory_consolidate.go`, `pkg/harness/tools/memory.go`), and redesigned memory management with modal Markdown editing and read-only preview.
+- **Quiet UI Hierarchy & Command Grouping**: refined sidebar typography, calm accent restraint, semantic running/tool status colors, two-line alignment, and consecutive command grouping (`ProjectSidebar.tsx`, `ConversationPane.tsx`, `ModeRail.tsx`, `WorktreeControls.tsx`, `index.css`).
+- **Plugin Source Picker & Import Icon**: replaced the native runner `<select>` with a pill picker, reused `DirectoryBrowserModal` for plugin sources, and switched the import session button icon to `FileInput`.
+
+### Fixed
+- **Composer Highlight Caret Drift**: fixed caret alignment drift in the composer highlight overlay.
+- **Terminal Caret, Selection & WASM Isolation**: hid the hidden contenteditable caret, improved selection contrast, and isolated `ghostty-web` WASM instances across terminal tabs.
+- **Worktree & ACP Reconciliation**: reconciled deleted/merged worktrees, re-anchored deleted ACP sessions, and hid stale diff counts on merged worktree badges (`pkg/server/worktrees.go`, `pkg/harness/worktree/manager.go`, `pkg/runner/acp_runtime.go`).
+- **Draft View & Workspace Picker Hygiene**: removed quick-resume and starter chips from the draft view and excluded worktree paths from the workspace picker.
+- **Status Panel Auto-Collapse & Pinned Session Layout**: auto-collapsed `ConversationStatusPanel` once active workloads finish, and kept the pinned session status dot on the left while floating unpin/rename/archive actions on the right.
+
 ## [0.14.2] - 2026-12-24
 
 ### Added
