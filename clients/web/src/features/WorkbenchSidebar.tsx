@@ -313,7 +313,12 @@ export function WorkbenchSidebar() {
         )}
 
         {activeTab?.kind === 'terminal' && (
-          <GhosttyTerminal ptyId={activeTab.ptyId || ''} runnerId={selectedRunnerId} visible />
+          <GhosttyTerminal
+            key={`${selectedRunnerId}:${activeTab.ptyId || ''}`}
+            ptyId={activeTab.ptyId || ''}
+            runnerId={selectedRunnerId}
+            visible
+          />
         )}
 
         {activeTab?.kind === 'side_chat' && (

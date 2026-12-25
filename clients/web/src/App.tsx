@@ -418,6 +418,7 @@ export function App() {
 
             <div className="min-h-0 flex-1 overflow-hidden">
               <GhosttyTerminal
+                key={activeBottomTerm ? `${activeBottomTerm.runnerId || selectedRunnerId}:${activeBottomTerm.ptyId}` : 'empty'}
                 ptyId={activeBottomTerm?.ptyId || ''}
                 runnerId={activeBottomTerm?.runnerId || selectedRunnerId}
                 visible={showBottomPanel}

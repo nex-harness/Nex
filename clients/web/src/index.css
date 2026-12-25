@@ -935,6 +935,12 @@ pre,
   color: #1a1a1a;
 }
 
+/* Suppress native browser contenteditable caret on ghostty-web container (rendered as a tall blinking bar beside the canvas) */
+.nex-ghostty-terminal,
+.nex-ghostty-terminal * {
+  caret-color: transparent !important;
+}
+
 /* Integrated terminal settings preview cursor */
 .nex-term-preview {
   line-height: 1.45;
