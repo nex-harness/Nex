@@ -602,6 +602,8 @@ export const zhCN = {
   "chat.explore.reads": "读取 {count} 个文件",
   "chat.explore.searches": "搜索 {count} 次",
   "chat.explore.other": "查询 {count} 次",
+  "chat.explore.moreFiles": "{file} 等",
+  "chat.commands.ran": "运行了 {count} 条命令",
   "chat.browser.steps": "{count} 步操作",
   "chat.workedOnSteps": "思考并执行了 {stepCount} 步",
   "chat.thinking2": "思考过程",

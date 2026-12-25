@@ -381,4 +381,122 @@ describe('Live process visibility preference (show_live_process)', () => {
       useNexStore.setState({ preferences: prevPrefs, streams: {}, sessions: [], activeSessionId: '' });
     }
   });
+
+  it('groups consecutive completed bash commands while surfacing errored tool calls inline even when collapsed', () => {
+    const sid = 'sess_cmd_group_and_err';
+    const prevPrefs = useNexStore.getState().preferences;
+    let stream = emptyStreamState();
+    stream = applySessionEvent(stream, 'run_1', {
+      session_id: sid,
+      seq: 1,
+      turn_idx: 1,
+      event_type: 'message_end',
+      payload: { message: { role: 'user', content: [{ type: 'text', text: 'Check styles' }] } },
+    });
+    stream = applySessionEvent(stream, 'run_1', {
+      session_id: sid,
+      seq: 2,
+      turn_idx: 1,
+      event_type: 'message_end',
+      payload: {
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'tool_call', tool_call_id: 'cmd_1', tool_name: 'bash', arguments: { command: 'rg -n textarea src/' } },
+            { type: 'tool_call', tool_call_id: 'cmd_2', tool_name: 'bash', arguments: { command: 'ls -la clients/web' } },
+            { type: 'tool_call', tool_call_id: 'rd_err', tool_name: 'read', arguments: { file_path: 'preflight.css' } },
+          ],
+        },
+      },
+    });
+    stream = applySessionEvent(stream, 'run_1', {
+      session_id: sid,
+      seq: 3,
+      turn_idx: 1,
+      event_type: 'tool_execution_end',
+      payload: { tool_call_id: 'cmd_1', tool_name: 'bash', tool_result: { output: 'hit 1', is_error: false } },
+    });
+    stream = applySessionEvent(stream, 'run_1', {
+      session_id: sid,
+      seq: 4,
+      turn_idx: 1,
+      event_type: 'tool_execution_end',
+      payload: { tool_call_id: 'cmd_2', tool_name: 'bash', tool_result: { output: 'hit 2', is_error: false } },
+    });
+    stream = applySessionEvent(stream, 'run_1', {
+      session_id: sid,
+      seq: 5,
+      turn_idx: 1,
+      event_type: 'tool_execution_end',
+      payload: { tool_call_id: 'rd_err', tool_name: 'read', tool_result: { output: 'ENOENT: preflight.css', is_error: true } },
+    });
+    stream = applySessionEvent(stream, 'run_1', {
+      session_id: sid,
+      seq: 6,
+      turn_idx: 1,
+      event_type: 'message_end',
+      payload: { message: { role: 'assistant', content: [{ type: 'text', text: 'Done checking.' }] } },
+    });
+    stream = applySessionEvent(stream, 'run_1', {
+      session_id: sid,
+      seq: 7,
+      turn_idx: 1,
+      event_type: 'agent_end',
+      payload: {},
+    });
+
+    useNexStore.setState({
+      serverConnectRequired: false,
+      authEnabled: false,
+      authenticated: true,
+      locale: 'zh-CN',
+      mainView: 'workspace',
+      activeSessionId: sid,
+      selectedRunnerId: 'run_1',
+      preferences: { ...prevPrefs, expand_thinking: false, show_live_process: false },
+      sessions: [
+        {
+          id: sid,
+          runner_id: 'run_1',
+          depth: 0,
+          title: 'Command Grouping',
+          workspace_path: '/tmp/ws',
+          agent_profile_slug: 'main',
+          model_id: 'm1',
+          provider_id: 'p1',
+          thinking_effort: '',
+          permission_mode: 'interactive',
+          status: 'idle',
+          latest_context_tokens: 0,
+          context_window_limit: 200000,
+          created_at: 1000,
+          updated_at: 2000,
+          last_active_at: 2000,
+        },
+      ],
+      streams: { [sid]: stream },
+    });
+
+    try {
+      render(<App />);
+
+      // Even while process summary is collapsed, the errored read call is surfaced inline
+      const inlineErr = screen.getByTestId('turn-process-inline-errors');
+      expect(inlineErr.textContent).toContain('preflight.css');
+
+      // Expanding the process summary reveals the grouped bash commands row
+      fireEvent.click(screen.getByTestId('turn-process-toggle'));
+      const cmdGroupHeader = screen.getByTestId('command-group-header');
+      expect(cmdGroupHeader.textContent).toContain('运行了 2 条命令');
+      expect(screen.queryByTestId('command-group-body')).toBeNull();
+
+      // Clicking the command group reveals individual shell commands
+      fireEvent.click(cmdGroupHeader);
+      const cmdBody = screen.getByTestId('command-group-body');
+      expect(cmdBody.textContent).toContain('rg -n textarea src/');
+      expect(cmdBody.textContent).toContain('ls -la clients/web');
+    } finally {
+      useNexStore.setState({ preferences: prevPrefs, streams: {}, sessions: [], activeSessionId: '' });
+    }
+  });
 });

@@ -600,6 +600,8 @@ export const enUS = {
   "chat.explore.reads": "{count} file(s)",
   "chat.explore.searches": "{count} search(es)",
   "chat.explore.other": "{count} lookup(s)",
+  "chat.explore.moreFiles": "{file} and more",
+  "chat.commands.ran": "Ran {count} commands",
   "chat.browser.steps": "{count} steps",
   "chat.workedOnSteps": "Worked on {stepCount} steps",
   "chat.thinking2": "Thinking",

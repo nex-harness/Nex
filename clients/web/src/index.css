@@ -10,15 +10,15 @@
   --nex-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", monospace;
 
   /* Light foundation (default) — crisp 3-tier surface contrast & slate-tinted neutrality */
-  --shadow-composer-soft: 0 1px 3px rgb(15 23 42 / 5%), 0 8px 24px rgb(15 23 42 / 6%);
-  --color-background-shell: #e8ebf0;
-  --color-background: #fafbfc;
+  --shadow-composer-soft: 0 1px 2px rgb(15 23 42 / 4%), 0 6px 18px rgb(15 23 42 / 5%);
+  --color-background-shell: #eceef2;
+  --color-background: #ffffff;
   --color-header: #ffffff;
   --color-panel: #ffffff;
-  --color-sidebar: #f0f2f6;
-  --color-surface: rgba(15, 23, 42, 0.035);
-  --color-surface-hover: rgba(15, 23, 42, 0.065);
-  --color-user-message-bubble: rgba(15, 23, 42, 0.04);
+  --color-sidebar: #f4f5f7;
+  --color-surface: rgba(15, 23, 42, 0.032);
+  --color-surface-hover: rgba(15, 23, 42, 0.06);
+  --color-user-message-bubble: #f3f4f6;
   --color-card: #ffffff;
   --color-card-selected: #f2f4f8;
   --color-popover: #ffffff;
@@ -80,24 +80,24 @@
 }
 
 .dark {
-  /* Dark foundation — refined slate-obsidian depth */
-  --shadow-composer-soft: 0 2px 12px rgb(0 0 0 / 34%);
-  --color-background-shell: #141518;
-  --color-background: #17181c;
-  --color-header: #1e2025;
-  --color-panel: #1e2025;
+  /* Dark foundation — calibrated 3-tier slate-obsidian depth */
+  --shadow-composer-soft: 0 2px 10px rgb(0 0 0 / 28%), inset 0 1px 0 rgb(255 255 255 / 4%);
+  --color-background-shell: #121317;
+  --color-background: #18191d;
+  --color-header: #18191d;
+  --color-panel: #1c1e24;
   --color-sidebar: #131418;
-  --color-surface: rgba(255, 255, 255, 0.048);
-  --color-surface-hover: rgba(255, 255, 255, 0.088);
-  --color-user-message-bubble: rgba(255, 255, 255, 0.085);
-  --color-card: #22242a;
-  --color-card-selected: #2a2d35;
-  --color-popover: #262930;
-  --color-popover-header: #1e2025;
-  --color-menu: #262930;
-  --color-menu-hover: #31353e;
-  --color-input: #22242a;
-  --color-input-focused: #282b33;
+  --color-surface: rgba(255, 255, 255, 0.045);
+  --color-surface-hover: rgba(255, 255, 255, 0.085);
+  --color-user-message-bubble: rgba(255, 255, 255, 0.065);
+  --color-card: #212329;
+  --color-card-selected: #282b33;
+  --color-popover: #24272f;
+  --color-popover-header: #1d1f26;
+  --color-menu: #24272f;
+  --color-menu-hover: #2f333d;
+  --color-input: #212329;
+  --color-input-focused: #252830;
   --color-tab: #1e2025;
   --color-tab-active: #17181c;
   --color-tag: #2e313a;
