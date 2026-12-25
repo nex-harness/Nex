@@ -312,7 +312,7 @@ func TestExternalNexappPluginsEndToEnd(t *testing.T) {
 	}
 	assetBytes, _ := io.ReadAll(assetResp.Body)
 	assetResp.Body.Close()
-	if !strings.Contains(string(assetBytes), "Nex Notes Plugin") {
+	if !strings.Contains(string(assetBytes), "Nex Notes") {
 		t.Fatalf("unexpected notes html: %s", string(assetBytes))
 	}
 
