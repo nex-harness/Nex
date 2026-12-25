@@ -15,7 +15,7 @@ import {
   Settings,
   ShieldCheck,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNexStore } from '../core/store';
 import { formatMsg } from '../i18n/messages';
@@ -73,6 +73,39 @@ export function ModeRail({ onNavigate, withTopInset = false }: ModeRailProps) {
   const [switchingServerKey, setSwitchingServerKey] = useState('');
   const serverMenuRef = useRef<HTMLDivElement | null>(null);
   const serverBtnRef = useRef<HTMLButtonElement | null>(null);
+  const railItemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [indicatorStyle, setIndicatorStyle] = useState<{ top: number; height: number; visible: boolean }>({
+    top: 0,
+    height: 20,
+    visible: false,
+  });
+
+  const activeRailKey = useMemo(() => {
+    if (mainView === 'workspace') return 'chat';
+    if (mainView === 'plugin' && activePluginId) return `plugin:${activePluginId}`;
+    if (mainView === 'settings' && settingsSection === 'automations') return 'settings:automations';
+    if (mainView === 'settings' && settingsSection === 'plugins') return 'settings:plugins';
+    return null;
+  }, [mainView, activePluginId, settingsSection]);
+
+  useLayoutEffect(() => {
+    if (!activeRailKey) {
+      setIndicatorStyle((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+      return;
+    }
+    const el = railItemRefs.current[activeRailKey];
+    if (!el) {
+      setIndicatorStyle((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+      return;
+    }
+    const nextTop = el.offsetTop + 8;
+    const nextHeight = Math.max(16, el.offsetHeight - 16);
+    setIndicatorStyle((prev) =>
+      prev.visible && prev.top === nextTop && prev.height === nextHeight
+        ? prev
+        : { top: nextTop, height: nextHeight, visible: true },
+    );
+  }, [activeRailKey, railPlugins.length, withTopInset]);
 
   useEffect(() => {
     if (!serverMenuOpen) return;
@@ -262,11 +295,25 @@ export function ModeRail({ onNavigate, withTopInset = false }: ModeRailProps) {
       <nav
         data-testid="mode-rail"
         aria-label={formatMsg(locale, 'rail.chat')}
-        className={`nex-no-scrollbar flex w-[50px] shrink-0 flex-col items-center gap-1.5 overflow-y-auto border-r border-border/60 bg-sidebar/60 px-1.5 pb-2 ${
+        className={`nex-no-scrollbar relative flex w-[50px] shrink-0 flex-col items-center gap-1.5 overflow-y-auto border-r border-border/60 bg-sidebar/60 px-1.5 pb-2 ${
           withTopInset ? 'pt-10' : 'pt-2'
         }`}
       >
+        <span
+          aria-hidden="true"
+          data-testid="rail-active-indicator"
+          style={{
+            transform: `translateY(${indicatorStyle.top}px)`,
+            height: `${indicatorStyle.height}px`,
+            opacity: indicatorStyle.visible ? 1 : 0,
+          }}
+          className="nex-rail-indicator pointer-events-none absolute left-0 top-0 w-[3px] rounded-r-full bg-accent"
+        />
+
         <button
+          ref={(el) => {
+            railItemRefs.current.chat = el;
+          }}
           type="button"
           data-testid="rail-mode-chat"
           title={formatMsg(locale, 'rail.chat')}
@@ -275,15 +322,12 @@ export function ModeRail({ onNavigate, withTopInset = false }: ModeRailProps) {
             closePluginView();
             onNavigate?.();
           }}
-          className={`relative flex size-9 shrink-0 items-center justify-center rounded-xl transition-all ${
+          className={`relative flex size-9 shrink-0 items-center justify-center rounded-xl transition-all duration-200 ease-out active:scale-95 ${
             mainView === 'workspace'
               ? 'bg-accent-soft font-medium text-accent shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-accent-border'
               : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
           }`}
         >
-          {mainView === 'workspace' && (
-            <span aria-hidden="true" className="absolute -left-1.5 top-2 bottom-2 w-[3px] rounded-r-full bg-accent" />
-          )}
           <MessageSquare className="size-4" />
         </button>
 
@@ -293,6 +337,9 @@ export function ModeRail({ onNavigate, withTopInset = false }: ModeRailProps) {
           return (
             <button
               key={p.id}
+              ref={(el) => {
+                railItemRefs.current[`plugin:${p.id}`] = el;
+              }}
               type="button"
               data-testid={`rail-plugin-${p.id}`}
               title={label}
@@ -301,15 +348,12 @@ export function ModeRail({ onNavigate, withTopInset = false }: ModeRailProps) {
                 openPluginView(p.id);
                 onNavigate?.();
               }}
-              className={`relative flex size-9 shrink-0 items-center justify-center rounded-xl transition-all ${
+              className={`relative flex size-9 shrink-0 items-center justify-center rounded-xl transition-all duration-200 ease-out active:scale-95 ${
                 active
                   ? 'bg-accent-soft font-medium text-accent shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-accent-border'
                   : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
               }`}
             >
-              {active && (
-                <span aria-hidden="true" className="absolute -left-1.5 top-2 bottom-2 w-[3px] rounded-r-full bg-accent" />
-              )}
               {renderPluginIcon(p.icon || p.manifest?.icon)}
             </button>
           );
@@ -318,6 +362,9 @@ export function ModeRail({ onNavigate, withTopInset = false }: ModeRailProps) {
         <div className="my-0.5 h-px w-5 shrink-0 bg-border/70" />
 
         <button
+          ref={(el) => {
+            railItemRefs.current['settings:automations'] = el;
+          }}
           type="button"
           data-testid="rail-automations-btn"
           title={formatMsg(locale, 'workspace.openScheduledSettings')}
@@ -326,19 +373,19 @@ export function ModeRail({ onNavigate, withTopInset = false }: ModeRailProps) {
             openSettings('automations');
             onNavigate?.();
           }}
-          className={`relative flex size-9 shrink-0 items-center justify-center rounded-xl transition-all ${
+          className={`relative flex size-9 shrink-0 items-center justify-center rounded-xl transition-all duration-200 ease-out active:scale-95 ${
             mainView === 'settings' && settingsSection === 'automations'
               ? 'bg-accent-soft font-medium text-accent ring-1 ring-accent-border'
               : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
           }`}
         >
-          {mainView === 'settings' && settingsSection === 'automations' && (
-            <span aria-hidden="true" className="absolute -left-1.5 top-2 bottom-2 w-[3px] rounded-r-full bg-accent" />
-          )}
           <CalendarClock className="size-4" />
         </button>
 
         <button
+          ref={(el) => {
+            railItemRefs.current['settings:plugins'] = el;
+          }}
           type="button"
           data-testid="rail-plugins-btn"
           title={formatMsg(locale, 'workspace.openPluginsSettings')}
@@ -347,15 +394,12 @@ export function ModeRail({ onNavigate, withTopInset = false }: ModeRailProps) {
             openSettings('plugins');
             onNavigate?.();
           }}
-          className={`relative flex size-9 shrink-0 items-center justify-center rounded-xl transition-all ${
+          className={`relative flex size-9 shrink-0 items-center justify-center rounded-xl transition-all duration-200 ease-out active:scale-95 ${
             mainView === 'settings' && settingsSection === 'plugins'
               ? 'bg-accent-soft font-medium text-accent ring-1 ring-accent-border'
               : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
           }`}
         >
-          {mainView === 'settings' && settingsSection === 'plugins' && (
-            <span aria-hidden="true" className="absolute -left-1.5 top-2 bottom-2 w-[3px] rounded-r-full bg-accent" />
-          )}
           <Blocks className="size-4" />
         </button>
 

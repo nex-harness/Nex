@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -951,6 +953,21 @@ func (s *Server) handleAppPluginSubroutes(w http.ResponseWriter, r *http.Request
 		}
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+
+		ext := strings.ToLower(filepath.Ext(absAsset))
+		themeParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("theme")))
+		if (ext == ".html" || ext == ".htm") && (themeParam == "dark" || themeParam == "light") {
+			rawHTML, rErr := os.ReadFile(absAsset)
+			if rErr != nil {
+				writeErr(w, http.StatusNotFound, rErr)
+				return
+			}
+			patched := injectPluginHTMLBootTheme(rawHTML, themeParam)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			http.ServeContent(w, r, filepath.Base(absAsset), time.Time{}, bytes.NewReader(patched))
+			return
+		}
+
 		f, oErr := os.Open(absAsset)
 		if oErr != nil {
 			writeErr(w, http.StatusNotFound, oErr)
@@ -967,4 +984,60 @@ func (s *Server) handleAppPluginSubroutes(w http.ResponseWriter, r *http.Request
 	}
 
 	w.WriteHeader(http.StatusNotFound)
+}
+
+var (
+	reHTMLOpenTag  = regexp.MustCompile(`(?i)<html\b[^>]*>`)
+	reBodyOpenTag  = regexp.MustCompile(`(?i)<body\b[^>]*>`)
+	reHeadOpenTag  = regexp.MustCompile(`(?i)<head\b[^>]*>`)
+	reClassAttrDbl = regexp.MustCompile(`(?i)\bclass\s*=\s*"([^"]*)"`)
+	reClassAttrSgl = regexp.MustCompile(`(?i)\bclass\s*=\s*'([^']*)'`)
+)
+
+func addTagThemeAttrs(openTag, theme string) string {
+	dataAttr := fmt.Sprintf(` data-theme="%s"`, theme)
+	hasDataTheme := strings.Contains(strings.ToLower(openTag), "data-theme=")
+	if theme == "dark" {
+		if reClassAttrDbl.MatchString(openTag) {
+			openTag = reClassAttrDbl.ReplaceAllString(openTag, `class="$1 theme-dark dark"`)
+		} else if reClassAttrSgl.MatchString(openTag) {
+			openTag = reClassAttrSgl.ReplaceAllString(openTag, `class='$1 theme-dark dark'`)
+		} else {
+			openTag = openTag[:len(openTag)-1] + ` class="theme-dark dark">`
+		}
+	}
+	if !hasDataTheme {
+		openTag = openTag[:len(openTag)-1] + dataAttr + ">"
+	}
+	return openTag
+}
+
+// injectPluginHTMLBootTheme stamps initial dark/light classes and zero-specificity background
+// styling into plugin HTML documents so sandboxed iframes paint in the host's theme on frame 0
+// without flashing white in dark mode.
+func injectPluginHTMLBootTheme(raw []byte, theme string) []byte {
+	html := string(raw)
+	bg := "#fafbfc"
+	if theme == "dark" {
+		bg = "#17181c"
+	}
+	bootSnippet := fmt.Sprintf(
+		`<meta name="color-scheme" content="%s">`+
+			`<style id="nex-host-boot-theme">:where(html){color-scheme:%s;background-color:%s;}:where(body){background-color:%s;}:where(html.theme-dark,html.dark){color-scheme:dark;background-color:#17181c;}:where(body.theme-dark,body.dark){background-color:#17181c;}</style>`+
+			`<script>(function(){var apply=function(t){var d=t==='dark';var r=document.documentElement;r.classList.toggle('theme-dark',d);r.classList.toggle('dark',d);r.dataset.theme=d?'dark':'light';r.style.colorScheme=d?'dark':'light';if(document.body){document.body.classList.toggle('theme-dark',d);document.body.classList.toggle('dark',d);document.body.dataset.theme=d?'dark':'light';}};window.addEventListener('message',function(e){if(e.data&&e.data.type==='nex.host.init'&&e.data.theme){apply(e.data.theme);}});})();</script>`,
+		theme, theme, bg, bg,
+	)
+
+	if loc := reHTMLOpenTag.FindStringIndex(html); loc != nil {
+		html = html[:loc[0]] + addTagThemeAttrs(html[loc[0]:loc[1]], theme) + html[loc[1]:]
+	}
+	if loc := reHeadOpenTag.FindStringIndex(html); loc != nil {
+		html = html[:loc[1]] + bootSnippet + html[loc[1]:]
+	} else {
+		html = bootSnippet + html
+	}
+	if loc := reBodyOpenTag.FindStringIndex(html); loc != nil {
+		html = html[:loc[0]] + addTagThemeAttrs(html[loc[0]:loc[1]], theme) + html[loc[1]:]
+	}
+	return []byte(html)
 }

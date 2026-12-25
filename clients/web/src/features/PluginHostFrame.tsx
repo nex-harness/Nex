@@ -1,13 +1,14 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch, resolveApiBase } from '../core/protocol';
 import { useNexStore } from '../core/store';
 
 interface PluginHostFrameProps {
   pluginId: string;
   slot: 'rail' | 'workbench_tab';
+  active?: boolean;
 }
 
-export function PluginHostFrame({ pluginId, slot }: PluginHostFrameProps) {
+export function PluginHostFrame({ pluginId, slot, active = true }: PluginHostFrameProps) {
   const appPlugins = useNexStore((s) => s.appPlugins);
   const locale = useNexStore((s) => s.locale);
   const theme = useNexStore((s) => s.preferences.theme);
@@ -15,13 +16,8 @@ export function PluginHostFrame({ pluginId, slot }: PluginHostFrameProps) {
   const closePluginView = useNexStore((s) => s.closePluginView);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const revealTimerRef = useRef<number | null>(null);
   const plugin = useMemo(() => appPlugins.find((p) => p.id === pluginId), [appPlugins, pluginId]);
-
-  const iframeSrc = useMemo(() => {
-    const entry = plugin?.manifest?.ui?.entry;
-    if (!entry) return '';
-    return `${resolveApiBase()}/api/v1/app-plugins/${encodeURIComponent(pluginId)}/assets/${entry}?slot=${encodeURIComponent(slot)}`;
-  }, [pluginId, plugin?.manifest?.ui?.entry, slot]);
 
   const resolvedTheme = useMemo(() => {
     if (theme === 'light' || theme === 'dark') return theme;
@@ -30,6 +26,67 @@ export function PluginHostFrame({ pluginId, slot }: PluginHostFrameProps) {
     }
     return 'light';
   }, [theme]);
+
+  // Freeze the initial theme query param per plugin entry so live theme toggles update via
+  // postMessage instead of tearing down and reloading the iframe.
+  const bootThemeRef = useRef<{ key: string; theme: 'light' | 'dark' }>({
+    key: `${pluginId}:${plugin?.manifest?.ui?.entry || ''}:${slot}`,
+    theme: resolvedTheme,
+  });
+  const srcKey = `${pluginId}:${plugin?.manifest?.ui?.entry || ''}:${slot}`;
+  if (bootThemeRef.current.key !== srcKey) {
+    bootThemeRef.current = { key: srcKey, theme: resolvedTheme };
+  }
+
+  const iframeSrc = useMemo(() => {
+    const entry = plugin?.manifest?.ui?.entry;
+    if (!entry) return '';
+    const params = new URLSearchParams({
+      slot,
+      theme: bootThemeRef.current.theme,
+    });
+    return `${resolveApiBase()}/api/v1/app-plugins/${encodeURIComponent(pluginId)}/assets/${entry}?${params.toString()}`;
+  }, [pluginId, plugin?.manifest?.ui?.entry, slot]);
+
+  const [iframeReady, setIframeReady] = useState(false);
+
+  const scheduleRevealAfterPaint = (delayMs = 0) => {
+    if (typeof window === 'undefined') {
+      setIframeReady(true);
+      return;
+    }
+    if (revealTimerRef.current !== null) {
+      window.clearTimeout(revealTimerRef.current);
+      revealTimerRef.current = null;
+    }
+    const reveal = () => {
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => setIframeReady(true));
+        });
+      } else {
+        setIframeReady(true);
+      }
+    };
+    if (delayMs > 0) {
+      revealTimerRef.current = window.setTimeout(() => {
+        revealTimerRef.current = null;
+        reveal();
+      }, delayMs);
+    } else {
+      reveal();
+    }
+  };
+
+  useEffect(() => {
+    setIframeReady(false);
+    return () => {
+      if (revealTimerRef.current !== null && typeof window !== 'undefined') {
+        window.clearTimeout(revealTimerRef.current);
+        revealTimerRef.current = null;
+      }
+    };
+  }, [iframeSrc]);
 
   useEffect(() => {
     const win = iframeRef.current?.contentWindow;
@@ -78,6 +135,7 @@ export function PluginHostFrame({ pluginId, slot }: PluginHostFrameProps) {
           theme: resolvedTheme,
           locale,
         });
+        scheduleRevealAfterPaint(0);
         return;
       }
 
@@ -131,26 +189,32 @@ export function PluginHostFrame({ pluginId, slot }: PluginHostFrameProps) {
   }
 
   return (
-    <iframe
-      ref={iframeRef}
-      data-testid="plugin-host-frame"
-      data-plugin-id={pluginId}
-      title={plugin.manifest?.ui?.title || plugin.name || pluginId}
-      src={iframeSrc}
-      sandbox="allow-scripts allow-forms allow-popups"
-      onLoad={() => {
-        iframeRef.current?.contentWindow?.postMessage(
-          {
-            type: 'nex.host.init',
-            pluginId,
-            slot,
-            theme: resolvedTheme,
-            locale,
-          },
-          '*',
-        );
-      }}
-      className="h-full w-full border-0 bg-background"
-    />
+    <div className="relative h-full w-full bg-background">
+      <iframe
+        ref={iframeRef}
+        data-testid={active ? 'plugin-host-frame' : `plugin-host-frame-bg-${pluginId}`}
+        data-plugin-id={pluginId}
+        title={plugin.manifest?.ui?.title || plugin.name || pluginId}
+        src={iframeSrc}
+        sandbox="allow-scripts allow-forms allow-popups"
+        style={{ colorScheme: resolvedTheme, backgroundColor: 'var(--color-background)' }}
+        onLoad={() => {
+          iframeRef.current?.contentWindow?.postMessage(
+            {
+              type: 'nex.host.init',
+              pluginId,
+              slot,
+              theme: resolvedTheme,
+              locale,
+            },
+            '*',
+          );
+          scheduleRevealAfterPaint(120);
+        }}
+        className={`h-full w-full border-0 bg-background transition-opacity duration-200 ease-out ${
+          iframeReady ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+    </div>
   );
 }

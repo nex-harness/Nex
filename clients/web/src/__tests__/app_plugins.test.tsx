@@ -115,6 +115,8 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
 
     render(<App />);
     expect(screen.getByTestId('rail-mode-chat')).toBeTruthy();
+    expect(screen.getByTestId('rail-active-indicator')).toBeTruthy();
+    expect(screen.getByTestId('workspace-stage').getAttribute('data-active')).toBe('true');
     const notesBtn = screen.getByTestId('rail-plugin-notes');
     expect(notesBtn).toBeTruthy();
 
@@ -123,6 +125,10 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
       const frame = screen.getByTestId('plugin-host-frame') as HTMLIFrameElement;
       expect(frame).toBeTruthy();
       expect(frame.getAttribute('src')).toContain('/api/v1/app-plugins/notes/assets/ui/index.html');
+      expect(frame.getAttribute('src')).toContain('theme=');
+      expect(screen.getByTestId('plugin-stage-notes').getAttribute('data-active')).toBe('true');
+      expect(screen.getByTestId('workspace-stage').getAttribute('data-active')).toBe('false');
+      expect(screen.getByTestId('sidebar-panel').getAttribute('data-rail-only')).toBe('true');
       expect(window.location.search).toContain('view=plugin');
       expect(window.location.search).toContain('plugin=notes');
       expect(readPersistedViewState()).toMatchObject({ mainView: 'plugin', activePluginId: 'notes' });
@@ -131,6 +137,9 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
     fireEvent.click(screen.getByTestId('rail-mode-chat'));
     await waitFor(() => {
       expect(screen.getByTestId('project-sidebar')).toBeTruthy();
+      expect(screen.getByTestId('workspace-stage').getAttribute('data-active')).toBe('true');
+      expect(screen.getByTestId('plugin-stage-notes').getAttribute('data-active')).toBe('false');
+      expect(screen.getByTestId('sidebar-panel').getAttribute('data-rail-only')).toBe('false');
       expect(window.location.search).not.toContain('view=plugin');
       expect(window.location.search).not.toContain('plugin=notes');
     });

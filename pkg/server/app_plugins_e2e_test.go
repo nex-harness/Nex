@@ -1548,3 +1548,25 @@ func TestAppPluginCatalogLocalNexPluginsSource(t *testing.T) {
 		t.Fatalf("expected rebuilt v0.2.0 detected with update_available=true, got %+v", catRef2)
 	}
 }
+
+func TestInjectPluginHTMLBootThemeDarkPreventsWhiteFlash(t *testing.T) {
+	t.Parallel()
+	in := []byte(`<!doctype html><html lang="zh-CN"><head><title>Notes</title></head><body><div id="app"></div></body></html>`)
+	out := string(injectPluginHTMLBootTheme(in, "dark"))
+	if !strings.Contains(out, `<html lang="zh-CN" class="theme-dark dark" data-theme="dark">`) {
+		t.Fatalf("expected dark classes on <html>, got: %s", out)
+	}
+	if !strings.Contains(out, `<body class="theme-dark dark" data-theme="dark">`) {
+		t.Fatalf("expected dark classes on <body>, got: %s", out)
+	}
+	if !strings.Contains(out, `<meta name="color-scheme" content="dark">`) || !strings.Contains(out, `#17181c`) {
+		t.Fatalf("expected dark color-scheme and background boot style, got: %s", out)
+	}
+
+	// Existing class attribute on body should be preserved and merged.
+	inWithClass := []byte(`<html><head></head><body class="kanban-body"></body></html>`)
+	outWithClass := string(injectPluginHTMLBootTheme(inWithClass, "dark"))
+	if !strings.Contains(outWithClass, `class="kanban-body theme-dark dark"`) {
+		t.Fatalf("expected merged dark classes on <body>, got: %s", outWithClass)
+	}
+}
