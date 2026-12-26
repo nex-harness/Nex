@@ -1226,7 +1226,7 @@ export interface AppState {
   }) => Promise<{ before_count: number; after_count: number; summary: string; memories: MemoryRecord[] } | null>;
   sendPromptOrSteer: (
     overrideText?: string,
-    mode?: 'follow_up' | 'steer',
+    mode?: 'follow_up' | 'steer' | 'approve_plan',
     overrideAttachments?: ComposerAttachment[],
   ) => void;
   resumeGoal: (goalId: string, objective: string) => void;
@@ -4593,6 +4593,9 @@ export const useNexStore = create<AppState>((set, get) => ({
     let sessionId = s.activeSessionId;
     const currentStream = sessionId ? s.streams[sessionId] : undefined;
 
+    // Validate the model and runner before leaving plan mode. Approval is never queued.
+    if (mode === 'approve_plan' && (!sessionId || currentStream?.running || s.permissionMode !== 'plan')) return;
+
     if (sessionId && currentStream?.running) {
       if (mode === 'steer') {
         const sessObj = s.sessions.find((it) => it.id === sessionId);
@@ -4659,7 +4662,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       return;
     }
 
-    let effectivePermMode = isACP(s.selectedProviderId) ? 'interactive' as const : s.permissionMode;
+    let effectivePermMode = mode === 'approve_plan' || isACP(s.selectedProviderId) ? 'interactive' as const : s.permissionMode;
     const effectiveAcpMode = isACP(s.selectedProviderId)
       ? resolveCurrentAcpMode(s, s.selectedProviderId, sessionId)
       : '';
@@ -4803,6 +4806,7 @@ export const useNexStore = create<AppState>((set, get) => ({
               ? {
                   ...it,
                   status: 'running',
+                  ...(mode === 'approve_plan' ? { permission_mode: effectivePermMode } : {}),
                   thinking_effort: storedEffort,
                   ...(effectiveAcpMode ? { acp_mode: effectiveAcpMode } : {}),
                   updated_at: nowMs,

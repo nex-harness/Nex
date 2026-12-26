@@ -78,17 +78,14 @@ export function SkillImportModal({
     () => groupWorkspacesByRunner({ runners, recentWorkspaces, sessions, selectedRunnerId, selectedWorkspacePath }),
     [recentWorkspaces, runners, selectedRunnerId, selectedWorkspacePath, sessions],
   );
-  const firstKnownWorkspace = useMemo(() => workspaceGroups.flatMap((g) => g.paths)[0] || '', [workspaceGroups]);
-
-  const [targetRunner, setTargetRunner] = useState<string>(
-    defaultRunnerId || selectedRunnerId || runners.find((r) => r.status === 'online')?.id || runners[0]?.id || '',
-  );
+  const initialRunner = defaultRunnerId || selectedRunnerId || runners.find((r) => r.status === 'online')?.id || runners[0]?.id || '';
+  const initialWorkspace = defaultWorkspacePath || (selectedRunnerId === initialRunner && selectedWorkspacePath)
+    || workspaceGroups.find((g) => g.runnerId === initialRunner)?.paths[0] || '';
+  const [targetRunner, setTargetRunner] = useState(initialRunner);
   const [targetScope, setTargetScope] = useState<'global' | 'workspace'>(
     defaultWorkspacePath ? 'workspace' : 'global',
   );
-  const [targetWorkspace, setTargetWorkspace] = useState<string>(
-    defaultWorkspacePath || selectedWorkspacePath || firstKnownWorkspace,
-  );
+  const [targetWorkspace, setTargetWorkspace] = useState(initialWorkspace);
   const [dirBrowserOpen, setDirBrowserOpen] = useState(false);
   const [agentFilter, setAgentFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -107,18 +104,16 @@ export function SkillImportModal({
     };
   }, []);
 
+  const scanSeq = useRef(0);
+  const wasOpen = useRef(false);
   useEffect(() => {
-    if (!open) return;
-    setErrorMsg(null);
-    setSelectedPaths(new Set());
-    if (defaultRunnerId) setTargetRunner(defaultRunnerId);
-    if (defaultWorkspacePath) {
-      setTargetWorkspace(defaultWorkspacePath);
-      setTargetScope('workspace');
-    } else if (!targetWorkspace && firstKnownWorkspace) {
-      setTargetWorkspace(firstKnownWorkspace);
+    if (open && !wasOpen.current) {
+      setTargetRunner(initialRunner);
+      setTargetWorkspace(initialWorkspace);
+      setTargetScope(defaultWorkspacePath ? 'workspace' : 'global');
     }
-  }, [defaultRunnerId, defaultWorkspacePath, firstKnownWorkspace, open]);
+    wasOpen.current = open;
+  }, [open, initialRunner, initialWorkspace, defaultWorkspacePath]);
 
   useEffect(() => {
     if (!open) return;
@@ -130,20 +125,28 @@ export function SkillImportModal({
   }, [dirBrowserOpen, onClose, open, submitting]);
 
   const loadExternalSkills = useCallback(async () => {
+    const seq = ++scanSeq.current;
     setLoading(true);
     setErrorMsg(null);
     try {
       const params = new URLSearchParams();
       if (targetRunner) params.set('runner_id', targetRunner);
       if (targetWorkspace) params.set('workspace_path', targetWorkspace);
-      const res = await apiFetch<{ skills?: ExternalSkill[] }>(
+      const res = await apiFetch<{ skills?: ExternalSkill[]; runner_id?: string }>(
         `/api/v1/skills/external${params.toString() ? `?${params.toString()}` : ''}`,
       );
-      if (mountedRef.current) {
+      if (mountedRef.current && seq === scanSeq.current) {
+        if (targetRunner && res.runner_id !== targetRunner) {
+          setExternalSkills([]);
+          setErrorMsg(formatMsg(locale, 'skills.import.runnerMismatch', {
+            runner: targetRunner, actual: res.runner_id || formatMsg(locale, 'skills.import.serverLocal'),
+          }));
+          return;
+        }
         setExternalSkills(Array.isArray(res?.skills) ? res.skills : []);
       }
     } catch (err) {
-      if (mountedRef.current) {
+      if (mountedRef.current && seq === scanSeq.current) {
         setExternalSkills([]);
         setErrorMsg(
           formatMsg(locale, 'skills.import.errorGeneric', {
@@ -152,14 +155,15 @@ export function SkillImportModal({
         );
       }
     } finally {
-      if (mountedRef.current) setLoading(false);
+      if (mountedRef.current && seq === scanSeq.current) setLoading(false);
     }
   }, [locale, targetRunner, targetWorkspace]);
 
   useEffect(() => {
-    if (open) {
-      void loadExternalSkills();
-    }
+    setSelectedPaths(new Set());
+    setExternalSkills([]);
+    if (open) void loadExternalSkills();
+    return () => { scanSeq.current += 1; };
   }, [loadExternalSkills, open]);
 
   const agentCounts = useMemo(() => {
@@ -314,7 +318,11 @@ export function SkillImportModal({
           runners={runners}
           value={targetRunner}
           disabled={submitting}
-          onChange={(rid) => setTargetRunner(rid)}
+          onChange={(rid) => {
+            if (rid === targetRunner) return;
+            setTargetRunner(rid);
+            setTargetWorkspace('');
+          }}
           testIdPrefix="skill-import-runner"
         />
 

@@ -159,6 +159,10 @@ func (s *Server) handleExternalSessionsDiscover(w http.ResponseWriter, r *http.R
 		}
 	}
 
+	if usedRunner == "" && runnerID != "" {
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("cannot scan on runner %q: offline or discovery failed", runnerID))
+		return
+	}
 	if usedRunner == "" {
 		discovered = sessionimport.Discover(sessionimport.DiscoverOptions{
 			Source:        sessionimport.Source(source),
@@ -208,10 +212,16 @@ func (s *Server) handleExternalSessionImport(w http.ResponseWriter, r *http.Requ
 	sourceRunner := strings.TrimSpace(req.RunnerID)
 	if sourceRunner == "" {
 		sourceRunner = s.firstOnlineRunnerID()
+	} else if !s.isRunnerOnline(sourceRunner) {
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("runner %q is offline", sourceRunner))
+		return
 	}
 	targetRunner := strings.TrimSpace(req.TargetRunner)
 	if targetRunner == "" {
 		targetRunner = sourceRunner
+	} else if !s.isRunnerOnline(targetRunner) {
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("runner %q is offline", targetRunner))
+		return
 	}
 
 	type importErrItem struct {
@@ -257,7 +267,10 @@ func (s *Server) handleExternalSessionImport(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) readExternalSession(ctx context.Context, runnerID, source, filePath string) (*sessionimport.ConvertedSession, error) {
-	if runnerID != "" && s.isRunnerOnline(runnerID) {
+	if runnerID != "" {
+		if !s.isRunnerOnline(runnerID) {
+			return nil, fmt.Errorf("runner %q is offline", runnerID)
+		}
 		env, err := protocol.NewEnvelope(protocol.TypeExternalSessionRead, protocol.ExternalSessionReadPayload{
 			Source:   source,
 			FilePath: filePath,

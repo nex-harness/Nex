@@ -408,5 +408,34 @@ describe('SessionImportModal & SkillImportModal', () => {
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalled();
     });
+    fireEvent.click(screen.getByTestId('skill-import-runner-pill-runner_2'));
+    await waitFor(() => expect(screen.getByText(/returned results from runner_1/)).toBeTruthy());
+    expect(screen.getByTestId('skill-import-workspace-trigger').textContent).not.toContain('/work/local');
+  });
+
+  it('keeps failed files selected and retries only those after a partial import', async () => {
+    const onClose = vi.fn();
+    const batches: string[][] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_: string, init?: RequestInit) => {
+      if (init?.method !== 'POST') return Response.json({
+        runner_id: 'runner_1', sessions: ['a','b'].map(id => ({
+          id, source: 'pi', file_path: `/${id}`, title: id, updated_at: Date.now(), message_count: 1,
+        })),
+      });
+      batches.push(JSON.parse(String(init.body)).items.map((i: { file_path: string }) => i.file_path));
+      return Response.json(batches.length === 1
+        ? { imported_count: 1, failed_count: 1, errors: [{ file_path: '/b', error: 'read failed' }] }
+        : { imported_count: 1, failed_count: 0 });
+    }));
+    render(<SessionImportModal open defaultRunnerId="runner_1" onClose={onClose} onImported={vi.fn()} />);
+    fireEvent.click(await screen.findByTestId('external-session-row-pi-a'));
+    fireEvent.click(screen.getByTestId('external-session-row-pi-b'));
+    fireEvent.click(screen.getByTestId('session-import-submit-btn'));
+    expect(await screen.findByText(/Failed: read failed/)).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toContain('1 failed');
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('session-import-submit-btn'));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(batches).toEqual([['/a', '/b'], ['/b']]);
   });
 });

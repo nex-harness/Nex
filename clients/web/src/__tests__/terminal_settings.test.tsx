@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { useNexStore } from '../core/store';
+import { applyDocumentAccent, applyDocumentTheme, useNexStore } from '../core/store';
+import type { UserPreferences } from '../core/types';
 import {
   resolveTerminalPrefs,
   resolveTerminalShell,
@@ -481,6 +482,336 @@ describe('terminal preferences', () => {
       wsClient.requestRPC = prevRequestRPC;
       wsClient.sendEnvelope = prevSendEnvelope;
       wsClient.sendPTYStdin = prevSendPTYStdin;
+    }
+  });
+
+  it('keeps unsaved font and terminal drafts across preference refreshes and instant toggles', async () => {
+    const prevPrefs = useNexStore.getState().preferences;
+    const prevLocale = useNexStore.getState().locale;
+    const prevMainView = useNexStore.getState().mainView;
+    const prevSection = useNexStore.getState().settingsSection;
+    const basePrefs: UserPreferences = {
+      ...prevPrefs,
+      theme: 'dark',
+      accent_color: 'cobalt',
+      font_family: 'Inter, sans-serif',
+      mono_font_family: 'JetBrains Mono, monospace',
+      expand_thinking: false,
+      show_live_process: false,
+      runner_badge_style: 'tinted',
+      terminal_theme: 'nex-dark',
+      terminal_font_size: 13,
+      terminal_cursor_style: 'block',
+      terminal_cursor_blink: true,
+      terminal_scrollback: 10000,
+      terminal_smooth_scroll: true,
+      terminal_shell: 'auto',
+    };
+    let serverPrefs: UserPreferences = { ...basePrefs };
+    const putBodies: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+      const okJson = (data: unknown) =>
+        new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (url.includes('/api/v1/preferences') && method === 'PUT') {
+        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+        putBodies.push(body);
+        serverPrefs = { ...serverPrefs, ...body } as unknown as UserPreferences;
+        return okJson(body);
+      }
+      if (url.includes('/api/v1/preferences')) {
+        return okJson(serverPrefs);
+      }
+      return okJson([]);
+    });
+
+    try {
+      useNexStore.setState({
+        locale: 'zh-CN',
+        mainView: 'settings',
+        settingsSection: 'appearance',
+        preferences: { ...basePrefs },
+      });
+      render(<SettingsPage />);
+
+      const sansPlaceholder = 'Inter, system-ui, sans-serif';
+      const monoPlaceholder = 'JetBrains Mono, Menlo, monospace';
+      fireEvent.change(screen.getByPlaceholderText(sansPlaceholder), { target: { value: 'Draft Sans' } });
+      fireEvent.change(screen.getByPlaceholderText(monoPlaceholder), { target: { value: 'Draft Mono' } });
+      fireEvent.click(screen.getByTestId('terminal-shell-zsh'));
+      fireEvent.change(screen.getByTestId('terminal-font-size-range'), { target: { value: '19' } });
+      fireEvent.click(screen.getByTestId('terminal-cursor-style-underline'));
+      fireEvent.click(screen.getByTestId('terminal-cursor-blink-toggle'));
+      fireEvent.change(screen.getByTestId('terminal-scrollback-input'), { target: { value: '3300' } });
+      fireEvent.click(screen.getByTestId('terminal-smooth-scroll-toggle'));
+
+      const assertDrafts = () => {
+        expect((screen.getByPlaceholderText(sansPlaceholder) as HTMLInputElement).value).toBe('Draft Sans');
+        expect((screen.getByPlaceholderText(monoPlaceholder) as HTMLInputElement).value).toBe('Draft Mono');
+        expect(screen.getByTestId('terminal-settings-preview').style.fontSize).toBe('19px');
+        const cursor = screen.getByTestId('terminal-preview-cursor');
+        expect(cursor.getAttribute('data-cursor-style')).toBe('underline');
+        expect(cursor.className).toContain('nex-term-cursor-static');
+        expect((screen.getByTestId('terminal-scrollback-input') as HTMLInputElement).value).toBe('3300');
+        expect(screen.getByTestId('terminal-shell-zsh').className).toContain('bg-background');
+      };
+      assertDrafts();
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('terminal-theme-tokyo-night'));
+      });
+      assertDrafts();
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('appearance-show-live-process-toggle'));
+      });
+      assertDrafts();
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('appearance-runner-badge-neutral'));
+      });
+      assertDrafts();
+      expect(putBodies.some((b) => b.terminal_theme === 'tokyo-night')).toBe(true);
+      expect(putBodies.some((b) => b.show_live_process === true)).toBe(true);
+      expect(putBodies.some((b) => b.runner_badge_style === 'neutral')).toBe(true);
+
+      // A fresh preferences object with the same server values must not clobber drafts.
+      await act(async () => {
+        await useNexStore.getState().refreshInitialData();
+      });
+      assertDrafts();
+
+      // A real server-side change only resyncs its own field.
+      act(() => {
+        useNexStore.setState({
+          preferences: {
+            ...useNexStore.getState().preferences,
+            font_family: 'Server Sans',
+            terminal_font_size: 16,
+          },
+        });
+      });
+      expect((screen.getByPlaceholderText(sansPlaceholder) as HTMLInputElement).value).toBe('Server Sans');
+      expect(screen.getByTestId('terminal-settings-preview').style.fontSize).toBe('16px');
+      expect((screen.getByPlaceholderText(monoPlaceholder) as HTMLInputElement).value).toBe('Draft Mono');
+      expect(screen.getByTestId('terminal-preview-cursor').getAttribute('data-cursor-style')).toBe('underline');
+      expect((screen.getByTestId('terminal-scrollback-input') as HTMLInputElement).value).toBe('3300');
+      expect(screen.getByTestId('terminal-shell-zsh').className).toContain('bg-background');
+    } finally {
+      useNexStore.setState({
+        locale: prevLocale,
+        mainView: prevMainView,
+        settingsSection: prevSection,
+        preferences: prevPrefs,
+      });
+      applyDocumentTheme(prevPrefs.theme);
+      applyDocumentAccent(prevPrefs.accent_color);
+    }
+  });
+
+  it('preserves appearance drafts and shows a retryable error when saving fails', async () => {
+    const prevPrefs = useNexStore.getState().preferences;
+    const prevLocale = useNexStore.getState().locale;
+    const prevMainView = useNexStore.getState().mainView;
+    const prevSection = useNexStore.getState().settingsSection;
+    const serverPrefs: UserPreferences = {
+      ...prevPrefs,
+      theme: 'dark',
+      accent_color: 'cobalt',
+      font_family: 'Inter, sans-serif',
+      mono_font_family: 'JetBrains Mono, monospace',
+      expand_thinking: false,
+      show_live_process: false,
+      runner_badge_style: 'tinted',
+      terminal_theme: 'nex-dark',
+      terminal_font_size: 13,
+      terminal_cursor_style: 'block',
+      terminal_cursor_blink: true,
+      terminal_scrollback: 10000,
+      terminal_smooth_scroll: true,
+      terminal_shell: 'auto',
+    };
+    const putBodies: Array<Record<string, unknown>> = [];
+    let failNextPut = true;
+    let getPrefsCalls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+      const okJson = (data: unknown) =>
+        new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (url.includes('/api/v1/preferences') && method === 'PUT') {
+        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+        putBodies.push(body);
+        if (failNextPut) {
+          failNextPut = false;
+          return new Response('preferences write failed', { status: 500 });
+        }
+        return okJson(body);
+      }
+      if (url.includes('/api/v1/preferences')) {
+        getPrefsCalls += 1;
+        return okJson(serverPrefs);
+      }
+      return okJson([]);
+    });
+
+    try {
+      useNexStore.setState({
+        locale: 'zh-CN',
+        mainView: 'settings',
+        settingsSection: 'appearance',
+        preferences: { ...serverPrefs },
+      });
+      render(<SettingsPage />);
+
+      const sansPlaceholder = 'Inter, system-ui, sans-serif';
+      fireEvent.change(screen.getByPlaceholderText(sansPlaceholder), { target: { value: 'Retry Sans' } });
+      fireEvent.change(screen.getByTestId('terminal-font-size-range'), { target: { value: '20' } });
+      fireEvent.change(screen.getByTestId('terminal-scrollback-input'), { target: { value: '4200' } });
+      fireEvent.click(screen.getByTestId('terminal-shell-zsh'));
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('appearance-save-btn'));
+      });
+      const errorToast = screen.getByTestId('settings-flash-toast');
+      expect(errorToast.textContent).toContain('保存失败');
+      expect(errorToast.textContent).toContain('500');
+      expect(errorToast.textContent).not.toContain('已保存');
+      // Failed save must not refresh preferences and must keep every draft for retry.
+      expect(getPrefsCalls).toBe(0);
+      expect((screen.getByPlaceholderText(sansPlaceholder) as HTMLInputElement).value).toBe('Retry Sans');
+      expect(screen.getByTestId('terminal-settings-preview').style.fontSize).toBe('20px');
+      expect((screen.getByTestId('terminal-scrollback-input') as HTMLInputElement).value).toBe('4200');
+      expect(screen.getByTestId('terminal-shell-zsh').className).toContain('bg-background');
+      expect((screen.getByTestId('appearance-save-btn') as HTMLButtonElement).disabled).toBe(false);
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('appearance-save-btn'));
+      });
+      expect(putBodies.length).toBe(2);
+      expect(screen.getByTestId('settings-flash-toast').textContent).toContain('已保存');
+      expect(putBodies[1].font_family).toBe('Retry Sans');
+      expect(putBodies[1].terminal_font_size).toBe(20);
+      expect(putBodies[1].terminal_scrollback).toBe(4200);
+      expect(putBodies[1].terminal_shell).toBe('zsh');
+    } finally {
+      useNexStore.setState({
+        locale: prevLocale,
+        mainView: prevMainView,
+        settingsSection: prevSection,
+        preferences: prevPrefs,
+      });
+      applyDocumentTheme(prevPrefs.theme);
+      applyDocumentAccent(prevPrefs.accent_color);
+    }
+  });
+
+  it('rolls back and reports errors when instant appearance switches fail', async () => {
+    const prevPrefs = useNexStore.getState().preferences;
+    const prevLocale = useNexStore.getState().locale;
+    const prevMainView = useNexStore.getState().mainView;
+    const prevSection = useNexStore.getState().settingsSection;
+    const prevAccentAttr = document.documentElement.getAttribute('data-accent');
+    const prevDarkClass = document.documentElement.classList.contains('dark');
+    const basePrefs: UserPreferences = {
+      ...prevPrefs,
+      theme: 'light',
+      accent_color: 'cobalt',
+      show_live_process: false,
+      runner_badge_style: 'tinted',
+      terminal_theme: 'nex-dark',
+      terminal_font_size: 13,
+      terminal_cursor_style: 'block',
+      terminal_cursor_blink: true,
+      terminal_scrollback: 10000,
+      terminal_smooth_scroll: true,
+      terminal_shell: 'auto',
+    };
+    let rejectPut: ((reason?: unknown) => void) | null = null;
+    const putBodies: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.includes('/api/v1/preferences') && method === 'PUT') {
+        putBodies.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
+        return new Promise<Response>((_, reject) => {
+          rejectPut = reject;
+        });
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    });
+
+    const startPendingToggle = async (trigger: () => void) => {
+      trigger();
+      await waitFor(() => expect(rejectPut).not.toBeNull());
+    };
+    const rejectPendingToggle = async () => {
+      const reject = rejectPut as ((reason?: unknown) => void) | null;
+      rejectPut = null;
+      await act(async () => {
+        reject?.(new Error('API 500: write failed'));
+      });
+    };
+
+    try {
+      applyDocumentTheme('light');
+      applyDocumentAccent('cobalt');
+      useNexStore.setState({
+        locale: 'zh-CN',
+        mainView: 'settings',
+        settingsSection: 'appearance',
+        preferences: { ...basePrefs },
+      });
+      render(<SettingsPage />);
+
+      await startPendingToggle(() => fireEvent.click(screen.getByTestId('appearance-show-live-process-toggle')));
+      expect(screen.getByTestId('appearance-show-live-process-toggle').getAttribute('aria-checked')).toBe('true');
+      await rejectPendingToggle();
+      expect(screen.getByTestId('appearance-show-live-process-toggle').getAttribute('aria-checked')).toBe('false');
+      expect(useNexStore.getState().preferences.show_live_process).toBe(false);
+      expect(screen.getByTestId('settings-flash-toast').textContent).toContain('更新失败');
+      expect(screen.getByTestId('settings-flash-toast').textContent).toContain('API 500');
+
+      await startPendingToggle(() => fireEvent.click(screen.getByTestId('appearance-runner-badge-neutral')));
+      expect(screen.getByTestId('appearance-runner-badge-neutral').className).toContain('bg-background');
+      await rejectPendingToggle();
+      expect(useNexStore.getState().preferences.runner_badge_style).toBe('tinted');
+      expect(screen.getByTestId('appearance-runner-badge-tinted').className).toContain('bg-background');
+
+      await startPendingToggle(() => fireEvent.click(screen.getByTestId('terminal-theme-tokyo-night')));
+      expect(useNexStore.getState().preferences.terminal_theme).toBe('tokyo-night');
+      await rejectPendingToggle();
+      expect(useNexStore.getState().preferences.terminal_theme).toBe('nex-dark');
+      expect(screen.getByTestId('terminal-theme-nex-dark').className).toContain('border-brand-blue');
+      expect(screen.getByTestId('terminal-theme-tokyo-night').className).not.toContain('border-brand-blue');
+
+      await startPendingToggle(() => fireEvent.click(screen.getByTestId('appearance-accent-emerald')));
+      expect(document.documentElement.getAttribute('data-accent')).toBe('emerald');
+      expect(useNexStore.getState().preferences.accent_color).toBe('emerald');
+      await rejectPendingToggle();
+      expect(document.documentElement.getAttribute('data-accent')).toBe('cobalt');
+      expect(useNexStore.getState().preferences.accent_color).toBe('cobalt');
+      expect(screen.getByTestId('appearance-accent-cobalt').className).toContain('border-accent');
+      expect(putBodies.length).toBe(4);
+    } finally {
+      useNexStore.setState({
+        locale: prevLocale,
+        mainView: prevMainView,
+        settingsSection: prevSection,
+        preferences: prevPrefs,
+      });
+      if (prevAccentAttr === null) {
+        document.documentElement.removeAttribute('data-accent');
+      } else {
+        document.documentElement.setAttribute('data-accent', prevAccentAttr);
+      }
+      document.documentElement.classList.toggle('dark', prevDarkClass);
     }
   });
 });

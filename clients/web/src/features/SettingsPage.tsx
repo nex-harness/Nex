@@ -38,7 +38,7 @@ import {
 } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch } from '../core/protocol';
-import { useNexStore } from '../core/store';
+import { applyDocumentAccent, applyDocumentTheme, useNexStore } from '../core/store';
 import {
   resolveTerminalFontSize,
   resolveTerminalPrefs,
@@ -869,7 +869,7 @@ const ACCENT_PRESETS = [
 ] as const;
 
 function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
-  const { locale, preferences, refreshInitialData, updateThemeQuick, updateAccentQuick } = useNexStore();
+  const { locale, preferences, refreshInitialData } = useNexStore();
 
   const [uiFontPx, setUiFontPx] = useState(() => hostBridge.getDeviceFontScale());
   const [sansFont, setSansFont] = useState(preferences.font_family);
@@ -891,41 +891,117 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
   const resolvedTerminalTheme = resolveTerminalTheme(preferences.terminal_theme);
   const [saving, setSaving] = useState(false);
 
-  // Preferences arrive asynchronously during bootstrap; resync drafts once the
-  // server snapshot changes so a reload on the settings view shows saved values.
+  const serverFontFamily = preferences.font_family;
+  const serverMonoFontFamily = preferences.mono_font_family;
+  const serverExpandThinking = preferences.expand_thinking;
+  const serverShowLiveProcess = Boolean(preferences.show_live_process);
+  const serverRunnerBadgeStyle: 'tinted' | 'neutral' =
+    preferences.runner_badge_style === 'neutral' ? 'neutral' : 'tinted';
+  const serverTerminalPrefs = resolveTerminalPrefs(preferences);
+  const serverTerminalFontSize = serverTerminalPrefs.fontSize;
+  const serverTerminalCursorStyle = serverTerminalPrefs.cursorStyle;
+  const serverTerminalCursorBlink = serverTerminalPrefs.cursorBlink;
+  const serverTerminalScrollback = serverTerminalPrefs.scrollback;
+  const serverTerminalSmoothScroll = serverTerminalPrefs.smoothScroll;
+  const serverTerminalShell = resolveTerminalShell(preferences.terminal_shell);
+  const syncedServerRef = useRef({
+    fontFamily: serverFontFamily,
+    monoFontFamily: serverMonoFontFamily,
+    expandThinking: serverExpandThinking,
+    showLiveProcess: serverShowLiveProcess,
+    runnerBadgeStyle: serverRunnerBadgeStyle,
+    terminalFontSize: serverTerminalFontSize,
+    terminalCursorStyle: serverTerminalCursorStyle,
+    terminalCursorBlink: serverTerminalCursorBlink,
+    terminalScrollback: serverTerminalScrollback,
+    terminalSmoothScroll: serverTerminalSmoothScroll,
+    terminalShell: serverTerminalShell,
+  });
+
+  // Preferences arrive asynchronously during bootstrap and instant toggles replace
+  // the preferences object. Only resync a draft when its own server value changed
+  // so unsaved font/terminal edits are not reset by unrelated preference refreshes.
   useEffect(() => {
-    setSansFont(preferences.font_family);
-    setMonoFont(preferences.mono_font_family);
-    setExpandThinking(preferences.expand_thinking);
-    setShowLiveProcess(Boolean(preferences.show_live_process));
-    setRunnerBadgeStyle(preferences.runner_badge_style || 'tinted');
-    const termPrefs = resolveTerminalPrefs(preferences);
-    setTerminalFontSize(termPrefs.fontSize);
-    setTerminalCursorStyle(termPrefs.cursorStyle);
-    setTerminalCursorBlink(termPrefs.cursorBlink);
-    setTerminalScrollback(String(termPrefs.scrollback));
-    setTerminalSmoothScroll(termPrefs.smoothScroll);
-    setTerminalShell(resolveTerminalShell(preferences.terminal_shell));
-  }, [preferences]);
+    const prev = syncedServerRef.current;
+    syncedServerRef.current = {
+      fontFamily: serverFontFamily,
+      monoFontFamily: serverMonoFontFamily,
+      expandThinking: serverExpandThinking,
+      showLiveProcess: serverShowLiveProcess,
+      runnerBadgeStyle: serverRunnerBadgeStyle,
+      terminalFontSize: serverTerminalFontSize,
+      terminalCursorStyle: serverTerminalCursorStyle,
+      terminalCursorBlink: serverTerminalCursorBlink,
+      terminalScrollback: serverTerminalScrollback,
+      terminalSmoothScroll: serverTerminalSmoothScroll,
+      terminalShell: serverTerminalShell,
+    };
+    if (prev.fontFamily !== serverFontFamily) setSansFont(serverFontFamily);
+    if (prev.monoFontFamily !== serverMonoFontFamily) setMonoFont(serverMonoFontFamily);
+    if (prev.expandThinking !== serverExpandThinking) setExpandThinking(serverExpandThinking);
+    if (prev.showLiveProcess !== serverShowLiveProcess) setShowLiveProcess(serverShowLiveProcess);
+    if (prev.runnerBadgeStyle !== serverRunnerBadgeStyle) setRunnerBadgeStyle(serverRunnerBadgeStyle);
+    if (prev.terminalFontSize !== serverTerminalFontSize) setTerminalFontSize(serverTerminalFontSize);
+    if (prev.terminalCursorStyle !== serverTerminalCursorStyle) setTerminalCursorStyle(serverTerminalCursorStyle);
+    if (prev.terminalCursorBlink !== serverTerminalCursorBlink) setTerminalCursorBlink(serverTerminalCursorBlink);
+    if (prev.terminalScrollback !== serverTerminalScrollback) {
+      setTerminalScrollback(String(serverTerminalScrollback));
+    }
+    if (prev.terminalSmoothScroll !== serverTerminalSmoothScroll) {
+      setTerminalSmoothScroll(serverTerminalSmoothScroll);
+    }
+    if (prev.terminalShell !== serverTerminalShell) setTerminalShell(serverTerminalShell);
+  }, [
+    serverFontFamily,
+    serverMonoFontFamily,
+    serverExpandThinking,
+    serverShowLiveProcess,
+    serverRunnerBadgeStyle,
+    serverTerminalFontSize,
+    serverTerminalCursorStyle,
+    serverTerminalCursorBlink,
+    serverTerminalScrollback,
+    serverTerminalSmoothScroll,
+    serverTerminalShell,
+  ]);
+
+  const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+  const updateQuickPreference = async (
+    patch: Partial<UserPreferences>,
+    rollback?: (prevPrefs: UserPreferences) => void,
+  ): Promise<boolean> => {
+    const prevPrefs = useNexStore.getState().preferences;
+    const nextPrefs: UserPreferences = { ...prevPrefs, ...patch };
+    useNexStore.setState({ preferences: nextPrefs });
+    try {
+      await apiFetch('/api/v1/preferences', {
+        method: 'PUT',
+        body: JSON.stringify(nextPrefs),
+      });
+      return true;
+    } catch (e) {
+      useNexStore.setState({ preferences: prevPrefs });
+      rollback?.(prevPrefs);
+      onFlash(
+        formatMsg(locale, 'settings.appearanceSettingsUpdateFailed', { error: errorText(e) }),
+      );
+      return false;
+    }
+  };
 
   const chooseRunnerBadgeStyle = async (style: 'tinted' | 'neutral') => {
     setRunnerBadgeStyle(style);
-    const nextPrefs: UserPreferences = { ...preferences, runner_badge_style: style };
-    useNexStore.setState({ preferences: nextPrefs });
-    await apiFetch('/api/v1/preferences', {
-      method: 'PUT',
-      body: JSON.stringify(nextPrefs),
-    }).catch(() => {});
+    await updateQuickPreference({ runner_badge_style: style }, (prev) => {
+      setRunnerBadgeStyle(prev.runner_badge_style === 'neutral' ? 'neutral' : 'tinted');
+    });
   };
 
   const toggleShowLiveProcess = async (next: boolean) => {
     setShowLiveProcess(next);
-    const nextPrefs: UserPreferences = { ...preferences, show_live_process: next };
-    useNexStore.setState({ preferences: nextPrefs });
-    await apiFetch('/api/v1/preferences', {
-      method: 'PUT',
-      body: JSON.stringify(nextPrefs),
-    }).catch(() => {});
+    await updateQuickPreference({ show_live_process: next }, (prev) => {
+      setShowLiveProcess(Boolean(prev.show_live_process));
+    });
   };
 
   const saveAppearance = async () => {
@@ -948,32 +1024,35 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
           terminal_smooth_scroll: terminalSmoothScroll,
           terminal_shell: resolveTerminalShell(terminalShell),
         }),
-      }).catch(() => {});
+      });
       await refreshInitialData();
       onFlash(formatMsg(locale, 'settings.appearanceSettingsSaved'));
+    } catch (e) {
+      onFlash(
+        formatMsg(locale, 'settings.appearanceSettingsSaveFailed', { error: errorText(e) }),
+      );
     } finally {
       setSaving(false);
     }
   };
 
   const chooseTheme = async (theme: UserPreferences['theme']) => {
-    await updateThemeQuick(theme);
-    onFlash(formatMsg(locale, 'settings.themeUpdated'));
+    applyDocumentTheme(theme);
+    const ok = await updateQuickPreference({ theme }, (prev) => applyDocumentTheme(prev.theme));
+    if (ok) onFlash(formatMsg(locale, 'settings.themeUpdated'));
   };
 
   const chooseAccent = async (accent: (typeof ACCENT_PRESETS)[number]['id']) => {
-    await updateAccentQuick(accent);
-    onFlash(formatMsg(locale, 'settings.accentUpdated'));
+    applyDocumentAccent(accent);
+    const ok = await updateQuickPreference({ accent_color: accent }, (prev) =>
+      applyDocumentAccent(prev.accent_color),
+    );
+    if (ok) onFlash(formatMsg(locale, 'settings.accentUpdated'));
   };
 
   const chooseTerminalTheme = async (terminalThemeId: string) => {
-    const nextPrefs: UserPreferences = { ...preferences, terminal_theme: terminalThemeId };
-    useNexStore.setState({ preferences: nextPrefs });
-    await apiFetch('/api/v1/preferences', {
-      method: 'PUT',
-      body: JSON.stringify(nextPrefs),
-    }).catch(() => {});
-    onFlash(formatMsg(locale, 'settings.terminalThemeUpdated'));
+    const ok = await updateQuickPreference({ terminal_theme: terminalThemeId });
+    if (ok) onFlash(formatMsg(locale, 'settings.terminalThemeUpdated'));
   };
 
   return (

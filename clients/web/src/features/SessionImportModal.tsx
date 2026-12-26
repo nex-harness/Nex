@@ -63,12 +63,17 @@ export function SessionImportModal({
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
   const [importing, setImporting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [importSummary, setImportSummary] = useState<string | null>(null);
+  const [failedErrors, setFailedErrors] = useState<Record<string, string>>({});
 
   // File import tab state
   const [fileFormat, setFileFormat] = useState<'auto' | 'nex' | 'claude' | 'codex' | 'pi' | 'zcode'>('auto');
   const [pickedFile, setPickedFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
+  const scanSeqRef = useRef(0);
+  const importedPathsRef = useRef<Set<string>>(new Set());
+  const prevRunnerRef = useRef<string>(targetRunner);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -78,14 +83,47 @@ export function SessionImportModal({
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      scanSeqRef.current += 1;
+      importedPathsRef.current = new Set();
+      setLoading(false);
+      return;
+    }
+    scanSeqRef.current += 1;
+    importedPathsRef.current = new Set();
     setErrorMsg(null);
+    setImportSummary(null);
+    setFailedErrors({});
+    setDiscovered([]);
     setSelectedPaths(new Set());
+    setWorkspaceOverride('');
+    setWorkspaceRunnerOverride('');
     setPickedFile(null);
     if (defaultRunnerId) {
       setTargetRunner(defaultRunnerId);
     }
   }, [defaultRunnerId, open]);
+
+  useEffect(() => {
+    if (prevRunnerRef.current === targetRunner) return;
+    prevRunnerRef.current = targetRunner;
+    scanSeqRef.current += 1;
+    importedPathsRef.current = new Set();
+    setDiscovered([]);
+    setSelectedPaths(new Set());
+    setWorkspaceOverride('');
+    setWorkspaceRunnerOverride('');
+    setFailedErrors({});
+    setImportSummary(null);
+    setErrorMsg(null);
+    setLoading(false);
+  }, [targetRunner]);
+
+  useEffect(() => {
+    if (!open || tab === 'agent') return;
+    scanSeqRef.current += 1;
+    setLoading(false);
+  }, [open, tab]);
 
   useEffect(() => {
     if (!open) return;
@@ -99,28 +137,50 @@ export function SessionImportModal({
   }, [dirBrowserOpen, importing, onClose, open]);
 
   const loadExternalSessions = useCallback(async () => {
+    const seq = ++scanSeqRef.current;
+    const requestedRunner = targetRunner;
     setLoading(true);
     setErrorMsg(null);
     try {
       const params = new URLSearchParams();
-      if (targetRunner) params.set('runner_id', targetRunner);
-      const res = await apiFetch<{ sessions?: ExternalDiscoveredSession[] }>(
+      if (requestedRunner) params.set('runner_id', requestedRunner);
+      const res = await apiFetch<{ sessions?: ExternalDiscoveredSession[]; runner_id?: string }>(
         `/api/v1/sessions/external/discover${params.toString() ? `?${params.toString()}` : ''}`,
       );
-      if (mountedRef.current) {
-        setDiscovered(Array.isArray(res?.sessions) ? res.sessions : []);
-      }
-    } catch (err) {
-      if (mountedRef.current) {
+      if (seq !== scanSeqRef.current || !mountedRef.current) return;
+      if (requestedRunner && res?.runner_id !== requestedRunner) {
         setDiscovered([]);
+        setSelectedPaths(new Set());
         setErrorMsg(
-          formatMsg(locale, 'sessionImport.errorGeneric', {
-            error: err instanceof Error ? err.message : String(err),
+          formatMsg(locale, 'sessionImport.runnerMismatch', {
+            runner: requestedRunner,
+            actual: res?.runner_id || formatMsg(locale, 'sessionImport.serverLocal'),
           }),
         );
+        return;
       }
+      const sessions = Array.isArray(res?.sessions) ? res.sessions : [];
+      const visible = sessions.filter((s) => !importedPathsRef.current.has(s.file_path));
+      setDiscovered(visible);
+      setSelectedPaths((prev) => {
+        const valid = new Set(visible.map((s) => s.file_path));
+        const next = new Set<string>();
+        for (const p of prev) {
+          if (valid.has(p)) next.add(p);
+        }
+        return next;
+      });
+    } catch (err) {
+      if (seq !== scanSeqRef.current || !mountedRef.current) return;
+      setDiscovered([]);
+      setSelectedPaths(new Set());
+      setErrorMsg(
+        formatMsg(locale, 'sessionImport.errorGeneric', {
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
     } finally {
-      if (mountedRef.current) setLoading(false);
+      if (seq === scanSeqRef.current && mountedRef.current) setLoading(false);
     }
   }, [locale, targetRunner]);
 
@@ -172,12 +232,15 @@ export function SessionImportModal({
     if (items.length === 0) return;
     setImporting(true);
     setErrorMsg(null);
+    setImportSummary(null);
+    setFailedErrors({});
     try {
       const res = await apiFetch<{
         ok?: boolean;
         imported_count?: number;
         failed_count?: number;
         sessions?: SessionRecord[];
+        errors?: Array<{ file_path?: string; error?: string }>;
       }>('/api/v1/sessions/import-external', {
         method: 'POST',
         body: JSON.stringify({
@@ -187,6 +250,55 @@ export function SessionImportModal({
           items: items.map((it) => ({ source: it.source, file_path: it.file_path })),
         }),
       });
+      if (!mountedRef.current) return;
+      const failedList = Array.isArray(res?.errors) ? res.errors : [];
+      const failedCount =
+        typeof res?.failed_count === 'number' && res.failed_count > 0
+          ? res.failed_count
+          : failedList.length;
+      if (failedCount > 0) {
+        const failedMap: Record<string, string> = {};
+        const failedPaths = new Set<string>();
+        for (const entry of failedList) {
+          if (!entry?.file_path) continue;
+          failedPaths.add(entry.file_path);
+          failedMap[entry.file_path] = entry.error || '';
+        }
+        const succeededPaths = new Set<string>();
+        if (failedPaths.size > 0) {
+          for (const item of items) {
+            if (!failedPaths.has(item.file_path)) succeededPaths.add(item.file_path);
+          }
+        }
+        if (succeededPaths.size > 0) {
+          for (const p of succeededPaths) importedPathsRef.current.add(p);
+          setDiscovered((prev) => prev.filter((s) => !succeededPaths.has(s.file_path)));
+        }
+        setSelectedPaths((prev) => {
+          const next = new Set(prev);
+          for (const p of succeededPaths) next.delete(p);
+          if (failedPaths.size > 0) {
+            for (const item of items) {
+              if (failedPaths.has(item.file_path)) next.add(item.file_path);
+            }
+          }
+          return next;
+        });
+        setFailedErrors(failedMap);
+        setImportSummary(
+          formatMsg(locale, 'sessionImport.importedWithErrors', {
+            imported:
+              typeof res?.imported_count === 'number' ? res.imported_count : succeededPaths.size,
+            failed: failedCount,
+          }),
+        );
+        if (
+          (typeof res?.imported_count === 'number' ? res.imported_count : succeededPaths.size) > 0
+        ) {
+          onImported();
+        }
+        return;
+      }
       const firstId = res?.sessions?.[0]?.id;
       onImported(firstId);
       onClose();
@@ -352,6 +464,9 @@ export function SessionImportModal({
 
         {/* Body */}
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {importSummary && tab === 'agent' && (
+            <div role="status" className="text-ui-sm text-foreground">{importSummary}</div>
+          )}
           {errorMsg ? (
             <div className="mx-5 mt-3 flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-ui-xs text-destructive">
               <AlertCircle className="size-3.5 shrink-0" />
@@ -511,6 +626,11 @@ export function SessionImportModal({
                               ) : null}
                             </div>
 
+                            {failedErrors[item.file_path] && (
+                              <div className="break-words text-ui-xs text-danger">
+                                {formatMsg(locale, 'sessionImport.itemFailed', { error: failedErrors[item.file_path] })}
+                              </div>
+                            )}
                             <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-foreground-subtlest">
                               {item.workspace_path ? (
                                 <span

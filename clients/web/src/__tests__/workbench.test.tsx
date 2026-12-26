@@ -1631,6 +1631,14 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       activeSessionId: 'sess_plan_1',
       selectedRunnerId: 'run_1',
       permissionMode: 'plan',
+      selectedProviderId: 'openai',
+      selectedModelId: 'group/grok-4.7',
+      models: [{
+        id: 'group/grok-4.7', provider_id: 'openai', display_name: 'Grok', context_window: 128000,
+        source: 'test', max_output_tokens: 4096, supports_vision: false, supports_pdf: false,
+        supports_tools: true, supports_reasoning: false, supports_caching: false,
+        pricing: { input_per_1m: 0, output_per_1m: 0, cache_read_per_1m: 0, cache_write_per_1m: 0 },
+      }],
       memories: [
         {
           id: 'mem_1',
@@ -1682,10 +1690,23 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
 
     const { rerender } = render(<App />);
 
-    // 1. Plan approval bar appears and Approve switches permissionMode to full_access
-    expect(screen.getByTestId('plan-approval-bar')).toBeTruthy();
+    // Prose alone, failed calls and a still-running turn are not ready for approval.
+    expect(screen.queryByTestId('plan-approval-bar')).toBeNull();
+    const planStream = useNexStore.getState().streams.sess_plan_1;
+    const submitPlan = (status: 'error' | 'completed', running = false) => {
+      const tool = { id: 'plan', name: 'exit_plan_mode', argsText: '{}', status, streamOutput: '' };
+      const items = [planStream.items[0], { ...planStream.items[1], toolCalls: [tool] }];
+      act(() => useNexStore.setState({ streams: { sess_plan_1: { ...planStream, running, items } } }));
+    };
+    submitPlan('error');
+    expect(screen.queryByTestId('plan-approval-bar')).toBeNull();
+    submitPlan('completed', true);
+    expect(screen.queryByTestId('plan-approval-bar')).toBeNull();
+    submitPlan('completed');
+    expect(screen.getByTestId('plan-approval-bar').textContent).toContain('变更前确认');
     fireEvent.click(screen.getByTestId('approve-plan-btn'));
-    expect(useNexStore.getState().permissionMode).toBe('full_access');
+    expect(useNexStore.getState().permissionMode).toBe('interactive');
+    expect(screen.queryByTestId('plan-approval-bar')).toBeNull();
 
     // 2. Settings -> Memory section renders saved memories, engine settings, and consolidate action
     const consolidateSpy = vi.fn().mockResolvedValue({

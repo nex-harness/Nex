@@ -130,6 +130,10 @@ func (s *Server) handleSkillsExternalDiscover(w http.ResponseWriter, r *http.Req
 		}
 	}
 
+	if usedRunner == "" && runnerID != "" {
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("cannot scan on runner %q: offline or discovery failed", runnerID))
+		return
+	}
 	if usedRunner == "" {
 		discovered = skills.DiscoverExternal(skills.DiscoverExternalOptions{
 			WorkspacePath: workspacePath,
@@ -219,6 +223,9 @@ func (s *Server) handleSkillsImport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		usedRunner = targetRunner
+	} else if strings.TrimSpace(body.RunnerID) != "" {
+		writeErr(w, http.StatusBadGateway, fmt.Errorf("runner %q is offline", targetRunner))
+		return
 	} else {
 		var err error
 		res, err = skills.ImportExternalSkills(skills.ImportSkillsOptions{

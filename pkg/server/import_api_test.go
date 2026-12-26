@@ -203,3 +203,33 @@ func TestSkillsExternalDiscoverAndImportAPI(t *testing.T) {
 		t.Fatalf("expected copied deploy-helper in workspace .nex/skills, got %+v", discResp.Skills)
 	}
 }
+
+func TestExplicitRunnerImportNeverFallsBackToLocal(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ path, body string }{
+		{"skills/external?runner_id=missing", ""},
+		{"sessions/external/discover?runner_id=missing", ""},
+		{"skills/import", `{"runner_id":"missing","items":[{}]}`},
+		{"sessions/import-external", `{"runner_id":"missing","items":[{}]}`},
+		{"sessions/import-external", `{"target_runner_id":"missing","items":[{}]}`},
+	} {
+		method := http.MethodGet
+		if tc.body != "" {
+			method = http.MethodPost
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(method, "/api/v1/"+tc.path, strings.NewReader(tc.body)))
+		if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "missing") {
+			t.Errorf("%s: %d %s", tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}

@@ -5000,21 +5000,20 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
   const [rewindNotice, setRewindNotice] = useState('');
   const activeSessionId = useNexStore((s) => s.activeSessionId);
   const permissionMode = useNexStore((s) => s.permissionMode);
-  const setPermissionMode = useNexStore((s) => s.setPermissionMode);
   const setComposerText = useNexStore((s) => s.setComposerText);
   const sendPromptOrSteer = useNexStore((s) => s.sendPromptOrSteer);
   const forkSession = useNexStore((s) => s.forkSession);
   const rewindSessionFiles = useNexStore((s) => s.rewindSessionFiles);
   const expandThinking = useNexStore((s) => s.preferences.expand_thinking);
   const showLiveProcess = useNexStore((s) => Boolean(s.preferences.show_live_process));
-  const hasExitPlanCall = item.toolCalls.some((tc) => normalizeToolName(tc.name) === 'exit_plan_mode');
   const hasFileMutations = item.toolCalls.some((tc) => {
     const n = normalizeToolName(tc.name);
     return n === 'write' || n === 'edit';
   });
   const rewindBeforeSeq = item.startSeq || item.seq || 0;
   const showPlanApproval =
-    isLast && !item.streaming && (hasExitPlanCall || (permissionMode === 'plan' && Boolean(item.text)));
+    isLast && !sessionRunning && !item.streaming && permissionMode === 'plan' &&
+    item.toolCalls.some((tc) => tc.status === 'completed' && normalizeToolName(tc.name) === 'exit_plan_mode');
 
   return (
     <div
@@ -5074,10 +5073,9 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
                   type="button"
                   data-testid="approve-plan-btn"
                   onClick={() => {
-                    setPermissionMode('full_access');
                     sendPromptOrSteer(
                       formatMsg(locale, 'chat.planApprovedProceedWithImplementation'),
-                      'follow_up',
+                      'approve_plan',
                     );
                   }}
                   className="inline-flex h-7 items-center gap-1 rounded-lg bg-violet-600 px-3 text-ui-xs font-medium text-white transition-opacity hover:opacity-90"
