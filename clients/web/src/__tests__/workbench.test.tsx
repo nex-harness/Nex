@@ -1964,7 +1964,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     expect(screen.getByText('#tag-line')).toBeTruthy();
   });
 
-  it('suppresses ConversationStatusPanel on clean git repos and reserves space cleanly across auto/panel/mini modes', () => {
+  it('keeps the same conversation layout with no panel, Git changes and manual toggles', () => {
     useNexStore.setState({
       mainView: 'workspace',
       activeSessionId: 'sess_panel_layout',
@@ -2020,7 +2020,8 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     const chatStream = screen.getByTestId('chat-stream');
     expect(chatStream.className).not.toContain('pr-[22rem]');
 
-    // 2. Dirty repo mounts status panel in 'auto' mode and reserves space cleanly
+    const initialLayout = chatStream.className;
+    // Git changes alone show a capsule without displacing the conversation.
     act(() => {
       useNexStore.setState({
         gitSummary: {
@@ -2035,21 +2036,18 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
 
     const panel = screen.getByTestId('conversation-status-panel');
     expect(panel.getAttribute('data-display-mode')).toBe('auto');
-    expect(chatStream.className).toContain('pt-14');
-    expect(chatStream.className).toContain('@min-[1280px]/conversation:!pr-[22rem]');
+    expect(panel.getAttribute('data-state')).toBe('collapsed');
+    expect(chatStream.className).toBe(initialLayout);
 
-    // 3. Expanding from mini trigger enters 'panel' mode (reserves space starting at >=960px container width)
     fireEvent.click(screen.getByTestId('status-panel-mini'));
     expect(panel.getAttribute('data-display-mode')).toBe('panel');
     expect(panel.getAttribute('data-state')).toBe('expanded');
-    expect(chatStream.className).toContain('@min-[960px]/conversation:!pr-[22rem]');
+    expect(chatStream.className).toBe(initialLayout);
 
-    // 4. Collapsing to capsule enters 'mini' mode (removes right reserve while preserving top clearance)
     fireEvent.click(screen.getByTestId('status-panel-collapse'));
     expect(panel.getAttribute('data-display-mode')).toBe('mini');
     expect(panel.getAttribute('data-state')).toBe('collapsed');
-    expect(chatStream.className).toContain('pt-14');
-    expect(chatStream.className).not.toContain('pr-[22rem]');
+    expect(chatStream.className).toBe(initialLayout);
   });
 
   it('shows optimistic user message and ChatLoading Working indicator immediately upon send, deduplicates on user echo, and clears on approval/end', () => {

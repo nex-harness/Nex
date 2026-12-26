@@ -98,8 +98,6 @@ import { ContextWindowsButton } from './ContextPopover';
 import { InlineQuestionCard } from './ControlModals';
 import {
   ConversationStatusPanel,
-  type StatusPanelMode,
-  useConversationStatusPanelAutoCollapsed,
   useConversationStatusPanelHasContent,
 } from './ConversationStatusPanel';
 import { DirectoryBrowserModal } from './DirectoryBrowserModal';
@@ -5318,24 +5316,7 @@ export function ConversationPane() {
   const [activeTurnId, setActiveTurnId] = useState('');
   const [visibleTurnLimit, setVisibleTurnLimit] = useState(INITIAL_VISIBLE_TURNS);
   const [pendingJumpId, setPendingJumpId] = useState('');
-  const [statusPanelModeBySession, setStatusPanelModeBySession] = useState<Record<string, StatusPanelMode>>({});
-  const statusPanelSessionKey = activeSessionId || '__draft__';
-  const statusPanelMode: StatusPanelMode = statusPanelModeBySession[statusPanelSessionKey] ?? 'auto';
-  const setStatusPanelMode = useCallback(
-    (next: StatusPanelMode) => {
-      setStatusPanelModeBySession((prev) => {
-        if ((prev[statusPanelSessionKey] ?? 'auto') === next) return prev;
-        if (next === 'auto') {
-          if (!(statusPanelSessionKey in prev)) return prev;
-          const copy = { ...prev };
-          delete copy[statusPanelSessionKey];
-          return copy;
-        }
-        return { ...prev, [statusPanelSessionKey]: next };
-      });
-    },
-    [statusPanelSessionKey],
-  );
+  const [canDockStatus, setCanDockStatus] = useState(true);
   const [timelineHeight, setTimelineHeight] = useState(0);
   const [stageMinHeight, setStageMinHeight] = useState(0);
   const [stageSessionId, setStageSessionId] = useState('');
@@ -5344,7 +5325,6 @@ export function ConversationPane() {
   const [findMatches, setFindMatches] = useState<Range[]>([]);
   const [findActiveIdx, setFindActiveIdx] = useState(0);
   const hasStatusPanel = useConversationStatusPanelHasContent();
-  const statusPanelAutoCollapsed = useConversationStatusPanelAutoCollapsed();
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const scrollViewportRef = useRef<HTMLDivElement | null>(null);
@@ -5397,10 +5377,13 @@ export function ConversationPane() {
 
   const isStageActive = Boolean(activeSessionId) && (Boolean(currentStream.running) || stageSessionId === activeSessionId);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const updateHeight = () => {
+    const updateLayout = () => {
+      // Centered max-w-4xl (56rem) plus symmetric gutters for w-80 and 1rem on each side.
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      if (el.offsetWidth > 0) setCanDockStatus(el.offsetWidth >= (56 + 2 * (20 + 2)) * rem);
       if (el.clientHeight > 0) {
         setTimelineHeight(el.clientHeight);
         const cs = typeof window !== 'undefined' ? window.getComputedStyle(el) : null;
@@ -5409,12 +5392,12 @@ export function ConversationPane() {
         setStageMinHeight(Math.max(0, Math.floor(el.clientHeight - padTop - padBottom)));
       }
     };
-    updateHeight();
+    updateLayout();
     if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(updateHeight);
+    const ro = new ResizeObserver(updateLayout);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [isDraft, findOpen, hasStatusPanel, statusPanelMode, statusPanelAutoCollapsed]);
+  }, [isDraft, findOpen, hasStatusPanel, canDockStatus]);
 
   // Keep the content above the composer anchored while it grows or shrinks
   // (manual drag, expand/collapse, attachment strip): conversations stay
@@ -5986,24 +5969,7 @@ export function ConversationPane() {
     </div>
   );
 
-  const effectiveStatusPanelMode: StatusPanelMode =
-    statusPanelMode === 'auto' && statusPanelAutoCollapsed ? 'mini' : statusPanelMode;
-  const statusRightReserveClass =
-    !isDraft && hasStatusPanel
-      ? effectiveStatusPanelMode === 'panel'
-        ? '@min-[960px]/conversation:!pr-[22rem]'
-        : effectiveStatusPanelMode === 'auto'
-          ? '@min-[1280px]/conversation:!pr-[22rem]'
-          : ''
-      : '';
-  const statusTopClearanceClass =
-    !isDraft && hasStatusPanel
-      ? effectiveStatusPanelMode === 'mini'
-        ? 'pt-14 pb-5'
-        : effectiveStatusPanelMode === 'auto'
-          ? 'pt-14 pb-5 @min-[1280px]/conversation:pt-5'
-          : 'pt-14 pb-5 @min-[960px]/conversation:pt-5'
-      : 'py-5';
+  const statusTopClearanceClass = !isDraft && hasStatusPanel && !canDockStatus ? 'pt-14 pb-5' : 'py-5';
 
   const collapsedHeaderPad = 'pl-[132px] nex-titlebar-collapsed-header';
 
@@ -6299,7 +6265,7 @@ export function ConversationPane() {
               setActiveTurnId(closestId);
             }
           }}
-          className={`absolute inset-0 overflow-y-auto px-4 sm:px-8 [overflow-anchor:none] transition-[padding] duration-200 ease-out ${statusTopClearanceClass} ${statusRightReserveClass} ${findOpen ? '!pt-16' : ''}`}
+          className={`absolute inset-0 overflow-y-auto px-4 @min-[640px]/conversation:px-8 [overflow-anchor:none] [scrollbar-gutter:stable_both-edges] ${statusTopClearanceClass} ${findOpen ? '!pt-16' : ''}`}
         >
           {isDraft ? (
             <div ref={draftHeroRef} className="flex min-h-full flex-col items-center justify-center pb-10">
@@ -6681,7 +6647,7 @@ export function ConversationPane() {
         {!isDraft && scrolledUp && (
           <div
             data-testid="scroll-to-bottom-wrap"
-            className={`pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-4 sm:px-8 transition-[padding] duration-200 ease-out ${statusRightReserveClass}`}
+            className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-4 @min-[640px]/conversation:px-8"
           >
             <button
               type="button"
@@ -6695,12 +6661,12 @@ export function ConversationPane() {
           </div>
         )}
 
-        <ConversationStatusPanel mode={statusPanelMode} onModeChange={setStatusPanelMode} />
+        <ConversationStatusPanel canDock={canDockStatus} />
       </div>
 
       {/* Sticky bottom Question Card or Composer (draft mode renders its own centered tray inside the canvas) */}
       {!isDraft && (
-        <div className={`shrink-0 px-4 pb-3.5 pt-2 @min-[640px]/conversation:px-8 transition-[padding] duration-200 ease-out ${statusRightReserveClass}`}>
+        <div className="shrink-0 px-4 pb-3.5 pt-2 @min-[640px]/conversation:px-8">
           <MagpieDetectBanner variant="workspace" />
           {currentStream.pendingUIPrompt ? (
             <InlineQuestionCard key={currentStream.pendingUIPrompt.requestId} prompt={currentStream.pendingUIPrompt} />

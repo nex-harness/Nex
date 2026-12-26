@@ -57,7 +57,7 @@ export const zhCN = {
   "chat.statusPanel.stopTask": "停止",
   "chat.statusPanel.backgroundAgent": "后台子智能体",
   "chat.statusPanel.collapse": "收起为胶囊",
-  "chat.statusPanel.autoExpand": "自动展开",
+  "chat.statusPanel.expand": "展开状态面板",
   "chat.statusPanel.modeAuto": "自动布局",
   "chat.empty.greeting.morningEarly": "早上好呀，新的一天开始啦",
   "chat.empty.greeting.morning": "上午好呀，有什么想让我帮忙的吗",

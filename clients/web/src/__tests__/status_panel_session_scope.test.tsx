@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { App } from '../App';
+import { ConversationStatusPanel } from '../features/ConversationStatusPanel';
 import { emptyStreamState } from '../core/reducer';
 import { useNexStore } from '../core/store';
 import type { SessionRecord } from '../core/types';
@@ -113,12 +114,12 @@ describe('ConversationStatusPanel per-session isolation', () => {
     rerender(<App />);
     expect(screen.getByTestId('conversation-status-panel').getAttribute('data-display-mode')).toBe('mini');
 
-    // Genuine new git changes WITHIN Session B DO auto-expand Session B back to 'auto'
+    // New changes within the same session must respect manual collapse too.
     useNexStore.setState({
       gitSummary: { is_git_repo: true, branch: 'feat-b', changed_files: 3, additions: 35, deletions: 5 },
     });
     rerender(<App />);
-    expect(screen.getByTestId('conversation-status-panel').getAttribute('data-display-mode')).toBe('auto');
+    expect(screen.getByTestId('conversation-status-panel').getAttribute('data-display-mode')).toBe('mini');
 
     // Session A is still untouched ('mini')
     useNexStore.setState({
@@ -130,7 +131,7 @@ describe('ConversationStatusPanel per-session isolation', () => {
     expect(screen.getByTestId('conversation-status-panel').getAttribute('data-display-mode')).toBe('mini');
   });
 
-  it('auto-collapses when the task finishes with no running tasks/terminals/subagents (even if expanded during run or todos are partial)', () => {
+  it('keeps unfinished progress expanded and collapses on completion even with Git changes', () => {
     const sid = 'sess_status_finish';
 
     useNexStore.setState({
@@ -160,11 +161,9 @@ describe('ConversationStatusPanel per-session isolation', () => {
 
     const { rerender } = render(<App />);
 
-    // User manually expands while running -> 'panel' / expanded
-    fireEvent.click(screen.getByTestId('status-panel-mini'));
     expect(screen.getByTestId('conversation-status-panel').getAttribute('data-state')).toBe('expanded');
 
-    // Run ends with no active terminals/subagents/goals and clean git -> collapses automatically
+    // Ending the response must not hide pending work.
     useNexStore.setState({
       streams: {
         [sid]: {
@@ -180,13 +179,43 @@ describe('ConversationStatusPanel per-session isolation', () => {
     rerender(<App />);
 
     const panel = screen.getByTestId('conversation-status-panel');
-    expect(panel.getAttribute('data-state')).toBe('collapsed');
-    // Clean git repo mini capsule should not display misleading "+0 -0"
+    expect(panel.getAttribute('data-state')).toBe('expanded');
     expect(screen.getByTestId('status-panel-mini').textContent).not.toContain('+0');
+    useNexStore.setState({
+      gitSummary: { is_git_repo: true, branch: 'main', changed_files: 1, additions: 42, deletions: 3 },
+      streams: { [sid]: { ...emptyStreamState(), running: true,
+        todos: [{ content: 'Step 1', status: 'completed' }, { content: 'Step 2', status: 'completed' }],
+      } },
+    });
+    rerender(<App />);
+    expect(panel.getAttribute('data-state')).toBe('collapsed');
 
     // Manual expand after completion still works
     fireEvent.click(screen.getByTestId('status-panel-mini'));
     expect(panel.getAttribute('data-state')).toBe('expanded');
+  });
+
+  it('uses an overlay in narrow conversations and resumes automatic layout when space returns', () => {
+    const sid = 'sess_float';
+    useNexStore.setState({
+      activeSessionId: sid,
+      streams: { [sid]: { ...emptyStreamState(), backgroundTasks: [
+        { task_id: 'bg1', kind: 'local_agent', status: 'running', title: 'Review', started_at: 1234 },
+      ] } },
+    });
+    const { rerender } = render(<ConversationStatusPanel canDock={false} />);
+    const panel = screen.getByTestId('conversation-status-panel');
+    const trigger = screen.getByTestId('status-panel-mini');
+    expect(panel.dataset.state).toBe('collapsed');
+    fireEvent.click(trigger);
+    expect(panel.dataset.state).toBe('expanded');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(panel.dataset.state).toBe('collapsed');
+    fireEvent.click(trigger);
+    fireEvent.mouseDown(document.body);
+    expect(panel.dataset.state).toBe('collapsed');
+    rerender(<ConversationStatusPanel canDock />);
+    expect(panel.dataset.state).toBe('expanded');
   });
 
   it('stays expanded when a terminal remains active after the run ends, then collapses once the terminal closes', () => {

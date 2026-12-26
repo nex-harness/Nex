@@ -55,7 +55,7 @@ export const enUS = {
   "chat.statusPanel.stopTask": "Stop",
   "chat.statusPanel.backgroundAgent": "Background agent",
   "chat.statusPanel.collapse": "Collapse to capsule",
-  "chat.statusPanel.autoExpand": "Auto expand",
+  "chat.statusPanel.expand": "Expand status panel",
   "chat.statusPanel.modeAuto": "Auto layout",
   "chat.empty.greeting.morningEarly": "Morning, ready when you are",
   "chat.empty.greeting.morning": "Morning, how can I help?",

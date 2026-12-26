@@ -97,47 +97,11 @@ function extractBackgroundBashEntries(items: ChatTurnItem[], sessionRunning: boo
   return list;
 }
 
-function hasRunningSubagentTool(items: ChatTurnItem[]): boolean {
-  for (const item of items) {
-    for (const tc of item.toolCalls) {
-      if (normalizeToolName(tc.name) === 'subagent' && tc.status === 'running') {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-/** Shared helper: true when StatusPanel auto-collapses into its mini capsule because nothing is actively running and there are no uncommitted git changes. */
-export function useConversationStatusPanelAutoCollapsed(): boolean {
-  const activeSessionId = useNexStore((s) => s.activeSessionId);
-  const stream = useNexStore((s) => (s.activeSessionId ? s.streams[s.activeSessionId] : undefined));
-  const childSessionsByParent = useNexStore((s) => s.childSessionsByParent);
-  const gitSummary = useNexStore((s) => s.gitSummary);
-  const bottomTerminals = useNexStore((s) => s.bottomTerminals);
-  const rightTabs = useNexStore((s) => s.rightTabs);
-
-  if (!activeSessionId) return false;
-  if (stream?.running) return false;
-  if (hasGitChanges(gitSummary)) return false;
-  if ((stream?.goals || []).some((g) => g.status === 'running')) return false;
-  if (bottomTerminals.length > 0 || rightTabs.some((t) => t.kind === 'terminal')) return false;
-  if ((stream?.backgroundTasks || []).length > 0) return false;
-  if (extractBackgroundBashEntries(stream?.items || [], false).length > 0) return false;
-  if (hasRunningSubagentTool(stream?.items || [])) return false;
-  const children = childSessionsByParent[activeSessionId] || [];
-  if (children.some((c) => c.status === 'running')) return false;
-  return true;
-}
-
 /** Shared visibility selector so ConversationPane layout spacing and StatusPanel agree 1:1. */
 export function useConversationStatusPanelHasContent(): boolean {
   const activeSessionId = useNexStore((s) => s.activeSessionId);
   const stream = useNexStore((s) => (s.activeSessionId ? s.streams[s.activeSessionId] : undefined));
-  const childSessionsByParent = useNexStore((s) => s.childSessionsByParent);
-  const models = useNexStore((s) => s.models);
   const gitSummary = useNexStore((s) => s.gitSummary);
-  const selectedWorkspacePath = useNexStore((s) => s.selectedWorkspacePath);
   const bottomTerminals = useNexStore((s) => s.bottomTerminals);
   const rightTabs = useNexStore((s) => s.rightTabs);
 
@@ -147,7 +111,7 @@ export function useConversationStatusPanelHasContent(): boolean {
   if ((stream?.todos || []).length > 0) return true;
   if (bottomTerminals.length > 0 || rightTabs.some((t) => t.kind === 'terminal')) return true;
   if (filterPluginStatusEntries(stream?.uiBadges).length > 0) return true;
-  if ((stream?.backgroundTasks || []).length > 0) return true;
+  if (stream?.backgroundTasks?.some(t => t.status === 'running')) return true;
   if (extractBackgroundBashEntries(stream?.items || [], Boolean(stream?.running)).length > 0) return true;
   for (const item of stream?.items || []) {
     for (const tc of item.toolCalls) {
@@ -194,9 +158,11 @@ interface TerminalEntry {
 }
 
 export function ConversationStatusPanel({
+  canDock = true,
   mode: controlledMode,
   onModeChange,
 }: {
+  canDock?: boolean;
   mode?: StatusPanelMode;
   onModeChange?: (next: StatusPanelMode) => void;
 } = {}) {
@@ -206,7 +172,6 @@ export function ConversationStatusPanel({
   const childSessionsByParent = useNexStore((s) => s.childSessionsByParent);
   const models = useNexStore((s) => s.models);
   const gitSummary = useNexStore((s) => s.gitSummary);
-  const selectedWorkspacePath = useNexStore((s) => s.selectedWorkspacePath);
   const bottomTerminals = useNexStore((s) => s.bottomTerminals);
   const rightTabs = useNexStore((s) => s.rightTabs);
   const openRightTab = useNexStore((s) => s.openRightTab);
@@ -245,22 +210,12 @@ export function ConversationStatusPanel({
   );
 
   const [menuOpen, setMenuOpen] = useState(false);
-  const [autoExpand, setAutoExpand] = useState(true);
   const [commitOpen, setCommitOpen] = useState(false);
   const [commitPrompt, setCommitPrompt] = useState('');
   const [endedOpen, setEndedOpen] = useState(false);
   const [, setTick] = useState(0);
   const panelRef = useRef<HTMLElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const prevGitChangesRef = useRef<{ sessionId: string; workspaceKey: string; changes: number }>({
-    sessionId: '',
-    workspaceKey: '',
-    changes: 0,
-  });
-  const prevWorkloadRef = useRef<{ sessionId: string; active: boolean }>({
-    sessionId: '',
-    active: false,
-  });
   const terminalSeenRef = useRef<Record<string, number>>({});
   const bashSeenRef = useRef<Record<string, number>>({});
   const defaultCommitPrompt =
@@ -269,7 +224,7 @@ export function ConversationStatusPanel({
   const todos: TodoItem[] = stream?.todos || [];
   const goals = stream?.goals || [];
   const items = stream?.items || [];
-  const bgTasks = useMemo(() => stream?.backgroundTasks || [], [stream?.backgroundTasks]);
+  const bgTasks = useMemo(() => stream?.backgroundTasks?.filter(t => t.status === 'running') ?? [], [stream?.backgroundTasks]);
   const bgBashTasks = useMemo(() => bgTasks.filter((t) => t.kind === 'local_bash'), [bgTasks]);
   const bgAgentTasks = useMemo(() => bgTasks.filter((t) => t.kind === 'local_agent'), [bgTasks]);
 
@@ -421,28 +376,14 @@ export function ConversationStatusPanel({
     ? (childSessionsByParent[activeSessionId] || []).some((c) => c.status === 'running')
     : false;
   const hasActiveWorkload =
-    Boolean(stream?.running) ||
+    (hasProgress && !allTodosCompleted) ||
     hasRunningGoal ||
     hasTerminals ||
-    subagents.some((s) => s.tc.status === 'running') ||
+    runningSubagents.length > 0 ||
     bgAgentTasks.length > 0 ||
     hasRunningChild;
-  // Once no active workload remains (no running agent, goal, terminal, or subagent) and no
-  // uncommitted git changes are pending, collapse 'auto' mode into the compact mini capsule so
-  // finished checklists / ended subagents / completed goals don't crowd the conversation.
-  const effectiveMode: StatusPanelMode =
-    mode === 'auto' && !hasActiveWorkload && !hasGit ? 'mini' : mode;
-
-  // If the user expanded the panel ('panel') while a task/terminal/subagent was active,
-  // automatically return to 'auto' (collapsed mini capsule) once all active workloads finish.
-  useEffect(() => {
-    const prev = prevWorkloadRef.current;
-    prevWorkloadRef.current = { sessionId: activeSessionId, active: hasActiveWorkload };
-    if (prev.sessionId !== activeSessionId) return;
-    if (prev.active && !hasActiveWorkload && !hasGit && mode === 'panel') {
-      setMode('auto');
-    }
-  }, [activeSessionId, hasActiveWorkload, hasGit, mode, setMode]);
+  const expanded = mode === 'panel' || (mode === 'auto' && canDock && hasActiveWorkload);
+  const floating = expanded && !canDock;
 
   const needsTicker = hasRunningGoal || hasTerminals || bgAgentTasks.length > 0;
   useEffect(() => {
@@ -452,42 +393,23 @@ export function ConversationStatusPanel({
   }, [needsTicker]);
 
   useEffect(() => {
-    if (!menuOpen && mode !== 'panel') return;
+    if (!menuOpen && !floating) return;
     const handleDown = (event: MouseEvent) => {
-      if (menuOpen && menuRef.current && !menuRef.current.contains(event.target as Node)) {
-        setMenuOpen(false);
-      }
-      if (mode === 'panel' && panelRef.current && !panelRef.current.contains(event.target as Node)) {
-        const containerEl = panelRef.current.closest('[data-conversation-container="true"]');
-        const containerWidth = containerEl
-          ? containerEl.getBoundingClientRect().width
-          : typeof window !== 'undefined'
-            ? window.innerWidth
-            : 0;
-        if (containerWidth > 0 && containerWidth < 960) {
-          setMenuOpen(false);
-          setMode('mini');
-        }
-      }
+      if (menuOpen && !menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
+      if (floating && !panelRef.current?.contains(event.target as Node)) setMode('auto');
+    };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (menuOpen) setMenuOpen(false);
+      else if (floating) setMode('auto');
     };
     document.addEventListener('mousedown', handleDown);
-    return () => document.removeEventListener('mousedown', handleDown);
-  }, [menuOpen, mode, setMode]);
-
-  useEffect(() => {
-    const changes = (gitSummary?.additions || 0) + (gitSummary?.deletions || 0);
-    const workspaceKey = `${selectedWorkspacePath}::${gitSummary?.branch || ''}`;
-    const prev = prevGitChangesRef.current;
-    prevGitChangesRef.current = { sessionId: activeSessionId, workspaceKey, changes };
-    // Never auto-expand due to switching sessions or workspaces — only when new
-    // git changes arrive inside the same active conversation & workspace.
-    if (prev.sessionId !== activeSessionId || prev.workspaceKey !== workspaceKey) {
-      return;
-    }
-    if (autoExpand && mode === 'mini' && changes > prev.changes) {
-      setMode('auto');
-    }
-  }, [activeSessionId, selectedWorkspacePath, gitSummary?.branch, gitSummary?.additions, gitSummary?.deletions, autoExpand, mode, setMode]);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleDown);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [menuOpen, floating, setMode]);
 
   if (!activeSessionId || !(hasGit || hasGoal || hasProgress || hasTerminals || hasAgents || hasPlugins)) return null;
 
@@ -563,27 +485,20 @@ export function ConversationStatusPanel({
         ref={panelRef}
         data-testid="conversation-status-panel"
         data-display-mode={mode}
-        data-state={effectiveMode === 'mini' ? 'collapsed' : 'expanded'}
+        data-state={expanded ? 'expanded' : 'collapsed'}
         className={`pointer-events-auto relative flex-col overflow-hidden rounded-2xl border border-border bg-popover text-foreground shadow-md transition-[background-color,box-shadow] duration-200 ease-out ${
-          effectiveMode === 'mini'
-            ? 'inline-flex max-h-8.5 w-max max-w-[min(20rem,calc(100cqw-2rem))]'
-            : effectiveMode === 'panel'
-              ? 'nex-popover-down flex max-h-[min(74dvh,38rem)] w-80 max-w-[calc(100cqw-2rem)]'
-              : 'inline-flex max-h-8.5 w-max max-w-[min(20rem,calc(100cqw-2rem))] @min-[1280px]/conversation:flex @min-[1280px]/conversation:max-h-[min(74dvh,38rem)] @min-[1280px]/conversation:w-80'
-        }`}
+          expanded
+            ? 'flex max-h-[min(74dvh,38rem)] w-80 max-w-[calc(100cqw-2rem)]'
+            : 'inline-flex max-h-8.5 w-max max-w-[min(20rem,calc(100cqw-2rem))]'
+        } ${floating ? 'nex-popover-down' : ''}`}
       >
-        {/* Mini capsule trigger: shown in 'mini' mode or below 1280px in 'auto' mode */}
         <button
           type="button"
           data-testid="status-panel-mini"
           onClick={() => setMode('panel')}
-          title={formatMsg(locale, 'chat.statusPanel.autoExpand')}
+          title={formatMsg(locale, 'chat.statusPanel.expand')}
           className={`group h-8 items-center gap-2 px-3 text-ui-sm text-foreground transition-colors hover:bg-surface-hover ${
-            effectiveMode === 'mini'
-              ? 'flex'
-              : effectiveMode === 'panel'
-                ? 'hidden'
-                : 'flex @min-[1280px]/conversation:hidden'
+            expanded ? 'hidden' : 'flex'
           }`}
         >
           <span className="relative size-3.5 shrink-0">
@@ -630,22 +545,13 @@ export function ConversationStatusPanel({
           <ChevronDown className="size-3.5 shrink-0 text-foreground-subtlest" />
         </button>
 
-        {/* Expanded panel shell: shown in 'panel' mode or >= 1280px in 'auto' mode */}
-        <div
-          className={
-            effectiveMode === 'mini'
-              ? 'hidden'
-              : effectiveMode === 'panel'
-                ? 'flex min-h-0 flex-1 flex-col'
-                : 'hidden min-h-0 flex-1 flex-col @min-[1280px]/conversation:flex'
-          }
-        >
+        <div className={expanded ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
           {/* Sticky top-right control overlay */}
           <div className="relative">
             <div className="absolute right-3 top-3 z-10 flex items-center gap-0.5" ref={menuRef}>
               <button
                 type="button"
-                title={formatMsg(locale, 'chat.statusPanel.autoExpand')}
+                title={formatMsg(locale, 'chat.statusPanel.modeAuto')}
                 onClick={() => setMenuOpen((v) => !v)}
                 className="flex size-6 items-center justify-center rounded-md text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
               >
@@ -676,17 +582,6 @@ export function ConversationStatusPanel({
                   >
                     <span>{formatMsg(locale, 'chat.statusPanel.modeAuto')}</span>
                     {mode === 'auto' && <Check className="size-3.5 text-success" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAutoExpand((v) => !v);
-                      setMenuOpen(false);
-                    }}
-                    className="flex h-7 w-full items-center justify-between rounded-md px-2 text-left text-ui-sm text-foreground hover:bg-menu-hover"
-                  >
-                    <span>{formatMsg(locale, 'chat.statusPanel.autoExpand')}</span>
-                    <span className="font-mono text-ui-xs text-foreground-subtlest">{autoExpand ? 'ON' : 'OFF'}</span>
                   </button>
                   <button
                     type="button"
