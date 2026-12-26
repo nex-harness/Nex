@@ -303,6 +303,146 @@ func PruneOldToolImages(msgs []ai.Message, keepLast int) ([]ai.Message, int) {
 	return out, pruned
 }
 
+func appendPlaceholderBlock(blocks []ai.ContentBlock, placeholder string) []ai.ContentBlock {
+	if len(blocks) > 0 && blocks[len(blocks)-1].Type == ai.BlockText && !strings.HasSuffix(blocks[len(blocks)-1].Text, "\n") && blocks[len(blocks)-1].Text != "" {
+		placeholder = "\n" + placeholder
+	}
+	return append(blocks, ai.TextBlock(placeholder))
+}
+
+// SanitizeInvalidImages validates every BlockImage across msgs, normalizing mismatched
+// MIME types (e.g. JPEG bytes mislabeled as image/png) and replacing corrupted or
+// non-image payloads (such as an HTML 404 page saved as .png) with compact text notes.
+// This prevents poisoned historical messages from causing permanent upstream HTTP 400 loops.
+func SanitizeInvalidImages(msgs []ai.Message) ([]ai.Message, int) {
+	var out []ai.Message
+	removed := 0
+
+	for i := range msgs {
+		m := msgs[i]
+		hasImg := false
+		for _, b := range m.Content {
+			if b.Type == ai.BlockImage {
+				hasImg = true
+				break
+			}
+		}
+		if !hasImg {
+			continue
+		}
+
+		var nextBlocks []ai.ContentBlock
+		for j, b := range m.Content {
+			if b.Type != ai.BlockImage {
+				if nextBlocks != nil {
+					nextBlocks = append(nextBlocks, b)
+				}
+				continue
+			}
+			normMime, normURL, err := ai.ValidateImageBlock(b)
+			if err != nil {
+				if nextBlocks == nil {
+					nextBlocks = make([]ai.ContentBlock, 0, len(m.Content))
+					nextBlocks = append(nextBlocks, m.Content[:j]...)
+				}
+				nextBlocks = appendPlaceholderBlock(nextBlocks, fmt.Sprintf("[Invalid or unsupported image omitted: %s]", err.Error()))
+				removed++
+				continue
+			}
+			if (normMime != "" && normMime != b.MimeType) || normURL != b.ImageURL {
+				if nextBlocks == nil {
+					nextBlocks = make([]ai.ContentBlock, 0, len(m.Content))
+					nextBlocks = append(nextBlocks, m.Content[:j]...)
+				}
+				fixed := b
+				if normMime != "" {
+					fixed.MimeType = normMime
+				}
+				fixed.ImageURL = normURL
+				nextBlocks = append(nextBlocks, fixed)
+				continue
+			}
+			if nextBlocks != nil {
+				nextBlocks = append(nextBlocks, b)
+			}
+		}
+		if nextBlocks != nil {
+			if out == nil {
+				out = make([]ai.Message, len(msgs))
+				copy(out, msgs)
+			}
+			m.Content = nextBlocks
+			out[i] = m
+		}
+	}
+
+	if out == nil {
+		return msgs, 0
+	}
+	return out, removed
+}
+
+// StripImages replaces BlockImage payloads with placeholder text. When toolOnly is true,
+// only RoleToolResult images are stripped (preserving user-uploaded image attachments).
+func StripImages(msgs []ai.Message, toolOnly bool, placeholder string) ([]ai.Message, int) {
+	if placeholder == "" {
+		placeholder = "[Image omitted]"
+	}
+	var out []ai.Message
+	stripped := 0
+	for i := range msgs {
+		m := msgs[i]
+		if toolOnly && m.Role != ai.RoleToolResult {
+			continue
+		}
+		hasImg := false
+		for _, b := range m.Content {
+			if b.Type == ai.BlockImage {
+				hasImg = true
+				break
+			}
+		}
+		if !hasImg {
+			continue
+		}
+		if out == nil {
+			out = make([]ai.Message, len(msgs))
+			copy(out, msgs)
+		}
+		nextBlocks := make([]ai.ContentBlock, 0, len(m.Content))
+		for _, b := range m.Content {
+			if b.Type == ai.BlockImage {
+				nextBlocks = appendPlaceholderBlock(nextBlocks, placeholder)
+				stripped++
+			} else {
+				nextBlocks = append(nextBlocks, b)
+			}
+		}
+		m.Content = nextBlocks
+		out[i] = m
+	}
+	if out == nil {
+		return msgs, 0
+	}
+	return out, stripped
+}
+
+// HasImageBlocks reports whether msgs contains at least one BlockImage (or at least one
+// RoleToolResult BlockImage when toolOnly is true).
+func HasImageBlocks(msgs []ai.Message, toolOnly bool) bool {
+	for i := range msgs {
+		if toolOnly && msgs[i].Role != ai.RoleToolResult {
+			continue
+		}
+		for _, b := range msgs[i].Content {
+			if b.Type == ai.BlockImage {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // findCompactionSplitIndex finds an index splitIdx such that msgs[:splitIdx] is summarized
 // and msgs[splitIdx:] is kept verbatim, WITHOUT ever splitting an assistant(tool_call)
 // message from its immediately following RoleToolResult messages.
@@ -388,7 +528,7 @@ func CompactMessages(
 	}
 
 	prefix := msgs[:splitIdx]
-	tail := msgs[splitIdx:]
+	tail, _ := SanitizeInvalidImages(msgs[splitIdx:])
 
 	transcript := renderTranscriptForCompaction(prefix, 48*1024)
 	var summary string

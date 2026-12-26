@@ -1,9 +1,13 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +15,17 @@ import (
 
 	"github.com/nex-harness/nex/pkg/ai"
 )
+
+func makeValidPNGBytes(t *testing.T, r, g, b uint8) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	img.Set(0, 0, color.RGBA{R: r, G: g, B: b, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
 
 type stubImageProvider struct {
 	lastReq *ai.ImageRequest
@@ -24,12 +39,14 @@ func (s *stubImageProvider) GenerateImages(_ context.Context, req *ai.ImageReque
 
 func TestGenerateImageToolSavesAndReturnsInlineBlock(t *testing.T) {
 	dir := t.TempDir()
+	refPNG := makeValidPNGBytes(t, 10, 20, 30)
 	refPath := filepath.Join(dir, "ref.png")
-	if err := os.WriteFile(refPath, []byte("fake-ref-png"), 0o600); err != nil {
+	if err := os.WriteFile(refPath, refPNG, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	outImgB64 := base64.StdEncoding.EncodeToString([]byte("generated-png-bytes"))
+	outPNG := makeValidPNGBytes(t, 200, 50, 10)
+	outImgB64 := base64.StdEncoding.EncodeToString(outPNG)
 	stub := &stubImageProvider{
 		resp: &ai.ImageResponse{
 			Provider:   "openrouter",
@@ -74,11 +91,25 @@ func TestGenerateImageToolSavesAndReturnsInlineBlock(t *testing.T) {
 	if readErr != nil {
 		t.Fatalf("expected saved file at %s: %v", savedPath, readErr)
 	}
-	if string(data) != "generated-png-bytes" {
-		t.Fatalf("unexpected saved bytes: %q", string(data))
+	if !bytes.Equal(data, outPNG) {
+		t.Fatalf("unexpected saved bytes: got %d bytes, want %d bytes", len(data), len(outPNG))
 	}
 	if !strings.Contains(res.Output, savedPath) {
 		t.Fatalf("expected output to mention saved path, got: %s", res.Output)
+	}
+
+	// Invalid reference image (HTML saved as .png) must be rejected cleanly
+	badRef := filepath.Join(dir, "bad_ref.png")
+	if err := os.WriteFile(badRef, []byte("<!doctype html><html>404</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badArgs, _ := json.Marshal(map[string]any{
+		"prompt":           "edit this",
+		"reference_images": []string{"bad_ref.png"},
+	})
+	badRes, err := tool.Execute(context.Background(), dir, badArgs, nil)
+	if err != nil || !badRes.IsError || !strings.Contains(badRes.Output, "invalid reference image") {
+		t.Fatalf("expected invalid reference image error, got err=%v res=%+v", err, badRes)
 	}
 }
 

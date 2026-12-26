@@ -50,6 +50,45 @@ func IsContextOverflowError(err error) bool {
 	return false
 }
 
+// IsUnsupportedImageError reports whether an LLM provider rejected one or more
+// image blocks in the request (corrupted/truncated payload, unsupported format,
+// oversized dimensions, or a text-only model rejecting multimodal input).
+func IsUnsupportedImageError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	indicators := []string{
+		"unsupported image",
+		"invalid image",
+		"invalid_image",
+		"image_parse_error",
+		"could not process image",
+		"unable to decode image",
+		"not a valid image",
+		"image format not supported",
+		"unsupported image format",
+		"invalid image format",
+		"does not support image",
+		"does not support vision",
+		"vision is not supported",
+		"multimodal input is not supported",
+		"image exceeds",
+		"image is too large",
+		"image too large",
+	}
+	for _, needle := range indicators {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	if (strings.Contains(msg, "input_image") || strings.Contains(msg, "image_url")) &&
+		(strings.Contains(msg, "not supported") || strings.Contains(msg, "unsupported") || strings.Contains(msg, "invalid")) {
+		return true
+	}
+	return false
+}
+
 // IsRetryableProviderError reports whether a provider stream error is transient
 // (rate limits, server overload, 5xx, network hiccups) and safe to retry with backoff.
 func IsRetryableProviderError(err error) bool {
@@ -62,7 +101,7 @@ func IsRetryableProviderError(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
-	if IsContextOverflowError(err) {
+	if IsContextOverflowError(err) || IsUnsupportedImageError(err) {
 		return false
 	}
 	msg := strings.ToLower(err.Error())

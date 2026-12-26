@@ -167,7 +167,10 @@ func (t *GenerateImageTool) Execute(ctx context.Context, workDir string, rawArgs
 		if readErr != nil {
 			return Result{Output: fmt.Sprintf("read reference image %q: %v", ref, readErr), IsError: true}, nil
 		}
-		mime := detectImageMimeForGen(abs, raw)
+		mime, vErr := ai.ValidateImageBytes(raw)
+		if vErr != nil {
+			return Result{Output: fmt.Sprintf("invalid reference image %q: %v", ref, vErr), IsError: true}, nil
+		}
 		inputBlocks = append(inputBlocks, ai.ImageBase64Block(mime, base64.StdEncoding.EncodeToString(raw)))
 	}
 
@@ -202,16 +205,25 @@ func (t *GenerateImageTool) Execute(ctx context.Context, workDir string, rawArgs
 			}
 		case ai.BlockImage:
 			imgIdx++
-			extraBlocks = append(extraBlocks, blk)
 			if blk.DataB64 != "" {
-				rawImg, decErr := base64.StdEncoding.DecodeString(blk.DataB64)
+				rawImg, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(blk.DataB64))
 				if decErr == nil {
+					if validMime, vErr := ai.ValidateImageBytes(rawImg); vErr == nil {
+						blk.MimeType = validMime
+						extraBlocks = append(extraBlocks, blk)
+					}
 					dst := chooseImageSavePath(workDir, args.SavePath, imgIdx, blk.MimeType)
 					if mkErr := os.MkdirAll(filepath.Dir(dst), 0o755); mkErr == nil {
 						if wErr := os.WriteFile(dst, rawImg, 0o600); wErr == nil {
 							savedPaths = append(savedPaths, dst)
 						}
 					}
+				}
+			} else if blk.ImageURL != "" {
+				if validMime, normURL, vErr := ai.ValidateImageBlock(blk); vErr == nil {
+					blk.MimeType = validMime
+					blk.ImageURL = normURL
+					extraBlocks = append(extraBlocks, blk)
 				}
 			}
 		}
@@ -264,21 +276,4 @@ func chooseImageSavePath(workDir, requested string, idx int, mime string) string
 		baseDir = filepath.Join(workDir, ".nex", "generated")
 	}
 	return filepath.Join(baseDir, fmt.Sprintf("img-%d-%d%s", time.Now().UnixMilli(), idx, ext))
-}
-
-func detectImageMimeForGen(path string, raw []byte) string {
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".jpg", ".jpeg":
-		return "image/jpeg"
-	case ".webp":
-		return "image/webp"
-	case ".gif":
-		return "image/gif"
-	case ".png":
-		return "image/png"
-	}
-	if len(raw) >= 3 && raw[0] == 0xFF && raw[1] == 0xD8 && raw[2] == 0xFF {
-		return "image/jpeg"
-	}
-	return "image/png"
 }

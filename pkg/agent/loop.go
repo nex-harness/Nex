@@ -575,6 +575,7 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 		var reqBaseMsgCount int
 		gotDoneEvent := false
 		compactedOnOverflow := false
+		imageStripStage := 0 // 0=normal(prune+sanitize), 1=strip tool images, 2=strip all images
 		steeredMidStream := false
 		hookContinued := false
 
@@ -586,7 +587,16 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 			l.mu.Unlock()
 			reqBaseMsgCount = len(reqMsgs)
 
-			reqMsgs, _ = PruneOldToolImages(reqMsgs, 3)
+			switch imageStripStage {
+			case 0:
+				reqMsgs, _ = PruneOldToolImages(reqMsgs, 3)
+				reqMsgs, _ = SanitizeInvalidImages(reqMsgs)
+			case 1:
+				reqMsgs, _ = StripImages(reqMsgs, true, "[Tool image omitted because the provider rejected it as invalid or unsupported]")
+				reqMsgs, _ = SanitizeInvalidImages(reqMsgs)
+			default:
+				reqMsgs, _ = StripImages(reqMsgs, false, "[Image omitted because the provider rejected it as invalid or unsupported]")
+			}
 
 			if l.cfg.Hooks != nil {
 				modified, err := l.cfg.Hooks.OnContextBuild(ctx, reqMsgs)
@@ -768,6 +778,19 @@ func (l *Loop) Run(ctx context.Context, promptMsg *ai.Message) (lastAssistant *a
 			if !compactedOnOverflow && !l.cfg.DisableAutoCompact && IsContextOverflowError(streamErr) {
 				compactedOnOverflow = true
 				if l.forceCompact(ctx, turnNo, "context_overflow", activeSections) {
+					continue attemptTurn
+				}
+			}
+
+			// Unsupported/corrupted image auto-recovery: first strip tool images (preserving
+			// user attachments), then if still rejected strip all remaining images and retry.
+			if !emittedAnyDelta && IsUnsupportedImageError(streamErr) {
+				if imageStripStage == 0 && HasImageBlocks(req.Messages, true) {
+					imageStripStage = 1
+					continue attemptTurn
+				}
+				if imageStripStage < 2 && HasImageBlocks(req.Messages, false) {
+					imageStripStage = 2
 					continue attemptTurn
 				}
 			}

@@ -56,30 +56,37 @@ func (t *ReadTool) Definition() ai.ToolDefinition {
 	}
 }
 
-func detectImageMime(path string, data []byte) string {
-	ext := strings.ToLower(filepath.Ext(path))
-	switch {
-	case len(data) >= 8 && bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}):
-		return "image/png"
-	case len(data) >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff:
-		return "image/jpeg"
-	case len(data) >= 6 && (bytes.Equal(data[:6], []byte("GIF87a")) || bytes.Equal(data[:6], []byte("GIF89a"))):
-		return "image/gif"
-	case len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
-		return "image/webp"
-	}
-	switch ext {
-	case ".png":
-		return "image/png"
-	case ".jpg", ".jpeg":
-		return "image/jpeg"
-	case ".gif":
-		return "image/gif"
-	case ".webp":
-		return "image/webp"
+func isImageExtension(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+		return true
 	default:
+		return false
+	}
+}
+
+func previewTextHeader(header []byte) string {
+	if len(header) == 0 || isBinaryBytes(header) {
 		return ""
 	}
+	trimmed := bytes.TrimSpace(header)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	if len(trimmed) > 120 {
+		n := 120
+		for n > 0 && !utf8.RuneStart(trimmed[n]) {
+			n--
+		}
+		trimmed = trimmed[:n]
+	}
+	s := strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		return r
+	}, string(trimmed))
+	return strings.TrimSpace(s)
 }
 
 func isBinaryBytes(data []byte) bool {
@@ -125,7 +132,17 @@ func (t *ReadTool) Execute(ctx context.Context, workDir string, rawArgs json.Raw
 	if err != nil && err != io.EOF {
 		return Result{}, err
 	}
-	mime := detectImageMime(absPath, header)
+	mime := ai.DetectImageMIME(header)
+	if mime == "" && isImageExtension(absPath) {
+		ext := strings.ToLower(filepath.Ext(absPath))
+		if info.Size() == 0 {
+			return Result{Output: fmt.Sprintf("cannot read %s as image: file has %s extension but is empty (0 bytes)", args.FilePath, ext), IsError: true}, nil
+		}
+		if preview := previewTextHeader(header); preview != "" {
+			return Result{Output: fmt.Sprintf("cannot read %s as image: file has %s extension but is not a valid PNG/JPEG/GIF/WEBP image (starts with text %q, %d bytes)", args.FilePath, ext, preview, info.Size()), IsError: true}, nil
+		}
+		return Result{Output: fmt.Sprintf("cannot read %s as image: file has %s extension but is not a valid PNG/JPEG/GIF/WEBP image (%d bytes)", args.FilePath, ext, info.Size()), IsError: true}, nil
+	}
 	if mime == "" && !isPDFFile(absPath, header) {
 		if isBinaryBytes(header) {
 			return Result{Output: fmt.Sprintf("cannot read binary file %s (%d bytes)", args.FilePath, info.Size()), IsError: true}, nil
@@ -145,10 +162,14 @@ func (t *ReadTool) Execute(ctx context.Context, workDir string, rawArgs json.Raw
 	}
 	t.tracker.RecordRead(absPath, info)
 	if mime != "" {
+		validMime, vErr := ai.ValidateImageBytes(raw)
+		if vErr != nil {
+			return Result{Output: fmt.Sprintf("cannot read %s as image: %v (%d bytes)", args.FilePath, vErr, len(raw)), IsError: true}, nil
+		}
 		b64 := base64.StdEncoding.EncodeToString(raw)
 		return Result{
-			Output:      fmt.Sprintf("Read image %s (%s, %d bytes)", args.FilePath, mime, len(raw)),
-			ExtraBlocks: []ai.ContentBlock{ai.ImageBase64Block(mime, b64)},
+			Output:      fmt.Sprintf("Read image %s (%s, %d bytes)", args.FilePath, validMime, len(raw)),
+			ExtraBlocks: []ai.ContentBlock{ai.ImageBase64Block(validMime, b64)},
 		}, nil
 	}
 

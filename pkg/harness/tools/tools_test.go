@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,10 +35,15 @@ func TestReadToolTextImageAndBinary(t *testing.T) {
 		t.Fatalf("unexpected sliced output:\n%s", res.Output)
 	}
 
-	// Minimal valid PNG header
-	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00, 0x00, 0x0d}
+	// Valid 1x1 PNG image
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	img.Set(0, 0, color.RGBA{R: 12, G: 34, B: 56, A: 255})
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
 	imgFile := filepath.Join(dir, "logo.png")
-	if err := os.WriteFile(imgFile, pngBytes, 0o644); err != nil {
+	if err := os.WriteFile(imgFile, pngBuf.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	imgRes, err := rt.Execute(context.Background(), dir, json.RawMessage(`{"file_path":"logo.png"}`), nil)
@@ -43,6 +52,53 @@ func TestReadToolTextImageAndBinary(t *testing.T) {
 	}
 	if len(imgRes.ExtraBlocks) != 1 || imgRes.ExtraBlocks[0].Type != ai.BlockImage || imgRes.ExtraBlocks[0].MimeType != "image/png" {
 		t.Fatalf("expected image block, got %+v", imgRes.ExtraBlocks)
+	}
+
+	// HTML error page saved with .png extension must NOT be emitted as BlockImage
+	htmlPng := filepath.Join(dir, "error_page.png")
+	if err := os.WriteFile(htmlPng, []byte("<!doctype html><html><title>404 Not Found</title></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	htmlRes, err := rt.Execute(context.Background(), dir, json.RawMessage(`{"file_path":"error_page.png"}`), nil)
+	if err != nil || !htmlRes.IsError || len(htmlRes.ExtraBlocks) != 0 {
+		t.Fatalf("expected error without ExtraBlocks for HTML saved as .png, got err=%v res=%+v", err, htmlRes)
+	}
+	if !strings.Contains(htmlRes.Output, "not a valid") || !strings.Contains(htmlRes.Output, "<!doctype html>") {
+		t.Fatalf("expected clear diagnostic with text preview, got: %s", htmlRes.Output)
+	}
+
+	// Truncated PNG (magic bytes only, corrupt IHDR) must also be rejected cleanly
+	truncPng := filepath.Join(dir, "truncated.png")
+	if err := os.WriteFile(truncPng, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00, 0x00, 0x0d}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	truncRes, err := rt.Execute(context.Background(), dir, json.RawMessage(`{"file_path":"truncated.png"}`), nil)
+	if err != nil || !truncRes.IsError || len(truncRes.ExtraBlocks) != 0 {
+		t.Fatalf("expected error without ExtraBlocks for truncated PNG, got err=%v res=%+v", err, truncRes)
+	}
+
+	// Empty .png file must be rejected cleanly
+	emptyPng := filepath.Join(dir, "empty.png")
+	if err := os.WriteFile(emptyPng, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	emptyRes, err := rt.Execute(context.Background(), dir, json.RawMessage(`{"file_path":"empty.png"}`), nil)
+	if err != nil || !emptyRes.IsError || len(emptyRes.ExtraBlocks) != 0 {
+		t.Fatalf("expected error without ExtraBlocks for empty .png, got err=%v res=%+v", err, emptyRes)
+	}
+
+	// Real JPEG bytes saved with .png extension must sniff as image/jpeg (not image/png)
+	var jpgBuf bytes.Buffer
+	if err := jpeg.Encode(&jpgBuf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	misnamed := filepath.Join(dir, "actually_jpg.png")
+	if err := os.WriteFile(misnamed, jpgBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	jpgRes, err := rt.Execute(context.Background(), dir, json.RawMessage(`{"file_path":"actually_jpg.png"}`), nil)
+	if err != nil || jpgRes.IsError || len(jpgRes.ExtraBlocks) != 1 || jpgRes.ExtraBlocks[0].MimeType != "image/jpeg" {
+		t.Fatalf("expected sniffed image/jpeg block, got err=%v res=%+v", err, jpgRes)
 	}
 
 	// Non-image binary file must be rejected cleanly
