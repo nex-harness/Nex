@@ -1549,6 +1549,40 @@ func TestDeleteAllArchivedSessionsEndpoint(t *testing.T) {
 	}
 }
 
+func TestCustomThemePreferences(t *testing.T) {
+	_, ts, st := newTestServer(t, http.DefaultClient)
+	const colors = `{"background":"#ffffff","sidebar":"#f4f5f7","surface":"#ffffff","foreground":"#18181b","secondary":"#454c59","accent":"#2256b5","selection":"#dee8fc","border":"#d7dbe3"}`
+	theme := `{"id":"custom-a","name":"Nex copy","light":` + colors + `,"dark":` + colors + `}`
+	put := func(data string, want int) {
+		t.Helper()
+		resp, err := http.Post(ts.URL+"/api/v1/preferences", "application/json", strings.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("got %s, want %d", resp.Status, want)
+		}
+	}
+	put(`{"interface_theme":"custom-a","custom_themes":[`+theme+`]}`, http.StatusOK)
+	put(`{"theme":"dark"}`, http.StatusOK)
+	for _, bad := range []string{
+		strings.Replace(theme, "custom-a", "classic", 1), theme + "," + theme,
+		strings.Replace(theme, "#ffffff", "url(test)", 1), strings.Replace(theme, colors, `{}`, 1),
+	} {
+		put(`{"custom_themes":[`+bad+`]}`, http.StatusBadRequest)
+	}
+	prefs, err := st.GetUserPreferences(context.Background())
+	if err != nil || len(prefs.CustomThemes) != 1 || prefs.CustomThemes[0].ID != prefs.InterfaceTheme || prefs.CustomThemes[0].Light["background"] != "#ffffff" {
+		t.Fatalf("custom theme not preserved: %v", err)
+	}
+	put(`{"custom_themes":[],"interface_theme":"classic"}`, http.StatusOK)
+	prefs, err = st.GetUserPreferences(context.Background())
+	if err != nil || len(prefs.CustomThemes) != 0 {
+		t.Fatalf("theme not removed: %v", err)
+	}
+}
+
 func TestInterfaceThemePreference(t *testing.T) {
 	_, ts, _ := newTestServer(t, http.DefaultClient)
 	req, err := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/preferences", strings.NewReader(`{"interface_theme":"paper","theme":"system","accent_color":"theme"}`))

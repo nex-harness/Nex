@@ -1,13 +1,6 @@
-import type { UserPreferences } from './types';
+import { paletteKeys, type InterfaceTheme, type Palette, type UserPreferences } from './types';
+export type { InterfaceTheme, Palette } from './types';
 
-export const paletteKeys = ['background', 'sidebar', 'surface', 'foreground', 'secondary', 'accent', 'selection', 'border'] as const;
-export type Palette = Record<typeof paletteKeys[number], string>;
-export interface InterfaceTheme {
-  id: string;
-  name: string;
-  light: Palette;
-  dark: Palette;
-}
 function palette(colors: string): Palette {
   const values = colors.split(' ');
   return Object.fromEntries(paletteKeys.map((k, i) => [k, '#' + values[i]])) as Palette;
@@ -35,8 +28,44 @@ export function minContrast(p: Palette) {
 export function isDarkMode(mode: UserPreferences['theme']) {
   return mode === 'dark' || (mode === 'system' && !!window.matchMedia?.('(prefers-color-scheme: dark)').matches);
 }
-export function themesFor(_prefs: UserPreferences): InterfaceTheme[] {
-  return builtins;
+export const maxCustomThemes = 32;
+export const maxThemeBytes = 16 * 1024;
+
+export function validThemeName(name: unknown): name is string {
+  return typeof name === 'string' && !!name.trim() && Array.from(name).length <= 64 && !/\p{Cc}/u.test(name);
+}
+
+function validPalette(p: unknown): p is Palette {
+  if (!p || typeof p !== 'object' || Object.keys(p).length !== paletteKeys.length) return false;
+  return paletteKeys.every(k => {
+    const color = (p as Palette)[k];
+    return typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color);
+  });
+}
+
+// Files cannot supply a local identity, CSS declarations or executable content.
+export function importTheme(json: string): InterfaceTheme {
+  if (new TextEncoder().encode(json).length > maxThemeBytes) throw new Error('Oversize theme');
+  const t = JSON.parse(json);
+  if (!validThemeName(t?.name) || !validPalette(t.light) || !validPalette(t.dark)) throw new Error('Invalid theme');
+  return { id: newThemeId(), name: t.name.trim(), light: t.light, dark: t.dark };
+}
+
+export function newThemeId() {
+  const random = crypto.getRandomValues(new Uint32Array(4));
+  return 'custom-' + Array.from(random, n => n.toString(16).padStart(8, '0')).join('');
+}
+
+export function readableTheme(t: InterfaceTheme) {
+  return minContrast(t.light) >= 4.5 && minContrast(t.dark) >= 4.5;
+}
+
+export function themesFor(prefs: UserPreferences): InterfaceTheme[] {
+  if (!Array.isArray(prefs.custom_themes)) return builtins;
+  const custom = prefs.custom_themes.slice(0, maxCustomThemes).filter(t =>
+    /^custom-[a-z0-9-]{1,64}$/.test(t?.id) && validThemeName(t.name) &&
+    validPalette(t.light) && validPalette(t.dark) && readableTheme(t));
+  return [...builtins, ...custom];
 }
 export function currentTheme(prefs: UserPreferences) {
   return themesFor(prefs).find(t => t.id === prefs.interface_theme) || builtins[0];

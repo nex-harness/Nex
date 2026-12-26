@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNexStore } from '../core/store';
+import { ThemeStudio } from './ThemeStudio';
 import { currentTheme, isDarkMode, themesFor } from '../core/interfaceThemes';
 import { formatMsg } from '../i18n/messages';
 import type { UserPreferences } from '../core/types';
@@ -8,6 +9,7 @@ export type SaveTheme = (patch: Partial<UserPreferences>) => Promise<boolean>;
 export function ThemePicker({ save }: { save: SaveTheme }) {
   const prefs = useNexStore(s => s.preferences);
   const locale = useNexStore(s => s.locale);
+  const activeId = currentTheme(prefs).id;
   const [dark, setDark] = useState(() => isDarkMode(prefs.theme));
   useEffect(() => {
     const sync = () => setDark(document.documentElement.classList.contains('dark'));
@@ -21,7 +23,7 @@ export function ThemePicker({ save }: { save: SaveTheme }) {
       <div className="grid grid-cols-[repeat(auto-fit,minmax(130px,1fr))] gap-3">
         {themesFor(prefs).map(t => {
           const p = dark ? t.dark : t.light;
-          const active = currentTheme(prefs).id === t.id;
+          const active = activeId === t.id;
           return <button key={t.id} type="button" aria-pressed={active} data-testid={`theme-card-${t.id}`}
             onClick={() => void save({ interface_theme: t.id })}
             className={`rounded-xl border p-2 text-left ${active ? 'border-accent bg-accent-soft' : 'border-border hover:border-border-hover'}`}>
@@ -42,6 +44,7 @@ export function ThemePicker({ save }: { save: SaveTheme }) {
           </button>;
         })}
       </div>
+      <ThemeStudio save={save} />
       <label className="flex flex-wrap items-center justify-between gap-2 pt-3 text-ui-sm">
         {formatMsg(locale, 'skins.code')}
         <select data-testid="code-theme" className="rounded-md border border-border bg-input px-2 py-1"

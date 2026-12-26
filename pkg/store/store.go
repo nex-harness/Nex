@@ -206,6 +206,7 @@ type ICEServerRecord struct {
 type UserPreferences struct {
 	Theme                        string                      `json:"theme"` // "dark" | "light" | "system"
 	InterfaceTheme               string                      `json:"interface_theme,omitempty"`
+	CustomThemes                 CustomThemes                `json:"custom_themes,omitempty"`
 	AccentColor                  string                      `json:"accent_color,omitempty"`                  // "cobalt" | "indigo" | "emerald" | "amber" | "rose" | "graphite"
 	CodeTheme                    string                      `json:"code_theme"`                              // e.g. "github-dark"
 	TerminalTheme                string                      `json:"terminal_theme,omitempty"`                // e.g. "nex-dark" | "tokyo-night" | "dracula"
