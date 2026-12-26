@@ -297,9 +297,14 @@ body,
   -webkit-font-smoothing: antialiased;
 }
 
-*:focus,
-*:focus-visible {
-  outline: none;
+@layer base {
+  :focus:not(:focus-visible) { outline: none; }
+}
+
+/* Keep keyboard focus visible even in clipped or scrollable panels. */
+:is(button, a[href], [role="button"], [role="tab"], [role="menuitem"], [tabindex="0"], input, textarea, select):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
 }
 
 code,

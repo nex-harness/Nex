@@ -1,3 +1,4 @@
+import { isMacOSPlatform } from '../core/shortcuts';
 import { formatMsg, formatRelativeTimeShort } from '../i18n/messages';
 import {
   Activity,
@@ -289,7 +290,7 @@ export function CommandPaletteModal() {
         section: 'command',
         title: formatMsg(locale, 'sidebar.newTask'),
         subtitle: formatMsg(locale, 'palette.startAFreshConversationDraft'),
-        shortcut: '⌘N',
+        shortcut: isMacOSPlatform() ? '⌘N' : undefined,
         keywords: 'new task session chat 新建 任务 对话',
         icon: CirclePlus,
         onSelect: closeAnd(() => startNewSession()),

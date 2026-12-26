@@ -1,3 +1,4 @@
+import { isMacOSPlatform } from '../core/shortcuts';
 import {
   AlertCircle,
   AlertTriangle,
@@ -111,14 +112,6 @@ import {
 } from './turnTimeline';
 import { VoiceInputButton } from './VoiceInputButton';
 import { WorktreeDraftBar, WorktreeHeaderControl } from './WorktreeControls';
-
-function isMacOSPlatform(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const platform = (navigator.platform || '').toLowerCase();
-  if (platform) return platform.includes('mac');
-  const ua = (navigator.userAgent || '').toLowerCase();
-  return ua.includes('macintosh') || ua.includes('mac os x') || ua.includes('darwin');
-}
 
 function getGreetingKey(hour: number): MessageKey {
   if (hour >= 5 && hour < 9) return 'chat.empty.greeting.morningEarly';

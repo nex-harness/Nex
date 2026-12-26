@@ -1,3 +1,4 @@
+import { isMacOSPlatform } from '../core/shortcuts';
 import {
   Activity,
   Archive,
@@ -596,7 +597,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
         key={sess.id}
         data-testid={`session-row-${sess.id}`}
         onClick={() => handleSelectSession(sess.id)}
-        className={`group relative flex cursor-pointer justify-between gap-2 rounded-lg pr-2 transition-colors ${
+        className={`group relative flex cursor-pointer justify-between gap-2 overflow-hidden rounded-lg pr-2 transition-colors ${
           hasSubLine ? 'items-start py-1.5' : 'h-8.5 items-center'
         } ${indent ? 'pl-4.5' : 'pl-2.5'} ${rowSurfaceClass}`}
       >
@@ -609,7 +610,13 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
             <SessionStatusDot sessionId={sess.id} status={sess.status} />
           </span>
         )}
-        <span className={`flex min-w-0 flex-1 gap-1.5 ${hasSubLine ? 'items-start' : 'items-center'}`}>
+        <button
+          type="button"
+          aria-current={active ? 'true' : undefined}
+          className={`flex min-w-0 flex-1 gap-1.5 rounded-md text-left ${
+            hasSubLine ? 'items-start' : 'items-center'
+          }`}
+        >
           {!indent && (
             <span className={hasSubLine ? 'mt-[5px] flex shrink-0 items-center' : 'flex shrink-0 items-center'}>
               <SessionStatusDot sessionId={sess.id} status={sess.status} />
@@ -647,20 +654,28 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
               </span>
             )}
           </span>
-        </span>
+        </button>
 
         <span
-          className={`flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-foreground-subtlest ${
+          className={`flex min-w-0 items-center gap-1.5 overflow-hidden text-[11px] tabular-nums text-foreground-subtlest ${
             hasSubLine ? 'mt-[2px]' : ''
           }`}
         >
           {indicator === 'awaiting' && (
-            <span className="rounded bg-warning-surface px-1.5 py-0.5 text-[11px] font-medium leading-none text-warning-surface-fg group-hover:hidden">
+            <span
+              data-testid={`session-status-badge-${sess.id}`}
+              data-status="awaiting"
+              className="min-w-0 truncate rounded bg-warning-surface px-1.5 py-0.5 text-[11px] font-medium leading-none text-warning-surface-fg"
+            >
               {formatMsg(locale, 'sidebar.statusAwaiting')}
             </span>
           )}
           {indicator === 'error' && (
-            <span className="rounded bg-destructive-surface px-1.5 py-0.5 text-[11px] font-medium leading-none text-destructive-surface-fg group-hover:hidden">
+            <span
+              data-testid={`session-status-badge-${sess.id}`}
+              data-status="error"
+              className="min-w-0 truncate rounded bg-destructive-surface px-1.5 py-0.5 text-[11px] font-medium leading-none text-destructive-surface-fg"
+            >
               {formatMsg(locale, 'sidebar.statusError')}
             </span>
           )}
@@ -685,13 +700,13 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
             </button>
           )}
           {indicator !== 'awaiting' && indicator !== 'error' && (
-            <span className="group-hover:hidden">
+            <span className="group-hover:hidden group-focus-within:hidden pointer-coarse:hidden">
               {formatRelativeTimeShort(sess.last_active_at || sess.updated_at, locale)}
             </span>
           )}
         </span>
 
-        <div className={`hidden shrink-0 items-center gap-0.5 group-hover:flex ${hasSubLine ? 'mt-[1px]' : ''}`}>
+        <div className={`hidden shrink-0 items-center gap-0.5 group-hover:flex group-focus-within:flex pointer-coarse:flex ${hasSubLine ? 'mt-[1px]' : ''}`}>
           <button
             type="button"
             title={formatMsg(locale, pinned ? 'taskList.unpin' : 'taskList.pin')}
@@ -754,34 +769,34 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
         onClick={() => handleSelectSession(sess.id)}
         className={`group relative flex h-8.5 cursor-pointer items-center justify-between gap-2 rounded-lg px-2 transition-colors ${rowSurfaceClass}`}
       >
-        <span className="flex min-w-0 flex-1 items-center gap-2">
+        <button type="button" aria-current={active ? 'true' : undefined} className="flex rounded-md text-left min-w-0 flex-1 items-center gap-2">
           <span className="flex size-4 shrink-0 items-center justify-center">
             <PinnedLeadingSlot sessionId={sess.id} status={sess.status} />
           </span>
           <span className={`min-w-0 flex-1 truncate text-ui-caption ${titleWeight}`} title={sess.title}>
             {sess.title}
           </span>
-        </span>
+        </button>
 
         <span className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-foreground-subtlest">
           {indicator === 'awaiting' && (
-            <span className="rounded bg-warning-surface px-1.5 py-0.5 text-[11px] font-medium leading-none text-warning-surface-fg group-hover:hidden">
+            <span className="rounded bg-warning-surface px-1.5 py-0.5 text-[11px] font-medium leading-none text-warning-surface-fg">
               {formatMsg(locale, 'sidebar.statusAwaiting')}
             </span>
           )}
           {indicator === 'error' && (
-            <span className="rounded bg-destructive-surface px-1.5 py-0.5 text-[11px] font-medium leading-none text-destructive-surface-fg group-hover:hidden">
+            <span className="rounded bg-destructive-surface px-1.5 py-0.5 text-[11px] font-medium leading-none text-destructive-surface-fg">
               {formatMsg(locale, 'sidebar.statusError')}
             </span>
           )}
           {indicator !== 'awaiting' && indicator !== 'error' && (
-            <span className="group-hover:hidden">
+            <span className="group-hover:hidden group-focus-within:hidden pointer-coarse:hidden">
               {formatRelativeTimeShort(sess.last_active_at || sess.updated_at, locale)}
             </span>
           )}
         </span>
 
-        <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
+        <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex group-focus-within:flex pointer-coarse:flex">
           <button
             type="button"
             data-testid={`session-unpin-${sess.id}`}
@@ -869,7 +884,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
             resetGroupVisibleCount();
           }}
         >
-          <span className="flex min-w-0 flex-1 items-center gap-1.5 text-ui-base font-medium text-foreground">
+          <button type="button" aria-expanded={expanded} className="flex rounded-md text-left min-w-0 flex-1 items-center gap-1.5 text-ui-base font-medium text-foreground">
             <ChevronRight
               className={`size-3.5 shrink-0 text-foreground-subtlest transition-transform duration-150 ${
                 expanded ? 'rotate-90' : ''
@@ -905,7 +920,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
                 <span className="truncate">{group.runnerName}</span>
               </span>
             )}
-          </span>
+          </button>
           <div className="flex shrink-0 items-center gap-1">
             {(() => {
               const wtCount = worktrees.filter(
@@ -927,7 +942,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
                   className={`inline-flex h-5 shrink-0 items-center gap-0.5 rounded px-1 font-mono text-[11px] font-normal transition-colors ${
                     wtCount > 0
                       ? 'text-foreground-subtlest hover:bg-selected hover:text-foreground'
-                      : 'hidden text-foreground-subtlest hover:bg-selected hover:text-foreground group-hover:inline-flex'
+                      : 'hidden text-foreground-subtlest hover:bg-selected hover:text-foreground group-hover:inline-flex group-focus-within:inline-flex pointer-coarse:inline-flex'
                   }`}
                 >
                   <GitBranch className="size-3 shrink-0 dark:opacity-75" />
@@ -938,7 +953,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
             {group.sessions.length > 0 && (
               <span
                 data-testid={`project-group-count-${group.key}`}
-                className="flex items-center gap-1 text-[11px] tabular-nums text-foreground-subtlest group-hover:hidden"
+                className="flex items-center gap-1 text-[11px] tabular-nums text-foreground-subtlest group-hover:hidden group-focus-within:hidden pointer-coarse:hidden"
               >
                 {collapsed && hasAttentionInGroup && (
                   <span className="size-1.5 rounded-full bg-brand-blue animate-pulse" />
@@ -954,7 +969,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
                 e.stopPropagation();
                 togglePinProject(group.key);
               }}
-              className={`hidden size-5 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-selected group-hover:flex ${
+              className={`hidden size-5 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-selected group-hover:flex group-focus-within:flex pointer-coarse:flex ${
                 projectPinned ? 'text-accent' : 'text-foreground-subtle hover:text-foreground'
               }`}
             >
@@ -969,8 +984,8 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
               }}
               className={`size-5 shrink-0 items-center justify-center rounded-md text-foreground-subtle transition-all hover:bg-selected hover:text-foreground ${
                 group.sessions.length > 0
-                  ? 'hidden group-hover:flex'
-                  : 'flex opacity-0 group-hover:opacity-100'
+                  ? 'hidden group-hover:flex group-focus-within:flex pointer-coarse:flex'
+                  : 'flex opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100'
               }`}
             >
               <Plus className="size-3.5" />
@@ -1078,6 +1093,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
       {/* History Bar */}
       <div className="nex-drag-region nex-titlebar-inset-left flex h-10 shrink-0 items-center justify-between pr-3">
         <div
+          inert={railOnly}
           className={`nex-no-drag flex items-center gap-1 transition-opacity duration-200 ease-out ${
             railOnly ? 'pointer-events-none opacity-0' : 'opacity-100'
           }`}
@@ -1099,7 +1115,13 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
         </div>
         <button
           type="button"
-          onClick={toggleSidebar}
+          inert={railOnly}
+          onClick={() => {
+            toggleSidebar();
+            requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(
+              '[data-testid="top-overlay-sidebar-open"], [data-testid="sidebar-toggle-btn"]',
+            )?.focus());
+          }}
           title={formatMsg(locale, 'sidePane.collapse')}
           className={`nex-no-drag flex size-6 items-center justify-center rounded-md text-foreground-subtlest transition-opacity duration-200 ease-out hover:bg-hover hover:text-foreground-subtle ${
             railOnly
@@ -1117,6 +1139,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
 
         <div
           aria-hidden={railOnly}
+          inert={railOnly}
           className={`flex min-w-0 flex-1 flex-col transition-opacity duration-200 ease-out ${
             railOnly ? 'pointer-events-none opacity-0' : 'opacity-100'
           }`}
@@ -1250,16 +1273,16 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
                             : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
                         }`}
                       >
-                        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                        <button type="button" aria-current={childActive ? 'true' : undefined} className="flex rounded-md text-left min-w-0 flex-1 items-center gap-1.5">
                           <SessionStatusDot sessionId={child.id} status={child.status} />
                           <Bot className="size-3 shrink-0 text-foreground-subtlest" />
                           <span className="truncate text-ui-sm">{child.title || child.agent_profile_slug || child.id}</span>
-                        </span>
+                        </button>
                         <span className="flex shrink-0 items-center gap-1">
                           <span className={`rounded px-1 py-0.5 font-mono text-[10px] leading-none ${rTint.badge}`}>
                             {rLabel}
                           </span>
-                          <span className="text-[10px] tabular-nums text-foreground-subtlest group-hover:hidden">
+                          <span className="text-[10px] tabular-nums text-foreground-subtlest group-hover:hidden group-focus-within:hidden pointer-coarse:hidden">
                             {formatRelativeTimeShort(child.last_active_at || child.updated_at, locale)}
                           </span>
                           <button
@@ -1270,7 +1293,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
                               e.stopPropagation();
                               void detachSession(child.id);
                             }}
-                            className="hidden size-5 items-center justify-center rounded text-foreground-subtle transition-colors hover:bg-selected hover:text-foreground group-hover:flex"
+                            className="hidden size-5 items-center justify-center rounded text-foreground-subtle transition-colors hover:bg-selected hover:text-foreground group-hover:flex group-focus-within:flex pointer-coarse:flex"
                           >
                             <ExternalLink className="size-3" />
                           </button>
@@ -1306,10 +1329,9 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
               <CirclePlus className="size-4 shrink-0 text-foreground-subtle" />
               <span className="truncate">{formatMsg(locale, 'sidebar.newTask')}</span>
             </span>
-            <span className="inline-flex shrink-0 items-center gap-1 rounded border border-border/80 bg-surface px-1.5 py-px font-mono text-[11px] leading-tight text-foreground-subtlest">
-              <span>⌘</span>
-              <span>N</span>
-            </span>
+            {isMacOSPlatform() && (
+              <span className="inline-flex shrink-0 rounded border border-border/80 bg-surface px-1.5 py-px font-mono text-[11px] leading-tight text-foreground-subtlest">⌘N</span>
+            )}
           </button>
 
           <button
@@ -1335,8 +1357,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
             <span className="truncate">{formatMsg(locale, 'sidebar.searchCommands')}</span>
           </span>
           <span className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-px font-mono text-[11px] leading-tight text-foreground-subtlest">
-            <span>⌘</span>
-            <span>K</span>
+            {isMacOSPlatform() ? '⌘K' : 'Ctrl+K'}
           </span>
         </button>
       </div>

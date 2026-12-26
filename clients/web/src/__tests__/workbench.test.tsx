@@ -1849,8 +1849,10 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
 
     render(<App />);
 
+    const mac = vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel');
     // 1. Cmd+K opens CommandPaletteModal and can trigger Export Markdown
     fireEvent.keyDown(window, { key: 'k', metaKey: true });
+    mac.mockRestore();
     expect(screen.getByTestId('command-palette-modal')).toBeTruthy();
     fireEvent.click(screen.getByTestId('palette-item-cmd-export-md'));
     expect(exportSpy).toHaveBeenCalledWith('sess_b3');
@@ -2653,7 +2655,8 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     }
   });
 
-  it('preserves Ctrl+K for Emacs line editing and opens Command Palette only with Cmd+K', () => {
+  it('preserves Ctrl+K in editors and uses Cmd+K on macOS', () => {
+    const platform = vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('Linux');
     const origBootstrap = useNexStore.getState().bootstrap;
     try {
       useNexStore.setState({
@@ -2666,6 +2669,15 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       });
       render(<App />);
 
+      const editor = document.createElement('textarea');
+      document.body.appendChild(editor);
+      fireEvent.keyDown(editor, { key: 'k', ctrlKey: true });
+      editor.remove();
+      expect(useNexStore.getState().quickSearchOpen).toBe(false);
+      fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+      expect(useNexStore.getState().quickSearchOpen).toBe(true);
+      fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+      platform.mockReturnValue('MacIntel');
       // Ctrl+K (no Meta) must NOT hijack into Command Palette
       fireEvent.keyDown(window, { key: 'k', ctrlKey: true, metaKey: false });
       expect(useNexStore.getState().quickSearchOpen).toBe(false);
@@ -2676,6 +2688,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       expect(useNexStore.getState().quickSearchOpen).toBe(true);
       expect(screen.getByTestId('command-palette-modal')).toBeTruthy();
     } finally {
+      platform.mockRestore();
       useNexStore.setState({ bootstrap: origBootstrap, quickSearchOpen: false });
     }
   });
@@ -4669,7 +4682,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       expect(newDot.children).toHaveLength(4);
 
       // 3. Sidebar row has Pin / Rename / Archive (3 action buttons), and NO Delete button
-      expect(newRow.querySelectorAll('button')).toHaveLength(3);
+      expect(newRow.querySelectorAll('button[title]')).toHaveLength(3);
       expect(newRow.querySelector('button[title="Delete task"]')).toBeNull();
       expect(newRow.querySelector('button[title="Archive task"]')).toBeTruthy();
 
@@ -5490,7 +5503,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     }
   });
 
-  it('keeps a running background subagent out of the Ended list', () => {
+  it.each(['subagent', 'Task', 'spawn_agent'])('keeps running %s visible and out of the Ended list', (toolName) => {
     const sid = 'sess_bg_sub_ended_1';
     useNexStore.setState({
       activeSessionId: sid,
@@ -5529,7 +5542,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
               toolCalls: [
                 {
                   id: 'tc_bg_sub_1',
-                  name: 'subagent',
+                  name: toolName,
                   argsText: JSON.stringify({
                     agent_type: 'acp-grok',
                     prompt: '在 X 上搜索 MiniMax M Plan 用量实测',

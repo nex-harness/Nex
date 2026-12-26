@@ -148,6 +148,15 @@ describe('UI hierarchy, accent themes, and multi-dimensional navigation', () => 
     expect(screen.getByTestId('rail-automations-btn')).toBeTruthy();
     expect(screen.getByTestId('rail-plugins-btn')).toBeTruthy();
 
+    const group = screen.getByTestId('project-group-run_m4::/Users/dev/Alpha');
+    const disclosure = group.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Recent Alpha').closest('button')?.tabIndex).toBe(0);
+    disclosure.focus();
+    fireEvent.click(disclosure);
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(disclosure);
+
     // Pin Beta so it moves above Alpha
     fireEvent.click(screen.getByTestId('project-pin-btn-run_m4::/Users/dev/Beta'));
 

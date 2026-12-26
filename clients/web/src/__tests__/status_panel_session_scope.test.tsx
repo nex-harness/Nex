@@ -217,6 +217,9 @@ describe('ConversationStatusPanel per-session isolation', () => {
     const { rerender } = render(<App />);
     expect(screen.getByTestId('conversation-status-panel').getAttribute('data-state')).toBe('expanded');
 
+    expect(screen.getByText('后台运行 1 个')).toBeTruthy();
+    expect(screen.getByText(/^已运行 /)).toBeTruthy();
+
     // Close terminal -> nothing running anymore -> collapses cleanly
     useNexStore.setState({ bottomTerminals: [] });
     rerender(<App />);

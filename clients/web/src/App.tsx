@@ -1,3 +1,4 @@
+import { matchesCommandPalette } from './core/shortcuts';
 import { Plus, SquareTerminal, X } from 'lucide-react';
 import { type PointerEvent as ReactPointerEvent, useEffect, useState } from 'react';
 import { readPersistedSessionId, readPersistedViewState, useNexStore } from './core/store';
@@ -163,7 +164,7 @@ export function App() {
     if (typeof window === 'undefined') return;
     const onResize = () => setViewportWidth(window.innerWidth);
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey && !e.ctrlKey && e.key.toLowerCase() === 'k') {
+      if (matchesCommandPalette(e)) {
         e.preventDefault();
         const st = useNexStore.getState();
         st.setQuickSearchOpen(!st.quickSearchOpen);
@@ -318,6 +319,7 @@ export function App() {
   const isPluginView = mainView === 'plugin' && Boolean(activePluginId);
   const desktopSidebarWidth = isPluginView ? 50 : sidebarVisible ? sidebarWidth : 0;
   const desktopSidebarOpen = isPluginView || sidebarVisible;
+  const sidebarHidden = isCompact ? !sidebarVisible || isPluginView : !desktopSidebarOpen;
 
   return (
     <div
@@ -343,7 +345,8 @@ export function App() {
         data-testid="sidebar-panel"
         data-state={desktopSidebarOpen ? 'open' : 'closed'}
         data-rail-only={isPluginView ? 'true' : 'false'}
-        aria-hidden={!isCompact && !desktopSidebarOpen}
+        aria-hidden={sidebarHidden}
+        inert={sidebarHidden}
         style={isCompact ? undefined : { width: `${desktopSidebarWidth}px` }}
         className={
           isCompact
@@ -389,6 +392,7 @@ export function App() {
           data-testid="workspace-stage"
           data-active={isPluginView ? 'false' : 'true'}
           aria-hidden={isPluginView}
+          inert={isPluginView}
           className="nex-stage-layer absolute inset-0 flex min-h-0 min-w-0 bg-background"
         >
           {/* Seamless Full-Bleed Center Column: Conversation + Smooth Animated Bottom Terminal */}
@@ -400,6 +404,7 @@ export function App() {
             data-testid="bottom-terminal-panel"
             data-state={showBottomPanel ? 'open' : 'closed'}
             aria-hidden={!showBottomPanel}
+            inert={!showBottomPanel}
             style={{ height: showBottomPanel ? `${terminalHeight}px` : '0px' }}
             className={`relative z-30 flex shrink-0 flex-col overflow-hidden bg-panel ${
               draggingPanel === 'terminal' ? '' : 'transition-[height,opacity] duration-200 ease-out'
@@ -480,6 +485,7 @@ export function App() {
           data-fullscreen={sidePaneFullscreen ? 'true' : 'false'}
           data-overlay={sidePaneOverlay ? 'true' : 'false'}
           aria-hidden={!sidePaneVisible}
+          inert={!sidePaneVisible}
           style={
             sidePaneFixedOverlay
               ? undefined
@@ -531,6 +537,7 @@ export function App() {
               data-testid={`plugin-stage-${pid}`}
               data-active={isActivePlugin ? 'true' : 'false'}
               aria-hidden={!isActivePlugin}
+              inert={!isActivePlugin}
               className={`nex-stage-layer absolute inset-0 min-h-0 min-w-0 bg-background ${
                 isActivePlugin ? 'z-10' : 'z-0'
               }`}

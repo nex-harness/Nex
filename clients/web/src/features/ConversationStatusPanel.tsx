@@ -277,7 +277,7 @@ export function ConversationStatusPanel({
     const list: Array<{ tc: ToolCallCard; summary: string; bgTaskId: string }> = [];
     for (const item of items) {
       for (const tc of item.toolCalls) {
-        if (tc.name !== 'subagent') continue;
+        if (normalizeToolName(tc.name) !== 'subagent') continue;
         const args = parseToolArgs(tc);
         const summary = String(args.description || args.prompt || args.title || '')
           .replace(/\s+/g, ' ')
@@ -933,9 +933,9 @@ export function ConversationStatusPanel({
               {hasTerminals && (
                 <section className={firstSection !== 'terminals' ? 'border-t border-border pt-3' : ''}>
                   <div className={`flex items-center justify-between gap-2 pb-2 ${firstSection === 'terminals' ? 'min-h-6 pr-14' : ''}`}>
-                    <span className="text-ui-sm font-medium text-foreground-subtle">Terminals</span>
+                    <span className="text-ui-sm font-medium text-foreground-subtle">{formatMsg(locale, 'chat.statusPanel.terminals')}</span>
                     <span className="text-ui-sm text-foreground-subtlest">
-                      {activeTerminals.length} in background
+                      {formatMsg(locale, 'chat.statusPanel.inBackground', { count: activeTerminals.length })}
                     </span>
                   </div>
 
@@ -969,7 +969,7 @@ export function ConversationStatusPanel({
                         </div>
                         <div className="flex items-center justify-between pl-6">
                           <span className="text-ui-sm tabular-nums text-foreground-subtle">
-                            Running for {formatElapsed(Date.now() - term.startedAt)}
+                            {formatMsg(locale, 'chat.statusPanel.runningFor', { duration: formatElapsed(Date.now() - term.startedAt) })}
                           </span>
                           <button
                             type="button"
