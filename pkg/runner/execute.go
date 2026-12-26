@@ -1380,7 +1380,7 @@ func hasCodemodeExposureServers(ctx context.Context, n *Node, workDir string) bo
 		return false
 	}
 	for _, srv := range servers {
-		if !srv.Enabled || store.NormalizeMCPExposure(srv.Exposure) != "codemode" {
+		if store.NormalizeMCPExposure(srv.Exposure) != "codemode" {
 			continue
 		}
 		if vis, _ := store.IsMCPVisibleInWorkspace(srv, workDir); vis {

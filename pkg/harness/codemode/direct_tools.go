@@ -117,9 +117,6 @@ func (p *Pool) HasExposureServers(workspacePath, exposure string) bool {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	for name, rec := range sp.servers {
-		if !rec.Enabled {
-			continue
-		}
 		if store.NormalizeMCPExposure(rec.Exposure) != exposure {
 			continue
 		}
@@ -150,13 +147,16 @@ func (p *Pool) HydrateLocalExposure(ctx context.Context, workspacePath, exposure
 	p.mu.Lock()
 	var names []string
 	for name, rec := range p.servers {
-		if !rec.Enabled || (rec.HostMode != "" && rec.HostMode != "runner_local") {
+		if rec.HostMode != "" && rec.HostMode != "runner_local" {
 			continue
 		}
 		if store.NormalizeMCPExposure(rec.Exposure) != exposure {
 			continue
 		}
 		if _, inProc := p.customLocal[name]; inProc {
+			continue
+		}
+		if !p.isNamespaceVisibleLocked(name, workspacePath) {
 			continue
 		}
 		names = append(names, name)
@@ -167,9 +167,6 @@ func (p *Pool) HydrateLocalExposure(ctx context.Context, workspacePath, exposure
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		if workspacePath != "" && !p.IsNamespaceVisibleInWorkspace(name, workspacePath) {
-			continue
-		}
 		_ = p.EnsureNamespaceHydrated(ctx, name)
 	}
 }

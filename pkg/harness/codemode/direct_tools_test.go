@@ -291,3 +291,44 @@ func TestCodemodeSandboxOnlySeesCodemodeExposure(t *testing.T) {
 		t.Fatal("describeToolCtx should reject deferred-exposure namespace")
 	}
 }
+
+func TestWorkspaceOverrideEnableWorksWhenGloballyDisabled(t *testing.T) {
+	wsAllowed := "/tmp/ws-hardware"
+	wsOther := "/tmp/ws-other"
+
+	pool := NewPool(nil)
+	t.Cleanup(func() { pool.Close() })
+	pool.SyncServers([]store.MCPServerRecord{
+		{
+			Name:               "eda_cm",
+			Enabled:            false,
+			Exposure:           "codemode",
+			HostMode:           "runner_local",
+			WorkspaceOverrides: map[string]bool{wsAllowed: true},
+		},
+		{
+			Name:               "eda_dir",
+			Enabled:            false,
+			Exposure:           "direct",
+			HostMode:           "runner_local",
+			WorkspaceOverrides: map[string]bool{wsAllowed: true},
+		},
+		{
+			Name:               "eda_def",
+			Enabled:            false,
+			Exposure:           "deferred",
+			HostMode:           "runner_local",
+			WorkspaceOverrides: map[string]bool{wsAllowed: true},
+		},
+	})
+
+	if !pool.HasExposureServers(wsAllowed, "codemode") || !pool.HasDirectExposureServers(wsAllowed) || !pool.HasDeferredExposureServers(wsAllowed) {
+		t.Fatal("expected globally disabled servers with workspace override=true to be detected in allowed workspace")
+	}
+	if pool.HasExposureServers(wsOther, "codemode") || pool.HasDirectExposureServers(wsOther) || pool.HasDeferredExposureServers(wsOther) {
+		t.Fatal("expected globally disabled servers without override to remain hidden in other workspaces")
+	}
+	if pool.HasExposureServers("", "codemode") || pool.HasDirectExposureServers("") || pool.HasDeferredExposureServers("") {
+		t.Fatal("expected globally disabled servers to remain hidden with empty workspace")
+	}
+}
