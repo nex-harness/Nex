@@ -320,6 +320,11 @@ pre,
   box-shadow: var(--shadow-composer-soft);
 }
 
+/* The rounded composer already indicates focus via :focus-within. */
+.composer-shadow textarea:focus-visible {
+  outline: none;
+}
+
 /* ============================================================================
  * Nex Motion & Micro-Interaction System
  * ============================================================================ */
