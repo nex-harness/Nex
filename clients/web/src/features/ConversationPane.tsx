@@ -6111,7 +6111,7 @@ export function ConversationPane() {
                   setRenaming(true);
                 }}
                 title={sessionTitle}
-                className="nex-no-drag min-w-0 max-w-md flex-1 cursor-text truncate text-ui-base font-semibold text-foreground"
+                className="nex-no-drag min-w-0 max-w-md cursor-text truncate text-ui-base font-semibold text-foreground"
               >
                 {sessionTitle}
               </h1>
