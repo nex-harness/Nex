@@ -110,7 +110,7 @@ export interface DesktopRuntimeMetrics {
   platform: string;
   form_factor: string;
   version: string;
-  metrics: ProcessMetricsSnapshot;
+  metrics: ProcessMetricsSnapshot | null;
 }
 
 // ---- Services ----

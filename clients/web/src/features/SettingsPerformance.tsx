@@ -832,7 +832,7 @@ export function SettingsPerformanceSection({ onFlash }: { onFlash: (msg: string)
                       void triggerGC(
                         'desktop',
                         formatMsg(locale, 'settings.performance.roleDesktop'),
-                        desktopMetrics.metrics.go_heap_alloc_bytes,
+                        desktopMetrics.metrics?.go_heap_alloc_bytes ?? 0,
                         async () => (await hostBridge.triggerHostGC())?.metrics ?? null,
                       )
                     }
