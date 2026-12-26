@@ -2133,7 +2133,11 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
 
       const input = screen.getByTestId('composer-input') as HTMLTextAreaElement;
       fireEvent.change(input, { target: { value: '请帮我分析项目结构' } });
+      const sessionRow = screen.getByTestId('session-row-sess_working_1');
+      expect(within(sessionRow).getByText('[草稿]')).toBeTruthy();
+      expect(within(sessionRow).getByText('请帮我分析项目结构')).toBeTruthy();
       fireEvent.click(screen.getByTestId('send-btn'));
+      expect(within(sessionRow).queryByText('[草稿]')).toBeNull();
 
       // 1. Optimistic user bubble and ChatLoading indicator appear immediately before any WS event arrives
       expect(screen.getAllByText('请帮我分析项目结构').length).toBe(1);

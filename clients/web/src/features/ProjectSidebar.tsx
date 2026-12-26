@@ -34,12 +34,32 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch } from '../core/protocol';
 import { getRunnerTint, hideLocalRunnerLabel } from '../core/runnerColors';
-import { useNexStore } from '../core/store';
+import { wireTextToComposerDisplay } from '../core/sessionRefs';
+import { useComposerDrafts, useNexStore } from '../core/store';
 import { SessionRecord, TeamMailRecord, TeamTaskRecord } from '../core/types';
 import { formatMsg, formatRelativeTimeShort } from '../i18n/messages';
 import { ModeRail } from './ModeRail';
 import { SessionImportModal } from './SessionImportModal';
 import { WorktreeDrillDown } from './WorktreeDrillDown';
+
+function SessionDraftPreview({ sessionId }: { sessionId: string }) {
+  const draft = useComposerDrafts((drafts) => drafts[sessionId]);
+  const sessions = useNexStore((s) => s.sessions);
+  const locale = useNexStore((s) => s.locale);
+  const preview = useMemo(() => {
+    const text = draft?.trim();
+    if (!text) return '';
+    const display = text.includes('#') ? wireTextToComposerDisplay(text, sessions).text : text;
+    return display.replace(/\s+/g, ' ');
+  }, [draft, sessions]);
+  if (!preview) return null;
+  return (
+    <span data-draft className="mt-0.5 flex min-w-0 gap-1 text-ui-xs leading-snug">
+      <span className="shrink-0 font-medium text-destructive">{formatMsg(locale, 'sidebar.draft')}</span>
+      <span className="truncate text-nex-helper">{preview}</span>
+    </span>
+  );
+}
 
 function projectLeaf(workspacePath: string, fallback: string): string {
   return workspacePath.split(/[\\/]/).filter(Boolean).pop() || fallback;
@@ -588,14 +608,14 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
         data-testid={`session-row-${sess.id}`}
         onClick={() => handleSelectSession(sess.id)}
         className={`group relative flex cursor-pointer justify-between gap-2 overflow-hidden rounded-lg pr-2 transition-colors ${
-          hasSubLine ? 'items-start py-1.5' : 'h-9.5 items-center'
+          hasSubLine ? 'items-start py-1.5' : 'min-h-9.5 items-center has-[[data-draft]]:items-start has-[[data-draft]]:py-1.5'
         } ${indent ? 'pl-1' : 'pl-2.5'} ${rowSurfaceClass}`}
       >
         <button
           type="button"
           aria-current={active ? 'true' : undefined}
           className={`flex min-w-0 flex-1 gap-1.5 rounded-md text-left ${
-            hasSubLine ? 'items-start' : 'items-center'
+            hasSubLine ? 'items-start' : 'items-center has-[[data-draft]]:items-start'
           }`}
         >
           <span className={hasSubLine ? 'mt-0.5' : undefined}>
@@ -605,6 +625,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
             <span className={`block truncate text-ui-caption leading-snug ${titleWeight}`} title={sess.title}>
               {sess.title}
             </span>
+            <SessionDraftPreview sessionId={sess.id} />
             {wtBranchLabel && (
               <span
                 data-testid={`session-worktree-badge-${sess.id}`}
@@ -746,14 +767,17 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
         key={sess.id}
         data-testid={`session-row-${sess.id}`}
         onClick={() => handleSelectSession(sess.id)}
-        className={`group relative flex h-9.5 cursor-pointer items-center justify-between gap-2 rounded-lg px-2 transition-colors ${rowSurfaceClass}`}
+        className={`group relative flex min-h-9.5 cursor-pointer items-center justify-between gap-2 rounded-lg px-2 transition-colors has-[[data-draft]]:items-start has-[[data-draft]]:py-1.5 ${rowSurfaceClass}`}
       >
-        <button type="button" aria-current={active ? 'true' : undefined} className="flex rounded-md text-left min-w-0 flex-1 items-center gap-2">
+        <button type="button" aria-current={active ? 'true' : undefined} className="flex rounded-md text-left min-w-0 flex-1 items-center gap-2 has-[[data-draft]]:items-start">
           <span className="flex size-4 shrink-0 items-center justify-center">
             <SessionStatusIcon pinned sessionId={sess.id} status={sess.status} />
           </span>
-          <span className={`min-w-0 flex-1 truncate text-ui-caption ${titleWeight}`} title={sess.title}>
-            {sess.title}
+          <span className="min-w-0 flex-1">
+            <span className={`block truncate text-ui-caption ${titleWeight}`} title={sess.title}>
+              {sess.title}
+            </span>
+            <SessionDraftPreview sessionId={sess.id} />
           </span>
         </button>
 

@@ -983,6 +983,9 @@ function readComposerDraftsMap(): Record<string, string> {
   }
 }
 
+// Share the existing draft snapshot with sidebar rows without reading storage per row.
+export const useComposerDrafts = create<Record<string, string>>(() => readComposerDraftsMap());
+
 export function readPersistedComposerDraft(sessionId?: string | null): string {
   const map = readComposerDraftsMap();
   return map[composerDraftKey(sessionId)] || '';
@@ -1009,6 +1012,7 @@ export function persistComposerDraft(sessionId: string | null | undefined, text:
   } else {
     safeStorageSet(COMPOSER_DRAFTS_STORAGE_KEY, JSON.stringify(map));
   }
+  useComposerDrafts.setState(map, true);
 }
 
 export function readPersistedSessionId(): string {

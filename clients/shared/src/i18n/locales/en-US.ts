@@ -2770,6 +2770,7 @@ export const enUS = {
   "sidebar.pinProject": "Pin project to top",
   "sidebar.unpinProject": "Unpin project",
   "sidebar.remainingCount": "{count} left",
+  "sidebar.draft": "[Draft]",
   "sidebar.statusAwaiting": "Needs input",
   "sidebar.statusRunning": "Running",
   "sidebar.statusError": "Failed",

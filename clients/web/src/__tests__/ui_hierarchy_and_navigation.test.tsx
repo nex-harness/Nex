@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { emptyStreamState } from '../core/reducer';
 import { useNexStore } from '../core/store';
@@ -314,6 +314,32 @@ describe('UI hierarchy, accent themes, and multi-dimensional navigation', () => 
     const menu = screen.getByTestId('composer-project-menu');
     expect(menu.textContent).toContain('Nex-v3');
     expect(menu.textContent).not.toContain('wt_d806116c');
+  });
+
+  it('isolates one-line draft previews between regular and pinned rows', () => {
+    useNexStore.setState({
+      locale: 'zh-CN', mainView: 'workspace', activeSessionId: 'sess_regular',
+      runners: [makeRunner('run_m4', 'M4')],
+      pinnedSessionIds: { sess_pinned: true },
+      sessions: [makeSession({ id: 'sess_regular' }), makeSession({ id: 'sess_pinned' })],
+    });
+    render(<ProjectSidebar />);
+    const type = (text: string) => act(() => useNexStore.getState().setComposerText(text));
+    const row = (id: string) => screen.getByTestId(`session-row-${id}`);
+    type('   \n ');
+    expect(screen.queryByText('[草稿]')).toBeNull();
+    type('第一行\n  第二行');
+    expect(row('sess_regular').textContent).toContain('[草稿]第一行 第二行');
+    act(() => useNexStore.setState({ activeSessionId: 'sess_pinned' }));
+    type('置顶草稿');
+    expect(row('sess_regular').textContent).toContain('第一行 第二行');
+    expect(row('sess_pinned').textContent).toContain('[草稿]置顶草稿');
+    type('');
+    expect(row('sess_pinned').textContent).not.toContain('[草稿]');
+    expect(screen.getAllByText('[草稿]')).toHaveLength(1);
+    act(() => useNexStore.setState({ activeSessionId: 'sess_regular' }));
+    type('');
+    expect(screen.queryByText('[草稿]')).toBeNull();
   });
 
   it('keeps running indicator cleanly on left and floats unpin on the right for pinned running sessions', () => {

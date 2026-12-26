@@ -2772,6 +2772,7 @@ export const zhCN = {
   "sidebar.pinProject": "置顶该项目",
   "sidebar.unpinProject": "取消置顶项目",
   "sidebar.remainingCount": "剩余 {count} 条",
+  "sidebar.draft": "[草稿]",
   "sidebar.statusAwaiting": "待确认",
   "sidebar.statusRunning": "运行中",
   "sidebar.statusError": "异常",
