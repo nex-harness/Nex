@@ -1,0 +1,37 @@
+/* Standalone code palettes also override the editor canvas, text and caret. */
+:root[data-nex-code-theme="light"] .nex-code {
+  color-scheme: light;
+  --color-card: #fff;
+  --color-surface: #f5f6f8;
+  --color-foreground: #202533;
+  --color-foreground-subtle: #394352;
+  --color-foreground-subtlest: #515967;
+  --color-accent: #274dae;
+}
+:root[data-nex-code-theme="dark"] .nex-code {
+  color-scheme: dark;
+  --color-card: #191c24;
+  --color-surface: #20242e;
+  --color-foreground: #f1f4fa;
+  --color-foreground-subtle: #dde4ee;
+  --color-foreground-subtlest: #bdc6d5;
+  --color-accent: #a6c6ff;
+}
+.nex-code { color: var(--color-foreground); background-color: var(--color-surface); }
+.nex-code textarea { caret-color: var(--color-foreground); }
+.nex-token-comment { color: var(--color-foreground-subtlest); }
+.nex-token-blue { color: var(--color-accent); }
+.nex-token-sky { color: light-dark(#075578, #8cdafc); }
+.nex-token-violet { color: light-dark(#6831a3, #d7b7ff); }
+.nex-token-rose { color: light-dark(#a02148, #ffabc7); }
+.nex-token-emerald { color: light-dark(#12654c, #7defbd); }
+.nex-token-amber { color: light-dark(#884100, #ffce82); }
+.nex-token-teal { color: light-dark(#066362, #7ae6df); }
+
+/* Tint the canvas, not the meaning of additions and removals. */
+:root[data-nex-theme]:not([data-nex-theme="classic"]) {
+  --color-diff-added-bg: color-mix(in srgb, #22c55e 12%, var(--color-background));
+  --color-diff-removed-bg: color-mix(in srgb, #ef4444 12%, var(--color-background));
+  --color-diff-added-fg: light-dark(#125630, #95f7be);
+  --color-diff-removed-fg: light-dark(#951b30, #ffafb9);
+}

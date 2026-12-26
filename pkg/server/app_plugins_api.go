@@ -27,30 +27,30 @@ import (
 const defaultPluginCatalogURL = "https://api.nex.xnure.com/v1/plugins"
 
 type pluginCatalogItem struct {
-	ID               string           `json:"id"`
-	Name             string           `json:"name"`
-	Version          string           `json:"version"`
-	Description      string           `json:"description"`
-	Icon             string           `json:"icon,omitempty"`
-	Runtime          string           `json:"runtime"`
-	Targets          []string         `json:"targets,omitempty"`
-	Provides         []string         `json:"provides,omitempty"`
-	Permissions      []string         `json:"permissions,omitempty"`
-	Provider         any              `json:"provider,omitempty"`
-	Workflows        []any            `json:"workflows,omitempty"`
-	Skills           []any            `json:"skills,omitempty"`
-	UI               any              `json:"ui,omitempty"`
-	Filename         string           `json:"filename,omitempty"`
-	DownloadURL      string           `json:"download_url"`
-	SHA256           string           `json:"sha256,omitempty"`
-	Official         bool             `json:"official"`
-	Author           string           `json:"author,omitempty"`
-	SourceID         string           `json:"source_id,omitempty"`
-	SourceName       string           `json:"source_name,omitempty"`
-	SourceURL        string           `json:"source_url,omitempty"`
-	Installed        bool             `json:"installed"`
-	InstalledVersion string           `json:"installed_version,omitempty"`
-	UpdateAvailable  bool             `json:"update_available"`
+	ID               string   `json:"id"`
+	Name             string   `json:"name"`
+	Version          string   `json:"version"`
+	Description      string   `json:"description"`
+	Icon             string   `json:"icon,omitempty"`
+	Runtime          string   `json:"runtime"`
+	Targets          []string `json:"targets,omitempty"`
+	Provides         []string `json:"provides,omitempty"`
+	Permissions      []string `json:"permissions,omitempty"`
+	Provider         any      `json:"provider,omitempty"`
+	Workflows        []any    `json:"workflows,omitempty"`
+	Skills           []any    `json:"skills,omitempty"`
+	UI               any      `json:"ui,omitempty"`
+	Filename         string   `json:"filename,omitempty"`
+	DownloadURL      string   `json:"download_url"`
+	SHA256           string   `json:"sha256,omitempty"`
+	Official         bool     `json:"official"`
+	Author           string   `json:"author,omitempty"`
+	SourceID         string   `json:"source_id,omitempty"`
+	SourceName       string   `json:"source_name,omitempty"`
+	SourceURL        string   `json:"source_url,omitempty"`
+	Installed        bool     `json:"installed"`
+	InstalledVersion string   `json:"installed_version,omitempty"`
+	UpdateAvailable  bool     `json:"update_available"`
 }
 
 type pluginCatalogResponse struct {
@@ -903,9 +903,9 @@ func (s *Server) handleAppPluginSubroutes(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			saved, _ := s.store.GetAppPlugin(ctx, pluginID)
 			writeJSON(w, http.StatusBadGateway, map[string]any{
-				"ok":      false,
-				"error":   err.Error(),
-				"plugin":  saved,
+				"ok":     false,
+				"error":  err.Error(),
+				"plugin": saved,
 			})
 			return
 		}
@@ -962,7 +962,18 @@ func (s *Server) handleAppPluginSubroutes(w http.ResponseWriter, r *http.Request
 				writeErr(w, http.StatusNotFound, rErr)
 				return
 			}
-			patched := injectPluginHTMLBootTheme(rawHTML, themeParam)
+			q := r.URL.Query()
+			overrides := make(map[string]string, len(pluginThemeTokenSpecs))
+			for _, spec := range pluginThemeTokenSpecs {
+				if v := q.Get(spec.QueryParam); v != "" {
+					overrides[spec.Key] = v
+				}
+			}
+			patched := injectPluginHTMLBootThemeWithOptions(rawHTML, pluginHTMLBootThemeOptions{
+				Theme:  themeParam,
+				Skin:   q.Get("skin"),
+				Tokens: overrides,
+			})
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			http.ServeContent(w, r, filepath.Base(absAsset), time.Time{}, bytes.NewReader(patched))
 			return
@@ -1012,21 +1023,127 @@ func addTagThemeAttrs(openTag, theme string) string {
 	return openTag
 }
 
+// pluginThemeTokenSpec describes one of the fixed, safe theme fields shared with plugin
+// iframes. Only these fields cross the host boundary: arbitrary CSS property names or style
+// text are never accepted. Keep keys and query params in sync with
+// clients/web/src/features/PluginHostFrame.tsx.
+type pluginThemeTokenSpec struct {
+	Key        string
+	CSSVar     string
+	QueryParam string
+}
+
+var pluginThemeTokenSpecs = []pluginThemeTokenSpec{
+	{Key: "background", CSSVar: "--color-background", QueryParam: "t_background"},
+	{Key: "foreground", CSSVar: "--color-foreground", QueryParam: "t_foreground"},
+	{Key: "card", CSSVar: "--color-card", QueryParam: "t_card"},
+	{Key: "sidebar", CSSVar: "--color-sidebar", QueryParam: "t_sidebar"},
+	{Key: "border", CSSVar: "--color-border", QueryParam: "t_border"},
+	{Key: "accent", CSSVar: "--color-accent", QueryParam: "t_accent"},
+	{Key: "accentSoft", CSSVar: "--color-accent-soft", QueryParam: "t_accent_soft"},
+}
+
+const pluginThemeDefaultSkin = "default"
+
+var (
+	rePluginThemeColor = regexp.MustCompile(`^(?:#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla|oklch|oklab|lab|lch|color)\(\s*[0-9a-zA-Z%.,/+\-\s]+\)|[a-zA-Z]{3,20})$`)
+	rePluginThemeSkin  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+)
+
+func defaultPluginThemeTokens(theme string) map[string]string {
+	if theme == "dark" {
+		return map[string]string{
+			"background": "#18191d",
+			"foreground": "#f4f5f7",
+			"card":       "#212329",
+			"sidebar":    "#131418",
+			"border":     "rgba(255, 255, 255, 0.095)",
+			"accent":     "#4f94ff",
+			"accentSoft": "rgba(79, 148, 255, 0.16)",
+		}
+	}
+	return map[string]string{
+		"background": "#ffffff",
+		"foreground": "#18181b",
+		"card":       "#ffffff",
+		"sidebar":    "#f4f5f7",
+		"border":     "rgba(15, 23, 42, 0.10)",
+		"accent":     "#2563eb",
+		"accentSoft": "rgba(37, 99, 235, 0.09)",
+	}
+}
+
+func sanitizePluginThemeColor(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" || len(v) > 80 || strings.ContainsAny(v, `;{}<>"'\\`) {
+		return ""
+	}
+	if !rePluginThemeColor.MatchString(v) {
+		return ""
+	}
+	return v
+}
+
+func sanitizePluginThemeSkin(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || !rePluginThemeSkin.MatchString(s) {
+		return pluginThemeDefaultSkin
+	}
+	return s
+}
+
+func resolvePluginThemeTokens(theme string, overrides map[string]string) map[string]string {
+	resolved := defaultPluginThemeTokens(theme)
+	for _, spec := range pluginThemeTokenSpecs {
+		if raw, ok := overrides[spec.Key]; ok {
+			if v := sanitizePluginThemeColor(raw); v != "" {
+				resolved[spec.Key] = v
+			}
+		}
+	}
+	return resolved
+}
+
+type pluginHTMLBootThemeOptions struct {
+	Theme  string
+	Skin   string
+	Tokens map[string]string
+}
+
 // injectPluginHTMLBootTheme stamps initial dark/light classes and zero-specificity background
 // styling into plugin HTML documents so sandboxed iframes paint in the host's theme on frame 0
 // without flashing white in dark mode.
 func injectPluginHTMLBootTheme(raw []byte, theme string) []byte {
+	return injectPluginHTMLBootThemeWithOptions(raw, pluginHTMLBootThemeOptions{Theme: theme})
+}
+
+// injectPluginHTMLBootThemeWithOptions additionally injects the fixed host theme tokens and
+// the lightweight window.NexPlugin theme SDK so plugins can read and follow live theme changes.
+func injectPluginHTMLBootThemeWithOptions(raw []byte, opts pluginHTMLBootThemeOptions) []byte {
 	html := string(raw)
-	bg := "#fafbfc"
-	if theme == "dark" {
-		bg = "#17181c"
+	theme := "light"
+	if strings.EqualFold(strings.TrimSpace(opts.Theme), "dark") {
+		theme = "dark"
 	}
+	skin := sanitizePluginThemeSkin(opts.Skin)
+	tokens := resolvePluginThemeTokens(theme, opts.Tokens)
+
+	var tokenCSS strings.Builder
+	for _, spec := range pluginThemeTokenSpecs {
+		fmt.Fprintf(&tokenCSS, "%s:%s;", spec.CSSVar, tokens[spec.Key])
+	}
+	bg := tokens["background"]
 	bootSnippet := fmt.Sprintf(
 		`<meta name="color-scheme" content="%s">`+
-			`<style id="nex-host-boot-theme">:where(html){color-scheme:%s;background-color:%s;}:where(body){background-color:%s;}:where(html.theme-dark,html.dark){color-scheme:dark;background-color:#17181c;}:where(body.theme-dark,body.dark){background-color:#17181c;}</style>`+
-			`<script>(function(){var apply=function(t){var d=t==='dark';var r=document.documentElement;r.classList.toggle('theme-dark',d);r.classList.toggle('dark',d);r.dataset.theme=d?'dark':'light';r.style.colorScheme=d?'dark':'light';if(document.body){document.body.classList.toggle('theme-dark',d);document.body.classList.toggle('dark',d);document.body.dataset.theme=d?'dark':'light';}};window.addEventListener('message',function(e){if(e.data&&e.data.type==='nex.host.init'&&e.data.theme){apply(e.data.theme);}});})();</script>`,
-		theme, theme, bg, bg,
+			`<style id="nex-host-boot-theme">:where(html){color-scheme:%s;background-color:var(--color-background,%s);%s}:where(body){background-color:var(--color-background,%s);color:var(--color-foreground,%s);}:where(html.theme-dark,html.dark){color-scheme:dark;background-color:#17181c;background-color:var(--color-background,%s);}:where(body.theme-dark,body.dark){background-color:var(--color-background,%s);}</style>`,
+		theme, theme, bg, tokenCSS.String(), bg, tokens["foreground"], bg, bg,
 	)
+	initialState, _ := json.Marshal(map[string]any{
+		"theme":  theme,
+		"skin":   skin,
+		"tokens": tokens,
+	})
+	bootSnippet += pluginThemeBootScriptPrefix + string(initialState) + pluginThemeBootScriptSuffix
 
 	if loc := reHTMLOpenTag.FindStringIndex(html); loc != nil {
 		html = html[:loc[0]] + addTagThemeAttrs(html[loc[0]:loc[1]], theme) + html[loc[1]:]
@@ -1041,3 +1158,36 @@ func injectPluginHTMLBootTheme(raw []byte, theme string) []byte {
 	}
 	return []byte(html)
 }
+
+// pluginThemeBootScriptPrefix/Suffix wrap the serialized initial theme state to build the
+// inline SDK: it applies host theme updates (nex.host.init / nex.theme.change), keeps the
+// legacy dark/theme-dark/data-theme hooks in sync, and exposes window.NexPlugin.theme plus
+// window.nex.ui.{getTheme,onThemeChange}.
+const pluginThemeBootScriptPrefix = `<script id="nex-host-theme-sdk">(function(){` +
+	`var FIELDS=[["background","--color-background"],["foreground","--color-foreground"],["card","--color-card"],["sidebar","--color-sidebar"],["border","--color-border"],["accent","--color-accent"],["accentSoft","--color-accent-soft"]];` +
+	`var COLOR=/^(?:#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla|oklch|oklab|lab|lch|color)\(\s*[0-9a-zA-Z%.,/+\-\s]+\)|[a-zA-Z]{3,20})$/;` +
+	`var SKIN=/^[A-Za-z0-9._-]{1,64}$/;` +
+	`var state=`
+
+const pluginThemeBootScriptSuffix = `;` +
+	`var listeners=[];` +
+	`function copyTokens(t){var o={};for(var i=0;i<FIELDS.length;i++){var k=FIELDS[i][0];o[k]=(t&&typeof t[k]==='string')?t[k]:'';}return o;}` +
+	`function snapshot(){return {theme:state.theme,skin:state.skin,tokens:copyTokens(state.tokens)};}` +
+	`function same(a,b){if(a.theme!==b.theme||a.skin!==b.skin)return false;for(var i=0;i<FIELDS.length;i++){var k=FIELDS[i][0];if(a.tokens[k]!==b.tokens[k])return false;}return true;}` +
+	`function safeColor(v){v=String(v==null?'':v).trim();if(!v||v.length>80||/[;{}<>"'\\]/.test(v))return '';return COLOR.test(v)?v:'';}` +
+	`function safeSkin(v){v=String(v==null?'':v).trim();return SKIN.test(v)?v:'default';}` +
+	`function apply(theme,skin,tokens){` +
+	`var r=document.documentElement;if(!r)return;` +
+	`if(theme==='dark'||theme==='light'){var d=theme==='dark';state.theme=theme;r.classList.toggle('theme-dark',d);r.classList.toggle('dark',d);r.dataset.theme=theme;r.style.colorScheme=theme;if(document.body){document.body.classList.toggle('theme-dark',d);document.body.classList.toggle('dark',d);document.body.dataset.theme=theme;}}` +
+	`if(typeof skin==='string'){var s=safeSkin(skin);state.skin=s;r.dataset.nexTheme=s;if(document.body)document.body.dataset.nexTheme=s;}` +
+	`if(tokens&&typeof tokens==='object'){for(var i=0;i<FIELDS.length;i++){var k=FIELDS[i][0],v=safeColor(tokens[k]);if(v){state.tokens[k]=v;r.style.setProperty(FIELDS[i][1],v);}}}` +
+	`}` +
+	`function commit(theme,skin,tokens){var before=snapshot();apply(theme,skin,tokens);var after=snapshot();if(same(before,after))return;try{window.dispatchEvent(new CustomEvent('nex-theme-change',{detail:after}));}catch(e){}var current=listeners.slice();for(var i=0;i<current.length;i++){try{current[i](snapshot());}catch(e){}}}` +
+	`function onMessage(e){var d=e&&e.data;if(!d||typeof d!=='object')return;try{if(window.parent&&e.source&&e.source!==window.parent)return;}catch(err){return;}if(d.type==='nex.host.init'||d.type==='nex.theme.change'||d.type==='nex.theme')commit(d.theme,d.skin,d.tokens);}` +
+	`window.addEventListener('message',onMessage);` +
+	`try{apply(state.theme,state.skin,state.tokens);}catch(e){}` +
+	`var themeApi={get:snapshot,tokens:function(){return copyTokens(state.tokens);},onChange:function(cb){if(typeof cb!=='function')return function(){};listeners.push(cb);return function(){var i=listeners.indexOf(cb);if(i>=0)listeners.splice(i,1);};}};` +
+	`var sdk=(window.NexPlugin&&typeof window.NexPlugin==='object')?window.NexPlugin:{};` +
+	`sdk.version=1;sdk.theme=themeApi;sdk.getTheme=themeApi.get;sdk.getThemeTokens=themeApi.tokens;sdk.onThemeChange=themeApi.onChange;window.NexPlugin=sdk;` +
+	`try{var nex=(window.nex&&typeof window.nex==='object')?window.nex:{};var ui=(nex.ui&&typeof nex.ui==='object')?nex.ui:{};ui.getTheme=themeApi.get;ui.onThemeChange=themeApi.onChange;nex.ui=ui;nex.theme=themeApi;window.nex=nex;}catch(e){}` +
+	`})();</script>`

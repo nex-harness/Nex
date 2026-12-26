@@ -5,6 +5,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -56,6 +57,7 @@ func RunDesktop(opts DesktopRunOptions) error {
 			}
 			mainWin = mygo.NewWindow(winOpts)
 			configureWindowPermissions(mainWin)
+			syncWindowThemeWithPage(mainWin)
 		}
 		mainWin.Restore()
 		mainWin.Show()
@@ -219,6 +221,40 @@ func RunDesktop(opts DesktopRunOptions) error {
 	})
 
 	return mygo.App.Run()
+}
+
+// syncWindowThemeWithPage follows the page's <meta name="theme-color"> (updated by the web UI
+// from the active Nex theme/skin background) so the native window background and window control
+// glyphs match the app theme instead of only the OS appearance.
+func syncWindowThemeWithPage(win *mygo.Window) {
+	if win == nil {
+		return
+	}
+	page := win.Page()
+	if page == nil {
+		return
+	}
+	page.OnThemeColorChanged(func(c color.NRGBA, ok bool) {
+		if !ok {
+			return
+		}
+		_ = win.SetBackgroundColor(desktopThemeColorHex(c))
+		win.SetWindowButtonsTheme(desktopWindowButtonsTheme(c))
+	})
+}
+
+func desktopThemeColorHex(c color.NRGBA) string {
+	return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
+}
+
+// desktopWindowButtonsTheme picks the window control glyph color for a background color using
+// sRGB relative luminance (ThemeDark draws light glyphs for dark backgrounds, ThemeLight dark ones).
+func desktopWindowButtonsTheme(c color.NRGBA) mygo.ThemeSource {
+	luminance := 0.2126*float64(c.R) + 0.7152*float64(c.G) + 0.0722*float64(c.B)
+	if luminance < 128 {
+		return mygo.ThemeDark
+	}
+	return mygo.ThemeLight
 }
 
 func desktopTrayIcon() []byte {

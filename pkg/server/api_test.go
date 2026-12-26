@@ -285,6 +285,44 @@ func TestPreferencesTerminalThemeRoundTrip(t *testing.T) {
 	}
 }
 
+func TestPreferencesTerminalThemeInterfaceRoundTrip(t *testing.T) {
+	_, ts, _ := newTestServer(t, http.DefaultClient)
+
+	req, err := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/preferences", strings.NewReader(`{"terminal_theme":"interface"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/v1/preferences status=%d", resp.StatusCode)
+	}
+	var saved store.UserPreferences
+	if err := json.NewDecoder(resp.Body).Decode(&saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.TerminalTheme != "interface" {
+		t.Fatalf("expected saved terminal_theme=interface, got %q", saved.TerminalTheme)
+	}
+
+	getResp, err := http.Get(ts.URL + "/api/v1/preferences")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer getResp.Body.Close()
+	var loaded store.UserPreferences
+	if err := json.NewDecoder(getResp.Body).Decode(&loaded); err != nil {
+		t.Fatal(err)
+	}
+	if loaded.TerminalTheme != "interface" {
+		t.Fatalf("expected persisted terminal_theme=interface on GET, got %q", loaded.TerminalTheme)
+	}
+}
+
 func TestPreferencesTerminalOptionsRoundTrip(t *testing.T) {
 	_, ts, _ := newTestServer(t, http.DefaultClient)
 

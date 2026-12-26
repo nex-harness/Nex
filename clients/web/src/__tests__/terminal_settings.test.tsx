@@ -9,7 +9,11 @@ import {
   TERMINAL_FONT_SIZE_DEFAULT,
   TERMINAL_SCROLLBACK_DEFAULT,
 } from '../core/terminalPrefs';
-import { TERMINAL_THEMES } from '../core/terminalThemes';
+import {
+  INTERFACE_TERMINAL_THEME_ID,
+  resolveTerminalTheme,
+  TERMINAL_THEMES,
+} from '../core/terminalThemes';
 import { wsClient } from '../core/wsClient';
 import { GhosttyTerminal } from '../features/GhosttyTerminal';
 import { SettingsPage } from '../features/SettingsPage';
@@ -19,6 +23,7 @@ const ghosttyMock = vi.hoisted(() => ({
     options: Record<string, unknown>;
     writes: Array<string | Uint8Array>;
     resetCount: number;
+    lastRendererTheme?: unknown;
   }>,
   wasmLoads: 0,
 }));
@@ -38,8 +43,11 @@ vi.mock('ghostty-web', () => {
     options: Record<string, unknown>;
     writes: Array<string | Uint8Array> = [];
     resetCount = 0;
+    lastRendererTheme: unknown = null;
     renderer = {
-      setTheme: () => {},
+      setTheme: (theme: unknown) => {
+        this.lastRendererTheme = theme;
+      },
       setFontFamily: () => {},
       setFontSize: () => {},
       setCursorStyle: () => {},
@@ -194,6 +202,88 @@ describe('terminal preferences', () => {
     expect(putBodies[putBodies.length - 1].terminal_scrollback).toBe(1000);
   });
 
+  it('saves and previews the interface-following terminal theme with live CSS variable updates', async () => {
+    const prevPrefs = useNexStore.getState().preferences;
+    const prevLocale = useNexStore.getState().locale;
+    const prevMainView = useNexStore.getState().mainView;
+    const prevSection = useNexStore.getState().settingsSection;
+    const root = document.documentElement;
+    const prevStyle = root.getAttribute('style');
+    const prevDark = root.classList.contains('dark');
+    const putBodies: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method || 'GET').toUpperCase();
+      const okJson = (data: unknown) =>
+        new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (url.includes('/api/v1/preferences') && method === 'PUT') {
+        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+        putBodies.push(body);
+        return okJson(body);
+      }
+      if (url.includes('/api/v1/preferences')) {
+        return okJson(prevPrefs);
+      }
+      return okJson([]);
+    });
+
+    try {
+      root.classList.add('dark');
+      root.style.setProperty('--color-background', '#101820');
+      root.style.setProperty('--color-foreground', '#f0f4f8');
+      root.style.setProperty('--color-accent', '#ff8800');
+      root.style.setProperty('--color-card', '#1a2430');
+      root.style.setProperty('--color-accent-soft', 'rgba(255, 136, 0, 0.2)');
+      useNexStore.setState({
+        locale: 'zh-CN',
+        mainView: 'settings',
+        settingsSection: 'appearance',
+        preferences: { ...prevPrefs, theme: 'dark', terminal_theme: 'nex-dark' },
+      });
+
+      render(<SettingsPage />);
+      const interfaceCard = screen.getByTestId('terminal-theme-interface');
+      expect(interfaceCard.textContent).toContain('跟随界面');
+
+      fireEvent.click(interfaceCard);
+      await waitFor(() => expect(putBodies.some((b) => b.terminal_theme === 'interface')).toBe(true));
+      expect(useNexStore.getState().preferences.terminal_theme).toBe('interface');
+      expect(interfaceCard.className).toContain('border-brand-blue');
+
+      const preview = screen.getByTestId('terminal-settings-preview');
+      expect(preview.style.backgroundColor).toBe('rgb(16, 24, 32)');
+      expect(preview.style.color).toBe('rgb(240, 244, 248)');
+      const cursor = screen.getByTestId('terminal-preview-cursor');
+      expect(cursor.style.backgroundColor).toBe('rgb(255, 136, 0)');
+
+      act(() => {
+        root.style.setProperty('--color-background', '#202830');
+        root.style.setProperty('--color-foreground', '#dde6ee');
+        root.style.setProperty('--color-accent', '#00ccff');
+        window.dispatchEvent(new Event('nex-theme-change'));
+      });
+      expect(preview.style.backgroundColor).toBe('rgb(32, 40, 48)');
+      expect(preview.style.color).toBe('rgb(221, 230, 238)');
+      expect(cursor.style.backgroundColor).toBe('rgb(0, 204, 255)');
+
+      // An explicit terminal palette stays independent from the interface variables.
+      fireEvent.click(screen.getByTestId('terminal-theme-tokyo-night'));
+      await waitFor(() => expect(putBodies.some((b) => b.terminal_theme === 'tokyo-night')).toBe(true));
+      expect(preview.style.backgroundColor).toBe('rgb(26, 27, 38)');
+      expect(preview.style.color).toBe('rgb(192, 202, 245)');
+    } finally {
+      useNexStore.setState({
+        locale: prevLocale,
+        mainView: prevMainView,
+        settingsSection: prevSection,
+        preferences: prevPrefs,
+      });
+      if (prevStyle === null) root.removeAttribute('style');
+      else root.setAttribute('style', prevStyle);
+      root.classList.toggle('dark', prevDark);
+    }
+  });
+
   it('passes the preferred shell when spawning bottom terminals', async () => {
     const prevConnected = wsClient.connected;
     const prevSelectedRunner = useNexStore.getState().selectedRunnerId;
@@ -277,6 +367,80 @@ describe('terminal preferences', () => {
     // Scrollback only applies when the terminal is constructed.
     expect(term.options.scrollback).toBe(50000);
     unmount();
+  });
+
+  it('follows interface CSS variables in live terminals and updates on nex-theme-change', async () => {
+    ghosttyMock.instances.length = 0;
+    const prevPrefs = useNexStore.getState().preferences;
+    const prevConnected = wsClient.connected;
+    const prevOnPTYOutput = wsClient.onPTYOutput;
+    const prevOnStatus = wsClient.onStatus;
+    const prevRequestRPC = wsClient.requestRPC;
+    const prevSendEnvelope = wsClient.sendEnvelope;
+    const prevSendPTYStdin = wsClient.sendPTYStdin;
+    const root = document.documentElement;
+    const prevStyle = root.getAttribute('style');
+    const prevDark = root.classList.contains('dark');
+    try {
+      wsClient.connected = true;
+      wsClient.onPTYOutput = () => () => {};
+      wsClient.onStatus = () => () => {};
+      wsClient.requestRPC = vi.fn(async () => ({ payload: {} })) as unknown as typeof wsClient.requestRPC;
+      wsClient.sendEnvelope = vi.fn();
+      wsClient.sendPTYStdin = vi.fn();
+      root.classList.add('dark');
+      root.style.setProperty('--color-background', '#101820');
+      root.style.setProperty('--color-foreground', '#f0f4f8');
+      root.style.setProperty('--color-accent', '#ff8800');
+      root.style.setProperty('--color-card', '#1a2430');
+      root.style.setProperty('--color-accent-soft', 'rgba(255, 136, 0, 0.2)');
+      useNexStore.setState({ preferences: { ...prevPrefs, terminal_theme: 'interface' } });
+
+      const { unmount } = render(<GhosttyTerminal ptyId="pty_interface_1" runnerId="run_1" />);
+      await waitFor(() => expect(ghosttyMock.instances.length).toBe(1));
+      const term = ghosttyMock.instances[0];
+      const initialTheme = term.options.theme as Record<string, string>;
+      expect(initialTheme.background).toBe('#101820');
+      expect(initialTheme.foreground).toBe('#f0f4f8');
+      expect(initialTheme.cursor).toBe('#ff8800');
+      expect(initialTheme.cursorAccent).toBe('#1a2430');
+      expect(initialTheme.selectionBackground).toBe('rgba(255, 136, 0, 0.2)');
+      expect(initialTheme.blue).toBe('#ff8800');
+
+      act(() => {
+        root.style.setProperty('--color-background', '#202830');
+        root.style.setProperty('--color-accent', '#00ccff');
+        window.dispatchEvent(new Event('nex-theme-change'));
+      });
+      await waitFor(() =>
+        expect((term.lastRendererTheme as Record<string, string> | undefined)?.background).toBe('#202830'),
+      );
+      expect((term.lastRendererTheme as Record<string, string>).cursor).toBe('#00ccff');
+      expect(screen.getByTestId('ghostty-terminal-container').style.backgroundColor).toBe('rgb(32, 40, 48)');
+
+      // An explicit palette still wins over the interface theme.
+      act(() => {
+        useNexStore.setState({
+          preferences: { ...useNexStore.getState().preferences, terminal_theme: 'tokyo-night' },
+        });
+      });
+      await waitFor(() =>
+        expect((term.lastRendererTheme as Record<string, string> | undefined)?.background).toBe('#1a1b26'),
+      );
+      expect((term.lastRendererTheme as Record<string, string>).foreground).toBe('#c0caf5');
+      unmount();
+    } finally {
+      wsClient.connected = prevConnected;
+      wsClient.onPTYOutput = prevOnPTYOutput;
+      wsClient.onStatus = prevOnStatus;
+      wsClient.requestRPC = prevRequestRPC;
+      wsClient.sendEnvelope = prevSendEnvelope;
+      wsClient.sendPTYStdin = prevSendPTYStdin;
+      useNexStore.setState({ preferences: prevPrefs });
+      if (prevStyle === null) root.removeAttribute('style');
+      else root.setAttribute('style', prevStyle);
+      root.classList.toggle('dark', prevDark);
+    }
   });
 
   it('scopes bottom terminal panel visibility and tabs per conversation session', async () => {
@@ -425,6 +589,52 @@ describe('terminal preferences', () => {
         contrast(preset.theme.selectionForeground!, preset.theme.selectionBackground!),
         `${preset.id} selection fg/bg contrast`,
       ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('resolves the interface terminal theme from root CSS variables and keeps explicit presets', () => {
+    const root = document.documentElement;
+    const prevStyle = root.getAttribute('style');
+    const prevDark = root.classList.contains('dark');
+    try {
+      root.classList.add('dark');
+      root.style.setProperty('--color-background', '#101820');
+      root.style.setProperty('--color-foreground', '#f0f4f8');
+      root.style.setProperty('--color-accent', '#ff8800');
+      root.style.setProperty('--color-card', '#1a2430');
+      root.style.setProperty('--color-accent-soft', 'rgba(255, 136, 0, 0.2)');
+
+      const preset = resolveTerminalTheme(INTERFACE_TERMINAL_THEME_ID);
+      expect(preset.id).toBe('interface');
+      expect(preset.theme.background).toBe('#101820');
+      expect(preset.theme.foreground).toBe('#f0f4f8');
+      expect(preset.theme.cursor).toBe('#ff8800');
+      expect(preset.theme.cursorAccent).toBe('#1a2430');
+      expect(preset.theme.selectionBackground).toBe('rgba(255, 136, 0, 0.2)');
+      expect(preset.theme.selectionForeground).toBe('#f0f4f8');
+      expect(preset.theme.blue).toBe('#ff8800');
+      expect(preset.theme.brightBlue).toBe('#ff8800');
+
+      // Reuse the cached preset while the variables are unchanged, and rebuild on change.
+      expect(resolveTerminalTheme(INTERFACE_TERMINAL_THEME_ID)).toBe(preset);
+      root.style.setProperty('--color-background', '#202830');
+      const updated = resolveTerminalTheme(INTERFACE_TERMINAL_THEME_ID);
+      expect(updated).not.toBe(preset);
+      expect(updated.theme.background).toBe('#202830');
+
+      // Explicit palettes are untouched and unknown ids still fall back to Nex Dark.
+      expect(resolveTerminalTheme('tokyo-night').theme.background).toBe('#1a1b26');
+      expect(resolveTerminalTheme('unknown-theme').id).toBe('nex-dark');
+
+      root.removeAttribute('style');
+      root.classList.remove('dark');
+      const lightFallback = resolveTerminalTheme(INTERFACE_TERMINAL_THEME_ID);
+      expect(lightFallback.theme.background).toBe('#ffffff');
+      expect(lightFallback.theme.cursor).toBe('#2563eb');
+    } finally {
+      if (prevStyle === null) root.removeAttribute('style');
+      else root.setAttribute('style', prevStyle);
+      root.classList.toggle('dark', prevDark);
     }
   });
 

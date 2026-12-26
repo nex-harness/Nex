@@ -217,6 +217,8 @@
 }
 
 @theme {
+  --color-diff-added-fg: var(--color-diff-added-fg);
+  --color-diff-removed-fg: var(--color-diff-removed-fg);
   --font-sans: var(--nex-font-sans);
   --font-mono: var(--nex-font-mono);
 

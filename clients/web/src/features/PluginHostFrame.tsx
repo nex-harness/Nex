@@ -8,6 +8,100 @@ interface PluginHostFrameProps {
   active?: boolean;
 }
 
+type PluginThemeMode = 'light' | 'dark';
+type PluginThemeTokens = Record<string, string>;
+
+interface PluginHostTheme {
+  theme: PluginThemeMode;
+  skin: string;
+  tokens: PluginThemeTokens;
+}
+
+// Fixed, safe theme fields shared with plugin iframes. Keep keys and query params in sync with
+// pkg/server/app_plugins_api.go (pluginThemeTokenSpecs); arbitrary styles are never forwarded.
+const PLUGIN_THEME_FIELDS = [
+  { key: 'background', cssVar: '--color-background', query: 't_background' },
+  { key: 'foreground', cssVar: '--color-foreground', query: 't_foreground' },
+  { key: 'card', cssVar: '--color-card', query: 't_card' },
+  { key: 'sidebar', cssVar: '--color-sidebar', query: 't_sidebar' },
+  { key: 'border', cssVar: '--color-border', query: 't_border' },
+  { key: 'accent', cssVar: '--color-accent', query: 't_accent' },
+  { key: 'accentSoft', cssVar: '--color-accent-soft', query: 't_accent_soft' },
+] as const;
+
+const PLUGIN_THEME_COLOR_RE =
+  /^(?:#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla|oklch|oklab|lab|lch|color)\(\s*[0-9a-zA-Z%.,/+\-\s]+\)|[a-zA-Z]{3,20})$/;
+const PLUGIN_THEME_SKIN_RE = /^[A-Za-z0-9._-]{1,64}$/;
+
+const DEFAULT_PLUGIN_THEME_TOKENS: Record<PluginThemeMode, Record<string, string>> = {
+  light: {
+    background: '#ffffff',
+    foreground: '#18181b',
+    card: '#ffffff',
+    sidebar: '#f4f5f7',
+    border: 'rgba(15, 23, 42, 0.10)',
+    accent: '#2563eb',
+    accentSoft: 'rgba(37, 99, 235, 0.09)',
+  },
+  dark: {
+    background: '#18191d',
+    foreground: '#f4f5f7',
+    card: '#212329',
+    sidebar: '#131418',
+    border: 'rgba(255, 255, 255, 0.095)',
+    accent: '#4f94ff',
+    accentSoft: 'rgba(79, 148, 255, 0.16)',
+  },
+};
+
+function sanitizePluginSkin(raw: string | undefined | null): string {
+  const skin = (raw || '').trim();
+  return PLUGIN_THEME_SKIN_RE.test(skin) ? skin : 'default';
+}
+
+function sanitizePluginColor(raw: string): string {
+  const value = raw.trim();
+  if (!value || value.length > 80 || /[;{}<>"'\\]/.test(value)) return '';
+  return PLUGIN_THEME_COLOR_RE.test(value) ? value : '';
+}
+
+function readRootCssValue(varName: string): string {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return '';
+  const root = document.documentElement;
+  let value = '';
+  try {
+    value = window.getComputedStyle(root).getPropertyValue(varName).trim();
+  } catch {
+    value = '';
+  }
+  if (!value) value = root.style.getPropertyValue(varName).trim();
+  return value;
+}
+
+function resolvePluginHostTheme(themePref: string | undefined): PluginHostTheme {
+  const root = typeof document !== 'undefined' ? document.documentElement : null;
+  let theme: PluginThemeMode;
+  if (root?.classList.contains('dark')) {
+    theme = 'dark';
+  } else if (root?.classList.contains('light-forced')) {
+    theme = 'light';
+  } else if (themePref === 'dark' || themePref === 'light') {
+    theme = themePref;
+  } else {
+    theme = 'light';
+  }
+  const defaults = DEFAULT_PLUGIN_THEME_TOKENS[theme];
+  const tokens: PluginThemeTokens = {};
+  for (const field of PLUGIN_THEME_FIELDS) {
+    tokens[field.key] = sanitizePluginColor(readRootCssValue(field.cssVar)) || defaults[field.key];
+  }
+  return {
+    theme,
+    skin: sanitizePluginSkin(root?.dataset?.nexTheme),
+    tokens,
+  };
+}
+
 export function PluginHostFrame({ pluginId, slot, active = true }: PluginHostFrameProps) {
   const appPlugins = useNexStore((s) => s.appPlugins);
   const locale = useNexStore((s) => s.locale);
@@ -19,32 +113,65 @@ export function PluginHostFrame({ pluginId, slot, active = true }: PluginHostFra
   const revealTimerRef = useRef<number | null>(null);
   const plugin = useMemo(() => appPlugins.find((p) => p.id === pluginId), [appPlugins, pluginId]);
 
-  const resolvedTheme = useMemo(() => {
-    if (theme === 'light' || theme === 'dark') return theme;
-    if (typeof document !== 'undefined' && document.documentElement.classList.contains('dark')) {
-      return 'dark';
+  // The host switches .dark / dataset.nexTheme / CSS vars on <html> and dispatches
+  // 'nex-theme-change'. Observe both the event and root attribute changes so live skin/accent
+  // updates (and legacy light/dark toggles) always reach the plugin iframe without a reload.
+  const [themeRevision, setThemeRevision] = useState(0);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const signatureOf = () => JSON.stringify(resolvePluginHostTheme(useNexStore.getState().preferences.theme));
+    let lastSignature = signatureOf();
+    const sync = () => {
+      const nextSignature = signatureOf();
+      if (nextSignature === lastSignature) return;
+      lastSignature = nextSignature;
+      setThemeRevision((v) => v + 1);
+    };
+    window.addEventListener('nex-theme-change', sync);
+    let observer: MutationObserver | null = null;
+    if (typeof MutationObserver !== 'undefined') {
+      observer = new MutationObserver(sync);
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['class', 'style', 'data-nex-theme', 'data-accent'],
+      });
     }
-    return 'light';
-  }, [theme]);
+    return () => {
+      window.removeEventListener('nex-theme-change', sync);
+      observer?.disconnect();
+    };
+  }, []);
 
-  // Freeze the initial theme query param per plugin entry so live theme toggles update via
+  const hostTheme = useMemo<PluginHostTheme>(() => {
+    // themeRevision forces re-reading root CSS vars after a live 'nex-theme-change'.
+    void themeRevision;
+    return resolvePluginHostTheme(theme);
+  }, [theme, themeRevision]);
+  const resolvedTheme = hostTheme.theme;
+
+  // Freeze the initial theme snapshot per plugin entry so live theme toggles update via
   // postMessage instead of tearing down and reloading the iframe.
-  const bootThemeRef = useRef<{ key: string; theme: 'light' | 'dark' }>({
+  const bootThemeRef = useRef<{ key: string; hostTheme: PluginHostTheme }>({
     key: `${pluginId}:${plugin?.manifest?.ui?.entry || ''}:${slot}`,
-    theme: resolvedTheme,
+    hostTheme,
   });
   const srcKey = `${pluginId}:${plugin?.manifest?.ui?.entry || ''}:${slot}`;
   if (bootThemeRef.current.key !== srcKey) {
-    bootThemeRef.current = { key: srcKey, theme: resolvedTheme };
+    bootThemeRef.current = { key: srcKey, hostTheme };
   }
 
   const iframeSrc = useMemo(() => {
     const entry = plugin?.manifest?.ui?.entry;
     if (!entry) return '';
+    const bootTheme = bootThemeRef.current.hostTheme;
     const params = new URLSearchParams({
       slot,
-      theme: bootThemeRef.current.theme,
+      theme: bootTheme.theme,
+      skin: bootTheme.skin,
     });
+    for (const field of PLUGIN_THEME_FIELDS) {
+      params.set(field.query, bootTheme.tokens[field.key]);
+    }
     return `${resolveApiBase()}/api/v1/app-plugins/${encodeURIComponent(pluginId)}/assets/${entry}?${params.toString()}`;
   }, [pluginId, plugin?.manifest?.ui?.entry, slot]);
 
@@ -88,6 +215,8 @@ export function PluginHostFrame({ pluginId, slot, active = true }: PluginHostFra
     };
   }, [iframeSrc]);
 
+  const hostThemeSignature = JSON.stringify(hostTheme);
+
   useEffect(() => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
@@ -96,12 +225,26 @@ export function PluginHostFrame({ pluginId, slot, active = true }: PluginHostFra
         type: 'nex.host.init',
         pluginId,
         slot,
-        theme: resolvedTheme,
+        theme: hostTheme.theme,
+        skin: hostTheme.skin,
+        tokens: hostTheme.tokens,
         locale,
       },
       '*',
     );
-  }, [pluginId, slot, resolvedTheme, locale]);
+    win.postMessage(
+      {
+        type: 'nex.theme.change',
+        pluginId,
+        slot,
+        theme: hostTheme.theme,
+        skin: hostTheme.skin,
+        tokens: hostTheme.tokens,
+      },
+      '*',
+    );
+    // hostThemeSignature tracks live .dark / dataset.nexTheme / token updates.
+  }, [pluginId, slot, hostThemeSignature, locale]);
 
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
@@ -128,14 +271,18 @@ export function PluginHostFrame({ pluginId, slot, active = true }: PluginHostFra
         );
       };
 
-      if (msg.method === 'host.context') {
+      if (msg.method === 'host.context' || msg.method === 'host.theme') {
         reply(true, {
           pluginId,
           slot,
-          theme: resolvedTheme,
+          theme: hostTheme.theme,
+          skin: hostTheme.skin,
+          tokens: hostTheme.tokens,
           locale,
         });
-        scheduleRevealAfterPaint(0);
+        if (msg.method === 'host.context') {
+          scheduleRevealAfterPaint(0);
+        }
         return;
       }
 
@@ -182,7 +329,15 @@ export function PluginHostFrame({ pluginId, slot, active = true }: PluginHostFra
 
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [pluginId, plugin?.manifest?.permissions, slot, resolvedTheme, locale, appendComposerRef, closePluginView]);
+  }, [
+    pluginId,
+    plugin?.manifest?.permissions,
+    slot,
+    hostTheme,
+    locale,
+    appendComposerRef,
+    closePluginView,
+  ]);
 
   if (!plugin || !iframeSrc) {
     return null;
@@ -194,6 +349,7 @@ export function PluginHostFrame({ pluginId, slot, active = true }: PluginHostFra
         ref={iframeRef}
         data-testid={active ? 'plugin-host-frame' : `plugin-host-frame-bg-${pluginId}`}
         data-plugin-id={pluginId}
+        data-nex-theme={hostTheme.skin}
         title={plugin.manifest?.ui?.title || plugin.name || pluginId}
         src={iframeSrc}
         sandbox="allow-scripts allow-forms allow-popups"
@@ -204,7 +360,9 @@ export function PluginHostFrame({ pluginId, slot, active = true }: PluginHostFra
               type: 'nex.host.init',
               pluginId,
               slot,
-              theme: resolvedTheme,
+              theme: hostTheme.theme,
+              skin: hostTheme.skin,
+              tokens: hostTheme.tokens,
               locale,
             },
             '*',

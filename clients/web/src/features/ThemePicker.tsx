@@ -42,6 +42,16 @@ export function ThemePicker({ save }: { save: SaveTheme }) {
           </button>;
         })}
       </div>
+      <label className="flex flex-wrap items-center justify-between gap-2 pt-3 text-ui-sm">
+        {formatMsg(locale, 'skins.code')}
+        <select data-testid="code-theme" className="rounded-md border border-border bg-input px-2 py-1"
+          value={['fixed-light', 'fixed-dark'].includes(prefs.code_theme) ? prefs.code_theme : 'auto'}
+          onChange={e => void save({ code_theme: e.target.value })}>
+          <option value="auto">{formatMsg(locale, 'skins.follow')}</option>
+          <option value="fixed-light">{formatMsg(locale, 'settings.theme.light')}</option>
+          <option value="fixed-dark">{formatMsg(locale, 'settings.theme.dark')}</option>
+        </select>
+      </label>
     </div>
   );
 }

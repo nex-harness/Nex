@@ -1,4 +1,5 @@
 import { isMyGo } from 'mygo-runtime';
+import { installDesktopThemeColorSync } from './desktopTheme';
 import {
   type DesktopRuntimeMetrics,
   events,
@@ -133,6 +134,11 @@ export function createHostBridge(): HostBridge {
         ? 'mygo-mobile'
         : 'mygo-desktop'
       : 'browser';
+
+  if (hasNativeMyGo) {
+    // Keep the native desktop window background/titlebar in sync with the web theme.
+    installDesktopThemeColorSync();
+  }
 
   const tokenStorageKey = (serverUrl?: string) =>
     serverUrl ? `${TOKEN_KEY}.${serverUrl}` : TOKEN_KEY;

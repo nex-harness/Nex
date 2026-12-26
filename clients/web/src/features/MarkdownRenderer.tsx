@@ -1,3 +1,4 @@
+import './codeTheme.css';
 import { formatMsg } from '../i18n/messages';
 import { Check, Copy, FileText, SquareTerminal, WrapText } from 'lucide-react';
 import { type CSSProperties, memo, type ReactNode, useRef, useState } from 'react';
@@ -128,14 +129,14 @@ const TOKEN_RE =
   /(#[^\n]*)|(\/\/[^\n]*)|(`(?:[^`\\]|\\.)*`|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|\b([A-Za-z_$][\w$]*)\b|(--?[A-Za-z][\w-]*)|(\b\d+(?:\.\d+)?\b)/g;
 
 const TOKEN_CLASS = {
-  comment: 'text-foreground-subtlest italic',
-  string: 'text-sky-600 dark:text-sky-400',
-  jsonKey: 'text-violet-600 dark:text-violet-400',
-  keyword: 'text-rose-600 dark:text-rose-400',
-  type: 'text-emerald-600 dark:text-emerald-400',
-  func: 'text-blue-600 dark:text-blue-400',
-  flag: 'text-teal-600 dark:text-teal-400',
-  number: 'text-amber-600 dark:text-amber-400',
+  comment: 'nex-token-comment italic',
+  string: 'nex-token-sky',
+  jsonKey: 'nex-token-violet',
+  keyword: 'nex-token-rose',
+  type: 'nex-token-emerald',
+  func: 'nex-token-blue',
+  flag: 'nex-token-teal',
+  number: 'nex-token-amber',
 } as const;
 
 const MD_INLINE_RE = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\[[^\]]+\]\([^)]+\))/g;
@@ -150,7 +151,7 @@ function highlightMarkdownLine(line: string, lineKey: number): ReactNode[] {
   }
   if (/^\s*#{1,6}\s/.test(line)) {
     return [
-      <span key={`${lineKey}-h`} className="font-semibold text-blue-600 dark:text-blue-400">
+      <span key={`${lineKey}-h`} className="font-semibold nex-token-blue">
         {line}
       </span>,
     ];
@@ -191,7 +192,7 @@ function highlightMarkdownLine(line: string, lineKey: number): ReactNode[] {
       );
     } else if (m[2]) {
       nodes.push(
-        <span key={`${lineKey}-${seq++}`} className="font-semibold text-amber-600 dark:text-amber-400">
+        <span key={`${lineKey}-${seq++}`} className="font-semibold nex-token-amber">
           {m[0]}
         </span>,
       );
@@ -421,7 +422,7 @@ function CodeBlock({ lang, code, streaming = false }: { lang: string; code: stri
   const language = lang || 'code';
 
   return (
-    <div className="my-4 overflow-hidden rounded-xl border border-border bg-card">
+    <div className="nex-code my-4 overflow-hidden rounded-xl border border-border bg-card">
       <div className="flex items-center justify-between gap-2 pl-3 pr-2 pt-2 pb-1 text-ui-base text-foreground-subtle">
         <span className="flex min-w-0 items-center gap-2">
           <SquareTerminal className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />

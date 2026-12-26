@@ -78,6 +78,7 @@ export function paintTheme(prefs: UserPreferences, preview?: InterfaceTheme) {
   root.classList.toggle('light-forced', !dark);
   root.style.colorScheme = dark ? 'dark' : 'light';
   root.dataset.nexTheme = theme.id;
+  root.dataset.nexCodeTheme = prefs.code_theme === 'fixed-light' ? 'light' : prefs.code_theme === 'fixed-dark' ? 'dark' : 'auto';
   root.dataset.accent = prefs.accent_color || 'cobalt';
   const colors = theme.id === 'classic' ? {} : themeColors(dark ? theme.dark : theme.light, prefs.accent_color);
   for (const key of previous) if (!(key in colors)) root.style.removeProperty(key);

@@ -53,7 +53,12 @@ import {
   type TerminalCursorStyle,
   type TerminalShell,
 } from '../core/terminalPrefs';
-import { resolveTerminalTheme, TERMINAL_THEMES } from '../core/terminalThemes';
+import {
+  INTERFACE_TERMINAL_THEME_ID,
+  resolveTerminalTheme,
+  TERMINAL_THEMES,
+  useInterfaceTerminalTheme,
+} from '../core/terminalThemes';
 import { ModelMeta, ProviderRecord, SettingsSectionId, UserPreferences } from '../core/types';
 import { hostBridge } from '../host/bridge';
 import { formatMsg, type LocaleCode, type MessageKey, SUPPORTED_LOCALES } from '../i18n/messages';
@@ -872,6 +877,7 @@ const ACCENT_PRESETS = [
 
 function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
   const { locale, preferences, refreshInitialData } = useNexStore();
+  const interfaceTerminalTheme = useInterfaceTerminalTheme();
 
   const [uiFontPx, setUiFontPx] = useState(() => hostBridge.getDeviceFontScale());
   const [sansFont, setSansFont] = useState(preferences.font_family);
@@ -890,7 +896,29 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
   const [terminalScrollback, setTerminalScrollback] = useState(String(initialTerminalPrefs.scrollback));
   const [terminalSmoothScroll, setTerminalSmoothScroll] = useState(initialTerminalPrefs.smoothScroll);
   const [terminalShell, setTerminalShell] = useState<TerminalShell>(resolveTerminalShell(preferences.terminal_shell));
-  const resolvedTerminalTheme = resolveTerminalTheme(preferences.terminal_theme);
+  const isInterfaceTerminalTheme = preferences.terminal_theme === INTERFACE_TERMINAL_THEME_ID;
+  const resolvedTerminalTheme = isInterfaceTerminalTheme
+    ? interfaceTerminalTheme
+    : resolveTerminalTheme(preferences.terminal_theme);
+  const terminalThemeOptions = [
+    {
+      id: INTERFACE_TERMINAL_THEME_ID,
+      name: formatMsg(locale, 'settings.terminalThemeInterface'),
+      theme: interfaceTerminalTheme.theme,
+    },
+    ...TERMINAL_THEMES,
+  ];
+  const terminalPreviewColors = {
+    prompt: isInterfaceTerminalTheme
+      ? resolvedTerminalTheme.theme.cursor || resolvedTerminalTheme.theme.foreground
+      : resolvedTerminalTheme.theme.green,
+    path: isInterfaceTerminalTheme
+      ? resolvedTerminalTheme.theme.blue || resolvedTerminalTheme.theme.foreground
+      : resolvedTerminalTheme.theme.cyan,
+    muted: isInterfaceTerminalTheme
+      ? resolvedTerminalTheme.theme.foreground
+      : resolvedTerminalTheme.theme.brightBlack,
+  };
   const [saving, setSaving] = useState(false);
 
   const serverFontFamily = preferences.font_family;
@@ -1274,7 +1302,7 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
             </p>
           </div>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-            {TERMINAL_THEMES.map((preset) => {
+            {terminalThemeOptions.map((preset) => {
               const active = (preferences.terminal_theme || 'nex-dark') === preset.id;
               const swatchColors = [
                 preset.theme.red,
@@ -1486,16 +1514,21 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
             className="nex-term-preview overflow-hidden rounded-xl border border-border px-4 py-3 font-mono"
           >
             <div className="flex items-center gap-1.5">
-              <span style={{ color: resolvedTerminalTheme.theme.green }}>➜</span>
-              <span style={{ color: resolvedTerminalTheme.theme.cyan }}>~/nex</span>
+              <span style={{ color: terminalPreviewColors.prompt }}>➜</span>
+              <span style={{ color: terminalPreviewColors.path }}>~/nex</span>
               <span>git status</span>
             </div>
-            <div style={{ color: resolvedTerminalTheme.theme.brightBlack }}>
+            <div
+              style={{
+                color: terminalPreviewColors.muted,
+                opacity: isInterfaceTerminalTheme ? 0.65 : undefined,
+              }}
+            >
               On branch main · working tree clean
             </div>
             <div className="flex items-center gap-1.5">
-              <span style={{ color: resolvedTerminalTheme.theme.green }}>➜</span>
-              <span style={{ color: resolvedTerminalTheme.theme.cyan }}>~/nex</span>
+              <span style={{ color: terminalPreviewColors.prompt }}>➜</span>
+              <span style={{ color: terminalPreviewColors.path }}>~/nex</span>
               <span>echo $SHELL</span>
               <span
                 data-testid="terminal-preview-cursor"
