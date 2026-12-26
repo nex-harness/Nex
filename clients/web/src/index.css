@@ -304,8 +304,22 @@ body,
   :focus:not(:focus-visible) { outline: none; }
 }
 
+/* Text fields also match :focus-visible on click. Highlight the field's
+   existing border, not the transparent editor inside a composite control. */
+@layer utilities {
+  :where(input, textarea, select):is(.border, .bg-transparent):focus-visible {
+    outline: none;
+  }
+
+  :where(input.border, textarea.border, select.border):focus-visible:where(:not([aria-invalid="true"])),
+  :where(.border):has(> :where(input, textarea, select):focus-visible:where(.bg-transparent)) {
+    border-color: color-mix(in srgb, var(--color-foreground) 45%, var(--color-border));
+  }
+}
+
 /* Keep keyboard focus visible even in clipped or scrollable panels. */
-:is(button, a[href], [role="button"], [role="tab"], [role="menuitem"], [tabindex="0"], input, textarea, select):focus-visible {
+:is(button, a[href], [role="button"], [role="tab"], [role="menuitem"], [tabindex="0"]):not(input, textarea, select):focus-visible,
+input:is([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"], [type="file"]):focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: -2px;
 }
@@ -318,11 +332,6 @@ pre,
 
 .composer-shadow {
   box-shadow: var(--shadow-composer-soft);
-}
-
-/* The rounded composer already indicates focus via :focus-within. */
-.composer-shadow textarea:focus-visible {
-  outline: none;
 }
 
 /* ============================================================================
