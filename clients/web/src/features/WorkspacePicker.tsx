@@ -257,7 +257,7 @@ export function WorkspacePicker({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={formatMsg(locale, 'dirBrowser.searchProjects')}
-            className="min-w-0 flex-1 bg-transparent text-ui-sm text-foreground placeholder-foreground-subtlest focus:outline-none"
+            className="min-w-0 flex-1 bg-transparent text-ui-sm text-foreground enabled:placeholder:text-nex-helper focus:outline-none"
           />
           {searchQuery ? (
             <button

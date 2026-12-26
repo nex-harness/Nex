@@ -83,7 +83,7 @@ import { SettingsWorktreesSection } from './SettingsWorktrees';
 /* -------------------------------------------------------------------------- */
 
 export const settingsInputClass =
-  'h-9 w-full min-w-0 rounded-lg border border-border bg-input px-3 text-ui-base text-foreground placeholder-foreground-subtlest';
+  'h-9 w-full min-w-0 rounded-lg border border-border bg-input px-3 text-ui-base text-foreground enabled:placeholder:text-nex-helper';
 export const settingsMonoInputClass = `${settingsInputClass} font-mono`;
 export const settingsSelectClass =
   'h-9 w-full min-w-0 rounded-lg border border-border bg-input px-3 text-ui-base text-foreground';
@@ -307,7 +307,7 @@ export function SettingsPage() {
             value={navFilter}
             onChange={(e) => setNavFilter(e.target.value)}
             placeholder={formatMsg(locale, 'settings.searchSettings')}
-            className="min-w-0 flex-1 bg-transparent text-ui-sm text-foreground placeholder-foreground-subtlest"
+            className="min-w-0 flex-1 bg-transparent text-ui-sm text-foreground enabled:placeholder:text-nex-helper"
           />
         </div>
 
@@ -2682,7 +2682,7 @@ function ProvidersAndModelsSection({
                           value={remoteFilter}
                           onChange={(e) => setRemoteFilter(e.target.value)}
                           placeholder={formatMsg(locale, 'settings.filterByName')}
-                          className="h-8 w-full bg-transparent text-ui-sm text-foreground outline-none placeholder-foreground-subtlest"
+                          className="h-8 w-full bg-transparent text-ui-sm text-foreground outline-none enabled:placeholder:text-nex-helper"
                         />
                       </div>
 

@@ -1,3 +1,4 @@
+import { RunnerLabel } from './RunnerLabel';
 import { isMacOSPlatform } from '../core/shortcuts';
 import {
   Activity,
@@ -9,7 +10,6 @@ import {
   ChevronDown,
   ChevronRight,
   CirclePlus,
-  CloudOff,
   ExternalLink,
   FileInput,
   Folder,
@@ -900,25 +900,14 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
               <Pin className="size-2.5 shrink-0 text-accent/80" />
             )}
             {effectiveRunnerFilter === 'all' && group.runnerName && (
-              <span
-                data-testid={`project-runner-badge-${group.key}`}
-                data-runner-style={runnerBadgeStyle}
-                title={group.workspacePath ? `${group.runnerName}: ${group.workspacePath}` : group.runnerName}
-                className="inline-flex max-w-[96px] shrink-0 items-center gap-1 text-[11.5px] font-normal leading-tight text-foreground-subtlest"
-              >
-                {group.runnerStatus === 'offline' ? (
-                  <CloudOff
-                    data-testid={`project-runner-offline-${group.key}`}
-                    className="size-3 shrink-0 dark:text-foreground-subtlest/80"
-                  />
-                ) : (
-                  <span
-                    data-testid={`project-runner-dot-${group.key}`}
-                    className={`size-1.5 shrink-0 rounded-full brightness-85 dark:brightness-100 ${groupRunnerTint.swatch}`}
-                  />
-                )}
-                <span className="truncate">{group.runnerName}</span>
-              </span>
+              <RunnerLabel
+                groupKey={group.key}
+                name={group.runnerName}
+                offline={group.runnerStatus === 'offline'}
+                swatch={groupRunnerTint.swatch}
+                workspacePath={group.workspacePath}
+                badgeStyle={runnerBadgeStyle}
+              />
             )}
           </button>
           <div className="flex shrink-0 items-center gap-1">
@@ -1544,7 +1533,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
                   value={runnerMoreQuery}
                   onChange={(e) => setRunnerMoreQuery(e.target.value)}
                   placeholder={formatMsg(locale, 'sidebar.runnerSearchPlaceholder')}
-                  className="min-w-0 flex-1 bg-transparent text-ui-xs text-foreground placeholder-foreground-subtlest focus:outline-none"
+                  className="min-w-0 flex-1 bg-transparent text-ui-xs text-foreground enabled:placeholder:text-nex-helper focus:outline-none"
                 />
               </div>
               <div className="max-h-56 space-y-0.5 overflow-y-auto">
@@ -1613,7 +1602,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={formatMsg(locale, 'sidebar.search')}
-            className="min-w-0 flex-1 bg-transparent text-ui-sm text-foreground placeholder-foreground-subtlest"
+            className="min-w-0 flex-1 bg-transparent text-ui-sm text-foreground enabled:placeholder:text-nex-helper"
           />
           {search && (
             <button

@@ -534,7 +534,7 @@ export function ConversationStatusPanel({
               </span>
             )}
           </div>
-          <div className="flex shrink-0 items-center gap-1.5 pt-0.5 tabular-nums text-ui-xs text-foreground-subtlest">
+          <div className="flex shrink-0 items-center gap-1.5 pt-0.5 tabular-nums text-ui-xs text-nex-helper">
             {g.round && g.round > 0 && (
               <span data-testid="status-panel-goal-round" className="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground-subtle">
                 {formatMsg(locale, 'chat.goal.roundSimple', { round: g.round })}
@@ -780,7 +780,7 @@ export function ConversationStatusPanel({
                           value={commitPrompt}
                           onChange={(e) => setCommitPrompt(e.target.value)}
                           placeholder={formatMsg(locale, 'git.actionMenu.trigger')}
-                          className="w-full resize-none bg-transparent text-ui-sm leading-relaxed text-foreground placeholder-foreground-subtlest"
+                          className="w-full resize-none bg-transparent text-ui-sm leading-relaxed text-foreground enabled:placeholder:text-nex-helper"
                         />
                         <div className="mt-1 flex justify-end gap-1.5">
                           <button
@@ -816,7 +816,7 @@ export function ConversationStatusPanel({
                       <span className="text-ui-sm font-medium text-foreground-subtle">
                         {formatMsg(locale, 'chat.statusPanel.goal')}
                       </span>
-                      <span className="tabular-nums text-ui-sm text-foreground-subtlest">{goalElapsed}</span>
+                      <span className="tabular-nums text-ui-sm text-nex-helper">{goalElapsed}</span>
                       <span className="text-ui-sm text-foreground-subtlest">·</span>
                       {activeGoal?.status === 'running' ? (
                         <span className="inline-flex items-center gap-1 text-ui-xs text-primary">
@@ -934,7 +934,7 @@ export function ConversationStatusPanel({
                 <section className={firstSection !== 'terminals' ? 'border-t border-border pt-3' : ''}>
                   <div className={`flex items-center justify-between gap-2 pb-2 ${firstSection === 'terminals' ? 'min-h-6 pr-14' : ''}`}>
                     <span className="text-ui-sm font-medium text-foreground-subtle">{formatMsg(locale, 'chat.statusPanel.terminals')}</span>
-                    <span className="text-ui-sm text-foreground-subtlest">
+                    <span className="text-ui-sm text-nex-helper">
                       {formatMsg(locale, 'chat.statusPanel.inBackground', { count: activeTerminals.length })}
                     </span>
                   </div>

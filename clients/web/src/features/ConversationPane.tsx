@@ -1,3 +1,4 @@
+import { RunnerLabel } from './RunnerLabel';
 import { isMacOSPlatform } from '../core/shortcuts';
 import {
   AlertCircle,
@@ -893,7 +894,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
         </span>
         {activeTodo?.content && <span className="min-w-0 truncate text-foreground-subtle">{activeTodo.content}</span>}
         {rawTodos.length > 0 && (
-          <span className="shrink-0 font-mono text-ui-xs tabular-nums text-foreground-subtlest">
+          <span className="shrink-0 font-mono text-ui-xs tabular-nums text-nex-helper">
             {doneCount}/{rawTodos.length}
           </span>
         )}
@@ -1462,7 +1463,7 @@ function ExploreToolsGroup({
         <span className={`shrink-0 ${running ? 'animated-gradient-text' : ''}`}>
           {running ? (activeTool ? toolActivityLabel(activeTool, locale) : formatMsg(locale, 'chat.exploring')) : formatMsg(locale, 'chat.explored')}
         </span>
-        {summary && <span className="shrink-0 text-ui-xs text-foreground-subtlest">{summary}</span>}
+        {summary && <span className="shrink-0 text-ui-xs text-nex-helper">{summary}</span>}
         {detailPreview && (
           <span className="min-w-0 truncate font-mono text-ui-xs text-foreground-subtlest/85">
             · {detailPreview}
@@ -1595,7 +1596,7 @@ function BrowserSessionGroup({
         <span className={`shrink-0 font-medium ${running ? 'animated-gradient-text' : 'text-foreground-subtle'}`}>
           {formatMsg(locale, running ? 'tool.browsing' : 'tool.browser')}
         </span>
-        <span className="shrink-0 rounded-md bg-tag px-1.5 py-0.5 text-ui-xs tabular-nums text-foreground-subtlest">
+        <span className="shrink-0 rounded-md bg-tag px-1.5 py-0.5 text-ui-xs tabular-nums text-nex-helper">
           {formatMsg(locale, 'chat.browser.steps', { count: tools.length })}
         </span>
         {latestUrl && (
@@ -3089,7 +3090,7 @@ function Composer({
                   </span>
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5">
-                  <span className="font-mono text-ui-xs tabular-nums text-foreground-subtlest">{count}</span>
+                  <span className="font-mono text-ui-xs tabular-nums text-nex-helper">{count}</span>
                   {isSelected && <Check className="size-3.5 text-foreground-subtle" />}
                 </span>
               </button>
@@ -3557,7 +3558,7 @@ function Composer({
             ? formatMsg(locale, 'chat.askNexAnythingFileSession')
             : formatMsg(locale, 'chat.askForFollowUpFile')
         }
-        className={`${isDraft ? 'min-h-[52px]' : 'min-h-[24px]'} relative block w-full appearance-none resize-none bg-transparent ${COMPOSER_TEXT_METRICS_CLASS} placeholder-foreground-subtlest transition-[height] duration-200 ease-out ${
+        className={`${isDraft ? 'min-h-[52px]' : 'min-h-[24px]'} relative block w-full appearance-none resize-none bg-transparent ${COMPOSER_TEXT_METRICS_CLASS} enabled:placeholder:text-nex-helper transition-[height] duration-200 ease-out ${
           expanded || manualHeight != null ? 'overflow-y-auto' : 'max-h-[200px] overflow-y-hidden'
         } ${hasSpecialTokens ? 'text-transparent caret-foreground' : 'text-foreground'}`}
       />
@@ -4439,7 +4440,7 @@ function Composer({
                     value={projectSearch}
                     onChange={(e) => setProjectSearch(e.target.value)}
                     placeholder={formatMsg(locale, 'dirBrowser.searchProjects')}
-                    className="min-w-0 flex-1 bg-transparent text-ui-sm text-foreground placeholder-foreground-subtlest"
+                    className="min-w-0 flex-1 bg-transparent text-ui-sm text-foreground enabled:placeholder:text-nex-helper"
                   />
                   {projectSearch && (
                     <button
@@ -6046,10 +6047,12 @@ export function ConversationPane() {
                   </span>
                 )}
                 {activeHeaderRunnerTint && activeHeaderRunnerName && (
-                  <span className="inline-flex max-w-[96px] items-center gap-1 text-[11.5px] font-normal text-foreground-subtlest">
-                    <span className={`size-1.5 shrink-0 rounded-full ${activeHeaderRunnerTint.swatch}`} />
-                    <span className="truncate">{activeHeaderRunnerName}</span>
-                  </span>
+                  <RunnerLabel
+                    name={activeHeaderRunnerName}
+                    offline={activeHeaderRunner?.status === 'offline'}
+                    swatch={activeHeaderRunnerTint.swatch}
+                    badgeStyle={headerRunnerBadgeStyle}
+                  />
                 )}
                 <span aria-hidden="true" className="text-foreground-subtlest/55">/</span>
               </div>
@@ -6537,7 +6540,7 @@ export function ConversationPane() {
                 }}
                 placeholder={formatMsg(locale, 'chat.findInConversationPlaceholder')}
                 aria-label={formatMsg(locale, 'chat.findInConversation')}
-                className="h-7 w-40 min-w-0 bg-transparent px-1.5 text-ui-sm text-foreground outline-none placeholder-foreground-subtlest sm:w-56"
+                className="h-7 w-40 min-w-0 bg-transparent px-1.5 text-ui-sm text-foreground outline-none enabled:placeholder:text-nex-helper sm:w-56"
               />
               <span
                 data-testid="conversation-find-count"

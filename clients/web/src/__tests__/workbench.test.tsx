@@ -4571,6 +4571,15 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     const offlineBadge = screen.getByTestId('project-runner-badge-run_offline::/tmp/proj-offline');
     expect(offlineBadge.textContent).toContain('WindowsT2');
     expect(screen.getByTestId('project-runner-offline-run_offline::/tmp/proj-offline')).toBeTruthy();
+
+    act(() => useNexStore.setState({ activeSessionId: 'sess_run' }));
+    expect(screen.getByTestId('header-runner-dot').className).toBe(
+      screen.getByTestId('project-runner-dot-run_online::/tmp/proj-online').className,
+    );
+    expect(screen.getByTestId('header-runner-badge').textContent).toBe(onlineBadge.textContent);
+    act(() => useNexStore.setState({ activeSessionId: 'sess_err' }));
+    expect(screen.getByTestId('header-runner-offline')).toBeTruthy();
+    expect(screen.queryByTestId('header-runner-dot')).toBeNull();
   });
 
   it('inserts new sessions optimistically, shows steady unread blue dot on background finish, and omits sidebar delete button', async () => {

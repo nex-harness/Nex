@@ -548,7 +548,7 @@ export function CommandPaletteModal() {
               }
             }}
             placeholder={formatMsg(locale, 'palette.searchConversationsMessageContentOr')}
-            className="min-w-0 flex-1 bg-transparent text-ui-base text-foreground outline-none placeholder:text-foreground-subtlest"
+            className="min-w-0 flex-1 bg-transparent text-ui-base text-foreground outline-none enabled:placeholder:text-nex-helper"
           />
           <kbd className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtlest">
             Esc
