@@ -1,3 +1,4 @@
+import { paintTheme, themesFor, type InterfaceTheme } from '../core/interfaceThemes';
 import { isMacOSPlatform } from '../core/shortcuts';
 import { formatMsg, formatRelativeTimeShort } from '../i18n/messages';
 import {
@@ -30,6 +31,7 @@ type PaletteFilter = 'all' | 'active' | 'worktree' | 'project';
 type PaletteStatus = 'awaiting' | 'running' | 'error' | 'unread' | 'idle';
 
 interface PaletteItem {
+  preview?: InterfaceTheme;
   id: string;
   section: 'command' | 'session' | 'project';
   title: string;
@@ -403,6 +405,14 @@ export function CommandPaletteModal() {
       },
     );
 
+    for (const theme of themesFor(preferences)) {
+      items.push({
+        id: `cmd-skin-${theme.id}`, section: 'command', icon: Search, preview: theme,
+        title: `${formatMsg(locale, 'skins.title')} · ${theme.name}`,
+        keywords: `theme ${theme.name} ${theme.id}`,
+        onSelect: closeAnd(() => useNexStore.getState().updateSkin(theme.id)),
+      });
+    }
     if (filter !== 'all') return [];
     const q = query.trim().toLowerCase();
     if (!q) return items.slice(0, 6);
@@ -419,7 +429,7 @@ export function CommandPaletteModal() {
     locale,
     openSettings,
     permissionMode,
-    preferences.theme,
+    preferences,
     query,
     setOpen,
     setPermissionMode,
@@ -462,6 +472,13 @@ export function CommandPaletteModal() {
     () => [...sessionItems, ...projectItems, ...commands],
     [sessionItems, projectItems, commands],
   );
+
+  const preview = open ? flatItems[activeIdx]?.preview : undefined;
+  useEffect(() => {
+    if (!preview) return;
+    paintTheme(preferences, preview);
+    return () => paintTheme(useNexStore.getState().preferences);
+  }, [preferences, preview]);
 
   useEffect(() => {
     setActiveIdx(0);

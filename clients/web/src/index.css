@@ -942,7 +942,7 @@ pre,
 
 @layer components {
   /* Keep compact navigation labels legible without changing muted text in the conversation. */
-  :root:not(.dark) .nex-navigation-contrast {
+  :root:not(.dark):is([data-nex-theme="classic"], :not([data-nex-theme])) .nex-navigation-contrast {
     --color-foreground-subtle: #252935;
     --color-foreground-subtlest: var(--nex-helper);
   }

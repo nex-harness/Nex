@@ -1,3 +1,5 @@
+import { ThemePicker } from './ThemePicker';
+import { paintTheme } from '../core/interfaceThemes';
 import {
   Activity,
   AlarmClock,
@@ -1042,7 +1044,7 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
     if (ok) onFlash(formatMsg(locale, 'settings.themeUpdated'));
   };
 
-  const chooseAccent = async (accent: (typeof ACCENT_PRESETS)[number]['id']) => {
+  const chooseAccent = async (accent: string) => {
     applyDocumentAccent(accent);
     const ok = await updateQuickPreference({ accent_color: accent }, (prev) =>
       applyDocumentAccent(prev.accent_color),
@@ -1106,6 +1108,10 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
           </div>
         </div>
 
+        <div className="px-5 py-4">
+          <ThemePicker save={patch => updateQuickPreference(patch, prev => paintTheme(prev))} />
+        </div>
+
         <div className="space-y-3 px-5 py-4">
           <div>
             <div className="text-ui-base font-medium text-foreground">
@@ -1116,8 +1122,12 @@ function AppearanceSection({ onFlash }: { onFlash: (msg: string) => void }) {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <button type="button" data-testid="appearance-accent-theme"
+              aria-pressed={!preferences.accent_color || preferences.accent_color === 'theme'}
+              className="h-9 rounded-xl border border-border px-3 text-ui-sm aria-pressed:border-accent aria-pressed:bg-accent-soft"
+              onClick={() => void chooseAccent('theme')}>{formatMsg(locale, 'skins.follow')}</button>
             {ACCENT_PRESETS.map((preset) => {
-              const active = (preferences.accent_color || 'cobalt') === preset.id;
+              const active = preferences.accent_color === preset.id;
               return (
                 <button
                   key={preset.id}

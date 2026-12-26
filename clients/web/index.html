@@ -22,6 +22,9 @@
           } else {
             document.documentElement.classList.add('light-forced');
           }
+          var boot = JSON.parse(localStorage.getItem('nex.bootPalette') || '[]');
+          var bg = boot[d ? 1 : 0];
+          if (/^#[0-9a-f]{6}$/i.test(bg)) document.documentElement.style.backgroundColor = bg;
           var a = localStorage.getItem('nex.accent') || 'cobalt';
           document.documentElement.setAttribute('data-accent', a);
         } catch (_) {}

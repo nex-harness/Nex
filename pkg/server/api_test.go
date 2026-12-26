@@ -1510,3 +1510,31 @@ func TestDeleteAllArchivedSessionsEndpoint(t *testing.T) {
 		t.Fatalf("expected 0 archived sessions after delete all, got %d", len(remaining))
 	}
 }
+
+func TestInterfaceThemePreference(t *testing.T) {
+	_, ts, _ := newTestServer(t, http.DefaultClient)
+	req, err := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/preferences", strings.NewReader(`{"interface_theme":"paper","theme":"system","accent_color":"theme"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatal(resp.Status)
+	}
+	resp, err = http.Get(ts.URL + "/api/v1/preferences")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var prefs store.UserPreferences
+	if err := json.NewDecoder(resp.Body).Decode(&prefs); err != nil {
+		t.Fatal(err)
+	}
+	if prefs.InterfaceTheme != "paper" || prefs.AccentColor != "theme" || prefs.Theme != "system" {
+		t.Fatal("theme preference not persisted")
+	}
+}

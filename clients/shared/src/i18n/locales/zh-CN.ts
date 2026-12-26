@@ -1143,6 +1143,8 @@ export const zhCN = {
   "settings.showLiveProcessDesc": "关闭时仅展示当前正在进行的步骤，已完成步骤实时收起并可手动展开；开启时对话未完成前全部展开，完成后收起。",
   "settings.runnerBadgeStyle": "设备标签风格",
   "settings.runnerBadgeStyleDesc": "选择侧边栏设备筛选标签与项目设备标签的配色风格。",
+  "skins.title": "界面主题",
+  "skins.follow": "跟随主题",
   "settings.terminalTheme": "终端配色方案",
   "settings.terminalThemeDesc": "选择集成终端使用的背景、前景及 ANSI 调色板主题。",
   "settings.terminalThemeUpdated": "终端配色方案已更新",

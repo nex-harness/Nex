@@ -144,6 +144,7 @@ export interface MultimodalProviderProfile {
 
 export interface UserPreferences {
   theme: 'dark' | 'light' | 'system';
+  interface_theme?: string;
   accent_color?: 'cobalt' | 'indigo' | 'emerald' | 'amber' | 'rose' | 'graphite' | string;
   code_theme: string;
   terminal_theme?: string;
