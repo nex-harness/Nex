@@ -15,8 +15,8 @@ import { apiFetch } from '../core/protocol';
 import { useNexStore } from '../core/store';
 import type { ExternalDiscoveredSession, ExternalSessionSource, SessionRecord } from '../core/types';
 import { formatMsg, formatRelativeTimeShort } from '../i18n/messages';
-import { groupWorkspacesByRunner, runnerDisplayName } from './runnerWorkspaces';
-import { settingsInputClass, settingsSelectClass } from './SettingsPage';
+import { settingsInputClass } from './SettingsPage';
+import { RunnerPillBar, WorkspacePicker } from './WorkspacePicker';
 
 function workspaceLeaf(p: string): string {
   const parts = p.split(/[\\/]/).filter(Boolean);
@@ -47,20 +47,15 @@ export function SessionImportModal({
   onClose: () => void;
   onImported: (sessionId?: string) => void;
 }) {
-  const { locale, runners, sessions, recentWorkspaces, selectedRunnerId, selectedWorkspacePath } = useNexStore();
-
-  const workspaceGroups = useMemo(
-    () => groupWorkspacesByRunner({ runners, recentWorkspaces, sessions, selectedRunnerId, selectedWorkspacePath }),
-    [recentWorkspaces, runners, selectedRunnerId, selectedWorkspacePath, sessions],
-  );
-  const runnerLabel = (rid: string) =>
-    rid ? runnerDisplayName(rid, runners.find((r) => r.id === rid)) : formatMsg(locale, 'workspaces.unknownRunner');
+  const { locale, runners, selectedRunnerId } = useNexStore();
 
   const [tab, setTab] = useState<'agent' | 'file'>('agent');
   const [targetRunner, setTargetRunner] = useState<string>(
     defaultRunnerId || selectedRunnerId || runners.find((r) => r.status === 'online')?.id || runners[0]?.id || '',
   );
   const [workspaceOverride, setWorkspaceOverride] = useState<string>('');
+  const [workspaceRunnerOverride, setWorkspaceRunnerOverride] = useState<string>('');
+  const [dirBrowserOpen, setDirBrowserOpen] = useState(false);
   const [sourceFilter, setSourceFilter] = useState<'all' | ExternalSessionSource>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [discovered, setDiscovered] = useState<ExternalDiscoveredSession[]>([]);
@@ -95,13 +90,13 @@ export function SessionImportModal({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !importing) {
+      if (e.key === 'Escape' && !importing && !dirBrowserOpen) {
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [importing, onClose, open]);
+  }, [dirBrowserOpen, importing, onClose, open]);
 
   const loadExternalSessions = useCallback(async () => {
     setLoading(true);
@@ -187,7 +182,7 @@ export function SessionImportModal({
         method: 'POST',
         body: JSON.stringify({
           runner_id: targetRunner || undefined,
-          target_runner_id: targetRunner || undefined,
+          target_runner_id: (workspaceRunnerOverride || targetRunner) || undefined,
           workspace_path: workspaceOverride || undefined,
           items: items.map((it) => ({ source: it.source, file_path: it.file_path })),
         }),
@@ -227,10 +222,11 @@ export function SessionImportModal({
           // JSONL files won't parse as a single JSON object; handled via raw_content below.
         }
       }
+      const effectiveTargetRunner = workspaceRunnerOverride || targetRunner;
       if (parsedNex) {
         payload = {
           ...parsedNex,
-          target_runner_id: targetRunner || undefined,
+          target_runner_id: effectiveTargetRunner || undefined,
           workspace_path: workspaceOverride || undefined,
         };
       } else {
@@ -238,7 +234,7 @@ export function SessionImportModal({
           format: fileFormat,
           raw_content: text,
           filename: pickedFile.name,
-          target_runner_id: targetRunner || undefined,
+          target_runner_id: effectiveTargetRunner || undefined,
           workspace_path: workspaceOverride || undefined,
         };
       }
@@ -270,8 +266,8 @@ export function SessionImportModal({
     <div
       data-testid="session-import-modal"
       className="nex-dialog-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
-      onClick={() => {
-        if (!importing) onClose();
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !importing && !dirBrowserOpen) onClose();
       }}
     >
       <div
@@ -345,6 +341,15 @@ export function SessionImportModal({
           ) : null}
         </div>
 
+        {/* Runner Switcher Bar (matches DirectoryBrowserModal) */}
+        <RunnerPillBar
+          runners={runners}
+          value={targetRunner}
+          disabled={importing}
+          onChange={(rid) => setTargetRunner(rid)}
+          testIdPrefix="session-import-runner"
+        />
+
         {/* Body */}
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {errorMsg ? (
@@ -354,48 +359,28 @@ export function SessionImportModal({
             </div>
           ) : null}
 
-          {/* Shared Runner & Workspace Override Row */}
-          <div className="grid grid-cols-1 gap-2.5 border-b border-border/60 px-5 py-3 sm:grid-cols-2">
-            {runners.length > 1 ? (
-              <label className="block space-y-1">
-                <span className="text-ui-xs text-foreground-subtle">
-                  {formatMsg(locale, 'sessionImport.runnerLabel')}
-                </span>
-                <select
-                  value={targetRunner}
-                  onChange={(e) => setTargetRunner(e.target.value)}
-                  className={settingsSelectClass}
-                >
-                  {runners.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name} {r.status === 'online' ? '●' : '○'}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
-
-            <label className={`block space-y-1 ${runners.length > 1 ? '' : 'sm:col-span-2'}`}>
-              <span className="text-ui-xs text-foreground-subtle">
-                {formatMsg(locale, 'sessionImport.workspaceOverride')}
-              </span>
-              <select
-                value={workspaceOverride}
-                onChange={(e) => setWorkspaceOverride(e.target.value)}
-                className={settingsSelectClass}
-              >
-                <option value="">{formatMsg(locale, 'sessionImport.keepOriginalWorkspace')}</option>
-                {workspaceGroups.map((g) => (
-                  <optgroup key={g.runnerId || '__unknown__'} label={runnerLabel(g.runnerId)}>
-                    {g.paths.map((ws) => (
-                      <option key={`${g.runnerId}:${ws}`} value={ws}>
-                        {workspaceLeaf(ws)} — {ws}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-            </label>
+          {/* Target Workspace Picker (reuses New Conversation project picker & DirectoryBrowserModal) */}
+          <div className="space-y-1.5 border-b border-border/60 px-5 py-3">
+            <span className="block text-ui-xs text-foreground-subtle">
+              {formatMsg(locale, 'sessionImport.workspaceOverride')}
+            </span>
+            <WorkspacePicker
+              testId="session-import-workspace"
+              value={workspaceOverride}
+              runnerId={workspaceRunnerOverride || targetRunner}
+              placeholder={formatMsg(locale, 'sessionImport.keepOriginalWorkspace')}
+              clearLabel={formatMsg(locale, 'sessionImport.keepOriginalWorkspace')}
+              disabled={importing}
+              onSelect={(rid, pickedPath) => {
+                setWorkspaceOverride(pickedPath);
+                setWorkspaceRunnerOverride(rid);
+              }}
+              onClear={() => {
+                setWorkspaceOverride('');
+                setWorkspaceRunnerOverride('');
+              }}
+              onBrowserOpenChange={setDirBrowserOpen}
+            />
           </div>
 
           {tab === 'agent' ? (
@@ -569,26 +554,40 @@ export function SessionImportModal({
           ) : (
             /* From File Tab */
             <div className="space-y-4 overflow-y-auto px-5 py-5">
-              <label className="block space-y-1">
-                <span className="text-ui-xs text-foreground-subtle">
+              <div className="space-y-1.5">
+                <span className="block text-ui-xs text-foreground-subtle">
                   {formatMsg(locale, 'sessionImport.fileFormatLabel')}
                 </span>
-                <select
+                <div
                   data-testid="session-import-file-format"
-                  value={fileFormat}
-                  onChange={(e) =>
-                    setFileFormat(e.target.value as 'auto' | 'nex' | 'claude' | 'codex' | 'pi' | 'zcode')
-                  }
-                  className={settingsSelectClass}
+                  className="flex flex-wrap items-center gap-1.5"
                 >
-                  <option value="auto">{formatMsg(locale, 'sessionImport.sourceAuto')}</option>
-                  <option value="nex">{formatMsg(locale, 'sessionImport.sourceNex')}</option>
-                  <option value="claude">{formatMsg(locale, 'sessionImport.sourceClaude')}</option>
-                  <option value="codex">{formatMsg(locale, 'sessionImport.sourceCodex')}</option>
-                  <option value="pi">{formatMsg(locale, 'sessionImport.sourcePi')}</option>
-                  <option value="zcode">{formatMsg(locale, 'sessionImport.sourceZCode')}</option>
-                </select>
-              </label>
+                  {(
+                    [
+                      { id: 'auto', labelKey: 'sessionImport.sourceAuto' },
+                      { id: 'nex', labelKey: 'sessionImport.sourceNex' },
+                      { id: 'claude', labelKey: 'sessionImport.sourceClaude' },
+                      { id: 'codex', labelKey: 'sessionImport.sourceCodex' },
+                      { id: 'pi', labelKey: 'sessionImport.sourcePi' },
+                      { id: 'zcode', labelKey: 'sessionImport.sourceZCode' },
+                    ] as const
+                  ).map((fmt) => (
+                    <button
+                      key={fmt.id}
+                      type="button"
+                      data-testid={`session-import-file-format-${fmt.id}`}
+                      onClick={() => setFileFormat(fmt.id)}
+                      className={`inline-flex items-center rounded-full border px-2.5 py-1 text-ui-xs font-medium transition-colors ${
+                        fileFormat === fmt.id
+                          ? 'border-foreground/25 bg-selected text-foreground'
+                          : 'border-border bg-surface text-foreground-subtle hover:text-foreground'
+                      }`}
+                    >
+                      {formatMsg(locale, fmt.labelKey)}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
               <input
                 ref={fileInputRef}

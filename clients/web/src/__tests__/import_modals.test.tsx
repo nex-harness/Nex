@@ -213,4 +213,200 @@ describe('SessionImportModal & SkillImportModal', () => {
       expect(onClose).toHaveBeenCalled();
     });
   });
+
+  it('uses Runner pill bar and DirectoryBrowserModal workspace picker (zero native selects) in SessionImportModal', async () => {
+    const browseRunnerDirs = vi.fn(async (runnerId: string, dirPath?: string) => ({
+      runner_id: runnerId,
+      current_path: dirPath || '/work/m4',
+      parent_path: '/work',
+      home_path: '/Users/dev',
+      entries: [
+        { name: 'Nex-v3', path: '/work/m4/Nex-v3', is_dir: true },
+      ],
+    }));
+
+    useNexStore.setState({
+      runners: [
+        {
+          id: 'runner_1',
+          name: 'Corp',
+          status: 'online',
+          os: 'linux',
+          arch: 'amd64',
+          hostname: 'corp.local',
+          workspace_default: '/work/corp',
+        } as any,
+        {
+          id: 'runner_2',
+          name: 'M4',
+          status: 'online',
+          os: 'darwin',
+          arch: 'arm64',
+          hostname: 'm4.local',
+          workspace_default: '/work/m4',
+        } as any,
+      ],
+      recentWorkspaces: [
+        { runnerId: 'runner_1', path: '/work/corp' },
+        { runnerId: 'runner_2', path: '/work/m4' },
+      ],
+      selectedRunnerId: 'runner_1',
+      selectedWorkspacePath: '/work/corp',
+      browseRunnerDirs: browseRunnerDirs as any,
+    });
+
+    let lastImportPayload: any = null;
+    const discoverUrls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/v1/sessions/external/discover')) {
+        discoverUrls.push(url);
+        return new Response(
+          JSON.stringify({
+            runner_id: 'runner_2',
+            sessions: [
+              {
+                id: 'p2',
+                source: 'pi',
+                file_path: '/Users/dev/.pi/agent/sessions/p/p2.jsonl',
+                title: 'Remote Pi Session',
+                workspace_path: '/work/original',
+                model: 'gpt-5',
+                message_count: 5,
+                created_at: Date.now() - 3600_000,
+                updated_at: Date.now() - 60_000,
+                file_size: 2048,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/v1/sessions/import-external') && init?.method === 'POST') {
+        lastImportPayload = JSON.parse(String(init.body || '{}'));
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            imported_count: 1,
+            failed_count: 0,
+            sessions: [{ id: 'sess_imported_dir' }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const onClose = vi.fn();
+    const onImported = vi.fn();
+
+    const { container } = render(
+      <SessionImportModal
+        open={true}
+        defaultRunnerId="runner_1"
+        onClose={onClose}
+        onImported={onImported}
+      />,
+    );
+
+    // No native <select> elements anywhere in the modal
+    expect(container.querySelectorAll('select').length).toBe(0);
+
+    await waitFor(() => {
+      expect(discoverUrls.some((u) => u.includes('runner_id=runner_1'))).toBe(true);
+    });
+
+    // Switch runner via custom RunnerPillBar
+    fireEvent.click(screen.getByTestId('session-import-runner-pill-runner_2'));
+    await waitFor(() => {
+      expect(discoverUrls.some((u) => u.includes('runner_id=runner_2'))).toBe(true);
+    });
+
+    // Open project popover and click "Choose folder…" to open DirectoryBrowserModal
+    fireEvent.click(screen.getByTestId('session-import-workspace-trigger'));
+    expect(screen.getByTestId('session-import-workspace-menu')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('session-import-workspace-choose-folder-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('directory-browser-modal')).toBeTruthy();
+      expect(screen.getByTestId('dir-pick-Nex-v3')).toBeTruthy();
+    });
+
+    // Pick Nex-v3 inside DirectoryBrowserModal
+    fireEvent.click(screen.getByTestId('dir-pick-Nex-v3'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('directory-browser-modal')).toBeNull();
+    });
+
+    // Import selected session and verify chosen runner & workspace path are sent
+    fireEvent.click(screen.getByTestId('external-session-row-pi-p2'));
+    fireEvent.click(screen.getByTestId('session-import-submit-btn'));
+
+    await waitFor(() => {
+      expect(lastImportPayload).toMatchObject({
+        runner_id: 'runner_2',
+        target_runner_id: 'runner_2',
+        workspace_path: '/work/m4/Nex-v3',
+      });
+      expect(onImported).toHaveBeenCalledWith('sess_imported_dir');
+    });
+  });
+
+  it('uses Runner pill bar and WorkspacePicker (zero native selects) in SkillImportModal', async () => {
+    useNexStore.setState({
+      runners: [
+        {
+          id: 'runner_1',
+          name: 'Local',
+          status: 'online',
+          os: 'darwin',
+          arch: 'arm64',
+          hostname: 'local',
+          workspace_default: '/work/local',
+        } as any,
+        {
+          id: 'runner_2',
+          name: 'M4',
+          status: 'online',
+          os: 'darwin',
+          arch: 'arm64',
+          hostname: 'm4',
+          workspace_default: '/work/m4',
+        } as any,
+      ],
+      recentWorkspaces: [
+        { runnerId: 'runner_1', path: '/work/local' },
+        { runnerId: 'runner_2', path: '/work/m4' },
+      ],
+      selectedRunnerId: 'runner_1',
+      selectedWorkspacePath: '/work/local',
+    });
+
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ runner_id: 'runner_1', skills: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { container } = render(
+      <SkillImportModal
+        open={true}
+        defaultRunnerId="runner_1"
+        defaultWorkspacePath="/work/local"
+        onClose={vi.fn()}
+        onImported={vi.fn()}
+        onFlash={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelectorAll('select').length).toBe(0);
+    expect(screen.getByTestId('skill-import-runner-pill-runner_2')).toBeTruthy();
+    expect(screen.getByTestId('skill-import-workspace-trigger')).toBeTruthy();
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalled();
+    });
+  });
 });

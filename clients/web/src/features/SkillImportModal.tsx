@@ -15,13 +15,9 @@ import { apiFetch } from '../core/protocol';
 import { useNexStore } from '../core/store';
 import type { ExternalSkill, ImportSkillsResult } from '../core/types';
 import { formatMsg } from '../i18n/messages';
-import { groupWorkspacesByRunner, runnerDisplayName } from './runnerWorkspaces';
-import { settingsInputClass, settingsSelectClass } from './SettingsPage';
-
-function workspaceLeaf(p: string): string {
-  const parts = p.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] || p;
-}
+import { groupWorkspacesByRunner } from './runnerWorkspaces';
+import { settingsInputClass } from './SettingsPage';
+import { RunnerPillBar, WorkspacePicker } from './WorkspacePicker';
 
 function agentDisplayName(agent: string): string {
   switch (agent) {
@@ -83,8 +79,6 @@ export function SkillImportModal({
     [recentWorkspaces, runners, selectedRunnerId, selectedWorkspacePath, sessions],
   );
   const firstKnownWorkspace = useMemo(() => workspaceGroups.flatMap((g) => g.paths)[0] || '', [workspaceGroups]);
-  const runnerLabel = (rid: string) =>
-    rid ? runnerDisplayName(rid, runners.find((r) => r.id === rid)) : formatMsg(locale, 'workspaces.unknownRunner');
 
   const [targetRunner, setTargetRunner] = useState<string>(
     defaultRunnerId || selectedRunnerId || runners.find((r) => r.status === 'online')?.id || runners[0]?.id || '',
@@ -95,6 +89,7 @@ export function SkillImportModal({
   const [targetWorkspace, setTargetWorkspace] = useState<string>(
     defaultWorkspacePath || selectedWorkspacePath || firstKnownWorkspace,
   );
+  const [dirBrowserOpen, setDirBrowserOpen] = useState(false);
   const [agentFilter, setAgentFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [overwrite, setOverwrite] = useState(false);
@@ -128,11 +123,11 @@ export function SkillImportModal({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !submitting) onClose();
+      if (e.key === 'Escape' && !submitting && !dirBrowserOpen) onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, open, submitting]);
+  }, [dirBrowserOpen, onClose, open, submitting]);
 
   const loadExternalSkills = useCallback(async () => {
     setLoading(true);
@@ -285,8 +280,8 @@ export function SkillImportModal({
     <div
       data-testid="skill-import-modal"
       className="nex-dialog-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
-      onClick={() => {
-        if (!submitting) onClose();
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !submitting && !dirBrowserOpen) onClose();
       }}
     >
       <div
@@ -314,7 +309,16 @@ export function SkillImportModal({
           </button>
         </div>
 
-        {/* Destination & Runner Controls */}
+        {/* Runner Switcher Bar (matches DirectoryBrowserModal) */}
+        <RunnerPillBar
+          runners={runners}
+          value={targetRunner}
+          disabled={submitting}
+          onChange={(rid) => setTargetRunner(rid)}
+          testIdPrefix="skill-import-runner"
+        />
+
+        {/* Destination Controls */}
         <div className="space-y-3 border-b border-border/70 px-5 py-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-ui-xs font-medium text-foreground-subtle">
@@ -361,51 +365,25 @@ export function SkillImportModal({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            {targetScope === 'workspace' ? (
-              <label className={`block space-y-1 ${runners.length > 1 ? '' : 'sm:col-span-2'}`}>
-                <span className="text-ui-xs text-foreground-subtle">
-                  {formatMsg(locale, 'skills.import.projectWorkspace')}
-                </span>
-                <select
-                  data-testid="skill-import-workspace-select"
-                  value={targetWorkspace}
-                  onChange={(e) => setTargetWorkspace(e.target.value)}
-                  className={settingsSelectClass}
-                >
-                  <option value="">{formatMsg(locale, 'skills.import.selectProjectPlaceholder')}</option>
-                  {workspaceGroups.map((g) => (
-                    <optgroup key={g.runnerId || '__unknown__'} label={runnerLabel(g.runnerId)}>
-                      {g.paths.map((ws) => (
-                        <option key={`${g.runnerId}:${ws}`} value={ws}>
-                          {workspaceLeaf(ws)} — {ws}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
-              </label>
-            ) : null}
-
-            {runners.length > 1 ? (
-              <label className={`block space-y-1 ${targetScope === 'workspace' ? '' : 'sm:col-span-2'}`}>
-                <span className="text-ui-xs text-foreground-subtle">
-                  {formatMsg(locale, 'capabilities.runner')}
-                </span>
-                <select
-                  value={targetRunner}
-                  onChange={(e) => setTargetRunner(e.target.value)}
-                  className={settingsSelectClass}
-                >
-                  {runners.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name} {r.status === 'online' ? '●' : '○'}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
-          </div>
+          {targetScope === 'workspace' ? (
+            <div className="space-y-1.5">
+              <span className="block text-ui-xs text-foreground-subtle">
+                {formatMsg(locale, 'skills.import.projectWorkspace')}
+              </span>
+              <WorkspacePicker
+                testId="skill-import-workspace"
+                value={targetWorkspace}
+                runnerId={targetRunner}
+                placeholder={formatMsg(locale, 'skills.import.selectProjectPlaceholder')}
+                disabled={submitting}
+                onSelect={(rid, pickedPath) => {
+                  if (rid) setTargetRunner(rid);
+                  setTargetWorkspace(pickedPath);
+                }}
+                onBrowserOpenChange={setDirBrowserOpen}
+              />
+            </div>
+          ) : null}
 
           {missingProjectWorkspace ? (
             <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-ui-xs text-amber-700 dark:text-amber-300">
