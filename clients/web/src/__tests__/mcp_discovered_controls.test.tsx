@@ -118,11 +118,15 @@ describe('SettingsMCP auto-discovered .mcp.json controls', () => {
       expect(visibilityCalls[1]).toMatchObject({ scope_target: 'global', enabled: false });
     });
 
-    // 4. Click Test -> probes discovered server and displays tool count
+    // 4. Click Test -> probes discovered server, displays tool count, and turns status dot green even while global toggle is off
     fireEvent.click(screen.getByTestId('mcp-discovered-test-easyeda-gateway'));
     await waitFor(() => {
       expect(probeCalls).toHaveLength(1);
-      expect(screen.getByTestId('mcp-discovered-easyeda-gateway').textContent).toContain('2 tools');
+      const row = screen.getByTestId('mcp-discovered-easyeda-gateway');
+      expect(row.textContent).toContain('2 tools');
+      const dot = row.querySelector('span[title="Connected"]');
+      expect(dot).toBeTruthy();
+      expect(dot?.className).toContain('bg-emerald-500');
     });
 
     // 5. Click Import -> opens Install MCP modal pre-filled with server details

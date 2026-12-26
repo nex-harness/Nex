@@ -805,17 +805,10 @@ export function MCPManagerSection({ onFlash }: { onFlash: (msg: string) => void 
     );
   };
 
-  const renderStatusDot = (m: MCPServerRecord, effectiveEnabled: boolean) => {
-    const exp = (m.exposure || 'codemode') as MCPExposure;
-    let colorClass = 'bg-foreground-subtlest/50';
+  const renderStatusDot = (m: MCPServerRecord) => {
+    let colorClass = 'bg-foreground-subtlest/40';
     let title = formatMsg(locale, 'mcp.status.disconnected');
-    if (!effectiveEnabled) {
-      colorClass = 'bg-foreground-subtlest/35';
-      title = formatMsg(locale, 'mcp.status.disabled');
-    } else if (exp === 'hidden') {
-      colorClass = 'bg-foreground-subtlest/45';
-      title = formatMsg(locale, 'mcp.status.hidden');
-    } else if (m.last_status === 'connected') {
+    if (m.last_status === 'connected') {
       colorClass = 'bg-emerald-500';
       title = formatMsg(locale, 'mcp.status.connected');
     } else if (m.last_status === 'error') {
@@ -846,7 +839,7 @@ export function MCPManagerSection({ onFlash }: { onFlash: (msg: string) => void 
                 isOpen ? 'rotate-90' : ''
               }`}
             />
-            {renderStatusDot(m, effectiveEnabled)}
+            {renderStatusDot(m)}
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-mono text-ui-base font-medium text-foreground">{m.name}</span>
@@ -1362,7 +1355,7 @@ export function MCPManagerSection({ onFlash }: { onFlash: (msg: string) => void 
                           isOpen ? 'rotate-90' : ''
                         }`}
                       />
-                      {renderStatusDot(mergedRec, effectiveEnabled)}
+                      {renderStatusDot(mergedRec)}
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-mono text-ui-base font-medium text-foreground">{d.name}</span>
