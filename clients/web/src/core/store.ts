@@ -272,6 +272,8 @@ export function pruneSidePaneCache<T>(
 }
 const UNREAD_SESSIONS_STORAGE_KEY = 'nex.unread.sessions';
 const DRAFT_MODEL_STORAGE_KEY = 'nex.draftModel';
+const DRAFT_MODELS_BY_SCOPE_STORAGE_KEY = 'nex.draftModelsByScope.v1';
+const MAX_SCOPED_DRAFT_MODELS = 200;
 const DRAFT_EFFORT_STORAGE_KEY = 'nex.draftThinkingEffort';
 const DRAFT_ACP_MODE_STORAGE_KEY = 'nex.acpMode';
 const FOLLOW_UP_QUEUES_STORAGE_KEY = 'nex.follow_up_queues.v1';
@@ -309,6 +311,188 @@ function readStoredDraftModel(): { providerId: string; modelId: string } {
 
 function persistDraftModel(providerId: string, modelId: string): void {
   safeStorageSet(DRAFT_MODEL_STORAGE_KEY, JSON.stringify({ providerId, modelId }));
+}
+
+function normalizeScopeWorkspacePath(workspacePath?: string): string {
+  const trimmed = (workspacePath || '').trim();
+  if (!trimmed) return '';
+  if (trimmed === '/' || /^[A-Za-z]:[\\/]?$/.test(trimmed)) return trimmed;
+  return trimmed.replace(/[\\/]+$/, '');
+}
+
+function draftWorkspaceScopeKey(runnerId?: string, workspacePath?: string): string {
+  const r = (runnerId || '').trim();
+  const ws = normalizeScopeWorkspacePath(workspacePath);
+  if (!r || !ws) return '';
+  return `ws::${r}::${ws}`;
+}
+
+function draftRunnerScopeKey(runnerId?: string): string {
+  const r = (runnerId || '').trim();
+  if (!r) return '';
+  return `runner::${r}`;
+}
+
+function encodeDraftModelRef(providerId: string, modelId: string): string {
+  const p = providerId.trim();
+  const m = modelId.trim();
+  if (!p || !m) return '';
+  return `${p}::${m}`;
+}
+
+function decodeDraftModelRef(raw?: string | null): { providerId: string; modelId: string } | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const idx = trimmed.indexOf('::');
+  if (idx <= 0) return null;
+  const providerId = trimmed.slice(0, idx).trim();
+  const modelId = trimmed.slice(idx + 2).trim();
+  if (!providerId || !modelId) return null;
+  return { providerId, modelId };
+}
+
+function readStoredDraftModelsByScope(): Record<string, string> {
+  try {
+    const raw = safeStorageGet(DRAFT_MODELS_BY_SCOPE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string' && decodeDraftModelRef(v)) {
+        out[k] = v.trim();
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function persistDraftModelsByScope(map: Record<string, string>): void {
+  safeStorageSet(DRAFT_MODELS_BY_SCOPE_STORAGE_KEY, JSON.stringify(map));
+}
+
+function recordScopedDraftModel(
+  current: Record<string, string>,
+  runnerId: string | undefined,
+  workspacePath: string | undefined,
+  providerId: string,
+  modelId: string,
+): Record<string, string> {
+  const ref = encodeDraftModelRef(providerId, modelId);
+  if (!ref) return current;
+  const wsKey = draftWorkspaceScopeKey(runnerId, workspacePath);
+  const runnerKey = draftRunnerScopeKey(runnerId);
+  if (!wsKey && !runnerKey) return current;
+  const next: Record<string, string> = { ...current };
+  if (runnerKey) {
+    delete next[runnerKey];
+    next[runnerKey] = ref;
+  }
+  if (wsKey) {
+    delete next[wsKey];
+    next[wsKey] = ref;
+  }
+  const keys = Object.keys(next);
+  let excess = keys.length - MAX_SCOPED_DRAFT_MODELS;
+  for (const k of keys) {
+    if (excess <= 0) break;
+    if (k === wsKey || k === runnerKey) continue;
+    delete next[k];
+    excess--;
+  }
+  return next;
+}
+
+function resolveScopedDraftModel(opts: {
+  runnerId: string;
+  workspacePath?: string;
+  draftModelsByScope: Record<string, string>;
+  fallbackProviderId?: string;
+  fallbackModelId?: string;
+  providers: ProviderRecord[];
+  models: ModelMeta[];
+  acpAgents: ACPConfig[];
+  hiddenModelKeys: Record<string, boolean>;
+}): { providerId: string; modelId: string } {
+  const {
+    runnerId,
+    workspacePath,
+    draftModelsByScope,
+    fallbackProviderId,
+    fallbackModelId,
+    providers,
+    models,
+    acpAgents,
+    hiddenModelKeys,
+  } = opts;
+  const acpModelsForRunner = acpCatalog(acpAgents, runnerId).models;
+  const catalogLoaded = models.length > 0 || acpAgents.length > 0;
+
+  const isNativeProviderAllowed = (providerId: string): boolean => {
+    if (!runnerId) return true;
+    const prov = providers.find((it) => it.id === providerId);
+    if (!prov || !prov.allowed_runner_ids || prov.allowed_runner_ids.length === 0) return true;
+    return prov.allowed_runner_ids.includes(runnerId);
+  };
+
+  const validateCandidate = (providerId?: string, modelId?: string): { providerId: string; modelId: string } | null => {
+    const p = (providerId || '').trim();
+    const m = (modelId || '').trim();
+    if (!p || !m) return null;
+    if (!catalogLoaded) {
+      return { providerId: p, modelId: m };
+    }
+    if (isACP(p)) {
+      if (acpModelsForRunner.some((it) => it.provider_id === p && it.id === m)) {
+        return { providerId: p, modelId: m };
+      }
+      const firstForAgent = acpModelsForRunner.find((it) => it.provider_id === p);
+      if (firstForAgent) {
+        return { providerId: firstForAgent.provider_id, modelId: firstForAgent.id };
+      }
+      return null;
+    }
+    if (!isNativeProviderAllowed(p)) {
+      return null;
+    }
+    if (models.some((it) => it.provider_id === p && it.id === m)) {
+      return { providerId: p, modelId: m };
+    }
+    return null;
+  };
+
+  // 1. Per-workspace default (runnerId + canonical workspace path)
+  const wsKey = draftWorkspaceScopeKey(runnerId, workspacePath);
+  if (wsKey) {
+    const decoded = decodeDraftModelRef(draftModelsByScope[wsKey]);
+    const valid = decoded ? validateCandidate(decoded.providerId, decoded.modelId) : null;
+    if (valid) return valid;
+  }
+
+  // 2. Per-runner default (runnerId)
+  const rKey = draftRunnerScopeKey(runnerId);
+  if (rKey) {
+    const decoded = decodeDraftModelRef(draftModelsByScope[rKey]);
+    const valid = decoded ? validateCandidate(decoded.providerId, decoded.modelId) : null;
+    if (valid) return valid;
+  }
+
+  // 3. Global fallback default
+  const globalValid = validateCandidate(fallbackProviderId, fallbackModelId);
+  if (globalValid) return globalValid;
+
+  // 4. First available model allowed on this runner (native -> ACP)
+  const allowedNative = models.filter((m) => isNativeProviderAllowed(m.provider_id));
+  const visibleNative = allowedNative.filter((m) => !hiddenModelKeys[`${m.provider_id}::${m.id}`]);
+  const picked =
+    visibleNative.find((m) => m.source === 'custom') ||
+    visibleNative[0] ||
+    allowedNative.find((m) => m.source === 'custom') ||
+    allowedNative[0] ||
+    acpModelsForRunner[0];
+  return picked ? { providerId: picked.provider_id, modelId: picked.id } : { providerId: '', modelId: '' };
 }
 
 function readStoredSessionEfforts(): Record<string, ThinkingEffort> {
@@ -1060,6 +1244,7 @@ export interface AppState {
   selectedModelId: string;
   draftProviderId: string;
   draftModelId: string;
+  draftModelsByScope: Record<string, string>;
   draftThinkingEffort: ThinkingEffort;
   sessionModels: Record<string, { providerId: string; modelId: string }>;
   sessionEfforts: Record<string, ThinkingEffort>;
@@ -1605,6 +1790,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   selectedModelId: '',
   draftProviderId: readStoredDraftModel().providerId,
   draftModelId: readStoredDraftModel().modelId,
+  draftModelsByScope: readStoredDraftModelsByScope(),
   draftThinkingEffort: (() => {
     const saved = decodeStoredEffort(safeStorageGet(DRAFT_EFFORT_STORAGE_KEY));
     return saved !== undefined ? saved : DEFAULT_NEW_SESSION_EFFORT;
@@ -1891,7 +2077,35 @@ export const useNexStore = create<AppState>((set, get) => ({
     };
     let nextProviderId = cur.selectedProviderId;
     let nextModelId = cur.selectedModelId;
-    if (id && nextProviderId && !isProviderAllowedForRunner(nextProviderId)) {
+    let nextEffort = cur.thinkingEffort;
+    let nextAcpMode = cur.acpMode;
+    if (!cur.activeSessionId) {
+      const resolved = resolveScopedDraftModel({
+        runnerId: id,
+        workspacePath: resolvedPath,
+        draftModelsByScope: cur.draftModelsByScope,
+        fallbackProviderId: cur.draftProviderId || cur.selectedProviderId,
+        fallbackModelId: cur.draftModelId || cur.selectedModelId,
+        providers: cur.providers,
+        models: cur.models,
+        acpAgents: cur.acpAgents,
+        hiddenModelKeys: cur.hiddenModelKeys,
+      });
+      nextProviderId = resolved.providerId;
+      nextModelId = resolved.modelId;
+      const nextCatalog = isACP(nextProviderId) ? acpCatalog(cur.acpAgents, id).models : cur.models;
+      const nextMeta = nextCatalog.find((m) => m.provider_id === nextProviderId && m.id === nextModelId);
+      nextEffort = resolveModelEffort(
+        cur.modelEfforts,
+        nextProviderId,
+        nextModelId,
+        nextMeta,
+        cur.draftThinkingEffort,
+      );
+      if (nextProviderId !== cur.selectedProviderId && (isACP(nextProviderId) || isACP(cur.selectedProviderId))) {
+        nextAcpMode = '';
+      }
+    } else if (id && nextProviderId && !isProviderAllowedForRunner(nextProviderId)) {
       const candidateModels = cur.models.filter(
         (m) => isProviderAllowedForRunner(m.provider_id) && !cur.hiddenModelKeys[`${m.provider_id}::${m.id}`],
       );
@@ -1902,9 +2116,6 @@ export const useNexStore = create<AppState>((set, get) => ({
       if (fallback) {
         nextProviderId = fallback.provider_id;
         nextModelId = fallback.id;
-        if (!cur.activeSessionId) {
-          persistDraftModel(nextProviderId, nextModelId);
-        }
       } else if (isACP(nextProviderId)) {
         nextProviderId = '';
         nextModelId = '';
@@ -1927,6 +2138,8 @@ export const useNexStore = create<AppState>((set, get) => ({
         recentWorkspaces: nextRecent,
         selectedProviderId: nextProviderId,
         selectedModelId: nextModelId,
+        thinkingEffort: nextEffort,
+        acpMode: nextAcpMode,
       };
     });
     void get().refreshGitSummary(false);
@@ -1960,11 +2173,34 @@ export const useNexStore = create<AppState>((set, get) => ({
       const nextAcpMode = isACP(providerId) && providerId !== cur.selectedProviderId ? '' : cur.acpMode;
       if (nextAcpMode !== cur.acpMode) safeStorageRemove(DRAFT_ACP_MODE_STORAGE_KEY);
       persistDraftModel(providerId, nextModelId);
+      const canonicalWs =
+        resolveCanonicalProjectPath(cur.selectedWorkspacePath, cur.selectedRunnerId, {
+          worktrees: cur.worktrees,
+          sessions: cur.sessions,
+        }) || cur.selectedWorkspacePath;
+      const nextScoped = recordScopedDraftModel(
+        cur.draftModelsByScope,
+        cur.selectedRunnerId,
+        canonicalWs,
+        providerId,
+        nextModelId,
+      );
+      let nextPrefs = cur.preferences;
+      if (nextScoped !== cur.draftModelsByScope) {
+        persistDraftModelsByScope(nextScoped);
+        nextPrefs = { ...cur.preferences, draft_models_by_scope: nextScoped };
+        void apiFetch('/api/v1/preferences', {
+          method: 'PUT',
+          body: JSON.stringify(nextPrefs),
+        }).catch(() => {});
+      }
       set({
         selectedProviderId: providerId,
         selectedModelId: nextModelId,
         draftProviderId: providerId,
         draftModelId: nextModelId,
+        draftModelsByScope: nextScoped,
+        preferences: nextPrefs,
         thinkingEffort: nextEffort,
         draftThinkingEffort: nextEffort,
         acpMode: nextAcpMode,
@@ -2030,11 +2266,34 @@ export const useNexStore = create<AppState>((set, get) => ({
     );
     if (!cur.activeSessionId) {
       persistDraftModel(providerId, modelId);
+      const canonicalWs =
+        resolveCanonicalProjectPath(cur.selectedWorkspacePath, cur.selectedRunnerId, {
+          worktrees: cur.worktrees,
+          sessions: cur.sessions,
+        }) || cur.selectedWorkspacePath;
+      const nextScoped = recordScopedDraftModel(
+        cur.draftModelsByScope,
+        cur.selectedRunnerId,
+        canonicalWs,
+        providerId,
+        modelId,
+      );
+      let nextPrefs = cur.preferences;
+      if (nextScoped !== cur.draftModelsByScope) {
+        persistDraftModelsByScope(nextScoped);
+        nextPrefs = { ...cur.preferences, draft_models_by_scope: nextScoped };
+        void apiFetch('/api/v1/preferences', {
+          method: 'PUT',
+          body: JSON.stringify(nextPrefs),
+        }).catch(() => {});
+      }
       set({
         selectedProviderId: providerId,
         selectedModelId: modelId,
         draftProviderId: providerId,
         draftModelId: modelId,
+        draftModelsByScope: nextScoped,
+        preferences: nextPrefs,
         thinkingEffort: nextEffort,
         draftThinkingEffort: nextEffort,
       });
@@ -3715,19 +3974,47 @@ export const useNexStore = create<AppState>((set, get) => ({
       const nextRunner = state.selectedRunnerId || onlineRunner?.id || '';
       const chosenRunnerObj = (runners || []).find((r) => r.id === nextRunner);
       const loadedModels = models || [];
+      const loadedProviders = providers || [];
+      const loadedWorktrees = Array.isArray(worktrees) ? worktrees : [];
       const acpAgents = Array.isArray(agents) ? agents : Array.isArray(agents?.agents) ? agents.agents : [];
       const acpModelsForRunner = acpCatalog(acpAgents, nextRunner).models;
-      const customModel = loadedModels.find((m) => m.source === 'custom') || loadedModels[0] || acpModelsForRunner[0];
-
-      // Resolve draft-mode default model without clobbering active session bindings.
-      const hadDraftChoice = Boolean(state.draftProviderId || state.draftModelId);
-      const resolvedDraft = hadDraftChoice
-        ? resolveCatalogModel(loadedModels, state.draftProviderId, state.draftModelId, acpModelsForRunner)
-        : customModel
-          ? { providerId: customModel.provider_id, modelId: customModel.id }
-          : { providerId: '', modelId: '' };
 
       const loadedPrefs = prefs || DEFAULT_PREFS;
+      const serverScopedDrafts =
+        loadedPrefs.draft_models_by_scope && typeof loadedPrefs.draft_models_by_scope === 'object'
+          ? loadedPrefs.draft_models_by_scope
+          : {};
+      const nextDraftModelsByScope =
+        Object.keys(serverScopedDrafts).length > 0
+          ? { ...state.draftModelsByScope, ...serverScopedDrafts }
+          : state.draftModelsByScope;
+      if (nextDraftModelsByScope !== state.draftModelsByScope) {
+        persistDraftModelsByScope(nextDraftModelsByScope);
+      }
+
+      const nextDraftWorkspacePath = !state.activeSessionId
+        ? resolveCanonicalProjectPath(state.selectedWorkspacePath, nextRunner, {
+            worktrees: loadedWorktrees,
+            sessions: allSessions || [],
+          }) ||
+          chosenRunnerObj?.workspace_default ||
+          ''
+        : state.selectedWorkspacePath || chosenRunnerObj?.workspace_default || '';
+
+      // Resolve draft-mode default model (workspace -> runner -> global -> first available)
+      // without clobbering active session bindings.
+      const resolvedDraft = resolveScopedDraftModel({
+        runnerId: nextRunner,
+        workspacePath: nextDraftWorkspacePath,
+        draftModelsByScope: nextDraftModelsByScope,
+        fallbackProviderId: state.draftProviderId,
+        fallbackModelId: state.draftModelId,
+        providers: loadedProviders,
+        models: loadedModels,
+        acpAgents,
+        hiddenModelKeys: state.hiddenModelKeys,
+      });
+
       const serverModelEfforts = decodeModelEffortsMap(loadedPrefs.model_efforts);
       const nextModelEfforts =
         Object.keys(serverModelEfforts).length > 0
@@ -3818,7 +4105,6 @@ export const useNexStore = create<AppState>((set, get) => ({
         safeStorageSet('nex.modelOrder', JSON.stringify(nextModelOrder));
       }
 
-      const loadedWorktrees = worktrees || [];
       const cleanedRecent: Array<{ runnerId: string; path: string }> = [];
       const seenRecent = new Set<string>();
       for (const rw of state.recentWorkspaces) {
@@ -3855,6 +4141,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         providerOrder: nextProviderOrder,
         modelOrder: nextModelOrder,
         modelEfforts: nextModelEfforts,
+        draftModelsByScope: nextDraftModelsByScope,
         sessions: mergedSessions,
         childSessionsByParent,
         archivedSessions: archives || [],
@@ -3863,8 +4150,8 @@ export const useNexStore = create<AppState>((set, get) => ({
         selectedRunnerId: nextRunner,
         selectedWorkspacePath: nextWorkspacePath,
         recentWorkspaces: cleanedRecent,
-        draftProviderId: resolvedDraft.providerId,
-        draftModelId: resolvedDraft.modelId,
+        draftProviderId: state.draftProviderId || resolvedDraft.providerId,
+        draftModelId: state.draftModelId || resolvedDraft.modelId,
         selectedProviderId: nextProviderId,
         selectedModelId: nextModelId,
         thinkingEffort: nextThinkingEffort,
@@ -4302,8 +4589,30 @@ export const useNexStore = create<AppState>((set, get) => ({
     persistViewState('workspace', get().settingsSection);
     set((s) => {
       const nextRunnerId = runnerId || s.selectedRunnerId;
-      const acpModelsForNextRunner = acpCatalog(s.acpAgents, nextRunnerId).models;
-      const resolvedDraft = resolveCatalogModel(s.models, s.draftProviderId, s.draftModelId, acpModelsForNextRunner);
+      const activeSessObj = s.activeSessionId ? s.sessions.find((it) => it.id === s.activeSessionId) : undefined;
+      const nextRunnerObj = s.runners.find((r) => r.id === nextRunnerId);
+      const rawNextWorkspace =
+        workspacePath !== undefined
+          ? workspacePath
+          : activeSessObj?.project_path || s.selectedWorkspacePath;
+      const canonicalNextWorkspace =
+        resolveCanonicalProjectPath(rawNextWorkspace, nextRunnerId, {
+          worktrees: s.worktrees,
+          sessions: s.sessions,
+        }) ||
+        nextRunnerObj?.workspace_default ||
+        '';
+      const resolvedDraft = resolveScopedDraftModel({
+        runnerId: nextRunnerId,
+        workspacePath: canonicalNextWorkspace,
+        draftModelsByScope: s.draftModelsByScope,
+        fallbackProviderId: s.draftProviderId,
+        fallbackModelId: s.draftModelId,
+        providers: s.providers,
+        models: s.models,
+        acpAgents: s.acpAgents,
+        hiddenModelKeys: s.hiddenModelKeys,
+      });
       const prevKey = composerDraftKey(s.activeSessionId);
       const nextKey = composerDraftKey('');
       const savedSidePaneBySession =
@@ -4368,19 +4677,11 @@ export const useNexStore = create<AppState>((set, get) => ({
         draftModelMeta,
         s.draftThinkingEffort,
       );
-      const activeSessObj = s.activeSessionId ? s.sessions.find((it) => it.id === s.activeSessionId) : undefined;
-      const nextRunnerObj = s.runners.find((r) => r.id === nextRunnerId);
-      const rawNextWorkspace =
-        workspacePath !== undefined
-          ? workspacePath
-          : activeSessObj?.project_path || s.selectedWorkspacePath;
-      const canonicalNextWorkspace =
-        resolveCanonicalProjectPath(rawNextWorkspace, nextRunnerId, {
-          worktrees: s.worktrees,
-          sessions: s.sessions,
-        }) ||
-        nextRunnerObj?.workspace_default ||
-        '';
+      const nextAcpMode =
+        resolvedDraft.providerId !== s.selectedProviderId &&
+        (isACP(resolvedDraft.providerId) || isACP(s.selectedProviderId))
+          ? ''
+          : s.acpMode;
       return {
         mainView: 'workspace',
         activeSessionId: '',
@@ -4388,18 +4689,19 @@ export const useNexStore = create<AppState>((set, get) => ({
         composerSessionRefs: restoredDraft.refMap,
         composerAttachments: s.composerAttachmentsBySession[nextKey] || [],
         editingMessage: null,
-        selectedRunnerId: runnerId || s.selectedRunnerId,
+        selectedRunnerId: nextRunnerId,
         selectedWorkspacePath: canonicalNextWorkspace,
         draftWorktreeMode: 'local',
         draftWorktreeId: '',
         draftWorktreeName: '',
         draftWorktreeBaseRef: '',
         draftWorktreeCarryDirty: false,
-        draftProviderId: resolvedDraft.providerId,
-        draftModelId: resolvedDraft.modelId,
+        draftProviderId: s.draftProviderId || resolvedDraft.providerId,
+        draftModelId: s.draftModelId || resolvedDraft.modelId,
         selectedProviderId: resolvedDraft.providerId,
         selectedModelId: resolvedDraft.modelId,
         thinkingEffort: nextDraftEffort,
+        acpMode: nextAcpMode,
         permissionMode: s.defaultPermissionMode,
         sidePaneBySession: pruneSidePaneCache(savedSidePaneBySession, nextKey),
         sidePaneVisible: finalSidePane.sidePaneVisible,
@@ -4726,6 +5028,29 @@ export const useNexStore = create<AppState>((set, get) => ({
           effectiveWorkspacePath = wtObj.worktree_path;
         }
       }
+      const canonicalScopeWs =
+        boundProjectPath ||
+        resolveCanonicalProjectPath(effectiveWorkspacePath, s.selectedRunnerId, {
+          worktrees: s.worktrees,
+          sessions: s.sessions,
+        }) ||
+        effectiveWorkspacePath;
+      const nextScopedDrafts = recordScopedDraftModel(
+        s.draftModelsByScope,
+        s.selectedRunnerId,
+        canonicalScopeWs,
+        activeModel.provider_id,
+        activeModel.id,
+      );
+      let nextPrefsForScope = s.preferences;
+      if (nextScopedDrafts !== s.draftModelsByScope) {
+        persistDraftModelsByScope(nextScopedDrafts);
+        nextPrefsForScope = { ...s.preferences, draft_models_by_scope: nextScopedDrafts };
+        void apiFetch('/api/v1/preferences', {
+          method: 'PUT',
+          body: JSON.stringify(nextPrefsForScope),
+        }).catch(() => {});
+      }
       const optimisticTitle =
         (promptText || text || attachments[0]?.name || 'New task').replace(/\s+/g, ' ').trim().slice(0, 60);
       const optimisticSession: SessionRecord = {
@@ -4770,6 +5095,8 @@ export const useNexStore = create<AppState>((set, get) => ({
           acpMode: effectiveAcpMode || s.acpMode,
           draftProviderId: activeModel.provider_id,
           draftModelId: activeModel.id,
+          draftModelsByScope: nextScopedDrafts,
+          preferences: nextPrefsForScope,
           draftThinkingEffort: s.thinkingEffort,
           sessions: [optimisticSession, ...prev.sessions.filter((it) => it.id !== sessionId)],
           sessionModels: {
@@ -6742,6 +7069,21 @@ export const useNexStore = create<AppState>((set, get) => ({
           const nextEffort = decodeStoredEffort(srcSess.thinking_effort) ?? get().thinkingEffort;
           const nextAcpMode = srcSess.acp_mode || '';
           persistDraftModel(nextProviderId, nextModelId);
+          const handoffCanonicalWs =
+            resolveCanonicalProjectPath(targetWorkspace, runnerId, {
+              worktrees: get().worktrees,
+              sessions: get().sessions,
+            }) || targetWorkspace;
+          const handoffScoped = recordScopedDraftModel(
+            get().draftModelsByScope,
+            runnerId,
+            handoffCanonicalWs,
+            nextProviderId,
+            nextModelId,
+          );
+          if (handoffScoped !== get().draftModelsByScope) {
+            persistDraftModelsByScope(handoffScoped);
+          }
           safeStorageSet(DRAFT_EFFORT_STORAGE_KEY, encodeStoredEffort(nextEffort));
           if (nextAcpMode) safeStorageSet(DRAFT_ACP_MODE_STORAGE_KEY, nextAcpMode);
           else safeStorageRemove(DRAFT_ACP_MODE_STORAGE_KEY);
@@ -6768,6 +7110,7 @@ export const useNexStore = create<AppState>((set, get) => ({
             selectedModelId: nextModelId,
             draftProviderId: nextProviderId,
             draftModelId: nextModelId,
+            draftModelsByScope: handoffScoped,
             thinkingEffort: nextEffort,
             draftThinkingEffort: nextEffort,
             acpMode: nextAcpMode,

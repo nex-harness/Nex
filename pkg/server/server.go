@@ -672,6 +672,7 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 	}
 
 	skillVisRules, _ := s.store.GetSkillVisibilityRules(ctx)
+	mcpVisRules, _ := s.store.GetMCPVisibilityRules(ctx)
 	memories, _ := s.store.ListMemoriesFiltered(ctx, store.MemoryListFilter{IncludeAll: true})
 	prefs, _ := s.store.GetUserPreferences(ctx)
 	var globalInstructions *string
@@ -758,6 +759,8 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		PluginBundlesSynced:  appPluginsErr == nil,
 		Workflows:            allWorkflows,
 		MCPServers:           mcps,
+		MCPVisibilityRules:   mcpVisRules,
+		MCPVisibilitySynced:  true,
 		CronJobs:             crons,
 		CronJobsSynced:       true,
 		Credentials:          creds,
@@ -765,6 +768,9 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		Memories:             memories,
 		MemoriesSynced:       true,
 		GlobalInstructions:   globalInstructions,
+		ProviderOrder:        append([]string(nil), prefs.ProviderOrder...),
+		ModelOrder:           prefs.ModelOrder,
+		ModelOrderSynced:     true,
 		MemorySettings: &protocol.MemoryConfigSync{
 			AutoExtract:          prefs.MemoryAutoExtract,
 			AutoDream:            prefs.MemoryAutoDream,

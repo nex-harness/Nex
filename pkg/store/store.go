@@ -225,6 +225,7 @@ type UserPreferences struct {
 	ProviderOrder                []string                    `json:"provider_order,omitempty"`                // custom chat provider display order (provider IDs)
 	ModelOrder                   map[string][]string         `json:"model_order,omitempty"`                   // custom per-provider model display order (provider ID -> model IDs)
 	ModelEfforts                 map[string]string           `json:"model_efforts,omitempty"`                 // remembered per-model thinking effort ("providerID::modelID" -> effort|"off")
+	DraftModelsByScope           map[string]string           `json:"draft_models_by_scope,omitempty"`         // remembered new-session default model ("ws::<runnerID>::<workspace>" or "runner::<runnerID>" -> "providerID::modelID")
 	AutoArchiveAfterDays         int                         `json:"auto_archive_after_days"`                 // 0 = disabled
 	CronAutoArchiveAfterDays     int                         `json:"cron_auto_archive_after_days"`            // Shorter retention for sess_cron_* runs (default 7 days; 0 = disabled)
 	MemoryAutoExtract            bool                        `json:"memory_auto_extract"`                     // Background auto-extract after turns

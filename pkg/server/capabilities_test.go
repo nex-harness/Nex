@@ -175,3 +175,77 @@ func TestMCPImportVisibilityAndExposureAPI(t *testing.T) {
 		t.Fatalf("expected filesystem present in prompt summary, got:\n%s", summaryWS)
 	}
 }
+
+func TestDiscoveredMCPVisibilityOverrideAndConfigSnapshotSync(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	tmp := t.TempDir()
+	st, err := store.Open(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ws := filepath.Join(tmp, "proj-eda")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".mcp.json"), []byte(`{
+		"mcpServers": {
+			"easyeda-gateway": { "url": "http://127.0.0.1:49800/mcp" }
+		}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Update exposure and per-workspace visibility on an auto-discovered MCP (not in mcp_servers table)
+	visBody, _ := json.Marshal(map[string]any{
+		"scope_target":   "workspace",
+		"workspace_path": ws,
+		"enabled":        false,
+		"exposure":       "direct",
+	})
+	reqVis := httptest.NewRequest(http.MethodPut, "/api/v1/mcp/easyeda-gateway/visibility", bytes.NewReader(visBody))
+	recVis := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recVis, reqVis)
+	if recVis.Code != http.StatusOK {
+		t.Fatalf("discovered mcp visibility expected 200, got %d: %s", recVis.Code, recVis.Body.String())
+	}
+
+	// 2. GET /api/v1/mcp/discover returns the discovered server with persisted exposure + workspace override applied
+	reqDisc := httptest.NewRequest(http.MethodGet, "/api/v1/mcp/discover?workspace_path="+ws, nil)
+	recDisc := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recDisc, reqDisc)
+	if recDisc.Code != http.StatusOK {
+		t.Fatalf("mcp discover expected 200, got %d: %s", recDisc.Code, recDisc.Body.String())
+	}
+	var discResp struct {
+		Servers []codemode.DiscoveredMCPServer `json:"servers"`
+	}
+	if err := json.Unmarshal(recDisc.Body.Bytes(), &discResp); err != nil {
+		t.Fatalf("decode discover resp: %v", err)
+	}
+	if len(discResp.Servers) != 1 || discResp.Servers[0].Name != "easyeda-gateway" {
+		t.Fatalf("expected 1 easyeda-gateway server, got %+v", discResp.Servers)
+	}
+	got := discResp.Servers[0]
+	if got.Exposure != "direct" {
+		t.Fatalf("expected exposure=direct, got %q", got.Exposure)
+	}
+	if v, ok := got.WorkspaceOverrides[store.NormalizeWorkspaceKey(ws)]; !ok || v {
+		t.Fatalf("expected workspace override false for %s, got %+v", ws, got.WorkspaceOverrides)
+	}
+
+	// 3. ConfigSnapshot syncs MCPVisibilityRules to Runners
+	snap, err := srv.buildConfigSnapshot(reqDisc.Context(), "")
+	if err != nil {
+		t.Fatalf("buildConfigSnapshot: %v", err)
+	}
+	if !snap.MCPVisibilitySynced || snap.MCPVisibilityRules["easyeda-gateway"].Exposure != "direct" {
+		t.Fatalf("expected ConfigSnapshot MCPVisibilityRules for easyeda-gateway, got synced=%v rules=%+v", snap.MCPVisibilitySynced, snap.MCPVisibilityRules)
+	}
+}

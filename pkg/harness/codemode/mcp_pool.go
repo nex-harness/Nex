@@ -254,10 +254,11 @@ type Pool struct {
 	configured   []store.MCPServerRecord
 	spawning     map[string]chan struct{}
 	closed       bool
-	mu           sync.Mutex
-	servers      map[string]store.MCPServerRecord
-	discovered   map[string]DiscoveredMCPServer
-	catalog      []ToolEntry
+	mu              sync.Mutex
+	servers         map[string]store.MCPServerRecord
+	discovered      map[string]DiscoveredMCPServer
+	visibilityRules map[string]store.MCPVisibilityRule
+	catalog         []ToolEntry
 	hydratedAt   map[string]time.Time
 	hydrating    map[string]chan struct{}
 	liveConns    map[string]*liveLocalConn
@@ -278,9 +279,10 @@ func NewPool(remote RemoteCaller) *Pool {
 
 func newPool(remote RemoteCaller) *Pool {
 	p := &Pool{
-		servers:      make(map[string]store.MCPServerRecord),
-		discovered:   make(map[string]DiscoveredMCPServer),
-		hydratedAt:   make(map[string]time.Time),
+		servers:         make(map[string]store.MCPServerRecord),
+		discovered:      make(map[string]DiscoveredMCPServer),
+		visibilityRules: make(map[string]store.MCPVisibilityRule),
+		hydratedAt:      make(map[string]time.Time),
 		hydrating:    make(map[string]chan struct{}),
 		liveConns:    make(map[string]*liveLocalConn),
 		remoteCaller: remote,
@@ -397,6 +399,43 @@ func (p *Pool) SyncServers(records []store.MCPServerRecord) {
 	closeSessions(stale)
 }
 
+func cloneMCPVisibilityRules(rules map[string]store.MCPVisibilityRule) map[string]store.MCPVisibilityRule {
+	if len(rules) == 0 {
+		return map[string]store.MCPVisibilityRule{}
+	}
+	out := make(map[string]store.MCPVisibilityRule, len(rules))
+	for name, rule := range rules {
+		cp := store.MCPVisibilityRule{
+			Exposure: rule.Exposure,
+		}
+		if rule.GlobalEnabled != nil {
+			v := *rule.GlobalEnabled
+			cp.GlobalEnabled = &v
+		}
+		if len(rule.WorkspaceOverrides) > 0 {
+			cp.WorkspaceOverrides = maps.Clone(rule.WorkspaceOverrides)
+		}
+		out[name] = cp
+	}
+	return out
+}
+
+// SyncVisibilityRules updates control-plane exposure and visibility overrides applied to
+// file-discovered local MCP servers (.mcp.json / ~/.nex/mcp.json / ~/.claude/mcp.json).
+func (p *Pool) SyncVisibilityRules(rules map[string]store.MCPVisibilityRule) {
+	p.mu.Lock()
+	p.visibilityRules = cloneMCPVisibilityRules(rules)
+	stale := p.syncLocked(p.configured)
+	for _, v := range p.views {
+		v.pool.mu.Lock()
+		v.pool.visibilityRules = cloneMCPVisibilityRules(rules)
+		stale = append(stale, v.pool.syncLocked(p.configured)...)
+		v.pool.mu.Unlock()
+	}
+	p.mu.Unlock()
+	closeSessions(stale)
+}
+
 func (p *Pool) syncLocked(records []store.MCPServerRecord) (stale []*mcp.ClientSession) {
 
 	nextMap := make(map[string]store.MCPServerRecord, len(records)+len(p.discovered))
@@ -408,7 +447,9 @@ func (p *Pool) syncLocked(records []store.MCPServerRecord) (stale []*mcp.ClientS
 		}
 	}
 
+	configuredNames := make(map[string]bool, len(records))
 	for _, rec := range records {
+		configuredNames[rec.Name] = true
 		// Keep all configured servers in the pool map so per-workspace overrides can enable/disable them dynamically.
 		if !rec.Enabled && len(rec.WorkspaceOverrides) == 0 {
 			continue
@@ -416,14 +457,19 @@ func (p *Pool) syncLocked(records []store.MCPServerRecord) (stale []*mcp.ClientS
 		nextMap[rec.Name] = rec
 	}
 
-	// Preserve file-discovered local MCP servers (.mcp.json / user mcp.json) across control-plane config.sync updates.
+	// Preserve file-discovered local MCP servers (.mcp.json / user mcp.json) across control-plane config.sync updates,
+	// applying any control-plane MCPVisibilityRules (exposure, global enabled, workspace overrides).
 	for _, d := range p.discovered {
-		if !d.Enabled {
+		if configuredNames[d.Name] && d.Source != "workspace" {
+			// A control-plane server with the same name takes precedence over user-level .mcp.json,
+			// including when explicitly disabled globally.
 			continue
 		}
-		if _, exists := nextMap[d.Name]; !exists || d.Source == "workspace" {
-			nextMap[d.Name] = d.MCPServerRecord
+		eff := store.ApplyMCPVisibilityRule(d.MCPServerRecord, p.visibilityRules)
+		if !eff.Enabled && len(eff.WorkspaceOverrides) == 0 {
+			continue
 		}
+		nextMap[d.Name] = eff
 	}
 
 	existingByNS := make(map[string][]ToolEntry)

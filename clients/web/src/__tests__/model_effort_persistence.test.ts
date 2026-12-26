@@ -201,4 +201,154 @@ describe('Per-model thinking effort persistence', () => {
       thinking_effort: 'off',
     });
   });
+
+  it('remembers new-session default models hierarchically (workspace -> runner -> global) without cross-runner clobbering', () => {
+    const prefUpdates: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/v1/preferences') && init?.method === 'PUT') {
+        prefUpdates.push(JSON.parse(String(init.body || '{}')));
+        return new Response(String(init.body || '{}'), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const providers: ProviderRecord[] = [
+      { id: 'p_shared', name: 'Shared', driver: 'openai_chat', base_url: 'https://api.example/v1', api_key: '', proxy_mode: 'direct', enabled: true },
+      {
+        id: 'p_linux',
+        name: 'Linux Only',
+        driver: 'openai_chat',
+        base_url: 'https://linux.example/v1',
+        api_key: '',
+        proxy_mode: 'direct',
+        enabled: true,
+        allowed_runner_ids: ['run_linux'],
+      },
+    ];
+    const models: ModelMeta[] = [
+      {
+        id: 'shared-fast',
+        provider_id: 'p_shared',
+        display_name: 'Shared Fast',
+        source: 'custom',
+        context_window: 128000,
+        max_output_tokens: 8192,
+        supports_vision: false,
+        supports_pdf: false,
+        supports_tools: true,
+        supports_reasoning: true,
+        supports_caching: false,
+        pricing: { input_per_1m: 0, output_per_1m: 0, cache_read_per_1m: 0, cache_write_per_1m: 0 },
+      },
+      {
+        id: 'linux-pro',
+        provider_id: 'p_linux',
+        display_name: 'Linux Pro',
+        source: 'custom',
+        context_window: 128000,
+        max_output_tokens: 8192,
+        supports_vision: false,
+        supports_pdf: false,
+        supports_tools: true,
+        supports_reasoning: true,
+        supports_caching: false,
+        pricing: { input_per_1m: 0, output_per_1m: 0, cache_read_per_1m: 0, cache_write_per_1m: 0 },
+      },
+    ];
+    const acpAgents: ACPConfig[] = [
+      {
+        runner_id: 'run_mac',
+        agent_id: 'agy',
+        name: 'Antigravity',
+        command: 'agy --acp',
+        enabled: true,
+        tools: [],
+        probe: {
+          name: 'Antigravity',
+          version: '1.0.0',
+          protocol_version: 1,
+          auth_methods: [],
+          installed: true,
+          authenticated: true,
+          image: true,
+          audio: false,
+          http: true,
+          resume: true,
+          load: true,
+          models: [{ value: 'gemini-neon', name: 'Gemini Neon' }],
+          efforts: [{ value: 'high', name: 'High' }],
+          error: '',
+        },
+      },
+    ];
+
+    useNexStore.setState({
+      activeSessionId: '',
+      runners: [
+        { id: 'run_mac', name: 'Mac', hostname: 'mac', os: 'darwin', arch: 'arm64', shell: 'zsh', version: '1', tags: [], status: 'online', last_seen_at: 1, synced_config_rev: 1, workspace_default: '/Users/dev/app', auto_update: false },
+        { id: 'run_linux', name: 'Linux', hostname: 'linux', os: 'linux', arch: 'amd64', shell: 'bash', version: '1', tags: [], status: 'online', last_seen_at: 1, synced_config_rev: 1, workspace_default: '/srv/api', auto_update: false },
+      ],
+      providers,
+      models,
+      acpAgents,
+      selectedRunnerId: 'run_mac',
+      selectedWorkspacePath: '/Users/dev/app',
+      selectedProviderId: 'p_shared',
+      selectedModelId: 'shared-fast',
+      draftProviderId: 'p_shared',
+      draftModelId: 'shared-fast',
+      draftModelsByScope: {},
+      modelEfforts: {},
+      sessionEfforts: {},
+      sessionModels: {},
+      sessions: [],
+      worktrees: [],
+    });
+
+    // 1. Pick ACP model on Mac /Users/dev/app -> saves both workspace & runner scopes and syncs preferences
+    useNexStore.getState().setSelectedModel('acp:agy', 'gemini-neon');
+    expect(useNexStore.getState().draftModelsByScope['ws::run_mac::/Users/dev/app']).toBe('acp:agy::gemini-neon');
+    expect(useNexStore.getState().draftModelsByScope['runner::run_mac']).toBe('acp:agy::gemini-neon');
+    expect(prefUpdates[prefUpdates.length - 1].draft_models_by_scope).toMatchObject({
+      'ws::run_mac::/Users/dev/app': 'acp:agy::gemini-neon',
+      'runner::run_mac': 'acp:agy::gemini-neon',
+    });
+
+    // 2. Pick a different native model on Mac /Users/dev/docs -> workspace-specific without losing /Users/dev/app
+    useNexStore.getState().setSelectedRunner('run_mac', '/Users/dev/docs');
+    // Before explicit override, /Users/dev/docs inherits run_mac's runner default (acp:agy::gemini-neon)
+    expect(useNexStore.getState().selectedProviderId).toBe('acp:agy');
+    expect(useNexStore.getState().selectedModelId).toBe('gemini-neon');
+
+    useNexStore.getState().setSelectedModel('p_shared', 'shared-fast');
+    expect(useNexStore.getState().draftModelsByScope['ws::run_mac::/Users/dev/docs']).toBe('p_shared::shared-fast');
+    expect(useNexStore.getState().draftModelsByScope['ws::run_mac::/Users/dev/app']).toBe('acp:agy::gemini-neon');
+
+    // 3. Switch to Linux runner (no acp:agy) -> falls back to Linux-allowed native model without clobbering Mac
+    useNexStore.getState().startNewSession('run_linux', '/srv/api');
+    expect(useNexStore.getState().selectedProviderId).toBe('p_shared');
+    expect(useNexStore.getState().selectedModelId).toBe('shared-fast');
+    useNexStore.getState().setSelectedModel('p_linux', 'linux-pro');
+    expect(useNexStore.getState().draftModelsByScope['ws::run_linux::/srv/api']).toBe('p_linux::linux-pro');
+    expect(useNexStore.getState().draftModelsByScope['runner::run_linux']).toBe('p_linux::linux-pro');
+
+    // 4. Start new conversation back on Mac /Users/dev/app -> restores acp:agy::gemini-neon
+    useNexStore.getState().startNewSession('run_mac', '/Users/dev/app');
+    expect(useNexStore.getState().selectedProviderId).toBe('acp:agy');
+    expect(useNexStore.getState().selectedModelId).toBe('gemini-neon');
+
+    // 5. Start new conversation on Mac /Users/dev/docs -> restores p_shared::shared-fast
+    useNexStore.getState().startNewSession('run_mac', '/Users/dev/docs');
+    expect(useNexStore.getState().selectedProviderId).toBe('p_shared');
+    expect(useNexStore.getState().selectedModelId).toBe('shared-fast');
+
+    // 6. Start new conversation on a brand-new folder on Linux -> inherits Linux runner default (p_linux::linux-pro)
+    useNexStore.getState().startNewSession('run_linux', '/srv/new-service');
+    expect(useNexStore.getState().selectedProviderId).toBe('p_linux');
+    expect(useNexStore.getState().selectedModelId).toBe('linux-pro');
+  });
 });

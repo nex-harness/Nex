@@ -461,6 +461,126 @@ func (s *Store) UpdateMCPServerProbeResult(ctx context.Context, name, status, la
 	return err
 }
 
+// MCPVisibilityRule controls exposure and global/per-workspace visibility overrides
+// for auto-discovered local MCP servers (.mcp.json / ~/.nex/mcp.json / ~/.claude/mcp.json)
+// without modifying those external files.
+type MCPVisibilityRule struct {
+	GlobalEnabled      *bool           `json:"global_enabled,omitempty"`
+	Exposure           string          `json:"exposure,omitempty"` // "" | "codemode" | "deferred" | "direct" | "hidden"
+	WorkspaceOverrides map[string]bool `json:"workspace_overrides,omitempty"`
+}
+
+func (s *Store) GetMCPVisibilityRules(ctx context.Context) (map[string]MCPVisibilityRule, error) {
+	var raw string
+	err := s.mainDB.QueryRowContext(ctx, `SELECT value_json FROM kv_settings WHERE key = 'mcp_visibility_rules'`).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return map[string]MCPVisibilityRule{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]MCPVisibilityRule{}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return map[string]MCPVisibilityRule{}, nil
+	}
+	return out, nil
+}
+
+func (s *Store) SaveMCPVisibilityRules(ctx context.Context, rules map[string]MCPVisibilityRule) error {
+	if rules == nil {
+		rules = map[string]MCPVisibilityRule{}
+	}
+	b, err := json.Marshal(rules)
+	if err != nil {
+		return err
+	}
+	_, err = s.mainDB.ExecContext(ctx, `
+		INSERT INTO kv_settings (key, value_json, updated_at) VALUES ('mcp_visibility_rules', ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+	`, string(b), time.Now().UnixMilli())
+	if err == nil {
+		_, _ = s.BumpConfigRev(ctx)
+	}
+	return err
+}
+
+// SetMCPVisibilityRule updates exposure, global enabled, or a per-workspace visibility override
+// for a discovered local MCP server (keyed by server name).
+func (s *Store) SetMCPVisibilityRule(ctx context.Context, name, scopeTarget, workspacePath string, enabled *bool, exposure string) (map[string]MCPVisibilityRule, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, errors.New("mcp server name is required")
+	}
+	rules, err := s.GetMCPVisibilityRules(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rule := rules[name]
+	if strings.TrimSpace(exposure) != "" {
+		rule.Exposure = NormalizeMCPExposure(exposure)
+	}
+	switch scopeTarget {
+	case "workspace":
+		ws := NormalizeWorkspaceKey(workspacePath)
+		if ws == "" {
+			return nil, errors.New("workspace_path is required for workspace override")
+		}
+		if rule.WorkspaceOverrides == nil {
+			rule.WorkspaceOverrides = map[string]bool{}
+		}
+		if enabled == nil {
+			delete(rule.WorkspaceOverrides, ws)
+			if len(rule.WorkspaceOverrides) == 0 {
+				rule.WorkspaceOverrides = nil
+			}
+		} else {
+			rule.WorkspaceOverrides[ws] = *enabled
+		}
+	case "global":
+		if enabled == nil {
+			rule.GlobalEnabled = nil
+		} else {
+			v := *enabled
+			rule.GlobalEnabled = &v
+		}
+	}
+	if rule.GlobalEnabled == nil && strings.TrimSpace(rule.Exposure) == "" && len(rule.WorkspaceOverrides) == 0 {
+		delete(rules, name)
+	} else {
+		rules[name] = rule
+	}
+	if err := s.SaveMCPVisibilityRules(ctx, rules); err != nil {
+		return nil, err
+	}
+	return rules, nil
+}
+
+// ApplyMCPVisibilityRule overlays control-plane exposure and visibility overrides onto a
+// discovered local MCP server record without mutating the underlying config file.
+func ApplyMCPVisibilityRule(rec MCPServerRecord, rules map[string]MCPVisibilityRule) MCPServerRecord {
+	rule, ok := rules[rec.Name]
+	if !ok {
+		return rec
+	}
+	if rule.GlobalEnabled != nil {
+		rec.Enabled = *rule.GlobalEnabled
+	}
+	if strings.TrimSpace(rule.Exposure) != "" {
+		rec.Exposure = NormalizeMCPExposure(rule.Exposure)
+	}
+	if len(rule.WorkspaceOverrides) > 0 {
+		merged := make(map[string]bool, len(rec.WorkspaceOverrides)+len(rule.WorkspaceOverrides))
+		for k, v := range rec.WorkspaceOverrides {
+			merged[k] = v
+		}
+		for k, v := range rule.WorkspaceOverrides {
+			merged[k] = v
+		}
+		rec.WorkspaceOverrides = merged
+	}
+	return rec
+}
+
 // SetMCPServerVisibility updates global enabled, a per-workspace override, and/or exposure policy.
 func (s *Store) SetMCPServerVisibility(ctx context.Context, name, scopeTarget, workspacePath string, enabled *bool, exposure string) (*MCPServerRecord, error) {
 	rec, err := s.GetMCPServer(ctx, name)

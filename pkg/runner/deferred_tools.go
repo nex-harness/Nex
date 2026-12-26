@@ -82,7 +82,7 @@ var deferredCatalogGroups = []deferredCatalogGroup{
 	{names: []string{"computer"}, summary: "control local desktop via screenshots, mouse, and keyboard"},
 	{names: []string{"codemode"}, summary: "run JS sandbox to batch browser or model calls"},
 	{names: []string{"websearch", "webfetch"}, summary: "search the web or fetch public URLs"},
-	{names: []string{"enter_plan_mode", "exit_plan_mode"}, summary: "enter or submit a plan in read-only Plan Mode"},
+	{names: []string{"exit_plan_mode"}, summary: "submit a completed plan for approval in Plan Mode (auto-loaded upon entering Plan Mode)"},
 	{names: []string{"todo_read"}, summary: "re-read current session task list"},
 	{names: []string{"memory_read", "memory_save", "memory_list", "memory_delete"}, summary: "read, save, list, or delete long-term memories"},
 	{names: []string{"list_sessions", "search_sessions", "read_session_context"}, summary: "list, search, or read past Nex sessions"},
@@ -97,7 +97,6 @@ var deferredToolKeywords = map[string]string{
 	"codemode":             "sandbox javascript script batch mcp browser models",
 	"websearch":            "internet web search docs documentation google tavily",
 	"webfetch":             "http https url fetch webpage download html",
-	"enter_plan_mode":      "plan mode read-only design proposal approve",
 	"exit_plan_mode":       "plan mode submit finish approve exit",
 	"todo_read":            "todo task list progress plan",
 	"memory_read":          "memory memories recall remember preference fact",
@@ -136,7 +135,7 @@ func classifySessionTool(t tools.Tool, isSubagent bool, role string, hasCodemode
 		switch name {
 		case "read", "write", "edit", "bash", "grep", "glob",
 			"task_output", "task_stop", "todo_write", "ask_user_question",
-			"subagent", "send_message", "list_runners":
+			"enter_plan_mode", "subagent", "send_message", "list_runners":
 			return toolMountEager
 		case "codemode":
 			if hasCodemodeMCP {
@@ -144,7 +143,7 @@ func classifySessionTool(t tools.Tool, isSubagent bool, role string, hasCodemode
 			}
 			return toolMountDeferred
 		case "browser", "computer", "websearch", "webfetch",
-			"enter_plan_mode", "exit_plan_mode", "todo_read",
+			"exit_plan_mode", "todo_read",
 			"memory_read", "memory_save", "memory_list", "memory_delete",
 			"list_sessions", "search_sessions", "read_session_context",
 			"generate_image", "schedule_task",

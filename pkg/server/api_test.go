@@ -218,6 +218,35 @@ func TestPreferencesGoalSettingsClampingAndSnapshot(t *testing.T) {
 	}
 }
 
+func TestConfigSnapshotSyncsProviderAndModelOrder(t *testing.T) {
+	srv, ts, _ := newTestServer(t, http.DefaultClient)
+
+	req, err := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/preferences", strings.NewReader(`{"provider_order":["anthropic","openai"],"model_order":{"anthropic":["claude-opus-4-5","claude-sonnet-4-5"]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/v1/preferences status=%d", resp.StatusCode)
+	}
+
+	snap, err := srv.buildConfigSnapshot(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snap.ModelOrderSynced || len(snap.ProviderOrder) != 2 || snap.ProviderOrder[0] != "anthropic" || snap.ProviderOrder[1] != "openai" {
+		t.Fatalf("unexpected ConfigSnapshot ProviderOrder: synced=%v order=%v", snap.ModelOrderSynced, snap.ProviderOrder)
+	}
+	if got := snap.ModelOrder["anthropic"]; len(got) != 2 || got[0] != "claude-opus-4-5" || got[1] != "claude-sonnet-4-5" {
+		t.Fatalf("unexpected ConfigSnapshot ModelOrder: %+v", snap.ModelOrder)
+	}
+}
+
 func TestPreferencesTerminalThemeRoundTrip(t *testing.T) {
 	_, ts, _ := newTestServer(t, http.DefaultClient)
 

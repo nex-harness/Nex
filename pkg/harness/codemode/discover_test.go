@@ -340,3 +340,69 @@ func TestSyncServersPreservesDiscoveredMCP(t *testing.T) {
 		t.Fatalf("post-SyncServers codemode execution failed: err=%v out=%s", err, postRes.Output)
 	}
 }
+
+func TestDiscoveredMCPVisibilityAndExposureOverrides(t *testing.T) {
+	home := t.TempDir()
+	wsA := t.TempDir()
+	wsB := t.TempDir()
+
+	nexDir := filepath.Join(home, ".nex")
+	if err := os.MkdirAll(nexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	userJSON := `{"mcpServers": {"easyeda": {"url": "http://127.0.0.1:49800/mcp"}, "shadowed": {"url": "http://127.0.0.1:49801/mcp"}}}`
+	if err := os.WriteFile(filepath.Join(nexDir, "mcp.json"), []byte(userJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wsJSON := `{"mcpServers": {"proj_db": {"url": "http://127.0.0.1:49802/mcp"}}}`
+	if err := os.WriteFile(filepath.Join(wsA, ".mcp.json"), []byte(wsJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pool := NewPool(nil)
+	defer pool.Close()
+
+	// Control-plane server "shadowed" is explicitly disabled globally -> must NOT be resurrected by ~/.nex/mcp.json.
+	pool.SyncServers([]store.MCPServerRecord{
+		{Name: "shadowed", URL: "http://127.0.0.1:49801/mcp", Transport: "http", Enabled: false, Exposure: "codemode"},
+	})
+	boundA, releaseA := pool.BindWorkspace(wsA, DiscoverLocalMCPServers(wsA, home), nil)
+	defer releaseA()
+
+	if boundA.IsNamespaceVisibleInWorkspace("shadowed", wsA) {
+		t.Fatalf("globally disabled control-plane server must not be resurrected by user .mcp.json")
+	}
+	if !boundA.IsNamespaceVisibleInWorkspace("easyeda", wsA) || !boundA.IsCodemodeExposure("easyeda") {
+		t.Fatalf("expected discovered easyeda to default to visible codemode")
+	}
+
+	// Switch discovered easyeda to deferred and disable proj_db in wsA via control-plane visibility rules.
+	f := false
+	pool.SyncVisibilityRules(map[string]store.MCPVisibilityRule{
+		"easyeda": {Exposure: "deferred"},
+		"proj_db": {Exposure: "direct", WorkspaceOverrides: map[string]bool{store.NormalizeWorkspaceKey(wsA): false}},
+	})
+
+	if boundA.IsCodemodeExposure("easyeda") {
+		t.Fatalf("expected easyeda exposure override to deferred (not codemode)")
+	}
+	if !boundA.HasDeferredExposureServers(wsA) {
+		t.Fatalf("expected HasDeferredExposureServers=true after overriding easyeda to deferred")
+	}
+	if boundA.IsNamespaceVisibleInWorkspace("proj_db", wsA) {
+		t.Fatalf("expected proj_db disabled in wsA via workspace override")
+	}
+
+	// Global disable on discovered easyeda removes it across workspaces.
+	pool.SyncVisibilityRules(map[string]store.MCPVisibilityRule{
+		"easyeda": {GlobalEnabled: &f, Exposure: "deferred"},
+	})
+	if boundA.IsNamespaceVisibleInWorkspace("easyeda", wsA) {
+		t.Fatalf("expected globally disabled discovered easyeda to be invisible in wsA")
+	}
+	boundB, releaseB := pool.BindWorkspace(wsB, DiscoverLocalMCPServers(wsB, home), nil)
+	defer releaseB()
+	if boundB.IsNamespaceVisibleInWorkspace("easyeda", wsB) {
+		t.Fatalf("expected globally disabled discovered easyeda to be invisible in wsB")
+	}
+}

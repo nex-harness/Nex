@@ -183,3 +183,61 @@ func TestPlanModeToolsRunInBatchOrder(t *testing.T) {
 		t.Fatalf("completed=%v, err=%v", completed, err)
 	}
 }
+
+type deferredExitPlanProvider struct {
+	exitTool tools.Tool
+	promoted bool
+}
+
+func (p *deferredExitPlanProvider) Name() string                    { return "tool_search" }
+func (p *deferredExitPlanProvider) Category() string                { return "system" }
+func (p *deferredExitPlanProvider) IsReadOnly(json.RawMessage) bool { return true }
+func (p *deferredExitPlanProvider) Definition() ai.ToolDefinition {
+	return ai.ToolDefinition{Name: "tool_search", Category: "system", InputSchema: json.RawMessage(`{"type":"object"}`)}
+}
+func (p *deferredExitPlanProvider) Execute(context.Context, string, json.RawMessage, tools.UpdateFunc) (tools.Result, error) {
+	return tools.Result{Output: "ok"}, nil
+}
+func (p *deferredExitPlanProvider) DynamicTools() []tools.Tool {
+	if !p.promoted {
+		return nil
+	}
+	return []tools.Tool{p.exitTool}
+}
+func (p *deferredExitPlanProvider) ResolveDeferredTool(name string) (tools.Tool, bool) {
+	if name == p.exitTool.Name() {
+		p.promoted = true
+		return p.exitTool, true
+	}
+	return nil, false
+}
+
+func TestEnterPlanModePromotesDeferredExitPlanMode(t *testing.T) {
+	provider := &deferredExitPlanProvider{exitTool: tools.NewExitPlanModeTool()}
+	loop := NewLoop(LoopConfig{
+		SessionID:      "sess_plan_promote",
+		PermissionMode: PermissionInteractive,
+		Tools:          []tools.Tool{tools.NewEnterPlanModeTool(), provider},
+	}, nil)
+
+	hasExit := func() bool {
+		for _, td := range loop.currentToolDefs() {
+			if td.Name == "exit_plan_mode" {
+				return true
+			}
+		}
+		return false
+	}
+
+	if hasExit() {
+		t.Fatal("exit_plan_mode should stay deferred before entering plan mode")
+	}
+
+	res, err := loop.ExecuteTool(context.Background(), 1, ai.ToolCallBlock("tc_enter", "enter_plan_mode", json.RawMessage(`{"reason":"design first"}`)))
+	if err != nil || res.IsError {
+		t.Fatalf("enter_plan_mode failed: res=%+v err=%v", res, err)
+	}
+	if !hasExit() {
+		t.Fatal("exit_plan_mode must be promoted into currentToolDefs() immediately after enter_plan_mode")
+	}
+}

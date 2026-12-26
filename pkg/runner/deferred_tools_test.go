@@ -159,14 +159,14 @@ func TestDeferredToolSearchEndToEndAndCrossPromptPersistence(t *testing.T) {
 		t.Fatalf("expected 3 requests, got %d", len(reqs))
 	}
 
-	// Turn 1: core tools + tool_search; heavy/low-frequency tools deferred.
+	// Turn 1: core tools + enter_plan_mode + tool_search; heavy/low-frequency tools deferred.
 	t1 := toolNameSet(reqs[0])
-	for _, want := range []string{"read", "write", "edit", "bash", "grep", "glob", "todo_write", "ask_user_question", "subagent", "tool_search"} {
+	for _, want := range []string{"read", "write", "edit", "bash", "grep", "glob", "todo_write", "ask_user_question", "enter_plan_mode", "subagent", "tool_search"} {
 		if !t1[want] {
 			t.Fatalf("turn 1 missing eager tool %q", want)
 		}
 	}
-	for _, deferred := range []string{"browser", "computer", "memory_read", "memory_save", "schedule_task", "websearch", "webfetch", "enter_plan_mode", "exit_plan_mode"} {
+	for _, deferred := range []string{"browser", "computer", "memory_read", "memory_save", "schedule_task", "websearch", "webfetch", "exit_plan_mode"} {
 		if t1[deferred] {
 			t.Fatalf("turn 1 should defer %q upfront", deferred)
 		}
@@ -551,6 +551,7 @@ func TestUnifiedToolSearchMergesBuiltinsAndDeferredMCP(t *testing.T) {
 }
 
 func TestPromptFootprintRegressionBudget(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	ctx := context.Background()
 	ws := t.TempDir()
 	prov := &scriptedReqProvider{}
@@ -626,5 +627,78 @@ func TestPromptFootprintRegressionBudget(t *testing.T) {
 	}
 	if expToolsB > 7_500 {
 		t.Fatalf("explore eager tool schema footprint regressed: %d B > 7500 B", expToolsB)
+	}
+}
+
+func TestEnterPlanModeAutoPromotesExitPlanModeMidRun(t *testing.T) {
+	ctx := context.Background()
+	ws := t.TempDir()
+
+	prov := &scriptedReqProvider{
+		turns: []func(int, *ai.StreamRequest) (*ai.Message, ai.StopReason){
+			// Turn 1 (interactive): call enter_plan_mode directly without tool_search.
+			func(_ int, _ *ai.StreamRequest) (*ai.Message, ai.StopReason) {
+				return &ai.Message{
+					Role: ai.RoleAssistant,
+					Content: []ai.ContentBlock{
+						ai.ToolCallBlock("tc_enter", "enter_plan_mode", json.RawMessage(`{"reason":"multi-file refactor"}`)),
+					},
+				}, ai.StopReasonToolUse
+			},
+			// Turn 2 (now in plan mode): exit_plan_mode must already be promoted into req.Tools.
+			func(_ int, _ *ai.StreamRequest) (*ai.Message, ai.StopReason) {
+				return &ai.Message{
+					Role: ai.RoleAssistant,
+					Content: []ai.ContentBlock{
+						ai.ToolCallBlock("tc_exit", "exit_plan_mode", json.RawMessage(`{"title":"Refactor Plan","plan_markdown":"1. Inspect\n2. Refactor"}`)),
+					},
+				}, ai.StopReasonToolUse
+			},
+			// Turn 3: present summary and finish.
+			func(_ int, _ *ai.StreamRequest) (*ai.Message, ai.StopReason) {
+				return &ai.Message{Role: ai.RoleAssistant, Content: []ai.ContentBlock{ai.TextBlock("Plan ready for review.")}}, ai.StopReasonEndTurn
+			},
+		},
+	}
+
+	node, err := NewNode(Config{
+		RunnerID:         "run_plan_mid",
+		DataDir:          t.TempDir(),
+		WorkspaceDefault: ws,
+		ProviderOverride: prov,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := AttachDefaultSubsystems(node)
+	defer func() {
+		w.Close()
+		_ = node.Close()
+	}()
+
+	if _, err := node.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID:      "sess_plan_mid",
+		Text:           "Refactor the authentication layer across server and runner",
+		PermissionMode: string(agent.PermissionInteractive),
+	}, "chat", false); err != nil {
+		t.Fatalf("ExecutePrompt: %v", err)
+	}
+
+	reqs := prov.snapshotReqs()
+	if len(reqs) != 3 {
+		t.Fatalf("expected 3 turns, got %d", len(reqs))
+	}
+
+	t1 := toolNameSet(reqs[0])
+	if !t1["enter_plan_mode"] {
+		t.Fatalf("turn 1 must eagerly expose enter_plan_mode")
+	}
+	if t1["exit_plan_mode"] {
+		t.Fatalf("turn 1 should keep exit_plan_mode deferred before entering plan mode")
+	}
+
+	t2 := toolNameSet(reqs[1])
+	if !t2["exit_plan_mode"] {
+		t.Fatalf("turn 2 must auto-promote exit_plan_mode immediately after enter_plan_mode")
 	}
 }

@@ -196,6 +196,24 @@ func (l *Loop) findTool(name string) (tools.Tool, bool) {
 	return nil, false
 }
 
+// promoteDeferredTool asks any DeferredToolResolver provider to promote name into
+// DynamicTools so the next LLM turn immediately sees its full tool schema.
+func (l *Loop) promoteDeferredTool(name string) {
+	if name == "" {
+		return
+	}
+	if _, exists := l.toolMap[name]; exists {
+		return
+	}
+	for _, p := range l.toolProviders {
+		if r, ok := p.(DeferredToolResolver); ok {
+			if _, found := r.ResolveDeferredTool(name); found {
+				return
+			}
+		}
+	}
+}
+
 // PermissionMode returns the permission mode applied to tool calls that have not
 // started yet.
 func (l *Loop) PermissionMode() PermissionMode {
@@ -214,6 +232,9 @@ func (l *Loop) SetPermissionMode(mode PermissionMode) {
 	l.permMu.Lock()
 	l.cfg.PermissionMode = mode
 	l.permMu.Unlock()
+	if mode == PermissionPlan {
+		l.promoteDeferredTool("exit_plan_mode")
+	}
 }
 
 // WorkDir returns the current working directory used for tool execution.
@@ -1651,11 +1672,15 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 	})
 
 	// Model-initiated tightening: entering plan mode switches the loop to plan for the rest
-	// of the run, persists it, and notifies Server/UI. Loosening never happens here.
-	if call.ToolName == "enter_plan_mode" && err == nil && !res.IsError && l.PermissionMode() != PermissionPlan {
-		l.SetPermissionMode(PermissionPlan)
-		l.persistPermissionMode(PermissionPlan)
-		l.emit(Event{Type: EventPermissionModeChanged, TurnIdx: turnNo, PermissionMode: string(PermissionPlan)})
+	// of the run, promotes exit_plan_mode so its schema is visible on the next turn, persists
+	// the tightened mode, and notifies Server/UI. Loosening never happens here.
+	if call.ToolName == "enter_plan_mode" && err == nil && !res.IsError {
+		l.promoteDeferredTool("exit_plan_mode")
+		if l.PermissionMode() != PermissionPlan {
+			l.SetPermissionMode(PermissionPlan)
+			l.persistPermissionMode(PermissionPlan)
+			l.emit(Event{Type: EventPermissionModeChanged, TurnIdx: turnNo, PermissionMode: string(PermissionPlan)})
+		}
 	}
 	return res, err
 }

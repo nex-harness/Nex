@@ -164,6 +164,7 @@ export interface UserPreferences {
   provider_order?: string[];
   model_order?: Record<string, string[]>;
   model_efforts?: Record<string, string>;
+  draft_models_by_scope?: Record<string, string>;
   auto_archive_after_days: number;
   cron_auto_archive_after_days?: number;
   memory_auto_extract?: boolean;

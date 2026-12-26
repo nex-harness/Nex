@@ -183,7 +183,7 @@ func (p *Pool) MergeDiscoveredServers(discovered []DiscoveredMCPServer) {
 	for _, d := range discovered {
 		if d.Source == "workspace" {
 			groups[d.WorkspacePath] = append(groups[d.WorkspacePath], d)
-		} else if d.Enabled {
+		} else {
 			p.discovered[d.Name] = d
 		}
 	}

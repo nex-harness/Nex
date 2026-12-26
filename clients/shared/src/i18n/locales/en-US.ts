@@ -1518,6 +1518,8 @@ export const enUS = {
   "mcp.group.workspace": "Workspace MCP Servers",
   "mcp.group.discovered": "Discovered from .mcp.json",
   "mcp.discoveredReadOnly": "Auto-discovered",
+  "mcp.importToNex": "Import",
+  "mcp.importToNexTitle": "Import into Nex to edit connection parameters or share across runners",
   "mcp.emptyTitle": "No MCP servers installed",
   "mcp.emptyHint": "Click \"Install MCP\" to pick from common presets, configure stdio/HTTP, or paste mcpServers JSON.",
   "mcp.toolCount": "{count} tools",

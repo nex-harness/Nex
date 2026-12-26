@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -247,17 +249,8 @@ func (s *Server) handleSkillsImport(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleMCPDiscover scans the selected Runner (or local host fallback) for workspace (.mcp.json)
-// and user (~/.nex/mcp.json, ~/.claude/mcp.json) MCP server definitions.
-func (s *Server) handleMCPDiscover(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	runnerID := strings.TrimSpace(r.URL.Query().Get("runner_id"))
-	workspacePath := strings.TrimSpace(r.URL.Query().Get("workspace_path"))
-
-	targetRunner := runnerID
+func (s *Server) discoverMCPServers(ctx context.Context, runnerID, workspacePath string) ([]codemode.DiscoveredMCPServer, string) {
+	targetRunner := strings.TrimSpace(runnerID)
 	if targetRunner == "" {
 		targetRunner = s.firstOnlineRunnerID()
 	}
@@ -269,7 +262,7 @@ func (s *Server) handleMCPDiscover(w http.ResponseWriter, r *http.Request) {
 			WorkspacePath: workspacePath,
 		}); eErr == nil {
 			env.RunnerID = targetRunner
-			if reply, rErr := s.callRunnerRPC(r.Context(), targetRunner, env, 8*time.Second); rErr == nil && reply.Type != protocol.TypeError {
+			if reply, rErr := s.callRunnerRPC(ctx, targetRunner, env, 8*time.Second); rErr == nil && reply.Type != protocol.TypeError {
 				if json.Unmarshal(reply.Payload, &discovered) == nil {
 					usedRunner = targetRunner
 				}
@@ -283,11 +276,31 @@ func (s *Server) handleMCPDiscover(w http.ResponseWriter, r *http.Request) {
 	if discovered == nil {
 		discovered = []codemode.DiscoveredMCPServer{}
 	}
+	return discovered, usedRunner
+}
+
+// handleMCPDiscover scans the selected Runner (or local host fallback) for workspace (.mcp.json)
+// and user (~/.nex/mcp.json, ~/.claude/mcp.json) MCP server definitions, applying any persisted
+// control-plane exposure/visibility overrides.
+func (s *Server) handleMCPDiscover(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	runnerID := strings.TrimSpace(r.URL.Query().Get("runner_id"))
+	workspacePath := strings.TrimSpace(r.URL.Query().Get("workspace_path"))
+
+	discovered, usedRunner := s.discoverMCPServers(r.Context(), runnerID, workspacePath)
+	rules, _ := s.store.GetMCPVisibilityRules(r.Context())
+	for i := range discovered {
+		discovered[i].MCPServerRecord = store.ApplyMCPVisibilityRule(discovered[i].MCPServerRecord, rules)
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"servers":        discovered,
-		"runner_id":      usedRunner,
-		"workspace_path": store.NormalizeWorkspaceKey(workspacePath),
+		"servers":          discovered,
+		"visibility_rules": rules,
+		"runner_id":        usedRunner,
+		"workspace_path":   store.NormalizeWorkspaceKey(workspacePath),
 	})
 }
 
@@ -519,25 +532,52 @@ func (s *Server) handleMCPSubroutes(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 
 	case (action == "test" || action == "probe") && r.Method == http.MethodPost:
-		rec, err := s.store.GetMCPServer(r.Context(), name)
-		if err != nil {
-			writeErr(w, http.StatusNotFound, fmt.Errorf("MCP server %q not found", name))
-			return
-		}
 		runnerID := strings.TrimSpace(r.URL.Query().Get("runner_id"))
+		workspacePath := strings.TrimSpace(r.URL.Query().Get("workspace_path"))
 		var body struct {
-			RunnerID string `json:"runner_id"`
+			RunnerID      string `json:"runner_id"`
+			WorkspacePath string `json:"workspace_path"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		if runnerID == "" {
 			runnerID = strings.TrimSpace(body.RunnerID)
+		}
+		if workspacePath == "" {
+			workspacePath = strings.TrimSpace(body.WorkspacePath)
+		}
+
+		rec, err := s.store.GetMCPServer(r.Context(), name)
+		isDiscovered := false
+		usedDiscoveredRunner := ""
+		if err != nil {
+			if !errors.Is(err, sql.ErrNoRows) {
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			discovered, usedRunner := s.discoverMCPServers(r.Context(), runnerID, workspacePath)
+			for i := range discovered {
+				if discovered[i].Name == name {
+					cp := discovered[i].MCPServerRecord
+					rec = &cp
+					isDiscovered = true
+					usedDiscoveredRunner = usedRunner
+					break
+				}
+			}
+			if rec == nil {
+				writeErr(w, http.StatusNotFound, fmt.Errorf("MCP server %q not found", name))
+				return
+			}
 		}
 
 		var probeRes codemode.MCPProbeResult
 		probedRemotely := false
 		if rec.HostMode == "runner_local" {
 			targetRunner := runnerID
-			if !store.MCPInstalledOnRunner(*rec, targetRunner) {
+			if isDiscovered && usedDiscoveredRunner != "" {
+				targetRunner = usedDiscoveredRunner
+			}
+			if !isDiscovered && !store.MCPInstalledOnRunner(*rec, targetRunner) {
 				// Probe on a runner where the MCP is actually installed
 				targetRunner = ""
 				for _, rid := range rec.TargetRunners {
@@ -567,6 +607,14 @@ func (s *Server) handleMCPSubroutes(w http.ResponseWriter, r *http.Request) {
 			probeRes = codemode.ProbeServer(r.Context(), *rec)
 		}
 
+		if isDiscovered {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"probe":      probeRes,
+				"discovered": true,
+			})
+			return
+		}
+
 		catBytes, _ := json.Marshal(probeRes.Tools)
 		if len(catBytes) == 0 || string(catBytes) == "null" {
 			catBytes = []byte("[]")
@@ -592,6 +640,21 @@ func (s *Server) handleMCPSubroutes(w http.ResponseWriter, r *http.Request) {
 		}
 		updated, err := s.store.SetMCPServerVisibility(r.Context(), name, body.ScopeTarget, body.WorkspacePath, body.Enabled, body.Exposure)
 		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				rules, rErr := s.store.SetMCPVisibilityRule(r.Context(), name, body.ScopeTarget, body.WorkspacePath, body.Enabled, body.Exposure)
+				if rErr != nil {
+					writeErr(w, http.StatusBadRequest, rErr)
+					return
+				}
+				s.BroadcastConfigSync(r.Context())
+				writeJSON(w, http.StatusOK, map[string]any{
+					"name":       name,
+					"discovered": true,
+					"rule":       rules[name],
+					"rules":      rules,
+				})
+				return
+			}
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}

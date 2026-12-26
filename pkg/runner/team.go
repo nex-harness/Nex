@@ -577,6 +577,11 @@ func (w *DefaultRuntimeWiring) resolveRemoteSubagentModel(
 	if rawRef == "" && matchedProfile != nil {
 		rawRef = strings.TrimSpace(matchedProfile.ModelRef)
 	}
+	if rawRef == "" && matchedProfile == nil {
+		if agentID, ok := acp.AgentFromSubagentSlug(agentType); ok {
+			rawRef = acp.SubagentModelRef(agentID)
+		}
+	}
 	effort := ""
 	if matchedProfile != nil {
 		effort = strings.TrimSpace(matchedProfile.ThinkingEffort)
@@ -621,16 +626,9 @@ func (w *DefaultRuntimeWiring) resolveRemoteSubagentModel(
 		}
 	}
 
-	// AllowedRunnerIDs / model fallback on Target Runner: pick first enabled provider/model available locally.
-	for _, pr := range allowedProvs {
-		for _, m := range models {
-			if m.ProviderID == pr.ID {
-				return pr.ID, m.ID, effort
-			}
-		}
-		return pr.ID, "", effort
-	}
-	return "", "", effort
+	// AllowedRunnerIDs / model fallback on Target Runner: pick this Runner's default native model.
+	defProv, defMod := w.resolveRunnerDefaultNativeModel(ctx)
+	return defProv, defMod, effort
 }
 
 func (w *DefaultRuntimeWiring) resolveRemoteTargetWorkDir(ctx context.Context, req protocol.TeamSpawnPayload) string {

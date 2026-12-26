@@ -329,6 +329,7 @@ export function MCPManagerSection({ onFlash }: { onFlash: (msg: string) => void 
   const [discoveredServers, setDiscoveredServers] = useState<
     Array<MCPServerRecord & { source: 'workspace' | 'user'; source_path: string; source_root: string }>
   >([]);
+  const [discoveredProbes, setDiscoveredProbes] = useState<Record<string, MCPProbeResult>>({});
   const [discovering, setDiscovering] = useState(false);
 
   const loadDiscovered = async (wsPath: string) => {
@@ -392,6 +393,18 @@ export function MCPManagerSection({ onFlash }: { onFlash: (msg: string) => void 
   const openEditModal = (m: MCPServerRecord) => {
     const f = recordToForm(m);
     setEditingName(m.name);
+    setForm(f);
+    setJsonDraft(formToJsonSnippet(f));
+    setFormError('');
+    setModalTab('form');
+    setModalOpen(true);
+  };
+
+  const openImportDiscoveredModal = (
+    d: MCPServerRecord & { source: 'workspace' | 'user'; source_path: string; source_root: string },
+  ) => {
+    const f = recordToForm(d);
+    setEditingName(null);
     setForm(f);
     setJsonDraft(formToJsonSnippet(f));
     setFormError('');
@@ -482,6 +495,7 @@ export function MCPManagerSection({ onFlash }: { onFlash: (msg: string) => void 
         }),
       });
       await refreshRegistries();
+      void loadDiscovered(targetWorkspace || selectedWorkspacePath || '');
       if (mountedRef.current) {
         setModalOpen(false);
       }
@@ -607,10 +621,93 @@ export function MCPManagerSection({ onFlash }: { onFlash: (msg: string) => void 
     }
   };
 
+  const updateDiscoveredVisibility = async (
+    name: string,
+    patch: {
+      scope_target?: 'global' | 'workspace' | '';
+      workspace_path?: string;
+      enabled?: boolean | null;
+      exposure?: MCPExposure;
+    },
+  ) => {
+    await apiFetch(`/api/v1/mcp/${encodeURIComponent(name)}/visibility`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
+    await loadDiscovered(targetWorkspace || selectedWorkspacePath || '');
+    if (patch.exposure) {
+      onFlash(formatMsg(locale, 'mcp.exposureUpdated', { name, exposure: patch.exposure }));
+    } else {
+      onFlash(formatMsg(locale, 'mcp.visibilityUpdated', { name }));
+    }
+  };
+
+  const probeDiscoveredServer = async (
+    d: MCPServerRecord & { source: 'workspace' | 'user'; source_path: string; source_root: string },
+  ) => {
+    const key = `discovered:${d.name}`;
+    setProbingByName((p) => ({ ...p, [key]: true }));
+    try {
+      const res = await apiFetch<{ probe?: MCPProbeResult }>(
+        `/api/v1/mcp/${encodeURIComponent(d.name)}/test`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            runner_id: selectedRunnerId || '',
+            workspace_path: targetWorkspace || selectedWorkspacePath || '',
+          }),
+        },
+      );
+      const pr = res?.probe;
+      if (pr && mountedRef.current) {
+        setDiscoveredProbes((prev) => ({ ...prev, [d.name]: pr }));
+      }
+      if (pr?.status === 'connected') {
+        onFlash(
+          formatMsg(locale, 'mcp.probeSuccess', {
+            name: d.name,
+            count: pr.tool_count,
+            ms: pr.latency_ms,
+          }),
+        );
+      } else if (pr?.error) {
+        onFlash(formatMsg(locale, 'mcp.probeFailed', { name: d.name, error: pr.error }));
+      }
+    } catch (err) {
+      onFlash(
+        formatMsg(locale, 'mcp.probeFailed', {
+          name: d.name,
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
+    } finally {
+      if (mountedRef.current) {
+        setProbingByName((p) => ({ ...p, [key]: false }));
+      }
+    }
+  };
+
   const removeServer = async (name: string) => {
     await apiFetch(`/api/v1/mcp/${encodeURIComponent(name)}`, { method: 'DELETE' });
     await refreshRegistries();
+    void loadDiscovered(targetWorkspace || selectedWorkspacePath || '');
   };
+
+  const managedServerNames = useMemo(() => new Set(mcpServers.map((m) => m.name)), [mcpServers]);
+  const visibleDiscoveredServers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return discoveredServers.filter((d) => {
+      if (d.source === 'user' && managedServerNames.has(d.name)) return false;
+      if (!q) return true;
+      return (
+        d.name.toLowerCase().includes(q) ||
+        (d.description || '').toLowerCase().includes(q) ||
+        (d.source_root || '').toLowerCase().includes(q) ||
+        (d.command || '').toLowerCase().includes(q) ||
+        (d.url || '').toLowerCase().includes(q)
+      );
+    });
+  }, [discoveredServers, managedServerNames, searchQuery]);
 
   const filteredServers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1221,75 +1318,336 @@ export function MCPManagerSection({ onFlash }: { onFlash: (msg: string) => void 
         </div>
       )}
 
-      {/* Auto-discovered local MCP servers (.mcp.json / ~/.nex/mcp.json) */}
-      {discoveredServers.length > 0 ? (
+      {/* Auto-discovered local MCP servers (.mcp.json / ~/.nex/mcp.json / ~/.claude/mcp.json) */}
+      {visibleDiscoveredServers.length > 0 ? (
         <div className="space-y-3" data-testid="mcp-discovered-section">
           <SectionHeading
-            title={`${formatMsg(locale, 'mcp.group.discovered')} (${discoveredServers.length})`}
+            title={`${formatMsg(locale, 'mcp.group.discovered')} (${visibleDiscoveredServers.length})`}
           />
           <SettingsGroupCard>
-            {discoveredServers
-              .filter((d) => {
-                const q = searchQuery.trim().toLowerCase();
-                if (!q) return true;
-                return (
-                  d.name.toLowerCase().includes(q) ||
-                  (d.description || '').toLowerCase().includes(q) ||
-                  (d.source_root || '').toLowerCase().includes(q)
-                );
-              })
-              .map((d) => (
+            {visibleDiscoveredServers.map((d) => {
+              const rowKey = `discovered:${d.source}:${d.name}`;
+              const isOpen = expandedServer === rowKey;
+              const isWorkspaceView = Boolean(targetWorkspace);
+              const { enabled: effectiveEnabled, overridden } = isEffectiveEnabled(d, targetWorkspace);
+              const exposure = (d.exposure || 'codemode') as MCPExposure;
+              const probe = discoveredProbes[d.name];
+              const mergedRec: MCPServerRecord = probe
+                ? {
+                    ...d,
+                    last_status: probe.status,
+                    last_error: probe.error,
+                    catalog_cache: probe.tools || d.catalog_cache,
+                  }
+                : d;
+              const probedTools: MCPToolEntry[] = Array.isArray(mergedRec.catalog_cache)
+                ? mergedRec.catalog_cache
+                : [];
+              const probing = Boolean(probingByName[`discovered:${d.name}`]);
+
+              return (
                 <div
-                  key={`${d.source}:${d.name}`}
+                  key={rowKey}
                   data-testid={`mcp-discovered-${d.name}`}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                  className="px-5 py-3.5"
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={`inline-block size-2 shrink-0 rounded-full ${
-                          d.enabled ? 'bg-emerald-500' : 'bg-foreground-subtlest/40'
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedServer(isOpen ? null : rowKey)}
+                      className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                    >
+                      <ChevronRight
+                        className={`mt-1 size-3.5 shrink-0 text-foreground-subtlest transition-transform ${
+                          isOpen ? 'rotate-90' : ''
                         }`}
                       />
-                      <span className="font-mono text-ui-base font-medium text-foreground">{d.name}</span>
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-ui-xs text-foreground-subtle">
-                        {d.source === 'workspace' ? (
-                          <Folder className="size-3" />
-                        ) : (
-                          <UserRound className="size-3" />
-                        )}
-                        <span>
-                          {formatMsg(
-                            locale,
-                            d.source === 'workspace' ? 'skills.scope.workspace' : 'skills.scope.user',
-                          )}
-                        </span>
-                      </span>
-                      <span
-                        title={d.source_path}
-                        className="rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground-subtle"
+                      {renderStatusDot(mergedRec, effectiveEnabled)}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-ui-base font-medium text-foreground">{d.name}</span>
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-ui-xs text-foreground-subtle">
+                            {d.source === 'workspace' ? (
+                              <Folder className="size-3" />
+                            ) : (
+                              <UserRound className="size-3" />
+                            )}
+                            <span>
+                              {formatMsg(
+                                locale,
+                                d.source === 'workspace' ? 'skills.scope.workspace' : 'skills.scope.user',
+                              )}
+                            </span>
+                          </span>
+                          <span
+                            title={d.source_path}
+                            className="rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground-subtle"
+                          >
+                            {d.source_root}
+                          </span>
+                          <span className="rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground-subtlest">
+                            {d.transport || 'stdio'}
+                          </span>
+                          {probedTools.length > 0 ? (
+                            <span className="text-ui-xs text-foreground-subtlest">
+                              {formatMsg(locale, 'mcp.toolCount', { count: probedTools.length })}
+                            </span>
+                          ) : null}
+                        </div>
+                        {d.description ? (
+                          <p className="mt-1 truncate text-ui-sm text-foreground-subtle">{d.description}</p>
+                        ) : d.command ? (
+                          <p className="mt-0.5 truncate font-mono text-ui-xs text-foreground-subtlest">
+                            {d.command} {(d.args || []).join(' ')}
+                          </p>
+                        ) : d.url ? (
+                          <p className="mt-0.5 truncate font-mono text-ui-xs text-foreground-subtlest">{d.url}</p>
+                        ) : null}
+                        {mergedRec.last_status === 'error' && mergedRec.last_error ? (
+                          <p className="mt-1 flex items-center gap-1 truncate text-ui-xs text-foreground-subtle">
+                            <AlertCircle className="size-3 shrink-0 text-rose-500" />
+                            <span className="truncate">{mergedRec.last_error}</span>
+                          </p>
+                        ) : null}
+                      </div>
+                    </button>
+
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      <select
+                        aria-label={`${d.name} exposure`}
+                        data-testid={`mcp-discovered-exposure-${d.name}`}
+                        value={exposure}
+                        disabled={discovering}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) =>
+                          void updateDiscoveredVisibility(d.name, {
+                            exposure: e.target.value as MCPExposure,
+                          })
+                        }
+                        className="h-7 rounded-md border border-border bg-surface px-2 text-ui-xs text-foreground focus:outline-none disabled:opacity-50"
                       >
-                        {d.source_root}
-                      </span>
-                      <span className="rounded-md border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] text-foreground-subtlest">
-                        {d.transport || 'stdio'}
-                      </span>
+                        <option value="codemode">{formatMsg(locale, 'mcp.exposure.codemode')}</option>
+                        <option value="deferred">{formatMsg(locale, 'mcp.exposure.deferred')}</option>
+                        <option value="direct">{formatMsg(locale, 'mcp.exposure.direct')}</option>
+                        <option value="hidden">{formatMsg(locale, 'mcp.exposure.hidden')}</option>
+                      </select>
+
+                      {overridden ? (
+                        <button
+                          type="button"
+                          title={formatMsg(locale, 'skills.resetOverride')}
+                          onClick={() =>
+                            void updateDiscoveredVisibility(d.name, {
+                              scope_target: 'workspace',
+                              workspace_path: targetWorkspace,
+                              enabled: null,
+                            })
+                          }
+                          className="inline-flex h-7 items-center gap-1 rounded-md border border-brand-blue/30 bg-brand-blue/10 px-1.5 text-[11px] font-medium text-brand-blue hover:opacity-80"
+                        >
+                          <span>{formatMsg(locale, 'skills.overrideBadge')}</span>
+                          <RotateCcw className="size-3" />
+                        </button>
+                      ) : null}
+
+                      <button
+                        type="button"
+                        data-testid={`mcp-discovered-test-${d.name}`}
+                        onClick={() => void probeDiscoveredServer(d)}
+                        disabled={probing}
+                        title={formatMsg(locale, 'mcp.testBtn')}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface px-2 text-ui-xs text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground disabled:opacity-50"
+                      >
+                        {probing ? (
+                          <LoaderCircle className="size-3 animate-spin" />
+                        ) : (
+                          <RefreshCw className="size-3" />
+                        )}
+                        <span className="hidden sm:inline">{formatMsg(locale, 'mcp.testBtn')}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid={`mcp-discovered-import-${d.name}`}
+                        onClick={() => openImportDiscoveredModal(d)}
+                        title={formatMsg(locale, 'mcp.importToNexTitle')}
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-surface px-2 text-ui-xs text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+                      >
+                        <PackagePlus className="size-3" />
+                        <span className="hidden sm:inline">{formatMsg(locale, 'mcp.importToNex')}</span>
+                      </button>
+
+                      <ToggleSwitch
+                        checked={effectiveEnabled}
+                        label={`${d.name} visibility`}
+                        onChange={(next) =>
+                          void updateDiscoveredVisibility(d.name, {
+                            scope_target: isWorkspaceView ? 'workspace' : 'global',
+                            workspace_path: targetWorkspace,
+                            enabled: next,
+                          })
+                        }
+                      />
                     </div>
-                    {d.description ? (
-                      <p className="mt-1 truncate text-ui-sm text-foreground-subtle">{d.description}</p>
-                    ) : d.command ? (
-                      <p className="mt-0.5 truncate font-mono text-ui-xs text-foreground-subtlest">
-                        {d.command} {(d.args || []).join(' ')}
-                      </p>
-                    ) : d.url ? (
-                      <p className="mt-0.5 truncate font-mono text-ui-xs text-foreground-subtlest">{d.url}</p>
-                    ) : null}
                   </div>
-                  <span className="text-ui-xs text-foreground-subtlest">
-                    {discovering ? '...' : formatMsg(locale, 'mcp.discoveredReadOnly')}
-                  </span>
+
+                  {isOpen ? (
+                    <div className="mt-3.5 space-y-4 border-t border-border/60 pt-3.5 pl-5">
+                      <div className="space-y-2 rounded-xl border border-border bg-background/60 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-ui-xs font-medium text-foreground">
+                              {formatMsg(locale, 'mcp.workspaceMatrix')}
+                            </div>
+                            <p className="text-[11px] text-foreground-subtlest">
+                              {formatMsg(locale, 'mcp.workspaceMatrixHint')}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 text-ui-xs text-foreground-subtle">
+                            <span>{formatMsg(locale, 'skills.globalDefault')}</span>
+                            <ToggleSwitch
+                              checked={d.enabled}
+                              label={`${d.name} global enabled`}
+                              onChange={(next) =>
+                                void updateDiscoveredVisibility(d.name, {
+                                  scope_target: 'global',
+                                  enabled: next,
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+
+                        {knownWorkspaces.length === 0 ? (
+                          <p className="pt-1 text-ui-xs text-foreground-subtlest">
+                            {formatMsg(locale, 'skills.noKnownWorkspaces')}
+                          </p>
+                        ) : (
+                          <div className="space-y-2.5">
+                            {workspaceGroups.map((group) => (
+                              <div key={group.runnerId || '__unknown__'}>
+                                <div className="mb-1 flex items-center gap-1.5 px-1 text-[11px] text-foreground-subtle">
+                                  <Monitor className="size-3 shrink-0" />
+                                  <span className="font-medium text-foreground">{runnerLabel(group.runnerId)}</span>
+                                </div>
+                                <div className="divide-y divide-border/50 rounded-lg border border-border/70 bg-surface/50">
+                                  {group.paths.map((ws) => {
+                                    const st = isEffectiveEnabled(d, ws);
+                                    return (
+                                      <div
+                                        key={ws}
+                                        className="flex items-center justify-between gap-3 px-3 py-2 text-ui-xs"
+                                      >
+                                        <div className="flex min-w-0 items-center gap-2">
+                                          <Folder className="size-3.5 shrink-0 text-foreground-subtlest" />
+                                          <span className="truncate font-medium text-foreground">
+                                            {workspaceLeaf(ws)}
+                                          </span>
+                                          <span className="hidden truncate font-mono text-[11px] text-foreground-subtlest md:inline">
+                                            {ws}
+                                          </span>
+                                        </div>
+                                        <div className="flex shrink-0 items-center gap-2">
+                                          {st.overridden ? (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                void updateDiscoveredVisibility(d.name, {
+                                                  scope_target: 'workspace',
+                                                  workspace_path: ws,
+                                                  enabled: null,
+                                                })
+                                              }
+                                              title={formatMsg(locale, 'skills.resetOverride')}
+                                              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-brand-blue hover:bg-brand-blue/10"
+                                            >
+                                              <span>{formatMsg(locale, 'skills.overrideBadge')}</span>
+                                              <RotateCcw className="size-2.5" />
+                                            </button>
+                                          ) : (
+                                            <span className="text-[11px] text-foreground-subtlest">
+                                              {formatMsg(locale, 'skills.inheritedBadge')}
+                                            </span>
+                                          )}
+                                          <ToggleSwitch
+                                            checked={st.enabled}
+                                            label={`${d.name} in ${ws}`}
+                                            onChange={(next) =>
+                                              void updateDiscoveredVisibility(d.name, {
+                                                scope_target: 'workspace',
+                                                workspace_path: ws,
+                                                enabled: next,
+                                              })
+                                            }
+                                          />
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-1.5 text-ui-xs font-medium text-foreground">
+                            <Wrench className="size-3.5 text-foreground-subtlest" />
+                            <span>{formatMsg(locale, 'mcp.discoveredTools', { count: probedTools.length })}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void probeDiscoveredServer(d)}
+                            disabled={probing}
+                            className="text-ui-xs text-brand-blue hover:underline disabled:opacity-50"
+                          >
+                            {probing ? formatMsg(locale, 'mcp.testing') : formatMsg(locale, 'mcp.testBtn')}
+                          </button>
+                        </div>
+                        {probedTools.length === 0 ? (
+                          <p className="rounded-lg border border-dashed border-border px-3 py-2.5 text-ui-xs text-foreground-subtlest">
+                            {formatMsg(locale, 'mcp.noToolsCached')}
+                          </p>
+                        ) : (
+                          <div className="max-h-56 divide-y divide-border/50 overflow-y-auto rounded-lg border border-border bg-surface/50">
+                            {probedTools.map((t) => (
+                              <div key={t.full_name || t.name} className="px-3 py-2">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono text-ui-xs font-medium text-foreground">
+                                    {t.name}
+                                  </span>
+                                  {t.read_only ? (
+                                    <span className="rounded bg-background px-1.5 py-0.5 text-[10px] text-foreground-subtlest">
+                                      {formatMsg(locale, 'mcp.readOnly')}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                {t.description ? (
+                                  <p className="mt-0.5 text-[11px] text-foreground-subtle">{t.description}</p>
+                                ) : null}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {mergedRec.last_error ? (
+                        <div className="space-y-1 rounded-lg border border-rose-500/30 bg-rose-500/5 p-3">
+                          <div className="text-ui-xs font-medium text-rose-500">
+                            {formatMsg(locale, 'mcp.diagnostics')}
+                          </div>
+                          <pre className="whitespace-pre-wrap break-all font-mono text-[11px] text-foreground-subtle">
+                            {mergedRec.last_error}
+                          </pre>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
-              ))}
+              );
+            })}
           </SettingsGroupCard>
         </div>
       ) : null}

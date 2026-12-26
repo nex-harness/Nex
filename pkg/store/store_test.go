@@ -45,6 +45,10 @@ func TestStoreBlobsRegistriesArchiveAndStats(t *testing.T) {
 		"acp:agy::gemini-neon":     "high",
 		"openai::gpt-5-mini":       "off",
 	}
+	prefs.DraftModelsByScope = map[string]string{
+		"ws::run_mac::/Users/dev/app": "acp:agy::gemini-neon",
+		"runner::run_linux":           "openai::gpt-5-codex",
+	}
 	if err := st.SaveUserPreferences(ctx, prefs); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +61,9 @@ func TestStoreBlobsRegistriesArchiveAndStats(t *testing.T) {
 		len(gotPrefs.ModelOrder["anthropic"]) != 2 || gotPrefs.ModelOrder["anthropic"][0] != "claude-opus-4" ||
 		gotPrefs.ModelEfforts["anthropic::claude-opus-4"] != "max" ||
 		gotPrefs.ModelEfforts["acp:agy::gemini-neon"] != "high" ||
-		gotPrefs.ModelEfforts["openai::gpt-5-mini"] != "off" {
+		gotPrefs.ModelEfforts["openai::gpt-5-mini"] != "off" ||
+		gotPrefs.DraftModelsByScope["ws::run_mac::/Users/dev/app"] != "acp:agy::gemini-neon" ||
+		gotPrefs.DraftModelsByScope["runner::run_linux"] != "openai::gpt-5-codex" {
 		t.Fatalf("prefs mismatch: %+v err=%v", gotPrefs, err)
 	}
 

@@ -382,7 +382,7 @@ describe('Live process visibility preference (show_live_process)', () => {
     }
   });
 
-  it('groups consecutive completed bash commands while surfacing errored tool calls inline even when collapsed', () => {
+  it('groups consecutive completed bash commands and keeps recovered intermediate errors inside the collapsed summary', () => {
     const sid = 'sess_cmd_group_and_err';
     const prevPrefs = useNexStore.getState().preferences;
     let stream = emptyStreamState();
@@ -480,12 +480,14 @@ describe('Live process visibility preference (show_live_process)', () => {
     try {
       render(<App />);
 
-      // Even while process summary is collapsed, the errored read call is surfaced inline
-      const inlineErr = screen.getByTestId('turn-process-inline-errors');
-      expect(inlineErr.textContent).toContain('preflight.css');
+      // A recovered intermediate error (turn finished cleanly with final prose) must NOT leak outside the collapsed summary
+      expect(screen.queryByTestId('turn-process-inline-errors')).toBeNull();
 
-      // Expanding the process summary reveals the grouped bash commands row
+      // Expanding the process summary reveals both the grouped bash commands row and the errored read row (collapsed by default)
       fireEvent.click(screen.getByTestId('turn-process-toggle'));
+      const expanded = screen.getByTestId('turn-process-expanded');
+      expect(expanded.textContent).toContain('preflight.css');
+      expect(expanded.textContent).not.toContain('no such file or directory');
       const cmdGroupHeader = screen.getByTestId('command-group-header');
       expect(cmdGroupHeader.textContent).toContain('运行了 2 条命令');
       expect(screen.queryByTestId('command-group-body')).toBeNull();
@@ -495,6 +497,105 @@ describe('Live process visibility preference (show_live_process)', () => {
       const cmdBody = screen.getByTestId('command-group-body');
       expect(cmdBody.textContent).toContain('rg -n textarea src/');
       expect(cmdBody.textContent).toContain('ls -la clients/web');
+    } finally {
+      useNexStore.setState({ preferences: prevPrefs, streams: {}, sessions: [], activeSessionId: '' });
+    }
+  });
+
+  it('surfaces only the terminal error row (collapsed by default) when a turn ends in failure without a final answer', () => {
+    const prevPrefs = useNexStore.getState().preferences;
+    const sid = 'sess_terminal_err';
+    let stream = emptyStreamState();
+    stream = applySessionEvent(stream, 'run_1', {
+      session_id: sid,
+      seq: 1,
+      turn_idx: 1,
+      event_type: 'message_end',
+      payload: { message: { role: 'user', content: [{ type: 'text', text: 'Run failing check' }] } },
+    });
+    stream = applySessionEvent(stream, 'run_1', {
+      session_id: sid,
+      seq: 2,
+      turn_idx: 1,
+      event_type: 'message_end',
+      payload: {
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'tool_call', tool_call_id: 'tc_ok_1', tool_name: 'read', arguments: { file_path: '/tmp/ws/a.go' } },
+            { type: 'tool_call', tool_call_id: 'tc_fail_final', tool_name: 'bash', arguments: { command: 'go test ./pkg/broken' } },
+          ],
+        },
+      },
+    });
+    stream = applySessionEvent(stream, 'run_1', {
+      session_id: sid,
+      seq: 3,
+      turn_idx: 1,
+      event_type: 'tool_execution_end',
+      payload: {
+        tool_call_id: 'tc_ok_1',
+        tool_name: 'read',
+        tool_result: { output: 'package a', is_error: false },
+      },
+    });
+    stream = applySessionEvent(stream, 'run_1', {
+      session_id: sid,
+      seq: 4,
+      turn_idx: 1,
+      event_type: 'tool_execution_end',
+      payload: {
+        tool_call_id: 'tc_fail_final',
+        tool_name: 'bash',
+        tool_result: { output: 'FAIL pkg/broken: assertion boom', is_error: true },
+      },
+    });
+    stream = applySessionEvent(stream, 'run_1', {
+      session_id: sid,
+      seq: 5,
+      turn_idx: 1,
+      event_type: 'agent_end',
+      payload: {},
+    });
+
+    useNexStore.setState({
+      serverConnectRequired: false,
+      authEnabled: false,
+      authenticated: true,
+      locale: 'zh-CN',
+      mainView: 'workspace',
+      activeSessionId: sid,
+      selectedRunnerId: 'run_1',
+      preferences: { ...prevPrefs, expand_thinking: false, show_live_process: false },
+      sessions: [
+        {
+          id: sid,
+          runner_id: 'run_1',
+          depth: 0,
+          title: 'Terminal Error',
+          workspace_path: '/tmp/ws',
+          agent_profile_slug: 'main',
+          model_id: 'm1',
+          provider_id: 'p1',
+          thinking_effort: '',
+          permission_mode: 'interactive',
+          status: 'idle',
+          latest_context_tokens: 0,
+          context_window_limit: 200000,
+          created_at: 1000,
+          updated_at: 2000,
+          last_active_at: 2000,
+        },
+      ],
+      streams: { [sid]: stream },
+    });
+
+    try {
+      render(<App />);
+      const inlineErr = screen.getByTestId('turn-process-inline-errors');
+      expect(inlineErr.textContent).toContain('go test ./pkg/broken');
+      // Error output starts collapsed instead of blowing up the transcript
+      expect(inlineErr.textContent).not.toContain('assertion boom');
     } finally {
       useNexStore.setState({ preferences: prevPrefs, streams: {}, sessions: [], activeSessionId: '' });
     }

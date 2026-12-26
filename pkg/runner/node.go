@@ -1392,6 +1392,9 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 	if snap.SkillVisibilityRules != nil {
 		_ = n.store.SaveSkillVisibilityRules(ctx, snap.SkillVisibilityRules)
 	}
+	if snap.MCPVisibilitySynced || snap.MCPVisibilityRules != nil {
+		_ = n.store.SaveMCPVisibilityRules(ctx, snap.MCPVisibilityRules)
+	}
 	pluginsDir := filepath.Join(n.cfg.DataDir, "plugins")
 	if snap.Plugins != nil || snap.PluginsSynced {
 		if existingPlugins, err := n.store.ListPlugins(ctx); err == nil {
@@ -1684,6 +1687,23 @@ func (n *Node) ApplyConfigSnapshot(ctx context.Context, snap *protocol.ConfigSna
 				_ = os.WriteFile(path, []byte(*snap.GlobalInstructions), 0o600)
 			}
 		}
+	}
+	if (snap.ModelOrderSynced || len(snap.ProviderOrder) > 0 || len(snap.ModelOrder) > 0) && n.store != nil {
+		prefs, err := n.store.GetUserPreferences(ctx)
+		if err != nil {
+			prefs = store.DefaultUserPreferences()
+		}
+		prefs.ProviderOrder = append([]string(nil), snap.ProviderOrder...)
+		if snap.ModelOrder != nil {
+			copied := make(map[string][]string, len(snap.ModelOrder))
+			for k, v := range snap.ModelOrder {
+				copied[k] = append([]string(nil), v...)
+			}
+			prefs.ModelOrder = copied
+		} else if snap.ModelOrderSynced {
+			prefs.ModelOrder = nil
+		}
+		_ = n.store.SaveUserPreferences(ctx, prefs)
 	}
 	if n.cfg.Extensions != nil {
 		n.cfg.Extensions.OnSnapshotApplied(ctx, snap)

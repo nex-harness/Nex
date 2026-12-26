@@ -359,10 +359,10 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
   const childSessionsByParent = useNexStore((s) => s.childSessionsByParent);
   const models = useNexStore((s) => s.models);
   const [manualOpen, setManualOpen] = useState<boolean | null>(null);
-  const open = manualOpen ?? tc.status === 'error';
+  const open = manualOpen ?? false;
   const setOpen = (updater: boolean | ((v: boolean) => boolean)) => {
     setManualOpen((prev) => {
-      const current = prev ?? tc.status === 'error';
+      const current = prev ?? false;
       return typeof updater === 'function' ? updater(current) : updater;
     });
   };
@@ -402,7 +402,7 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
   const chevron = () => (
     <ChevronRight
       className={`size-3.5 shrink-0 text-foreground-subtlest transition-transform ${
-        open ? 'rotate-90' : 'opacity-0 group-hover/tool:opacity-100'
+        open ? 'rotate-90' : isError ? 'opacity-60 group-hover/tool:opacity-100' : 'opacity-0 group-hover/tool:opacity-100'
       }`}
     />
   );
@@ -1907,9 +1907,9 @@ function AssistantTurnTimeline({
           )}
         </button>
 
-        {!expanded && collapsedErrors.length > 0 && (
+        {!expanded && summary.hasError && collapsedErrors.length > 0 && (
           <div data-testid="turn-process-inline-errors" className="mt-1 space-y-1 pl-2">
-            {collapsedErrors.slice(0, 2).map((tc) => (
+            {collapsedErrors.slice(-1).map((tc) => (
               <ToolSummaryRow key={`err_${tc.id}`} tc={tc} dense />
             ))}
           </div>

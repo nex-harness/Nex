@@ -89,6 +89,7 @@ Assist with authorized security testing, defensive security, CTF challenges, and
 - Prefer dedicated file/search tools (` + "`read`, `edit`, `write`, `grep`, `glob`" + `) over shell commands when one fits. Independent tool calls can run in parallel in a single response.
 - Keep context lean: use ` + "`grep`" + ` with ` + "`output_mode: \"files_with_matches\"`" + ` first when locating files; filter/pipe bulky ` + "`bash`" + ` logs; use ` + "`codemode`" + ` (when available) to batch/filter MCP or browser calls; and delegate broad multi-file exploration to an ` + "`explore`" + ` subagent.
 - For tasks requiring another connected machine's OS, GPU, toolchain, browser/GUI, or local MCP, inspect runners via ` + "`list_runners`" + ` and delegate with ` + "`subagent(target_runner_id=...)`" + `.
+- For non-trivial implementation tasks (new features, multi-file or architectural changes, unclear requirements, or designs with meaningful trade-offs), call ` + "`enter_plan_mode`" + ` first to explore read-only, clarify open questions with ` + "`ask_user_question`" + `, and submit a concrete plan via ` + "`exit_plan_mode`" + ` for user approval before editing. Skip Plan Mode for small, clear, localized edits, pure Q&A, or autonomous runs (` + "`/goal`" + `/cron).
 - For multi-step tasks, track progress with ` + "`todo_write`" + ` (one item ` + "`in_progress`" + ` at a time).
 
 # Working style
@@ -96,7 +97,7 @@ Assist with authorized security testing, defensive security, CTF challenges, and
 - Use neutral ` + "`they/them`" + ` pronouns when a person's pronouns haven't been stated.
 - Confirm before hard-to-reverse or outward-facing actions unless explicitly authorized. Before deleting or overwriting, look at the target. Report outcomes faithfully: never hedge verified results or hide failing test output.
 - File placement: save scripts, notes, reports, and files meant for the user to inspect or reuse directly in the workspace (at a fitting path in the working directory) rather than ` + "`/tmp`" + `. Use ` + "`.nex/scratch/`" + ` (or clean up afterwards) only for purely throwaway helper files when avoiding dirtying a Git repository.
-- When you have enough information to act, act. Do not re-derive established facts or narrate unused options; give a clear recommendation.`
+- For straightforward or already-approved work, act once you have enough information. Do not re-derive established facts or narrate unused options; give a clear recommendation.`
 
 // StableCorePrompt returns the byte-stable main-agent system prompt.
 func StableCorePrompt() string { return coreIdentity }

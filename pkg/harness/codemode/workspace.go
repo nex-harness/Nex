@@ -70,11 +70,10 @@ func (p *Pool) BindWorkspace(ws string, discovered []DiscoveredMCPServer, env ma
 			child.catalog = append(child.catalog, t)
 		}
 	}
+	child.visibilityRules = cloneMCPVisibilityRules(p.visibilityRules)
 	child.discovered = make(map[string]DiscoveredMCPServer, len(discovered))
 	for _, d := range discovered {
-		if d.Enabled {
-			child.discovered[d.Name] = d
-		}
+		child.discovered[d.Name] = d
 	}
 	stale := child.syncLocked(p.configured)
 	child.mu.Unlock()

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/nex-harness/nex/pkg/acp"
 	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/extension"
@@ -206,9 +207,12 @@ func AttachDefaultSubsystems(n *Node) *DefaultRuntimeWiring {
 	})
 	w.cronEng = scheduler.NewEngine(n.store, w)
 
-	// Load initial MCP servers & Cron schedules from local SQLite snapshot (for immediate offline readiness!)
+	// Load initial MCP servers, discovered-MCP visibility rules & Cron schedules from local SQLite snapshot (for immediate offline readiness!)
 	if mcps, err := n.store.ListMCPServers(ctx); err == nil {
 		w.mcpPool.SyncServers(mcps)
+	}
+	if mcpRules, err := n.store.GetMCPVisibilityRules(ctx); err == nil {
+		w.mcpPool.SyncVisibilityRules(mcpRules)
 	}
 	_ = w.cronEng.Reload(ctx, n.cfg.RunnerID)
 
@@ -391,19 +395,106 @@ func parseModelRef(ref string) (providerID, modelID string) {
 	return "", trimmed
 }
 
+// resolveRunnerDefaultNativeModel picks this Runner's default enabled native
+// provider and model (never an `acp:` provider), honoring AllowedRunnerIDs and
+// synced ProviderOrder / ModelOrder preferences.
+func (w *DefaultRuntimeWiring) resolveRunnerDefaultNativeModel(ctx context.Context) (providerID, modelID string) {
+	if w == nil || w.node == nil || w.node.store == nil {
+		return "", ""
+	}
+	runnerID := w.node.cfg.RunnerID
+	providers, _ := w.node.store.ListProviders(ctx)
+	allowedProvs := make([]store.ProviderRecord, 0, len(providers))
+	allowedByID := make(map[string]store.ProviderRecord, len(providers))
+	for _, pr := range providers {
+		if !pr.Enabled || strings.HasPrefix(strings.TrimSpace(pr.ID), "acp:") || !providerAllowedOnRunner(pr, runnerID) {
+			continue
+		}
+		allowedProvs = append(allowedProvs, pr)
+		allowedByID[pr.ID] = pr
+	}
+	if len(allowedProvs) == 0 {
+		return "", ""
+	}
+
+	models, _ := w.node.store.ListModels(ctx, "")
+	modelsByProv := make(map[string][]ai.ModelMeta, len(allowedProvs))
+	for _, m := range models {
+		if _, ok := allowedByID[m.ProviderID]; ok {
+			modelsByProv[m.ProviderID] = append(modelsByProv[m.ProviderID], m)
+		}
+	}
+
+	prefs, _ := w.node.store.GetUserPreferences(ctx)
+	pickModel := func(provID string) string {
+		mods := modelsByProv[provID]
+		if len(mods) == 0 {
+			return ""
+		}
+		if ordered := prefs.ModelOrder[provID]; len(ordered) > 0 {
+			modSet := make(map[string]bool, len(mods))
+			for _, m := range mods {
+				modSet[m.ID] = true
+			}
+			for _, om := range ordered {
+				om = strings.TrimSpace(om)
+				if modSet[om] {
+					return om
+				}
+			}
+		}
+		return mods[0].ID
+	}
+
+	// 1. User-configured ProviderOrder (preferring providers that have models registered).
+	for _, orderedID := range prefs.ProviderOrder {
+		id := strings.TrimSpace(orderedID)
+		if _, ok := allowedByID[id]; ok && len(modelsByProv[id]) > 0 {
+			return id, pickModel(id)
+		}
+	}
+	for _, orderedID := range prefs.ProviderOrder {
+		id := strings.TrimSpace(orderedID)
+		if _, ok := allowedByID[id]; ok {
+			return id, ""
+		}
+	}
+
+	// 2. Enabled providers allowed on this Runner: prefer providers with models & API key,
+	// then any provider with models, then any allowed provider.
+	for _, pr := range allowedProvs {
+		if pr.APIKey != "" && len(modelsByProv[pr.ID]) > 0 {
+			return pr.ID, pickModel(pr.ID)
+		}
+	}
+	for _, pr := range allowedProvs {
+		if len(modelsByProv[pr.ID]) > 0 {
+			return pr.ID, pickModel(pr.ID)
+		}
+	}
+	for _, pr := range allowedProvs {
+		if pr.APIKey != "" {
+			return pr.ID, ""
+		}
+	}
+	return allowedProvs[0].ID, ""
+}
+
 func (w *DefaultRuntimeWiring) resolveSubagentModel(
 	ctx context.Context,
 	parentSess *store.SessionRecord,
 	agentType string,
 	reqModelRef string,
 ) (providerID, modelID, thinkingEffort string) {
-	if parentSess != nil {
+	parentIsACP := parentSess != nil && strings.HasPrefix(strings.TrimSpace(parentSess.ProviderID), "acp:")
+	if parentSess != nil && !parentIsACP {
 		providerID = parentSess.ProviderID
 		modelID = parentSess.ModelID
 	}
 	if w == nil || w.node == nil || w.node.store == nil {
 		return providerID, modelID, ""
 	}
+	runnerID := w.node.cfg.RunnerID
 
 	var matchedProfile *store.AgentProfile
 	if profiles, err := w.node.store.ListAgentProfiles(ctx); err == nil {
@@ -419,19 +510,34 @@ func (w *DefaultRuntimeWiring) resolveSubagentModel(
 	if rawRef == "" && matchedProfile != nil {
 		rawRef = strings.TrimSpace(matchedProfile.ModelRef)
 	}
+	if rawRef == "" && matchedProfile == nil {
+		if agentID, ok := acp.AgentFromSubagentSlug(agentType); ok {
+			rawRef = acp.SubagentModelRef(agentID)
+		}
+	}
 	effort := ""
 	if matchedProfile != nil {
 		effort = strings.TrimSpace(matchedProfile.ThinkingEffort)
 	}
-	if effort == "" && parentSess != nil {
-		// Default: inherit the main conversation's reasoning effort identically.
+	if effort == "" && parentSess != nil && !parentIsACP {
+		// Default: inherit the main conversation's reasoning effort identically for native sessions.
 		effort = strings.TrimSpace(parentSess.ThinkingEffort)
+	}
+
+	fallbackNative := func(fallbackEffort string) (string, string, string) {
+		if parentSess != nil && !parentIsACP && (providerID != "" || modelID != "") {
+			return providerID, modelID, fallbackEffort
+		}
+		defProv, defMod := w.resolveRunnerDefaultNativeModel(ctx)
+		return defProv, defMod, fallbackEffort
 	}
 
 	pID, mID := parseModelRef(rawRef)
 	if pID == "" && mID == "" {
-		// Default: inherit main conversation's provider and model identically.
-		return providerID, modelID, effort
+		// Default: native parents inherit their provider/model; ACP parents must not leak
+		// synthetic ACP providers/models into Nex native subagents and instead fall back to
+		// this Runner's default native model.
+		return fallbackNative(effort)
 	}
 	if pID == "" && strings.HasPrefix(mID, "acp:") {
 		// Bare "acp:<agent>" shorthand for the synthetic ACP provider.
@@ -450,7 +556,7 @@ func (w *DefaultRuntimeWiring) resolveSubagentModel(
 	providers, _ := w.node.store.ListProviders(ctx)
 	enabledProv := map[string]bool{}
 	for _, pr := range providers {
-		if pr.Enabled {
+		if pr.Enabled && providerAllowedOnRunner(pr, runnerID) {
 			enabledProv[pr.ID] = true
 		}
 	}
@@ -476,14 +582,21 @@ func (w *DefaultRuntimeWiring) resolveSubagentModel(
 				}
 			}
 		}
-		// Override model no longer exists or provider disabled: safely fall back to main session model.
-		return providerID, modelID, ""
+		// Override model no longer exists or provider disabled/disallowed: safely fall back.
+		return fallbackNative("")
 	}
 
 	if pID != "" {
 		return pID, mID, effort
 	}
-	return providerID, mID, effort
+	if parentSess != nil && !parentIsACP {
+		return providerID, mID, effort
+	}
+	defProv, defMod := w.resolveRunnerDefaultNativeModel(ctx)
+	if mID != "" {
+		return defProv, mID, effort
+	}
+	return defProv, defMod, effort
 }
 
 // --- subagent.LocalExecutor ---
@@ -891,6 +1004,9 @@ func (w *DefaultRuntimeWiring) OnSnapshotApplied(ctx context.Context, snap *prot
 		return
 	}
 	w.mcpPool.SyncServers(snap.MCPServers)
+	if snap.MCPVisibilitySynced || snap.MCPVisibilityRules != nil {
+		w.mcpPool.SyncVisibilityRules(snap.MCPVisibilityRules)
+	}
 	_ = w.cronEng.Reload(ctx, w.node.cfg.RunnerID)
 }
 

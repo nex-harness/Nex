@@ -705,6 +705,8 @@ type ConfigSnapshot struct {
 	PluginBundlesSynced  bool                                 `json:"plugin_bundles_synced,omitempty"`
 	Workflows            []store.WorkflowRecord               `json:"workflows,omitempty"`
 	MCPServers           []store.MCPServerRecord              `json:"mcp_servers,omitempty"`
+	MCPVisibilityRules   map[string]store.MCPVisibilityRule   `json:"mcp_visibility_rules,omitempty"`
+	MCPVisibilitySynced  bool                                 `json:"mcp_visibility_synced,omitempty"`
 	CronJobs             []store.CronJobRecord                `json:"cron_jobs,omitempty"`
 	CronJobsSynced       bool                                 `json:"cron_jobs_synced,omitempty"`
 	Credentials          []store.CredentialRecord             `json:"credentials,omitempty"`
@@ -721,6 +723,9 @@ type ConfigSnapshot struct {
 	WorktreeSettings     *WorktreeConfigSync                  `json:"worktree_settings,omitempty"`
 	TurnLimits           *TurnLimitsConfigSync                `json:"turn_limits,omitempty"`
 	GlobalInstructions   *string                              `json:"global_instructions,omitempty"`
+	ProviderOrder        []string                             `json:"provider_order,omitempty"`
+	ModelOrder           map[string][]string                  `json:"model_order,omitempty"`
+	ModelOrderSynced     bool                                 `json:"model_order_synced,omitempty"`
 }
 
 // RunnerWelcomePayload acknowledges Runner registration and optionally pushes updated config.

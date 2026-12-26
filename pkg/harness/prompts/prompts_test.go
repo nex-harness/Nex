@@ -452,3 +452,12 @@ func TestStableCorePromptIncludesWorkspaceFilePlacementGuidance(t *testing.T) {
 		}
 	}
 }
+
+func TestStableCorePromptIncludesProactivePlanModeGuidance(t *testing.T) {
+	core := StableCorePrompt()
+	for _, want := range []string{"enter_plan_mode", "exit_plan_mode", "ask_user_question", "non-trivial"} {
+		if !strings.Contains(core, want) {
+			t.Fatalf("StableCorePrompt missing proactive plan mode guidance %q:\n%s", want, core)
+		}
+	}
+}
