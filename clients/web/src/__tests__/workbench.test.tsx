@@ -4573,9 +4573,9 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     expect(screen.getByTestId('project-runner-offline-run_offline::/tmp/proj-offline')).toBeTruthy();
 
     act(() => useNexStore.setState({ activeSessionId: 'sess_run' }));
-    expect(screen.getByTestId('header-runner-dot').className).toBe(
-      screen.getByTestId('project-runner-dot-run_online::/tmp/proj-online').className,
-    );
+    expect(screen.getByTestId('header-runner-badge').className).toBe(onlineBadge.className);
+    expect(onlineBadge.className).toContain('ring-1');
+    expect(onlineBadge.querySelector('.rounded-full')).toBeNull();
     expect(screen.getByTestId('header-runner-badge').textContent).toBe(onlineBadge.textContent);
     act(() => useNexStore.setState({ activeSessionId: 'sess_err' }));
     expect(screen.getByTestId('header-runner-offline')).toBeTruthy();
@@ -7192,9 +7192,9 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       });
 
       render(<App />);
-      // Tinted mode uses a colored micro-dot swatch alongside muted runner text
+      // Tinted mode uses a bordered color label
       expect(screen.getByTestId('project-runner-badge-run_hk::/home/tylinux').getAttribute('data-runner-style')).toBe('tinted');
-      expect(screen.getByTestId('project-runner-dot-run_hk::/home/tylinux').className).not.toContain('bg-foreground-subtlest');
+      expect(screen.getByTestId('project-runner-badge-run_hk::/home/tylinux').className).not.toContain('bg-tag');
 
       // Switch to Settings -> Appearance and pick Minimal ("极简边框")
       fireEvent.click(screen.getByTestId('sidebar-settings-btn'));
@@ -7205,10 +7205,10 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       expect(useNexStore.getState().preferences.runner_badge_style).toBe('neutral');
       expect(putBodies.some((b) => b.includes('"runner_badge_style":"neutral"'))).toBe(true);
 
-      // Return to workspace -> project runner badge switches to neutral dot style
+      // Return to workspace -> project runner badge switches to neutral label style
       fireEvent.click(screen.getByTestId('settings-back-btn'));
       expect(screen.getByTestId('project-runner-badge-run_hk::/home/tylinux').getAttribute('data-runner-style')).toBe('neutral');
-      expect(screen.getByTestId('project-runner-dot-run_hk::/home/tylinux').className).toContain('bg-foreground-subtlest');
+      expect(screen.getByTestId('project-runner-badge-run_hk::/home/tylinux').className).toContain('bg-tag');
     } finally {
       useNexStore.setState({
         appUpdate: null,

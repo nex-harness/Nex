@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { getRunnerTint } from '../core/runnerColors';
+import { getRunnerTint, hideLocalRunnerLabel } from '../core/runnerColors';
 import { useNexStore } from '../core/store';
 import type { RunnerRecord } from '../core/types';
 import { formatMsg } from '../i18n/messages';
@@ -235,7 +235,7 @@ export function WorkspacePicker({
   const selectedRunnerTint = selectedRunner
     ? getRunnerTint(selectedRunner.id, selectedRunner.status, runnerBadgeStyle, selectedRunner.color)
     : null;
-  const showRunnerBadge = runners.length > 1 && Boolean(selectedRunner && selectedRunnerTint && value);
+  const showRunnerBadge = !hideLocalRunnerLabel(runners, selectedRunner?.id) && Boolean(selectedRunner && selectedRunnerTint && value);
 
   const popoverNode =
     menuOpen && popoverRect ? (
@@ -329,7 +329,7 @@ export function WorkspacePicker({
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-1.5">
                       <span className="truncate font-medium text-foreground">{proj.folderName}</span>
-                      {runners.length > 1 && proj.runnerName ? (
+                      {!hideLocalRunnerLabel(runners, proj.runnerId) && proj.runnerName ? (
                         <span
                           className={`shrink-0 rounded px-1.5 py-px text-[10px] font-medium leading-tight ${projTint.badge}`}
                         >

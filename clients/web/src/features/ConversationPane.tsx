@@ -61,7 +61,7 @@ import { type PointerEvent as ReactPointerEvent, type ReactNode, memo, useCallba
 import { clampEffortIndex, formatEffortLabel, resolveEffortLevels } from '../core/effort';
 import { acpCatalog, acpModeTone, acpSupportsUsage, acpUsageKey, changesRuntime, isACP, localizeACPMode, resolveACPMode, runnerSupportsACP } from '../core/acp';
 import { emptyStreamState } from '../core/reducer';
-import { getRunnerTint } from '../core/runnerColors';
+import { getRunnerTint, hideLocalRunnerLabel } from '../core/runnerColors';
 import {
   buildSessionDisplayToken,
   computeAtomicSessionRefDelete,
@@ -1385,7 +1385,7 @@ function ThinkingDisclosure({
         {!open && latestLine && (
           <span
             data-testid="thinking-preview-line"
-            className="min-w-0 flex-1 truncate text-ui-xs text-foreground-subtlest"
+            className="min-w-0 flex-1 truncate text-ui-xs text-nex-helper"
           >
             {latestLine}
           </span>
@@ -1465,7 +1465,7 @@ function ExploreToolsGroup({
         </span>
         {summary && <span className="shrink-0 text-ui-xs text-nex-helper">{summary}</span>}
         {detailPreview && (
-          <span className="min-w-0 truncate font-mono text-ui-xs text-foreground-subtlest/85">
+          <span className="min-w-0 truncate font-mono text-ui-xs text-nex-helper">
             · {detailPreview}
           </span>
         )}
@@ -1523,7 +1523,7 @@ function CommandToolsGroup({
           {formatMsg(locale, 'chat.commands.ran', { count: tools.length })}
         </span>
         {preview && (
-          <span className="min-w-0 truncate text-ui-xs text-foreground-subtlest">
+          <span className="min-w-0 truncate text-ui-xs text-nex-helper">
             · {preview}
           </span>
         )}
@@ -1600,7 +1600,7 @@ function BrowserSessionGroup({
           {formatMsg(locale, 'chat.browser.steps', { count: tools.length })}
         </span>
         {latestUrl && (
-          <span className="min-w-0 flex-1 truncate font-mono text-ui-xs text-foreground-subtlest">
+          <span className="min-w-0 flex-1 truncate font-mono text-ui-xs text-nex-helper">
             {truncateText(latestUrl, 64)}
           </span>
         )}
@@ -2612,7 +2612,7 @@ function Composer({
     activeRunner?.name ||
     (formatMsg(locale, 'chat.selectProject'));
   const showRunnerPrefixInProject =
-    runners.length > 1 &&
+    !hideLocalRunnerLabel(runners, activeRunner?.id) &&
     Boolean(activeRunner?.name) &&
     projectFolderLabel !== activeRunner?.name;
   const projectLabel = showRunnerPrefixInProject
@@ -3193,7 +3193,7 @@ function Composer({
             const runnerMeta = runnerById.get(sess.runner_id);
             const runnerName = runnerMeta?.name || sess.runner_id || '';
             const runnerTint =
-              runners.length > 1 && runnerName
+              !hideLocalRunnerLabel(runners, sess.runner_id) && runnerName
                 ? getRunnerTint(sess.runner_id, runnerMeta?.status, runnerBadgeStyle, runnerMeta?.color)
                 : null;
             const shortId = sess.id.length > 16 ? `${sess.id.slice(0, 14)}…` : sess.id;
@@ -3259,7 +3259,7 @@ function Composer({
             >
               <FileText className="size-3.5 shrink-0 text-foreground-subtlest" />
               <span className="shrink-0 font-mono text-ui-sm font-medium">{fname}</span>
-              {dir && <span className="min-w-0 flex-1 truncate font-mono text-ui-xs text-foreground-subtlest">{dir}</span>}
+              {dir && <span className="min-w-0 flex-1 truncate font-mono text-ui-xs text-nex-helper">{dir}</span>}
             </button>
           );
         })
@@ -4486,13 +4486,13 @@ function Composer({
                           <span className="min-w-0 flex-1">
                             <span className="flex items-center gap-1.5">
                               <span className="truncate font-medium text-foreground">{proj.folderName}</span>
-                              {proj.runnerName && (
+                              {proj.runnerName && !hideLocalRunnerLabel(runners, proj.runnerId) && (
                                 <span className={`shrink-0 rounded px-1.5 py-px text-[10px] font-medium leading-tight ${projTint.badge}`}>
                                   {proj.runnerName}
                                 </span>
                               )}
                             </span>
-                            <span className="block truncate font-mono text-ui-xs text-foreground-subtlest">
+                            <span className="block truncate font-mono text-ui-xs text-nex-helper">
                               {proj.path}
                             </span>
                           </span>
@@ -4810,7 +4810,7 @@ function BackgroundNoticeDivider({
             {icon}
             <span className="shrink-0">{label}</span>
             {previewSubject && (
-              <span className="min-w-0 truncate font-mono text-foreground-subtlest">{previewSubject}</span>
+              <span className="min-w-0 truncate font-mono text-nex-helper">{previewSubject}</span>
             )}
             <ChevronDown
               className={`size-3.5 shrink-0 text-foreground-subtlest transition-transform ${detailsOpen ? 'rotate-180' : ''}`}
@@ -4821,7 +4821,7 @@ function BackgroundNoticeDivider({
             {icon}
             <span className="shrink-0">{label}</span>
             {previewSubject && (
-              <span className="min-w-0 truncate font-mono text-foreground-subtlest">{previewSubject}</span>
+              <span className="min-w-0 truncate font-mono text-nex-helper">{previewSubject}</span>
             )}
           </div>
         )}
@@ -5347,7 +5347,7 @@ export function ConversationPane() {
   const headerRunnerBadgeStyle = useNexStore((s) => s.preferences.runner_badge_style || 'tinted');
   const activeHeaderRunner = activeSession ? runners.find((r) => r.id === activeSession.runner_id) : undefined;
   const activeHeaderRunnerName = activeHeaderRunner?.name || activeHeaderRunner?.hostname || activeSession?.runner_id || '';
-  const activeHeaderRunnerTint = activeSession && activeHeaderRunnerName
+  const activeHeaderRunnerTint = activeSession && activeHeaderRunnerName && !hideLocalRunnerLabel(runners, activeSession.runner_id)
     ? getRunnerTint(activeSession.runner_id, activeHeaderRunner?.status, headerRunnerBadgeStyle, activeHeaderRunner?.color)
     : null;
   const activeHeaderProjectLeaf = (activeSession?.project_path || activeSession?.workspace_path || '')
@@ -6050,7 +6050,7 @@ export function ConversationPane() {
                   <RunnerLabel
                     name={activeHeaderRunnerName}
                     offline={activeHeaderRunner?.status === 'offline'}
-                    swatch={activeHeaderRunnerTint.swatch}
+                    badgeClass={activeHeaderRunnerTint.badge}
                     badgeStyle={headerRunnerBadgeStyle}
                   />
                 )}

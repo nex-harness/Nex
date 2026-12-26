@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch } from '../core/protocol';
-import { getRunnerTint } from '../core/runnerColors';
+import { getRunnerTint, hideLocalRunnerLabel } from '../core/runnerColors';
 import { useNexStore } from '../core/store';
 import { SessionRecord, TeamMailRecord, TeamTaskRecord } from '../core/types';
 import { formatMsg, formatRelativeTimeShort } from '../i18n/messages';
@@ -899,12 +899,12 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
             {projectPinned && (
               <Pin className="size-2.5 shrink-0 text-accent/80" />
             )}
-            {effectiveRunnerFilter === 'all' && group.runnerName && (
+            {effectiveRunnerFilter === 'all' && group.runnerName && !hideLocalRunnerLabel(runners, group.runnerId) && (
               <RunnerLabel
                 groupKey={group.key}
                 name={group.runnerName}
                 offline={group.runnerStatus === 'offline'}
-                swatch={groupRunnerTint.swatch}
+                badgeClass={groupRunnerTint.badge}
                 workspacePath={group.workspacePath}
                 badgeStyle={runnerBadgeStyle}
               />
@@ -1072,7 +1072,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
     return runnerTabs.filter((rt) => rt.name.toLowerCase().includes(q) || rt.id.toLowerCase().includes(q));
   }, [runnerTabs, runnerMoreQuery]);
 
-  const hiddenRunnerCount = Math.max(0, runnerTabs.length - inlineRunnerTabs.length);
+  const hiddenRunnerCount = runnerTabs.length <= 1 ? 0 : runnerTabs.length - inlineRunnerTabs.length;
 
   return (
     <aside
@@ -1268,9 +1268,11 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
                           <span className="truncate text-ui-sm">{child.title || child.agent_profile_slug || child.id}</span>
                         </button>
                         <span className="flex shrink-0 items-center gap-1">
-                          <span className={`rounded px-1 py-0.5 font-mono text-[10px] leading-none ${rTint.badge}`}>
-                            {rLabel}
-                          </span>
+                          {!hideLocalRunnerLabel(runners, child.runner_id) && (
+                            <span className={`inline-flex shrink-0 items-center rounded px-1.5 py-px text-[11px] font-medium ${rTint.badge}`}>
+                              {rLabel}
+                            </span>
+                          )}
                           <span className="text-[10px] tabular-nums text-foreground-subtlest group-hover:hidden group-focus-within:hidden pointer-coarse:hidden">
                             {formatRelativeTimeShort(child.last_active_at || child.updated_at, locale)}
                           </span>
@@ -1403,7 +1405,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
         </button>
       </div>
 
-      {/* Adaptive Runner Filter Bar (Calm dot mapping when idle, full tint when active) */}
+      {/* Adaptive Runner Filter Bar */}
       {showRunnerFilter && (
         <div
           ref={runnerMoreRef}
@@ -1487,19 +1489,11 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
                   setDraggingRunnerId(null);
                   setDragOverRunnerId(null);
                 }}
-                className={`relative inline-flex h-6 max-w-[82px] shrink-0 cursor-grab items-center gap-1.5 rounded-md px-1.5 text-[11.5px] leading-none transition-all active:cursor-grabbing ${
-                  active
-                    ? `${rtTint.active} font-semibold ring-1`
-                    : 'font-medium text-foreground-subtle hover:bg-hover hover:text-foreground'
-                } ${rt.status === 'offline' ? 'opacity-50' : ''} ${
-                  draggingRunnerId === rt.id ? 'opacity-40 scale-95' : ''
-                } ${dragOverRunnerId === rt.id ? 'ring-2 ring-accent' : ''}`}
+                aria-pressed={active}
+                className={`relative inline-flex h-6 max-w-[82px] shrink-0 cursor-grab items-center rounded-md px-2 text-[11.5px] leading-none ring-1 transition-all active:cursor-grabbing ${
+                  active ? `${rtTint.active} font-semibold` : `${rtTint.idle} font-medium`
+                } ${draggingRunnerId === rt.id ? 'opacity-40 scale-95' : ''} ${dragOverRunnerId === rt.id ? 'ring-2 ring-accent' : ''}`}
               >
-                <span
-                  className={`size-2 shrink-0 rounded-full brightness-85 dark:brightness-100 ${
-                    rt.status === 'online' ? rtTint.swatch : 'bg-foreground-subtlest'
-                  }`}
-                />
                 <span className="truncate">{runnerShortLabel(rt.name)}</span>
               </button>
             );
@@ -1556,12 +1550,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
                         }}
                         className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                       >
-                        <span
-                          className={`size-2 shrink-0 rounded-full brightness-85 dark:brightness-100 ${
-                            rt.status === 'online' ? rtTint.swatch : 'bg-foreground-subtlest/50'
-                          }`}
-                        />
-                        <span className="truncate">{rt.name}</span>
+                        <span className={`truncate rounded px-1.5 py-px font-medium ${rtTint.badge}`}>{rt.name}</span>
                         {rt.attentionCount > 0 && (
                           <span className="shrink-0 rounded-full bg-accent-soft px-1.5 py-px text-[10px] font-semibold tabular-nums text-accent">
                             {rt.attentionCount}

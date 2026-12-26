@@ -109,6 +109,28 @@ function seedLayoutSession() {
 }
 
 describe('Responsive layout (batch UI-05/06/10)', () => {
+  it.each([
+    ['run_desktop_embedded', false, false],
+    ['run_desktop_embedded', true, true],
+    ['run_remote', false, true],
+  ] as const)('shows the correct Runner label for %s, multi=%s', (id, multi, visible) => {
+    setViewport(1440, 900);
+    seedLayoutSession();
+    const runner = {
+      id, name: 'Local', hostname: 'dev', os: 'darwin', arch: 'arm64', shell: 'zsh', version: '1',
+      status: 'online' as const, tags: [], last_seen_at: 1, synced_config_rev: 0, workspace_default: '/tmp/ws',
+    };
+    useNexStore.setState({
+      selectedRunnerId: id,
+      runners: multi ? [runner, { ...runner, id: 'remote', name: 'Remote' }] : [runner],
+      sessions: [{ ...layoutSession, runner_id: id }],
+    });
+    render(<App />);
+    expect(Boolean(screen.queryByTestId('header-runner-badge'))).toBe(visible);
+    expect(Boolean(screen.queryByTestId(/^project-runner-badge-/))).toBe(visible);
+    expect(Boolean(screen.queryByTestId(`sidebar-runner-pill-${id}`))).toBe(multi);
+  });
+
   it('switches the right side pane to a fixed overlay on narrow desktop widths and restores docked layout when wide', () => {
     setViewport(1024, 768);
     seedLayoutSession();

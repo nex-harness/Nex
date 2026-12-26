@@ -100,3 +100,8 @@ export function getRunnerTint(
   }
   return RUNNER_TINT_PALETTE[(hash >>> 0) % RUNNER_TINT_PALETTE.length];
 }
+
+/** Only the desktop's embedded Runner is unambiguously local. Names are editable. */
+export function hideLocalRunnerLabel(runners: readonly { id: string }[], runnerId?: string): boolean {
+  return runners.length === 1 && runners[0].id === 'run_desktop_embedded' && runnerId === runners[0].id;
+}

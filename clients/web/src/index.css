@@ -33,9 +33,9 @@
   --color-markdown-inline-code: var(--color-tag);
 
   --color-foreground: #18181b;
-  --color-foreground-subtle: #52525b;
+  --color-foreground-subtle: #393d48;
   --color-foreground-subtlest: #8a8a96;
-  --nex-helper: #555d6c;
+  --nex-helper: #454c59;
   --color-remote-muted: #52525b;
 
   --color-border: rgba(15, 23, 42, 0.10);
@@ -943,7 +943,7 @@ pre,
 @layer components {
   /* Keep compact navigation labels legible without changing muted text in the conversation. */
   :root:not(.dark) .nex-navigation-contrast {
-    --color-foreground-subtle: #303440;
+    --color-foreground-subtle: #252935;
     --color-foreground-subtlest: var(--nex-helper);
   }
 
