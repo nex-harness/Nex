@@ -812,6 +812,7 @@ export const zhCN = {
   "trajectory.output2": "输出 · OUTPUT",
   "sidebar.showLess": "收起",
   "sidebar.showMore": "显示更多",
+  "sidebar.loadNext": "再加载 {count} 条",
   "sidebar.loadMore": "加载更多",
   "sidebar.taskList": "任务列表",
   "sidebar.searchCommands": "全局搜索与指令",
