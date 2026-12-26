@@ -15,7 +15,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isACP } from '../core/acp';
 import { useNexStore } from '../core/store';
 import { RepoRefsInfo } from '../core/types';
@@ -48,11 +48,62 @@ export function WorktreeHeaderControl({ sessionId }: { sessionId: string }) {
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuPanelRef = useRef<HTMLDivElement>(null);
 
   const wt = useMemo(
     () => (sess?.worktree_id ? worktrees.find((w) => w.id === sess.worktree_id) : undefined),
     [sess?.worktree_id, worktrees],
   );
+
+  const menuItems = useCallback((): HTMLElement[] => {
+    const menu = menuPanelRef.current;
+    if (!menu) return [];
+    return Array.from(menu.querySelectorAll<HTMLElement>('button:not([disabled]), a[href]'));
+  }, []);
+
+  const focusMenuEdge = useCallback(
+    (edge: 'first' | 'last') => {
+      const items = menuItems();
+      if (items.length === 0) return;
+      items[edge === 'first' ? 0 : items.length - 1]?.focus();
+    },
+    [menuItems],
+  );
+
+  // Keep the floating branch menu inside the viewport (flip above / scroll when short on space).
+  const positionMenu = useCallback(() => {
+    const trigger = triggerRef.current;
+    const menu = menuPanelRef.current;
+    if (!trigger || !menu) return;
+    const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    if (!vw || !vh) return;
+    const margin = 8;
+    const gap = 6;
+    const rect = trigger.getBoundingClientRect();
+    const width = Math.min(256, Math.max(180, vw - margin * 2));
+    const left = Math.max(margin, Math.min(rect.left, vw - width - margin));
+    const contentHeight = menu.scrollHeight || 320;
+    const spaceBelow = Math.max(0, vh - rect.bottom - gap - margin);
+    const spaceAbove = Math.max(0, rect.top - gap - margin);
+    const preferAbove = spaceBelow < Math.min(contentHeight, 200) && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(120, Math.min(contentHeight, preferAbove ? spaceAbove : spaceBelow));
+    const renderedHeight = Math.min(contentHeight, maxHeight);
+    const top = preferAbove
+      ? Math.max(margin, rect.top - gap - renderedHeight)
+      : Math.max(margin, Math.min(rect.bottom + gap, vh - margin - maxHeight));
+    // A transformed / will-change ancestor (e.g. the workspace stage layer) becomes the containing
+    // block for position: fixed. Measure its viewport origin so clamping stays truly viewport-based.
+    menu.style.position = 'fixed';
+    menu.style.left = '0px';
+    menu.style.top = '0px';
+    const origin = menu.getBoundingClientRect();
+    menu.style.left = `${Math.round(left - origin.left)}px`;
+    menu.style.top = `${Math.round(top - origin.top)}px`;
+    menu.style.width = `${Math.round(width)}px`;
+    menu.style.maxHeight = `${Math.round(maxHeight)}px`;
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -61,9 +112,58 @@ export function WorktreeHeaderControl({ sessionId }: { sessionId: string }) {
         setOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
     window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
   }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    positionMenu();
+    const onReflow = () => positionMenu();
+    window.addEventListener('resize', onReflow);
+    window.addEventListener('scroll', onReflow, true);
+    return () => {
+      window.removeEventListener('resize', onReflow);
+      window.removeEventListener('scroll', onReflow, true);
+    };
+  }, [open, busy, feedback, positionMenu]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    focusMenuEdge('first');
+  }, [open, focusMenuEdge]);
+
+  const onMenuKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+      return;
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+    const items = menuItems();
+    if (items.length === 0) return;
+    e.preventDefault();
+    const current = items.indexOf(document.activeElement as HTMLElement);
+    let nextIdx = current;
+    if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = items.length - 1;
+    else if (e.key === 'ArrowDown') nextIdx = current < 0 ? 0 : (current + 1) % items.length;
+    else nextIdx = current <= 0 ? items.length - 1 : current - 1;
+    items[nextIdx]?.focus();
+  };
 
   if (!sess) return null;
 
@@ -136,32 +236,50 @@ export function WorktreeHeaderControl({ sessionId }: { sessionId: string }) {
   const isCleanMerged = Boolean(wt && wt.status === 'merged' && wt.changed_files === 0);
 
   return (
-    <div className="nex-no-drag nex-navigation-contrast relative" ref={menuRef}>
+    <div className="nex-no-drag nex-navigation-contrast relative shrink-0" ref={menuRef}>
       <button
         type="button"
+        ref={triggerRef}
         data-testid="session-worktree-pill"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={branchLabel}
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex h-7 max-w-[230px] items-center gap-1.5 rounded-lg px-2 font-mono text-ui-xs font-normal text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            if (open) {
+              focusMenuEdge(e.key === 'ArrowDown' ? 'first' : 'last');
+            } else {
+              setOpen(true);
+            }
+          }
+        }}
+        className="inline-flex h-7 max-w-[230px] items-center gap-1.5 rounded-lg px-2 font-mono text-ui-xs font-normal text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground @max-[480px]/conversation:px-1.5"
       >
         <GitBranch className="size-3.5 shrink-0 text-foreground-subtlest" />
-        <span className="truncate">{branchLabel}</span>
+        <span className="truncate @max-[480px]/conversation:hidden">{branchLabel}</span>
         {isCleanMerged && (
           <span
             data-testid="session-worktree-merged-tag"
-            className="shrink-0 rounded bg-success-surface px-1 py-px font-sans text-[10px] font-medium text-success-surface-fg"
+            className="shrink-0 rounded bg-success-surface px-1 py-px font-sans text-[10px] font-medium text-success-surface-fg @max-[480px]/conversation:hidden"
           >
             {formatMsg(locale, 'worktree.statusMerged')}
           </span>
         )}
         {wt?.setup_status === 'running' && <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-warning" />}
         {wt?.setup_status === 'failed' && <span className="size-1.5 shrink-0 rounded-full bg-destructive" />}
-        <ChevronDown className="size-3 shrink-0 text-foreground-subtlest dark:opacity-80" />
+        <ChevronDown className="size-3 shrink-0 text-foreground-subtlest dark:opacity-80 @max-[480px]/conversation:hidden" />
       </button>
 
       {open && (
         <div
+          ref={menuPanelRef}
           data-testid="session-worktree-menu"
-          className="absolute left-0 top-9 z-50 w-64 rounded-xl border border-border-hover bg-popover p-1.5 text-ui-xs font-[450] shadow-lg dark:border-border dark:font-normal"
+          role="menu"
+          aria-label={branchLabel}
+          onKeyDown={onMenuKeyDown}
+          className="fixed z-50 w-64 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-xl border border-border-hover bg-popover p-1.5 text-ui-xs font-[450] shadow-lg dark:border-border dark:font-normal"
         >
           <div className="border-b border-border-hover px-2 py-1.5 dark:border-border/60">
             <div className="flex items-center justify-between gap-1 font-mono font-medium text-foreground">

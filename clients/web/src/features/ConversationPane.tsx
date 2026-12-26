@@ -18,6 +18,7 @@ import {
   Cpu,
   Download,
   Ellipsis,
+  EllipsisVertical,
   Eye,
   FileText,
   Folder,
@@ -3573,9 +3574,12 @@ function Composer({
   );
 
   const toolbar = (
-    <div className="mt-1.5 flex min-w-0 items-center justify-between gap-1.5">
+    <div
+      data-testid="composer-toolbar"
+      className="mt-1.5 flex min-w-0 flex-wrap items-center justify-between gap-x-1.5 gap-y-1"
+    >
       {/* Left: add context + permission mode */}
-      <div className="relative flex min-w-0 shrink items-center gap-0.5">
+      <div className="relative flex min-w-0 max-w-full shrink-0 items-center gap-0.5">
         <button
           type="button"
           onClick={() => setOpenMenu((m) => (m === 'plus' ? null : 'plus'))}
@@ -3757,7 +3761,7 @@ function Composer({
       </div>
 
       {/* Right: context ring + model/effort + send */}
-      <div className="flex min-w-0 shrink items-center gap-0.5">
+      <div className="ml-auto flex min-w-0 shrink items-center gap-0.5">
         {(!external || Boolean(stream.latestTelemetry)) && <ContextWindowsButton
           isACP={external}
           telemetry={stream.latestTelemetry}
@@ -3779,7 +3783,7 @@ function Composer({
               setOpenMenu((m) => (m === 'model' ? null : 'model'));
             }}
             title={effortSupported ? `${modelLabel} · ${effortDisplayLabel}` : modelLabel}
-            className={`flex h-7 w-full max-w-[240px] min-w-0 items-center gap-1.5 rounded-lg px-2 text-ui-sm transition-colors hover:bg-hover hover:text-foreground ${
+            className={`flex h-7 w-full max-w-[240px] min-w-0 items-center gap-1.5 rounded-lg px-2 text-ui-sm transition-colors hover:bg-hover hover:text-foreground @max-[560px]/conversation:max-w-[160px] ${
               !hasValidModel ? 'text-amber-600 dark:text-amber-400' : 'text-foreground-subtle'
             }`}
           >
@@ -5291,7 +5295,7 @@ export function ConversationPane() {
   const exportSessionMarkdown = useNexStore((s) => s.exportSessionMarkdown);
   const exportSessionBundle = useNexStore((s) => s.exportSessionBundle);
 
-  const [headerMenu, setHeaderMenu] = useState<'session' | 'help' | null>(null);
+  const [headerMenu, setHeaderMenu] = useState<'session' | 'help' | 'more' | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState('');
@@ -5335,6 +5339,10 @@ export function ConversationPane() {
   const followingRef = useRef(true);
   const headerMenuRef = useRef<HTMLDivElement | null>(null);
   const helpMenuRef = useRef<HTMLDivElement | null>(null);
+  const headerMoreRef = useRef<HTMLDivElement | null>(null);
+  const sessionMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const helpBtnRef = useRef<HTMLButtonElement | null>(null);
+  const moreMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const turnRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const findScrollKeyRef = useRef('');
@@ -5751,13 +5759,32 @@ export function ConversationPane() {
       const target = event.target as Node;
       const inSessionMenu = headerMenuRef.current?.contains(target) ?? false;
       const inHelpMenu = helpMenuRef.current?.contains(target) ?? false;
-      if (!inSessionMenu && !inHelpMenu) {
+      const inMoreMenu = headerMoreRef.current?.contains(target) ?? false;
+      if (!inSessionMenu && !inHelpMenu && !inMoreMenu) {
         setHeaderMenu(null);
         setRenaming(false);
       }
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      const current = headerMenu;
+      setHeaderMenu(null);
+      setRenaming(false);
+      const trigger =
+        current === 'session'
+          ? sessionMenuBtnRef.current
+          : current === 'help'
+            ? helpBtnRef.current
+            : moreMenuBtnRef.current;
+      trigger?.focus();
+    };
     document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
   }, [headerMenu]);
 
   const sessionTitle = activeSession?.title || (formatMsg(locale, 'chat.newTask'));
@@ -5797,15 +5824,19 @@ export function ConversationPane() {
       <div className="relative" ref={helpMenuRef}>
         <button
           type="button"
+          ref={helpBtnRef}
           data-testid="header-help-btn"
-          onClick={() => setHeaderMenu((m) => (m === 'help' ? null : 'help'))}
+          onClick={() => {
+            setRenaming(false);
+            setHeaderMenu((m) => (m === 'help' ? null : 'help'));
+          }}
           title={formatMsg(locale, 'header.help')}
           className="flex size-7 items-center justify-center rounded-lg text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
         >
           <CircleHelp className="size-4" />
         </button>
         {headerMenu === 'help' && (
-          <div className="nex-popover-down absolute right-0 top-8 z-50 w-64 rounded-xl border border-border bg-popover p-2 shadow-md">
+          <div className="nex-popover-down absolute right-0 top-8 z-50 w-64 max-w-[calc(100vw-1rem)] rounded-xl border border-border bg-popover p-2 shadow-md">
             <div className="px-1 pb-1.5 text-ui-sm font-medium text-foreground">{formatMsg(locale, 'header.help')}</div>
             <div className="space-y-1 px-1 text-ui-sm text-foreground-subtle">
               <div className="flex items-center justify-between gap-3">
@@ -5864,7 +5895,7 @@ export function ConversationPane() {
         data-testid="terminal-toggle"
         onClick={toggleBottomPanel}
         title={formatMsg(locale, 'terminal.toggle')}
-        className={`flex size-7 items-center justify-center rounded-lg transition-colors ${
+        className={`flex size-7 items-center justify-center rounded-lg transition-colors @max-[620px]/conversation:!hidden ${
           showBottomPanel ? 'bg-selected text-foreground' : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
         }`}
       >
@@ -5877,11 +5908,67 @@ export function ConversationPane() {
           data-testid="side-pane-toggle"
           onClick={toggleSidePane}
           title={formatMsg(locale, 'sidePane.expand')}
-          className="flex size-7 items-center justify-center rounded-lg text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+          className="flex size-7 items-center justify-center rounded-lg text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground @max-[620px]/conversation:!hidden"
         >
           <PanelRight className="size-4" />
         </button>
       )}
+
+      <div className="relative hidden @max-[620px]/conversation:!block" ref={headerMoreRef}>
+        <button
+          type="button"
+          ref={moreMenuBtnRef}
+          data-testid="header-overflow-btn"
+          onClick={() => {
+            setRenaming(false);
+            setHeaderMenu((m) => (m === 'more' ? null : 'more'));
+          }}
+          title={formatMsg(locale, 'header.moreActions')}
+          aria-label={formatMsg(locale, 'header.moreActions')}
+          aria-haspopup="menu"
+          aria-expanded={headerMenu === 'more'}
+          className="flex size-7 items-center justify-center rounded-lg text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+        >
+          <EllipsisVertical className="size-4" />
+        </button>
+        {headerMenu === 'more' && (
+          <div
+            data-testid="header-overflow-menu"
+            role="menu"
+            className="nex-popover-down absolute right-0 top-8 z-50 w-56 max-w-[calc(100vw-1rem)] rounded-xl border border-border bg-popover p-1 shadow-md"
+          >
+            <button
+              type="button"
+              data-testid="header-overflow-terminal-toggle"
+              role="menuitem"
+              onClick={() => {
+                toggleBottomPanel();
+                setHeaderMenu(null);
+              }}
+              className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-ui-sm text-foreground hover:bg-menu-hover"
+            >
+              <SquareTerminal className="size-3.5 shrink-0 text-foreground-subtle" />
+              <span>{formatMsg(locale, 'terminal.toggle')}</span>
+              {showBottomPanel && <Check className="ml-auto size-3.5 shrink-0 text-success" />}
+            </button>
+            {!sidePaneVisible && (
+              <button
+                type="button"
+                data-testid="header-overflow-side-pane-toggle"
+                role="menuitem"
+                onClick={() => {
+                  toggleSidePane();
+                  setHeaderMenu(null);
+                }}
+                className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-ui-sm text-foreground hover:bg-menu-hover"
+              >
+                <PanelRight className="size-3.5 shrink-0 text-foreground-subtle" />
+                <span>{formatMsg(locale, 'sidePane.expand')}</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 
@@ -5954,7 +6041,7 @@ export function ConversationPane() {
             {activeSession && (activeHeaderRunnerTint || activeHeaderProjectLeaf) && (
               <div
                 data-testid="conversation-header-context"
-                className="nex-no-drag hidden shrink-0 items-center gap-1.5 text-ui-caption text-foreground-subtle md:inline-flex"
+                className="nex-no-drag hidden shrink-0 items-center gap-1.5 text-ui-caption text-foreground-subtle md:inline-flex @max-[640px]/conversation:!hidden"
               >
                 {activeHeaderProjectLeaf && (
                   <span
@@ -6028,7 +6115,7 @@ export function ConversationPane() {
                   setRenaming(true);
                 }}
                 title={sessionTitle}
-                className="nex-no-drag max-w-md cursor-text truncate text-ui-base font-semibold text-foreground"
+                className="nex-no-drag min-w-0 max-w-md flex-1 cursor-text truncate text-ui-base font-semibold text-foreground"
               >
                 {sessionTitle}
               </h1>
@@ -6036,9 +6123,10 @@ export function ConversationPane() {
 
             {activeSessionId && <WorktreeHeaderControl sessionId={activeSessionId} />}
 
-            <div className="nex-no-drag relative" ref={headerMenuRef}>
+            <div className="nex-no-drag relative shrink-0" ref={headerMenuRef}>
               <button
                 type="button"
+                ref={sessionMenuBtnRef}
                 data-testid="session-menu-btn"
                 onClick={() => {
                   setRenaming(false);
@@ -6050,7 +6138,7 @@ export function ConversationPane() {
               </button>
 
               {headerMenu === 'session' && (
-                <div className="nex-popover-down absolute left-0 top-8 z-50 w-52 rounded-xl border border-border bg-popover p-1 shadow-md">
+                <div className="nex-popover-down absolute left-0 top-8 z-50 w-52 max-w-[calc(100vw-1rem)] rounded-xl border border-border bg-popover p-1 shadow-md @max-[620px]/conversation:!left-auto @max-[620px]/conversation:!right-0">
                       <button
                         type="button"
                         onClick={() => {
@@ -6596,7 +6684,7 @@ export function ConversationPane() {
 
       {/* Sticky bottom Question Card or Composer (draft mode renders its own centered tray inside the canvas) */}
       {!isDraft && (
-        <div className={`shrink-0 px-4 pb-3.5 pt-2 sm:px-8 transition-[padding] duration-200 ease-out ${statusRightReserveClass}`}>
+        <div className={`shrink-0 px-4 pb-3.5 pt-2 @min-[640px]/conversation:px-8 transition-[padding] duration-200 ease-out ${statusRightReserveClass}`}>
           <MagpieDetectBanner variant="workspace" />
           {currentStream.pendingUIPrompt ? (
             <InlineQuestionCard key={currentStream.pendingUIPrompt.requestId} prompt={currentStream.pendingUIPrompt} />

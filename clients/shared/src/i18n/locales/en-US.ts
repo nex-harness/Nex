@@ -24,6 +24,7 @@ export const enUS = {
   "settings.locale": "Language",
   "header.openInEditor": "Open",
   "header.help": "Help",
+  "header.moreActions": "More actions",
   "terminal.title": "Terminal",
   "terminal.toggle": "Toggle terminal",
   "terminal.newTerminal": "New remote terminal",

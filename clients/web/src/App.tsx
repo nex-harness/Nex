@@ -35,6 +35,8 @@ const SIDEBAR_WIDTH_KEY = 'nex.sidebar.width.v1';
 const SIDEBAR_DEFAULT_WIDTH = 308;
 const SIDEBAR_MIN_WIDTH = 240;
 const SIDEBAR_MAX_WIDTH = 440;
+const SIDE_PANE_MIN_WIDTH = 280;
+const CONVERSATION_MIN_WIDTH = 560;
 
 function readPersistedSidebarWidth(): number {
   try {
@@ -198,8 +200,18 @@ export function App() {
 
   const isCompact = viewportWidth < 768;
   const leftOccupied = !isCompact && sidebarVisible ? sidebarWidth : 0;
-  const maxSidePaneWidth = Math.max(280, viewportWidth - leftOccupied - 320);
-  const effectiveSidePaneWidth = Math.max(280, Math.min(sidePaneWidth, maxSidePaneWidth));
+  const availableForCenterAndPane = Math.max(0, viewportWidth - leftOccupied);
+  const maxSidePaneWidth = Math.max(SIDE_PANE_MIN_WIDTH, availableForCenterAndPane - CONVERSATION_MIN_WIDTH);
+  const effectiveSidePaneWidth = Math.max(SIDE_PANE_MIN_WIDTH, Math.min(sidePaneWidth, maxSidePaneWidth));
+  // When the center column can no longer keep a readable width alongside the docked right pane,
+  // switch the right pane to a fixed overlay (right-docked) instead of crushing the conversation.
+  const sidePaneOverlay =
+    !isCompact && availableForCenterAndPane - CONVERSATION_MIN_WIDTH < SIDE_PANE_MIN_WIDTH;
+  const overlaySidePaneWidth = Math.max(
+    SIDE_PANE_MIN_WIDTH,
+    Math.min(sidePaneWidth, Math.max(availableForCenterAndPane, SIDE_PANE_MIN_WIDTH)),
+  );
+  const sidePaneFixedOverlay = isCompact || sidePaneFullscreen;
 
   useEffect(() => {
     if (sidePaneVisible) setHasOpenedSidePane(true);
@@ -466,33 +478,42 @@ export function App() {
           data-testid="side-pane-container"
           data-state={sidePaneVisible ? 'open' : 'closed'}
           data-fullscreen={sidePaneFullscreen ? 'true' : 'false'}
+          data-overlay={sidePaneOverlay ? 'true' : 'false'}
           aria-hidden={!sidePaneVisible}
           style={
-            isCompact || sidePaneFullscreen
+            sidePaneFixedOverlay
               ? undefined
-              : { width: sidePaneVisible ? `${effectiveSidePaneWidth}px` : '0px' }
+              : { width: sidePaneVisible ? `${sidePaneOverlay ? overlaySidePaneWidth : effectiveSidePaneWidth}px` : '0px' }
           }
           className={
-            isCompact || sidePaneFullscreen
+            sidePaneFixedOverlay
               ? `nex-safe-top nex-safe-bottom fixed inset-0 z-40 bg-background transition-opacity duration-200 ease-out ${
                   sidePaneVisible ? 'opacity-100' : 'pointer-events-none opacity-0'
                 }`
-              : `relative h-full shrink-0 overflow-hidden ${
-                  draggingPanel === 'sidepane' ? '' : 'transition-[width,opacity] duration-200 ease-out'
-                } ${sidePaneVisible ? 'opacity-100' : 'pointer-events-none opacity-0'}`
+              : sidePaneOverlay
+                ? `fixed inset-y-0 right-0 z-40 overflow-hidden border-l border-border bg-background shadow-2xl transition-[width,opacity] duration-200 ease-out ${
+                    sidePaneVisible ? 'opacity-100' : 'pointer-events-none opacity-0'
+                  }`
+                : `relative h-full shrink-0 overflow-hidden ${
+                    draggingPanel === 'sidepane' ? '' : 'transition-[width,opacity] duration-200 ease-out'
+                  } ${sidePaneVisible ? 'opacity-100' : 'pointer-events-none opacity-0'}`
           }
         >
-          {!isCompact && !sidePaneFullscreen && sidePaneVisible && (
+          {!sidePaneFixedOverlay && !sidePaneOverlay && sidePaneVisible && (
             <div
               role="separator"
               onPointerDown={(e) =>
-                startHorizontalDrag(e, 'sidepane', effectiveSidePaneWidth, 280, maxSidePaneWidth, true, setSidePaneWidth)
+                startHorizontalDrag(e, 'sidepane', effectiveSidePaneWidth, SIDE_PANE_MIN_WIDTH, maxSidePaneWidth, true, setSidePaneWidth)
               }
               className="absolute top-0 left-0 z-20 h-full w-1.5 cursor-col-resize transition-colors hover:bg-resize-handle/40"
             />
           )}
           <div
-            style={isCompact || sidePaneFullscreen ? undefined : { width: `${effectiveSidePaneWidth}px` }}
+            style={
+              sidePaneFixedOverlay
+                ? undefined
+                : { width: `${sidePaneOverlay ? overlaySidePaneWidth : effectiveSidePaneWidth}px` }
+            }
             className="h-full w-full"
           >
             <WorkbenchSidebar />

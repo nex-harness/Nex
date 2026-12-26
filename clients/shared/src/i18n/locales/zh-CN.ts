@@ -26,6 +26,7 @@ export const zhCN = {
   "settings.locale": "界面语言",
   "header.openInEditor": "打开",
   "header.help": "帮助",
+  "header.moreActions": "更多操作",
   "terminal.title": "终端",
   "terminal.toggle": "切换终端",
   "terminal.newTerminal": "新建远程终端",
