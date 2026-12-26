@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.2] - 2026-12-26
+
+### Added
+- **Proactive Plan Mode & ACP Subagent Model Fallback**: made `enter_plan_mode` eager, auto-promoted `exit_plan_mode` mid-run on plan entry, added cache-safe proactive planning guidance (`pkg/agent/loop.go`, `pkg/harness/tools/plan_mode.go`, `pkg/harness/prompts/builder.go`, `pkg/runner/deferred_tools.go`), and resolved native subagents spawned from ACP sessions to the target runner's default native model (respecting `AllowedRunnerIDs` and synced `ProviderOrder`/`ModelOrder`) instead of leaking `acp:*` models (`pkg/runner/wiring.go`, `pkg/runner/team.go`).
+- **Hierarchical Draft Default Models**: remembered new-session default models hierarchically (`workspace` → `runner` → `global`) with `UserPreferences` persistence and no cross-runner clobbering.
+- **Control-Plane Discovered MCP Controls**: added `MCPVisibilityRules` (exposure, global/workspace visibility) synced from Server to Runners plus interactive exposure, visibility, test, and import controls for auto-discovered `.mcp.json` servers (`pkg/store/registries.go`, `pkg/server/capabilities_api.go`, `pkg/harness/codemode/`, `pkg/runner/node.go`).
+- **Shared Runner & Workspace Pickers in Import Modals**: reused the Runner pill bar and `DirectoryBrowserModal`-backed `WorkspacePicker` in `SessionImportModal` and `SkillImportModal`.
+
+### Changed
+- **Runner Badges, Labels & Readability**: restored tinted Runner badges, hid the sole embedded identity, unified Runner labels, raised contrast for hints/metadata, and deepened secondary text.
+- **Collapsed Tool Errors**: kept recovered intermediate tool errors inside the collapsed process summary and kept failed tool rows collapsed by default.
+
+### Fixed
+- **UI Correctness & Runner Targeting**: required explicit plans, honored runner targets, and preserved edits on failure (`e1614634`).
+- **Narrow Panel Layout & Worktree Controls**: adapted the workspace, header, and composer to narrow panels, constrained worktree menus, and kept worktree controls next to short conversation titles.
+- **Focus Outlines**: removed the duplicate inner focus outline in the composer and reused existing form borders instead of inset focus outlines.
+- **Keyboard Navigation & Task Status Localization**: restored keyboard navigation and localized normalized task status labels.
+
 ## [0.15.1] - 2026-12-26
 
 ### Added
