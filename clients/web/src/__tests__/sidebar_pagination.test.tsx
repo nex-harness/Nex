@@ -76,14 +76,14 @@ describe('ProjectSidebar workspace pagination and count badge', () => {
     expect(screen.getByText('Task Item #4')).toBeTruthy();
     expect(screen.queryByText('Task Item #5')).toBeNull();
     const loadMoreBtn1 = screen.getByTestId(`project-load-more-${groupKey}`);
-    expect(loadMoreBtn1.textContent).toBe('加载更多');
+    expect(loadMoreBtn1.textContent).toContain('再加载 10 条');
 
     // First click loads +10 (4 -> 14), 4 still remaining -> "加载更多" stays visible
     fireEvent.click(loadMoreBtn1);
     expect(screen.getByText('Task Item #14')).toBeTruthy();
     expect(screen.queryByText('Task Item #15')).toBeNull();
     const loadMoreBtn2 = screen.getByTestId(`project-load-more-${groupKey}`);
-    expect(loadMoreBtn2.textContent).toBe('加载更多');
+    expect(loadMoreBtn2.textContent).toBe('再加载 4 条');
 
     // Second click loads remaining (14 -> 18) -> "加载更多" gone, "收起" visible
     fireEvent.click(loadMoreBtn2);
@@ -100,7 +100,7 @@ describe('ProjectSidebar workspace pagination and count badge', () => {
     expect(groupHeader.getAttribute('data-collapsed')).toBe('false');
     expect(screen.getByText('Task Item #4')).toBeTruthy();
     expect(screen.queryByText('Task Item #5')).toBeNull();
-    expect(screen.getByTestId(`project-load-more-${groupKey}`).textContent).toBe('加载更多');
+    expect(screen.getByTestId(`project-load-more-${groupKey}`).textContent).toContain('再加载 10 条');
 
     // Load more once, then click "收起" -> resets back to initial 4 items
     fireEvent.click(screen.getByTestId(`project-load-more-${groupKey}`));

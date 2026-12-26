@@ -345,7 +345,7 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 		}
 		prefs.AccentColor = strings.ToLower(strings.TrimSpace(prefs.AccentColor))
 		switch prefs.AccentColor {
-		case "", "cobalt", "indigo", "emerald", "amber", "rose", "graphite":
+		case "", "theme", "cobalt", "indigo", "emerald", "amber", "rose", "graphite":
 		default:
 			prefs.AccentColor = "cobalt"
 		}

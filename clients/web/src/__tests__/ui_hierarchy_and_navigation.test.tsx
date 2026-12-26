@@ -339,10 +339,10 @@ describe('UI hierarchy, accent themes, and multi-dimensional navigation', () => 
     render(<ProjectSidebar />);
 
     const row = screen.getByTestId('session-row-sess_pinned_run');
-    const dot = screen.getByTestId('session-status-dot-sess_pinned_run');
+    const dot = screen.getByTestId('session-icon-sess_pinned_run');
     expect(dot.getAttribute('data-status')).toBe('running');
     // Leading status container holds only the running dot (no overlapping Pin svg)
-    expect(dot.parentElement?.querySelector('svg')).toBeNull();
+    expect(dot.parentElement?.querySelector('.lucide-pin')).toBeNull();
 
     // Unpin action lives in the right-side hover toolbar, aligned with normal pin action
     const unpinBtn = screen.getByTestId('session-unpin-sess_pinned_run');

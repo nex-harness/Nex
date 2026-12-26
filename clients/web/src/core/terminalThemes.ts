@@ -1,4 +1,8 @@
+import { useSyncExternalStore } from 'react';
 import type { ITheme } from 'ghostty-web';
+
+export const INTERFACE_TERMINAL_THEME_ID = 'interface';
+export const TERMINAL_THEME_CHANGE_EVENT = 'nex-theme-change';
 
 export interface TerminalThemePreset {
   id: string;
@@ -177,7 +181,119 @@ export const TERMINAL_THEMES: TerminalThemePreset[] = [
   },
 ];
 
+interface InterfaceTerminalPalette {
+  background: string;
+  foreground: string;
+  accent: string;
+  card: string;
+  accentSoft: string;
+}
+
+// Mirrors the default :root / .dark tokens in index.css. These only kick in when the
+// host theme has not published its CSS variables yet (for example during early boot).
+const LIGHT_INTERFACE_FALLBACK: InterfaceTerminalPalette = {
+  background: '#ffffff',
+  foreground: '#18181b',
+  accent: '#2563eb',
+  card: '#ffffff',
+  accentSoft: 'rgba(37, 99, 235, 0.09)',
+};
+
+const DARK_INTERFACE_FALLBACK: InterfaceTerminalPalette = {
+  background: '#18191d',
+  foreground: '#f4f5f7',
+  accent: '#4f94ff',
+  card: '#212329',
+  accentSoft: 'rgba(79, 148, 255, 0.16)',
+};
+
+let cachedInterfaceTheme: TerminalThemePreset | null = null;
+let cachedInterfaceThemeKey = '';
+
+function isDarkDocument(): boolean {
+  return typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+}
+
+function readRootCssVariable(name: string): string {
+  if (typeof document === 'undefined') return '';
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    try {
+      const computed = window.getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+      if (computed) return computed;
+    } catch {
+      // fall through to the inline style value
+    }
+  }
+  return document.documentElement.style.getPropertyValue(name).trim();
+}
+
+function readInterfacePalette(dark: boolean): InterfaceTerminalPalette {
+  const fallback = dark ? DARK_INTERFACE_FALLBACK : LIGHT_INTERFACE_FALLBACK;
+  return {
+    background: readRootCssVariable('--color-background') || fallback.background,
+    foreground: readRootCssVariable('--color-foreground') || fallback.foreground,
+    accent: readRootCssVariable('--color-accent') || fallback.accent,
+    card: readRootCssVariable('--color-card') || fallback.card,
+    accentSoft: readRootCssVariable('--color-accent-soft') || fallback.accentSoft,
+  };
+}
+
+export function resolveInterfaceTerminalTheme(): TerminalThemePreset {
+  const dark = isDarkDocument();
+  const palette = readInterfacePalette(dark);
+  const key = [
+    dark ? 'dark' : 'light',
+    palette.background,
+    palette.foreground,
+    palette.accent,
+    palette.card,
+    palette.accentSoft,
+  ].join('\u0000');
+  if (cachedInterfaceTheme && cachedInterfaceThemeKey === key) return cachedInterfaceTheme;
+  const baseTheme =
+    TERMINAL_THEMES.find((t) => t.id === (dark ? 'nex-dark' : 'github-light'))?.theme ??
+    TERMINAL_THEMES[0].theme;
+  cachedInterfaceThemeKey = key;
+  cachedInterfaceTheme = {
+    id: INTERFACE_TERMINAL_THEME_ID,
+    name: 'Follow Interface',
+    theme: {
+      ...baseTheme,
+      background: palette.background,
+      foreground: palette.foreground,
+      cursor: palette.accent,
+      cursorAccent: palette.card,
+      selectionBackground: palette.accentSoft,
+      selectionForeground: palette.foreground,
+      blue: palette.accent,
+      brightBlue: palette.accent,
+    },
+  };
+  return cachedInterfaceTheme;
+}
+
+function subscribeThemeChange(onChange: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  window.addEventListener(TERMINAL_THEME_CHANGE_EVENT, onChange);
+  return () => window.removeEventListener(TERMINAL_THEME_CHANGE_EVENT, onChange);
+}
+
+function getInterfaceThemeSnapshot(): TerminalThemePreset {
+  return resolveInterfaceTerminalTheme();
+}
+
+export function useInterfaceTerminalTheme(): TerminalThemePreset {
+  return useSyncExternalStore(
+    subscribeThemeChange,
+    getInterfaceThemeSnapshot,
+    getInterfaceThemeSnapshot,
+  );
+}
+
 export function resolveTerminalTheme(id?: string): TerminalThemePreset {
+  if (id === INTERFACE_TERMINAL_THEME_ID) {
+    return resolveInterfaceTerminalTheme();
+  }
   if (id) {
     const found = TERMINAL_THEMES.find((t) => t.id === id);
     if (found) return found;

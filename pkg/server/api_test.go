@@ -285,6 +285,44 @@ func TestPreferencesTerminalThemeRoundTrip(t *testing.T) {
 	}
 }
 
+func TestPreferencesTerminalThemeInterfaceRoundTrip(t *testing.T) {
+	_, ts, _ := newTestServer(t, http.DefaultClient)
+
+	req, err := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/preferences", strings.NewReader(`{"terminal_theme":"interface"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/v1/preferences status=%d", resp.StatusCode)
+	}
+	var saved store.UserPreferences
+	if err := json.NewDecoder(resp.Body).Decode(&saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.TerminalTheme != "interface" {
+		t.Fatalf("expected saved terminal_theme=interface, got %q", saved.TerminalTheme)
+	}
+
+	getResp, err := http.Get(ts.URL + "/api/v1/preferences")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer getResp.Body.Close()
+	var loaded store.UserPreferences
+	if err := json.NewDecoder(getResp.Body).Decode(&loaded); err != nil {
+		t.Fatal(err)
+	}
+	if loaded.TerminalTheme != "interface" {
+		t.Fatalf("expected persisted terminal_theme=interface on GET, got %q", loaded.TerminalTheme)
+	}
+}
+
 func TestPreferencesTerminalOptionsRoundTrip(t *testing.T) {
 	_, ts, _ := newTestServer(t, http.DefaultClient)
 
@@ -1508,5 +1546,67 @@ func TestDeleteAllArchivedSessionsEndpoint(t *testing.T) {
 	}
 	if len(remaining) != 0 {
 		t.Fatalf("expected 0 archived sessions after delete all, got %d", len(remaining))
+	}
+}
+
+func TestCustomThemePreferences(t *testing.T) {
+	_, ts, st := newTestServer(t, http.DefaultClient)
+	const colors = `{"background":"#ffffff","sidebar":"#f4f5f7","surface":"#ffffff","foreground":"#18181b","secondary":"#454c59","accent":"#2256b5","selection":"#dee8fc","border":"#d7dbe3"}`
+	theme := `{"id":"custom-a","name":"Nex copy","light":` + colors + `,"dark":` + colors + `}`
+	put := func(data string, want int) {
+		t.Helper()
+		resp, err := http.Post(ts.URL+"/api/v1/preferences", "application/json", strings.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("got %s, want %d", resp.Status, want)
+		}
+	}
+	put(`{"interface_theme":"custom-a","custom_themes":[`+theme+`]}`, http.StatusOK)
+	put(`{"theme":"dark"}`, http.StatusOK)
+	for _, bad := range []string{
+		strings.Replace(theme, "custom-a", "classic", 1), theme + "," + theme,
+		strings.Replace(theme, "#ffffff", "url(test)", 1), strings.Replace(theme, colors, `{}`, 1),
+	} {
+		put(`{"custom_themes":[`+bad+`]}`, http.StatusBadRequest)
+	}
+	prefs, err := st.GetUserPreferences(context.Background())
+	if err != nil || len(prefs.CustomThemes) != 1 || prefs.CustomThemes[0].ID != prefs.InterfaceTheme || prefs.CustomThemes[0].Light["background"] != "#ffffff" {
+		t.Fatalf("custom theme not preserved: %v", err)
+	}
+	put(`{"custom_themes":[],"interface_theme":"classic"}`, http.StatusOK)
+	prefs, err = st.GetUserPreferences(context.Background())
+	if err != nil || len(prefs.CustomThemes) != 0 {
+		t.Fatalf("theme not removed: %v", err)
+	}
+}
+
+func TestInterfaceThemePreference(t *testing.T) {
+	_, ts, _ := newTestServer(t, http.DefaultClient)
+	req, err := http.NewRequest(http.MethodPut, ts.URL+"/api/v1/preferences", strings.NewReader(`{"interface_theme":"paper","theme":"system","accent_color":"theme"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatal(resp.Status)
+	}
+	resp, err = http.Get(ts.URL + "/api/v1/preferences")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var prefs store.UserPreferences
+	if err := json.NewDecoder(resp.Body).Decode(&prefs); err != nil {
+		t.Fatal(err)
+	}
+	if prefs.InterfaceTheme != "paper" || prefs.AccentColor != "theme" || prefs.Theme != "system" {
+		t.Fatal("theme preference not persisted")
 	}
 }

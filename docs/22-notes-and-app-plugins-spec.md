@@ -149,7 +149,7 @@
 │                                                                         │
 │  ┌───────────────────────────────────────────────────────────────────┐  │
 │  │ AppHostFrame (React)                                              │  │
-│  │  • 注入 Nex 主题 CSS 变量 (--nex-bg, --nex-text, ...)              │  │
+│  │  • 注入 Nex 主题 CSS 变量 (--color-background, --color-foreground…) │  │
 │  │  • 管理 <iframe sandbox="allow-scripts">                          │  │
 │  │  • 拦截并校验 window.nex postMessage Bridge 请求                    │  │
 │  └───────────────────────────────▲───────────────────────────────────┘  │
@@ -188,7 +188,7 @@
    - **模式 A：沙箱 HTML/JS 微应用（`iframe` + `window.nex` SDK）**
      - 插件打包静态资源 `ui/index.html` + `ui/app.js`（可由原生 HTML/JS、Preact/React/Tailwind 构建）。
      - 宿主通过 `<iframe sandbox="allow-scripts">` 渲染，**不授予 `allow-same-origin`**，确保插件脚本完全无法读取主站 `localStorage`、Cookie 或操控主页面 DOM。
-     - 宿主向 `iframe` 注入统一主题样式变量（浅/深色自适应）及轻量 `nex-sdk.js`（提供 `window.nex.*` 异步 API）。
+     - 宿主向 `iframe` 注入统一主题样式变量（浅/深色/皮肤自适应，见 6.3）及轻量内联主题 SDK（`window.NexPlugin.theme` / `window.nex.ui.{getTheme,onThemeChange}`），支持实时切换；保持 `.dark` / `.theme-dark` / `data-theme` 对旧插件的兼容。
    - **模式 B：声明式 JSON UI（零前端极简模式）**
      - 针对简单插件，允许复用并扩展 `ctx.ui` 的声明式组件 Schema（列表、表单、统计卡片、按钮动作），无需自带 HTML，由客户端原生 React 组件直接渲染，天然适配桌面与移动端，且非常适合让 AI 即兴生成小工具。
    - **模式 C：无工作台 UI（Headless Service / Channel Plugin，如通知渠道）**
@@ -419,6 +419,53 @@ export default function (nex: NexPluginAPI) {
 - 页面通过 `window.nex.storage.collection("todos")` 拉取列表并渲染看板/清单；
 - 注册 `todos.onChange(() => reload())`：当用户在 Chat 中对 AI 说「把刚才讨论的 3 个上线检查项加到 TODO」，`todo_add` 写入 `plugin_records`，几毫秒内 TODO 面板自动出现这 3 条新卡片；
 - 点击任务卡片上的 **「让 AI 拆解」** 按钮，调用 `window.nex.agent.startSession({ prompt: "请帮我把这条待办拆解为可执行步骤：" + item.title })`，直接切入 AI 对话继续执行。
+
+### 6.3 插件主题变量与实时切换 API
+
+宿主（`PluginHostFrame.tsx`）与 Server 资源代理（`/api/v1/app-plugins/{id}/assets/*.html`）共同向所有内置与第三方插件的 `iframe` 注入主题，且只传递**固定字段 + 校验过的 CSS 颜色值**，不接受任意属性名或样式文本。
+
+**CSS 变量（注入到插件文档根节点，随主题/皮肤实时更新）**
+
+| CSS 变量 | 说明 |
+| :--- | :--- |
+| `--color-background` | 主背景 |
+| `--color-foreground` | 主前景文字 |
+| `--color-card` | 卡片背景 |
+| `--color-sidebar` | 侧栏背景 |
+| `--color-border` | 边框色 |
+| `--color-accent` | 强调色 |
+| `--color-accent-soft` | 强调色浅底 |
+
+根节点同时保留 `html.dark` / `html.theme-dark` / `data-theme="dark|light"`（旧插件兼容）、`data-nex-theme="<skin>"` 与 `color-scheme`。插件内的 `:root` 或 `html` 可直接 `var(--color-background)` 等消费；`body` 默认已套用背景/前景。
+
+**宿主消息（`window.postMessage`）**
+
+- `nex.host.init`：`{ type, pluginId, slot, theme: 'light' | 'dark', skin, tokens, locale }`，加载与主题变化时下发（兼容旧版只读 `theme` 的插件）。
+- `nex.theme.change`：`{ type, pluginId, slot, theme, skin, tokens }`，主题/皮肤/强调色实时切换时下发。
+- `tokens` 仅包含固定键：`background`、`foreground`、`card`、`sidebar`、`border`、`accent`、`accentSoft`，值为通过校验的颜色字符串。
+- RPC 方法 `host.theme` 返回 `{ theme, skin, tokens }`；`host.context` 同样附带这些字段。
+
+**iframe 内 SDK（Server 在 HTML 资源注入，零构建可用）**
+
+```js
+// 读取当前主题快照：{ theme: 'dark', skin: 'default', tokens: { background, foreground, ... } }
+const { theme, skin, tokens } = window.NexPlugin.theme.get();
+
+// 仅取固定 token 对象（副本）
+const accent = window.NexPlugin.theme.tokens().accent;
+
+// 实时订阅主题/皮肤切换，返回取消订阅函数
+const off = window.NexPlugin.theme.onChange((next) => {
+  document.documentElement.dataset.skin = next.skin;
+});
+// off();
+
+// 兼容文档约定的 window.nex.ui 命名空间
+window.nex.ui.getTheme();               // 等价于 NexPlugin.theme.get()
+const offUi = window.nex.ui.onThemeChange((next) => { /* ... */ });
+```
+
+也可直接在 iframe 内监听 `window.addEventListener('nex-theme-change', (e) => e.detail)`，`detail` 与 `getTheme()` 结构一致。首次渲染所需颜色由 URL 固定查询参数（`theme`、`skin`、`t_background`…`t_accent_soft`）在首帧前注入，服务端会校验字段与颜色语法，非法值自动回退到当前明/暗默认色，避免白色闪烁。
 
 ---
 

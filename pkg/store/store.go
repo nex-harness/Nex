@@ -214,7 +214,9 @@ type ICEServerRecord struct {
 }
 
 type UserPreferences struct {
-	Theme                        string                      `json:"theme"`                                   // "dark" | "light" | "system"
+	Theme                        string                      `json:"theme"` // "dark" | "light" | "system"
+	InterfaceTheme               string                      `json:"interface_theme,omitempty"`
+	CustomThemes                 CustomThemes                `json:"custom_themes,omitempty"`
 	AccentColor                  string                      `json:"accent_color,omitempty"`                  // "cobalt" | "indigo" | "emerald" | "amber" | "rose" | "graphite"
 	CodeTheme                    string                      `json:"code_theme"`                              // e.g. "github-dark"
 	TerminalTheme                string                      `json:"terminal_theme,omitempty"`                // e.g. "nex-dark" | "tokyo-night" | "dracula"
@@ -307,11 +309,11 @@ type UserPreferences struct {
 	STTAPIKey                    string                      `json:"stt_api_key,omitempty"`    // API key (server-side only)
 	STTModel                     string                      `json:"stt_model,omitempty"`      // e.g. gpt-4o-mini-transcribe, whisper-1, whisper-large-v3-turbo
 	STTLanguage                  string                      `json:"stt_language,omitempty"`   // "" (auto) | "zh" | "en" | etc.
-	STTAutoSend                  bool                        `json:"stt_auto_send"`               // Auto-send transcribed text immediately
-	WebSearchBackend             string                      `json:"web_search_backend"`          // "auto" (env SearXNG or DuckDuckGo) | "duckduckgo" | "searxng" | "deepseek"
-	WebSearchSearxURL            string                      `json:"web_search_searx_url"`        // SearXNG endpoint used by the "searxng" backend
-	WebSearchProviderID          string                      `json:"web_search_provider_id"`      // Provider used by the "deepseek" backend (must point at api.deepseek.com)
-	ModelsDevURL                 string                      `json:"models_dev_url,omitempty"`    // Custom models.dev JSON URL (empty => https://models.dev/api.json)
+	STTAutoSend                  bool                        `json:"stt_auto_send"`            // Auto-send transcribed text immediately
+	WebSearchBackend             string                      `json:"web_search_backend"`       // "auto" (env SearXNG or DuckDuckGo) | "duckduckgo" | "searxng" | "deepseek"
+	WebSearchSearxURL            string                      `json:"web_search_searx_url"`     // SearXNG endpoint used by the "searxng" backend
+	WebSearchProviderID          string                      `json:"web_search_provider_id"`   // Provider used by the "deepseek" backend (must point at api.deepseek.com)
+	ModelsDevURL                 string                      `json:"models_dev_url,omitempty"` // Custom models.dev JSON URL (empty => https://models.dev/api.json)
 	WorktreeEnabled              bool                        `json:"worktree_enabled"`
 	WorktreeBaseDir              string                      `json:"worktree_base_dir,omitempty"`
 	WorktreeDefaultBaseRefMode   string                      `json:"worktree_default_base_ref_mode,omitempty"` // "remote_head" | "local_head"

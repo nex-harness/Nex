@@ -217,6 +217,8 @@
 }
 
 @theme {
+  --color-diff-added-fg: var(--color-diff-added-fg);
+  --color-diff-removed-fg: var(--color-diff-removed-fg);
   --font-sans: var(--nex-font-sans);
   --font-mono: var(--nex-font-mono);
 
@@ -942,7 +944,7 @@ pre,
 
 @layer components {
   /* Keep compact navigation labels legible without changing muted text in the conversation. */
-  :root:not(.dark) .nex-navigation-contrast {
+  :root:not(.dark):is([data-nex-theme="classic"], :not([data-nex-theme])) .nex-navigation-contrast {
     --color-foreground-subtle: #252935;
     --color-foreground-subtlest: var(--nex-helper);
   }

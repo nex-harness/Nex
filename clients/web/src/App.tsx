@@ -1,3 +1,4 @@
+import { paintTheme } from './core/interfaceThemes';
 import { matchesCommandPalette } from './core/shortcuts';
 import { Plus, SquareTerminal, X } from 'lucide-react';
 import { type PointerEvent as ReactPointerEvent, useEffect, useState } from 'react';
@@ -64,6 +65,18 @@ function persistSidebarWidth(width: number) {
 }
 
 export function App() {
+  useEffect(() => {
+    const media = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const sync = () => paintTheme(useNexStore.getState().preferences);
+    const unsubscribe = useNexStore.subscribe((state, prev) => {
+      if (state.preferences !== prev.preferences) sync();
+    });
+    media?.addEventListener?.('change', sync);
+    return () => {
+      unsubscribe();
+      media?.removeEventListener?.('change', sync);
+    };
+  }, []);
   const serverConnectRequired = useNexStore((s) => s.serverConnectRequired);
   const authEnabled = useNexStore((s) => s.authEnabled);
   const authenticated = useNexStore((s) => s.authenticated);

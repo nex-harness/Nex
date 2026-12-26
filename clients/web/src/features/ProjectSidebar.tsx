@@ -9,6 +9,11 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
+  CircleAlert,
+  CircleX,
+  LoaderCircle,
+  MessageSquareDot,
   CirclePlus,
   ExternalLink,
   FileInput,
@@ -48,11 +53,9 @@ function sessionRowStyle(active: boolean, indicator: SessionIndicatorState) {
     ? 'bg-accent/[0.12] text-foreground dark:bg-accent-soft dark:font-medium'
     : indicator === 'awaiting'
       ? 'bg-warning-surface/55 text-foreground hover:bg-warning-surface/80'
-      : indicator === 'running'
-        ? 'bg-brand-blue/[0.05] text-foreground hover:bg-brand-blue/[0.10] dark:bg-brand-blue/[0.10] dark:hover:bg-brand-blue/[0.15]'
-        : indicator === 'unread'
-          ? 'font-medium text-foreground hover:bg-hover'
-          : 'text-foreground-subtle hover:bg-hover hover:text-foreground';
+      : indicator === 'unread'
+      ? 'font-medium text-foreground hover:bg-hover'
+      : 'text-foreground-subtle hover:bg-hover hover:text-foreground';
   return { rowSurfaceClass, titleWeight };
 }
 
@@ -124,55 +127,35 @@ function useSessionIndicator(sessionId: string, status: string): SessionIndicato
   });
 }
 
-function SessionStatusDot({
-  sessionId,
-  status,
-  className = '',
-}: {
+const sessionIcons = {
+  idle: [MessageSquare, 'text-foreground-subtlest'],
+  unread: [MessageSquareDot, 'text-accent'],
+  running: [LoaderCircle, 'text-accent motion-safe:animate-spin'],
+  awaiting: [CircleAlert, 'text-warning-surface-fg'],
+  error: [CircleX, 'text-destructive'],
+} as const;
+
+function SessionIcon({ sessionId, indicator, active = false }: {
   sessionId: string;
-  status: string;
-  className?: string;
+  indicator: SessionIndicatorState;
+  active?: boolean;
 }) {
-  const indicator = useSessionIndicator(sessionId, status);
-  if (indicator === 'idle') return null;
-
-  if (indicator === 'running') {
-    return (
-      <span
-        data-testid={`session-status-dot-${sessionId}`}
-        data-status="running"
-        className={`nex-running-dots shrink-0 text-brand-blue ${className}`.trim()}
-      >
-        <span />
-        <span />
-        <span />
-        <span />
-      </span>
-    );
-  }
-
-  const toneClass =
-    indicator === 'awaiting'
-      ? 'animate-pulse bg-amber-500 ring-2 ring-amber-500/25'
-      : indicator === 'unread'
-        ? 'bg-brand-blue ring-2 ring-brand-blue/20'
-        : 'bg-destructive ring-2 ring-destructive/20';
-
+  const [Icon, color] = sessionIcons[indicator];
   return (
     <span
-      data-testid={`session-status-dot-${sessionId}`}
+      data-testid={`session-icon-${sessionId}`}
       data-status={indicator}
-      className={`size-2 shrink-0 rounded-full ${toneClass} ${className}`.trim()}
-    />
+      className={`flex size-3.5 shrink-0 items-center ${active && indicator === 'idle' ? 'text-accent' : color}`}
+    >
+      <Icon className="size-3.5" aria-hidden />
+    </span>
   );
 }
 
-function PinnedLeadingSlot({ sessionId, status }: { sessionId: string; status: string }) {
+function SessionStatusIcon({ sessionId, status, pinned = false }: { sessionId: string; status: string; pinned?: boolean }) {
   const indicator = useSessionIndicator(sessionId, status);
-  if (indicator === 'idle') {
-    return <Pin className="size-3.5 text-accent/80" />;
-  }
-  return <SessionStatusDot sessionId={sessionId} status={status} />;
+  if (indicator === 'idle') return pinned ? <Pin className="size-3.5 text-accent/80" /> : null;
+  return <SessionIcon sessionId={sessionId} indicator={indicator} />;
 }
 
 export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}) {
@@ -605,18 +588,9 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
         data-testid={`session-row-${sess.id}`}
         onClick={() => handleSelectSession(sess.id)}
         className={`group relative flex cursor-pointer justify-between gap-2 overflow-hidden rounded-lg pr-2 transition-colors ${
-          hasSubLine ? 'items-start py-1.5' : 'h-8.5 items-center'
-        } ${indent ? 'pl-4.5' : 'pl-2.5'} ${rowSurfaceClass}`}
+          hasSubLine ? 'items-start py-1.5' : 'h-9.5 items-center'
+        } ${indent ? 'pl-1' : 'pl-2.5'} ${rowSurfaceClass}`}
       >
-        {indent && (
-          <span
-            className={`pointer-events-none absolute left-1 flex w-3.5 items-center justify-center ${
-              hasSubLine ? 'top-[10px]' : ''
-            }`}
-          >
-            <SessionStatusDot sessionId={sess.id} status={sess.status} />
-          </span>
-        )}
         <button
           type="button"
           aria-current={active ? 'true' : undefined}
@@ -624,11 +598,9 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
             hasSubLine ? 'items-start' : 'items-center'
           }`}
         >
-          {!indent && (
-            <span className={hasSubLine ? 'mt-[5px] flex shrink-0 items-center' : 'flex shrink-0 items-center'}>
-              <SessionStatusDot sessionId={sess.id} status={sess.status} />
-            </span>
-          )}
+          <span className={hasSubLine ? 'mt-0.5' : undefined}>
+            <SessionIcon sessionId={sess.id} indicator={indicator} active={active} />
+          </span>
           <span className="min-w-0 flex-1">
             <span className={`block truncate text-ui-caption leading-snug ${titleWeight}`} title={sess.title}>
               {sess.title}
@@ -774,11 +746,11 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
         key={sess.id}
         data-testid={`session-row-${sess.id}`}
         onClick={() => handleSelectSession(sess.id)}
-        className={`group relative flex h-8.5 cursor-pointer items-center justify-between gap-2 rounded-lg px-2 transition-colors ${rowSurfaceClass}`}
+        className={`group relative flex h-9.5 cursor-pointer items-center justify-between gap-2 rounded-lg px-2 transition-colors ${rowSurfaceClass}`}
       >
         <button type="button" aria-current={active ? 'true' : undefined} className="flex rounded-md text-left min-w-0 flex-1 items-center gap-2">
           <span className="flex size-4 shrink-0 items-center justify-center">
-            <PinnedLeadingSlot sessionId={sess.id} status={sess.status} />
+            <SessionStatusIcon pinned sessionId={sess.id} status={sess.status} />
           </span>
           <span className={`min-w-0 flex-1 truncate text-ui-caption ${titleWeight}`} title={sess.title}>
             {sess.title}
@@ -885,7 +857,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
         <div
           data-testid={`project-group-${group.key}`}
           data-collapsed={collapsed ? 'true' : 'false'}
-          className="group flex h-8.5 cursor-pointer items-center justify-between gap-1.5 rounded-lg px-2 transition-colors hover:bg-hover"
+          className="group flex h-9.5 cursor-pointer items-center justify-between gap-1.5 rounded-lg px-2 transition-colors hover:bg-hover"
           onClick={() => {
             setGroupOpenOverrides((p) => ({ ...p, [group.key]: collapsed }));
             resetGroupVisibleCount();
@@ -1006,43 +978,34 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
               )}
 
               {(remainingCount > 0 || isExpandedBeyondDefault) && (
-                <div className="flex h-7 items-center justify-between gap-2 pl-4.5 pr-2">
-                  {remainingCount > 0 ? (
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        data-testid={`project-load-more-${group.key}`}
-                        onClick={() =>
-                          setVisibleCountByGroup((p) => ({
-                            ...p,
-                            [group.key]: (p[group.key] ?? TASKS_PER_PROJECT) + TASKS_LOAD_MORE_STEP,
-                          }))
-                        }
-                        className="text-left text-ui-sm font-medium text-foreground-subtle transition-colors hover:text-foreground"
-                      >
-                        {formatMsg(locale, 'sidebar.loadMore')}
-                      </button>
-                      <span className="rounded bg-surface px-1.5 py-px text-[11px] tabular-nums text-foreground-subtlest">
-                        {formatMsg(locale, 'sidebar.remainingCount', { count: remainingCount })}
-                      </span>
-                    </div>
-                  ) : (
+                <div className="flex min-h-8 items-center justify-center gap-1.5 px-1 text-ui-xs before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">
+                  {remainingCount > 0 && (
                     <button
                       type="button"
-                      data-testid={`project-show-less-${group.key}`}
-                      onClick={resetGroupVisibleCount}
-                      className="text-left text-ui-sm text-foreground-subtlest transition-colors hover:text-foreground-subtle"
+                      data-testid={`project-load-more-${group.key}`}
+                      onClick={() => setVisibleCountByGroup((p) => ({
+                        ...p,
+                        [group.key]: (p[group.key] ?? TASKS_PER_PROJECT) + TASKS_LOAD_MORE_STEP,
+                      }))}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 font-medium text-accent hover:bg-hover"
                     >
-                      {formatMsg(locale, 'sidebar.showLess')}
+                      <ChevronDown className="size-3.5" />
+                      {formatMsg(locale, 'sidebar.loadNext', { count: Math.min(remainingCount, TASKS_LOAD_MORE_STEP) })}
+                      {remainingCount > TASKS_LOAD_MORE_STEP && (
+                        <span className="font-normal tabular-nums text-nex-helper">
+                          {formatMsg(locale, 'sidebar.remainingCount', { count: remainingCount })}
+                        </span>
+                      )}
                     </button>
                   )}
-                  {remainingCount > 0 && isExpandedBeyondDefault && (
+                  {isExpandedBeyondDefault && (
                     <button
                       type="button"
                       data-testid={`project-show-less-${group.key}`}
                       onClick={resetGroupVisibleCount}
-                      className="text-right text-ui-sm text-foreground-subtlest transition-colors hover:text-foreground-subtle"
+                      className="inline-flex items-center gap-1 rounded-md px-1 py-1 text-foreground-subtle hover:bg-hover"
                     >
+                      <ChevronUp className="size-3.5" />
                       {formatMsg(locale, 'sidebar.showLess')}
                     </button>
                   )}
@@ -1192,7 +1155,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
                       : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
                   }`}
                 >
-                  <SessionStatusDot sessionId={drillParent.id} status={drillParent.status} />
+                  <SessionStatusIcon sessionId={drillParent.id} status={drillParent.status} />
                   <span className="truncate">{formatMsg(locale, 'sidebar.team.mainCoordinator')}</span>
                 </button>
 
@@ -1270,7 +1233,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
                         }`}
                       >
                         <button type="button" aria-current={childActive ? 'true' : undefined} className="flex rounded-md text-left min-w-0 flex-1 items-center gap-1.5">
-                          <SessionStatusDot sessionId={child.id} status={child.status} />
+                          <SessionStatusIcon sessionId={child.id} status={child.status} />
                           <Bot className="size-3 shrink-0 text-foreground-subtlest" />
                           <span className="truncate text-ui-sm">{child.title || child.agent_profile_slug || child.id}</span>
                         </button>

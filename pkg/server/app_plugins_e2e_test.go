@@ -12,6 +12,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1568,5 +1569,139 @@ func TestInjectPluginHTMLBootThemeDarkPreventsWhiteFlash(t *testing.T) {
 	outWithClass := string(injectPluginHTMLBootTheme(inWithClass, "dark"))
 	if !strings.Contains(outWithClass, `class="kanban-body theme-dark dark"`) {
 		t.Fatalf("expected merged dark classes on <body>, got: %s", outWithClass)
+	}
+}
+
+func TestInjectPluginHTMLBootThemeTokensSkinAndSDK(t *testing.T) {
+	t.Parallel()
+	in := []byte(`<!doctype html><html><head><title>Notes</title></head><body><div id="app"></div></body></html>`)
+	out := string(injectPluginHTMLBootThemeWithOptions(in, pluginHTMLBootThemeOptions{
+		Theme: "dark",
+		Skin:  "midnight",
+		Tokens: map[string]string{
+			"background": "#101114",
+			"foreground": "rgb(240, 242, 248)",
+			"card":       "rgba(30, 32, 40, 0.9)",
+			"sidebar":    "#0c0d10",
+			"border":     "rgba(255, 255, 255, 0.12)",
+			"accent":     "#ff7a45",
+			"accentSoft": "rgba(255, 122, 69, 0.18)",
+		},
+	}))
+	for _, want := range []string{
+		`--color-background:#101114;`,
+		`--color-foreground:rgb(240, 242, 248);`,
+		`--color-card:rgba(30, 32, 40, 0.9);`,
+		`--color-sidebar:#0c0d10;`,
+		`--color-border:rgba(255, 255, 255, 0.12);`,
+		`--color-accent:#ff7a45;`,
+		`--color-accent-soft:rgba(255, 122, 69, 0.18);`,
+		`"skin":"midnight"`,
+		`id="nex-host-theme-sdk"`,
+		`window.NexPlugin`,
+		`nex-theme-change`,
+		`nex.theme.change`,
+		`onThemeChange`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected injected html to contain %q, got: %s", want, out)
+		}
+	}
+
+	// Malicious / invalid values must be rejected and fall back to the light defaults.
+	bad := string(injectPluginHTMLBootThemeWithOptions(in, pluginHTMLBootThemeOptions{
+		Theme: "light",
+		Skin:  `x" onload="alert(1)`,
+		Tokens: map[string]string{
+			"background": `red;}</style><script>alert(1)</script>`,
+			"accent":     `url(javascript:alert(1))`,
+			"border":     `#abc`,
+		},
+	}))
+	if strings.Contains(bad, "alert(1)") || strings.Contains(bad, "onload=") || strings.Contains(bad, "url(javascript") {
+		t.Fatalf("unsafe theme values leaked into injected html: %s", bad)
+	}
+	if !strings.Contains(bad, `"skin":"default"`) {
+		t.Fatalf("expected invalid skin to fall back to default, got: %s", bad)
+	}
+	if !strings.Contains(bad, `--color-background:#ffffff;`) || !strings.Contains(bad, `--color-border:#abc;`) {
+		t.Fatalf("expected rejected tokens to fall back to defaults while valid tokens apply, got: %s", bad)
+	}
+
+	// Unknown token keys are ignored.
+	unknown := string(injectPluginHTMLBootThemeWithOptions(in, pluginHTMLBootThemeOptions{
+		Theme:  "light",
+		Tokens: map[string]string{"--color-background": "#123456", "background": "#654321"},
+	}))
+	if strings.Contains(unknown, "#123456") {
+		t.Fatalf("unknown token key leaked into injected html: %s", unknown)
+	}
+	if !strings.Contains(unknown, `--color-background:#654321;`) {
+		t.Fatalf("valid fixed token override missing: %s", unknown)
+	}
+}
+
+func TestAppPluginHTMLAssetInjectsFixedThemeTokens(t *testing.T) {
+	t.Parallel()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	pluginDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(pluginDir, "ui"), 0o700)
+	_ = os.WriteFile(filepath.Join(pluginDir, "manifest.json"), []byte(`{
+		"id": "nex-plugin-themed",
+		"name": "Themed",
+		"ui": { "entry": "ui/index.html", "slots": ["rail"] }
+	}`), 0o600)
+	_ = os.WriteFile(filepath.Join(pluginDir, "ui", "index.html"), []byte(`<!doctype html><html><head><title>Themed</title></head><body></body></html>`), 0o600)
+
+	srv, err := New(Config{Store: st})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	defer srv.Close()
+	if _, err := srv.appPluginHost.InstallFromDir(context.Background(), pluginDir); err != nil {
+		t.Fatalf("install plugin: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	assetURL := ts.URL + "/api/v1/app-plugins/nex-plugin-themed/assets/ui/index.html" +
+		"?theme=dark&skin=ocean&t_background=%23101318&t_accent=%23ff8800&t_border=" +
+		url.QueryEscape("red; } body{display:none}")
+	resp, err := http.Get(assetURL)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("fetch themed html: resp=%v err=%v", resp, err)
+	}
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	body := string(bodyBytes)
+	for _, want := range []string{
+		`--color-background:#101318;`,
+		`--color-accent:#ff8800;`,
+		`--color-border:rgba(255, 255, 255, 0.095);`,
+		`"skin":"ocean"`,
+		`"theme":"dark"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected asset html to contain %q, got: %s", want, body)
+		}
+	}
+	if strings.Contains(body, "display:none") {
+		t.Fatalf("unsafe query token leaked into served plugin html: %s", body)
+	}
+
+	// Without theme query param the raw asset is still served unchanged.
+	rawResp, err := http.Get(ts.URL + "/api/v1/app-plugins/nex-plugin-themed/assets/ui/index.html")
+	if err != nil || rawResp.StatusCode != http.StatusOK {
+		t.Fatalf("fetch raw html: resp=%v err=%v", rawResp, err)
+	}
+	rawBytes, _ := io.ReadAll(rawResp.Body)
+	rawResp.Body.Close()
+	if strings.Contains(string(rawBytes), "nex-host-boot-theme") {
+		t.Fatalf("expected raw asset without theme param to stay uninjected: %s", string(rawBytes))
 	}
 }

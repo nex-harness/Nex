@@ -1,3 +1,4 @@
+import { paintTheme } from './interfaceThemes';
 import { applyDocumentLocale, detectBrowserLocale, formatMsg, type LocaleCode } from '../i18n/messages';
 import { create } from 'zustand';
 import { hostBridge, type HostInfo, type TransportStatus } from '../host/bridge';
@@ -1058,7 +1059,7 @@ export function applyDocumentTheme(theme: UserPreferences['theme']): void {
   document.documentElement.classList.toggle('dark', isDark);
 }
 
-const VALID_ACCENTS = new Set(['cobalt', 'indigo', 'emerald', 'amber', 'rose', 'graphite']);
+const VALID_ACCENTS = new Set(['theme', 'cobalt', 'indigo', 'emerald', 'amber', 'rose', 'graphite']);
 
 export function applyDocumentAccent(accent?: string): void {
   const normalized = accent && VALID_ACCENTS.has(accent) ? accent : 'cobalt';
@@ -1340,6 +1341,7 @@ export interface AppState {
     agentId: string,
     opts?: { command?: string },
   ) => Promise<ACPUsageResult | null>;
+  updateSkin: (id: string) => Promise<void>;
   updateThemeQuick: (theme: UserPreferences['theme']) => Promise<void>;
   updateAccentQuick: (accent: NonNullable<UserPreferences['accent_color']>) => Promise<void>;
   pushNotificationToast: (toast: Omit<InAppNotificationToast, 'id' | 'createdAt'>) => void;
@@ -2535,6 +2537,18 @@ export const useNexStore = create<AppState>((set, get) => ({
 
     acpUsageInFlight.set(key, task);
     return task;
+  },
+
+  updateSkin: async (id) => {
+    const prev = get().preferences;
+    const next = { ...prev, interface_theme: id };
+    set({ preferences: next });
+    try {
+      await apiFetch('/api/v1/preferences', { method: 'PUT', body: JSON.stringify(next) });
+    } catch (error) {
+      if (get().preferences === next) set({ preferences: prev });
+      window.alert(formatMsg(get().locale, 'settings.appearanceSettingsSaveFailed', { error: String(error) }));
+    }
   },
 
   updateThemeQuick: async (theme) => {
@@ -3951,7 +3965,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       apiFetch<RunnerRecord[]>('/api/v1/runners').catch(() => []),
       apiFetch<ProviderRecord[]>('/api/v1/providers').catch(() => []),
       apiFetch<ModelMeta[]>('/api/v1/models').catch(() => []),
-      apiFetch<UserPreferences>('/api/v1/preferences').catch(() => DEFAULT_PREFS),
+      apiFetch<UserPreferences>('/api/v1/preferences').catch(() => get().preferences),
       apiFetch<SessionRecord[]>('/api/v1/sessions?include_children=1').catch(() => []),
       apiFetch<SessionRecord[]>('/api/v1/archives').catch(() => []),
       apiFetch<UsageSummary>(`/api/v1/stats?window=today&tz=${encodeURIComponent(tz)}`).catch(() => null),
@@ -3962,8 +3976,7 @@ export const useNexStore = create<AppState>((set, get) => ({
 
     const { sessions, childSessionsByParent } = splitSessionsAndChildren(allSessions || []);
 
-    applyDocumentTheme(prefs.theme);
-    applyDocumentAccent(prefs.accent_color);
+    paintTheme(prefs);
     if (typeof document !== 'undefined') {
       if (prefs.font_family) document.documentElement.style.setProperty('--nex-font-sans', prefs.font_family);
       if (prefs.mono_font_family) document.documentElement.style.setProperty('--nex-font-mono', prefs.mono_font_family);

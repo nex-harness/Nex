@@ -142,8 +142,19 @@ export interface MultimodalProviderProfile {
   models?: string[];
 }
 
+export const paletteKeys = ['background', 'sidebar', 'surface', 'foreground', 'secondary', 'accent', 'selection', 'border'] as const;
+export type Palette = Record<typeof paletteKeys[number], string>;
+export interface InterfaceTheme {
+  id: string;
+  name: string;
+  light: Palette;
+  dark: Palette;
+}
+
 export interface UserPreferences {
   theme: 'dark' | 'light' | 'system';
+  interface_theme?: string;
+  custom_themes?: InterfaceTheme[];
   accent_color?: 'cobalt' | 'indigo' | 'emerald' | 'amber' | 'rose' | 'graphite' | string;
   code_theme: string;
   terminal_theme?: string;

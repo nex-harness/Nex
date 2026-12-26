@@ -4537,29 +4537,29 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
 
     render(<App />);
 
-    // Running spinner appears BEFORE the title element in DOM order (left side) as a 2x2 4-dot loader
+    // Running spinner appears BEFORE the title element in DOM order (left side)
     const runRow = screen.getByTestId('session-row-sess_run');
-    const runDot = screen.getByTestId('session-status-dot-sess_run');
+    const runDot = screen.getByTestId('session-icon-sess_run');
     const runTitle = Array.from(runRow.querySelectorAll('span')).find((el) => el.textContent === 'Running Task Title')!;
     expect(runTitle).toBeTruthy();
     expect(runDot.getAttribute('data-status')).toBe('running');
-    expect(runDot.className).toContain('nex-running-dots');
-    expect(runDot.children).toHaveLength(4);
+    expect(runDot.className).toContain('animate-spin');
+    expect(runDot.children).toHaveLength(1);
     expect(runRow.contains(runDot)).toBe(true);
     expect(runDot.compareDocumentPosition(runTitle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    // Awaiting input dot uses amber pulse
-    const awaitDot = screen.getByTestId('session-status-dot-sess_await');
+    // Awaiting input uses a warning icon
+    const awaitDot = screen.getByTestId('session-icon-sess_await');
     expect(awaitDot.getAttribute('data-status')).toBe('awaiting');
-    expect(awaitDot.className).toContain('bg-amber-500');
+    expect(awaitDot.className).toContain('text-warning-surface-fg');
 
     // Errored session shows red dot
-    const errDot = screen.getByTestId('session-status-dot-sess_err');
+    const errDot = screen.getByTestId('session-icon-sess_err');
     expect(errDot.getAttribute('data-status')).toBe('error');
-    expect(errDot.className).toContain('bg-destructive');
+    expect(errDot.className).toContain('text-destructive');
 
-    // Idle session renders no dot
-    expect(screen.queryByTestId('session-status-dot-sess_idle')).toBeNull();
+    // Idle sessions use a chat icon
+    expect(screen.getByTestId('session-icon-sess_idle').querySelector('.lucide-message-square')).toBeTruthy();
 
     // Online runner badge has NO green dot and NO offline cloud icon
     const onlineBadge = screen.getByTestId('project-runner-badge-run_online::/tmp/proj-online');
@@ -4685,10 +4685,10 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
 
       const newRow = screen.getByTestId(`session-row-${createdId}`);
       expect(newRow.textContent).toContain('Check sidebar immediately');
-      const newDot = screen.getByTestId(`session-status-dot-${createdId}`);
+      const newDot = screen.getByTestId(`session-icon-${createdId}`);
       expect(newDot.getAttribute('data-status')).toBe('running');
-      expect(newDot.className).toContain('nex-running-dots');
-      expect(newDot.children).toHaveLength(4);
+      expect(newDot.className).toContain('animate-spin');
+      expect(newDot.children).toHaveLength(1);
 
       // 3. Sidebar row has Pin / Rename / Archive (3 action buttons), and NO Delete button
       expect(newRow.querySelectorAll('button[title]')).toHaveLength(3);
@@ -4702,9 +4702,9 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
         }));
       });
 
-      const unreadDot = screen.getByTestId('session-status-dot-sess_bg');
+      const unreadDot = screen.getByTestId('session-icon-sess_bg');
       expect(unreadDot.getAttribute('data-status')).toBe('unread');
-      expect(unreadDot.className).toContain('bg-brand-blue');
+      expect(unreadDot.className).toContain('text-accent');
       expect(unreadDot.className).not.toContain('animate-pulse');
 
       // Clicking the unread session clears the unread dot immediately
@@ -4712,7 +4712,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
         fireEvent.click(screen.getByTestId('session-row-sess_bg'));
       });
       expect(useNexStore.getState().unreadSessionIds.sess_bg).toBeUndefined();
-      expect(screen.queryByTestId('session-status-dot-sess_bg')).toBeNull();
+      expect(screen.getByTestId('session-icon-sess_bg').getAttribute('data-status')).toBe('idle');
     } finally {
       wsClient.sendEnvelope = origSendEnvelope;
       globalThis.fetch = origFetch;

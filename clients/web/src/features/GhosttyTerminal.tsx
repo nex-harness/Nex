@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNexStore } from '../core/store';
 import { resolveTerminalPrefs, TERMINAL_SMOOTH_SCROLL_DURATION_MS } from '../core/terminalPrefs';
-import { resolveTerminalTheme } from '../core/terminalThemes';
+import {
+  INTERFACE_TERMINAL_THEME_ID,
+  resolveTerminalTheme,
+  useInterfaceTerminalTheme,
+} from '../core/terminalThemes';
 import { wsClient } from '../core/wsClient';
 
 let ghosttyModulePromise: Promise<typeof import('ghostty-web')> | null = null;
@@ -44,7 +48,11 @@ export function GhosttyTerminal({
 
   const terminalThemeId = useNexStore((s) => s.preferences.terminal_theme);
   const monoFont = useNexStore((s) => s.preferences.mono_font_family);
-  const resolvedTheme = resolveTerminalTheme(terminalThemeId);
+  const interfaceTheme = useInterfaceTerminalTheme();
+  const resolvedTheme =
+    terminalThemeId === INTERFACE_TERMINAL_THEME_ID
+      ? interfaceTheme
+      : resolveTerminalTheme(terminalThemeId);
   const themeRef = useRef(resolvedTheme.theme);
   themeRef.current = resolvedTheme.theme;
   const fontRef = useRef(monoFont || 'JetBrains Mono, Menlo, Consolas, monospace');
