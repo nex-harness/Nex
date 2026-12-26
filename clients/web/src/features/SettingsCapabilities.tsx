@@ -315,9 +315,11 @@ export function AgentsSettingsSection({ onFlash }: { onFlash: (msg: string) => v
   }, [models, acpCatalogForRunner, locale]);
 
   const [globalInstr, setGlobalInstr] = useState('');
+  const [globalInstrDraft, setGlobalInstrDraft] = useState('');
   const [globalInstrPath, setGlobalInstrPath] = useState('~/.nex/AGENTS.md');
   const [globalInstrLoading, setGlobalInstrLoading] = useState(true);
   const [globalInstrSaving, setGlobalInstrSaving] = useState(false);
+  const [globalInstrModalOpen, setGlobalInstrModalOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -336,14 +338,22 @@ export function AgentsSettingsSection({ onFlash }: { onFlash: (msg: string) => v
     };
   }, []);
 
+  const openGlobalInstrModal = () => {
+    setGlobalInstrDraft(globalInstr);
+    setGlobalInstrModalOpen(true);
+  };
+
   const saveGlobalInstructions = async () => {
     setGlobalInstrSaving(true);
     try {
       const res = await apiFetch<{ content: string; path: string }>('/api/v1/instructions/global', {
         method: 'PUT',
-        body: JSON.stringify({ content: globalInstr }),
+        body: JSON.stringify({ content: globalInstrDraft }),
       });
+      const nextContent = res?.content ?? globalInstrDraft;
+      setGlobalInstr(nextContent);
       if (res?.path) setGlobalInstrPath(res.path);
+      setGlobalInstrModalOpen(false);
       onFlash(formatMsg(locale, 'settings.instructions.saved'));
     } catch (err) {
       onFlash(formatMsg(locale, 'settings.multimodalSaveFailed', { error: String(err) }));
@@ -377,16 +387,53 @@ export function AgentsSettingsSection({ onFlash }: { onFlash: (msg: string) => v
       ? `${preferences.goal_verifier_provider_id}::${preferences.goal_verifier_model_id}`
       : '';
 
-  const [slug, setSlug] = useState('code-reviewer');
-  const [name, setName] = useState('Code Reviewer');
-  const [prompt, setPrompt] = useState(
-    'You are a strict read-only code reviewer focusing on concurrency and edge cases.',
-  );
+  const [profileModalMode, setProfileModalMode] = useState<'create' | 'edit' | null>(null);
+  const [slug, setSlug] = useState('');
+  const [name, setName] = useState('');
+  const [prompt, setPrompt] = useState('');
   const [isolation, setIsolation] = useState<'shared' | 'worktree'>('shared');
-  const [toolsCsv, setToolsCsv] = useState('read,grep,glob,codemode');
+  const [toolsCsv, setToolsCsv] = useState('');
   const [newModelRef, setNewModelRef] = useState('');
   const [newEffort, setNewEffort] = useState<ThinkingEffort | ''>('');
+  const [editingMaxTurns, setEditingMaxTurns] = useState<number>(25);
+  const [profileSaving, setProfileSaving] = useState(false);
   const [savingSlug, setSavingSlug] = useState<string | null>(null);
+
+  const openCreateProfileModal = () => {
+    setSlug('code-reviewer');
+    setName('Code Reviewer');
+    setPrompt('You are a strict read-only code reviewer focusing on concurrency and edge cases.');
+    setIsolation('shared');
+    setToolsCsv('read,grep,glob,codemode');
+    setNewModelRef('');
+    setNewEffort('');
+    setEditingMaxTurns(25);
+    setProfileModalMode('create');
+  };
+
+  const openEditProfileModal = (ap: AgentProfile) => {
+    setSlug(ap.slug);
+    setName(ap.display_name || ap.slug);
+    setPrompt(ap.system_prompt || '');
+    setIsolation(ap.isolation_mode === 'worktree' ? 'worktree' : 'shared');
+    setToolsCsv((ap.tools_allow || []).join(','));
+    setNewModelRef(ap.model_ref || '');
+    setNewEffort((ap.thinking_effort as ThinkingEffort | undefined) || '');
+    setEditingMaxTurns(ap.max_turns ?? 25);
+    setProfileModalMode('edit');
+  };
+
+  useEffect(() => {
+    if (!globalInstrModalOpen && !profileModalMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (globalInstrModalOpen && !globalInstrSaving) setGlobalInstrModalOpen(false);
+        if (profileModalMode && !profileSaving) setProfileModalMode(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [globalInstrModalOpen, globalInstrSaving, profileModalMode, profileSaving]);
 
   const profileBySlug = useMemo(() => {
     const map = new Map<string, AgentProfile>();
@@ -454,31 +501,44 @@ export function AgentsSettingsSection({ onFlash }: { onFlash: (msg: string) => v
   };
 
   const saveAgent = async () => {
-    await apiFetch('/api/v1/agents', {
-      method: 'POST',
-      body: JSON.stringify({
-        slug: slug.trim(),
-        display_name: name.trim() || slug.trim(),
-        description: name.trim(),
-        system_prompt: prompt,
-        model_ref: newModelRef,
-        thinking_effort: newEffort,
-        tools_allow: toolsCsv
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
-        max_turns: 25,
-        isolation_mode: isolation,
-      }),
-    });
-    await refreshRegistries();
-    onFlash(formatMsg(locale, 'capabilities.subagentProfileSaved', { slug }));
+    const trimmedSlug = slug.trim();
+    if (!trimmedSlug) return;
+    setProfileSaving(true);
+    try {
+      await apiFetch('/api/v1/agents', {
+        method: 'POST',
+        body: JSON.stringify({
+          slug: trimmedSlug,
+          display_name: name.trim() || trimmedSlug,
+          description: name.trim() || trimmedSlug,
+          system_prompt: prompt,
+          model_ref: newModelRef,
+          thinking_effort: newEffort,
+          tools_allow: toolsCsv
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
+          max_turns: editingMaxTurns,
+          isolation_mode: isolation,
+        }),
+      });
+      await refreshRegistries();
+      setProfileModalMode(null);
+      onFlash(formatMsg(locale, 'capabilities.subagentProfileSaved', { slug: trimmedSlug }));
+    } finally {
+      setProfileSaving(false);
+    }
   };
 
   const removeAgent = async (targetSlug: string) => {
     await apiFetch(`/api/v1/agents/${encodeURIComponent(targetSlug)}`, { method: 'DELETE' });
     await refreshRegistries();
   };
+
+  const globalInstrTrimmed = globalInstr.trim();
+  const globalInstrPreview = globalInstrTrimmed
+    ? globalInstrTrimmed.split(/\r?\n/).find((line) => line.trim().length > 0) || ''
+    : '';
 
   return (
     <div className="space-y-6">
@@ -505,46 +565,50 @@ export function AgentsSettingsSection({ onFlash }: { onFlash: (msg: string) => v
               <option value="plan">{formatMsg(locale, 'mode.plan')}</option>
             </select>
           </SettingsRow>
-        </SettingsGroupCard>
-      </div>
 
-      <div data-testid="settings-global-instructions" className="space-y-3">
-        <SectionHeading
-          title={formatMsg(locale, 'settings.instructions.title')}
-          description={formatMsg(locale, 'settings.instructions.desc')}
-        />
-        <SettingsGroupCard>
-          <div className="space-y-3 p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-ui-xs text-foreground-subtle">
-              <span className="font-mono text-foreground-subtlest">
-                {globalInstrPath || formatMsg(locale, 'settings.instructions.path')}
-              </span>
-              <span>{formatMsg(locale, 'settings.instructions.hint')}</span>
+          <div
+            data-testid="settings-global-instructions"
+            className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-ui-base font-medium text-foreground">
+                  {formatMsg(locale, 'settings.instructions.title')}
+                </span>
+                <MetaBadge mono>
+                  {globalInstrPath || formatMsg(locale, 'settings.instructions.path')}
+                </MetaBadge>
+                {globalInstrLoading ? (
+                  <MetaBadge>{formatMsg(locale, 'settings.instructions.loading')}</MetaBadge>
+                ) : globalInstrTrimmed ? (
+                  <MetaBadge>
+                    {formatMsg(locale, 'settings.instructions.charCount', {
+                      count: globalInstr.length,
+                    })}
+                  </MetaBadge>
+                ) : (
+                  <MetaBadge>{formatMsg(locale, 'settings.instructions.notConfigured')}</MetaBadge>
+                )}
+              </div>
+              <p className="text-ui-xs text-foreground-subtle">
+                {formatMsg(locale, 'settings.instructions.desc')}
+              </p>
+              {globalInstrPreview ? (
+                <p className="truncate font-mono text-ui-xs text-foreground-subtlest">
+                  {globalInstrPreview}
+                </p>
+              ) : null}
             </div>
-            <textarea
-              rows={8}
-              value={globalInstr}
+            <button
+              type="button"
+              data-testid="edit-global-instructions-btn"
               disabled={globalInstrLoading}
-              onChange={(e) => setGlobalInstr(e.target.value)}
-              placeholder={
-                globalInstrLoading
-                  ? formatMsg(locale, 'settings.instructions.loading')
-                  : formatMsg(locale, 'settings.instructions.placeholder')
-              }
-              className="w-full resize-y rounded-lg border border-border bg-input p-3 font-mono text-ui-sm text-foreground placeholder-foreground-subtlest outline-none focus:border-primary"
-            />
-            <div className="flex items-center justify-end">
-              <button
-                type="button"
-                disabled={globalInstrLoading || globalInstrSaving}
-                onClick={() => void saveGlobalInstructions()}
-                className="h-8 rounded-lg bg-primary px-4 text-ui-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
-              >
-                {globalInstrSaving
-                  ? formatMsg(locale, 'settings.saving')
-                  : formatMsg(locale, 'settings.saveChanges')}
-              </button>
-            </div>
+              onClick={openGlobalInstrModal}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
+            >
+              <Pencil className="size-3.5" />
+              {formatMsg(locale, 'common.edit')}
+            </button>
           </div>
         </SettingsGroupCard>
       </div>
@@ -727,218 +791,360 @@ export function AgentsSettingsSection({ onFlash }: { onFlash: (msg: string) => v
         </SettingsGroupCard>
       </div>
 
-      <SectionHeading
-        title={formatMsg(locale, 'capabilities.builtInSubagents')}
-        description={formatMsg(locale, 'capabilities.builtInSubagentsDesc')}
-      />
+      <div className="space-y-3">
+        <SectionHeading
+          title={formatMsg(locale, 'capabilities.builtInSubagents')}
+          description={formatMsg(locale, 'capabilities.builtInSubagentsDesc')}
+        />
+        <SettingsGroupCard>
+          <div data-testid="builtin-subagents-section" className="divide-y divide-border">
+            {BUILT_IN_SUBAGENTS.map((b) => {
+              const override = profileBySlug.get(b.slug);
+              const currentModelRef = override?.model_ref || '';
+              const currentEffort = (override?.thinking_effort as ThinkingEffort | undefined) || '';
+              const matched = matchSubagentModel(allModels, currentModelRef);
+              return (
+                <div
+                  key={b.slug}
+                  data-testid={`builtin-subagent-${b.slug}`}
+                  className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-ui-base font-medium text-foreground">
+                        {formatMsg(locale, b.nameKey)}
+                      </span>
+                      <MetaBadge mono>{b.slug}</MetaBadge>
+                      {currentModelRef && !matched ? (
+                        <MetaBadge>{formatMsg(locale, 'capabilities.subagentModelUnavailable')}</MetaBadge>
+                      ) : null}
+                    </div>
+                    <p className="mt-1 text-ui-xs text-foreground-subtle">
+                      {formatMsg(locale, b.descKey)}
+                    </p>
+                  </div>
+                  <div className="shrink-0">
+                    <SubagentModelControl
+                      locale={locale}
+                      providers={allProviders}
+                      models={allModels}
+                      modelRef={currentModelRef}
+                      thinkingEffort={currentEffort}
+                      disabled={savingSlug === b.slug}
+                      testIdPrefix={`builtin-subagent-${b.slug}`}
+                      onChange={(nextRef, nextEffort) =>
+                        void saveBuiltInOverride(b, nextRef, nextEffort)
+                      }
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </SettingsGroupCard>
+      </div>
 
-      <SettingsGroupCard>
-        <div data-testid="builtin-subagents-section" className="divide-y divide-border">
-          {BUILT_IN_SUBAGENTS.map((b) => {
-            const override = profileBySlug.get(b.slug);
-            const currentModelRef = override?.model_ref || '';
-            const currentEffort = (override?.thinking_effort as ThinkingEffort | undefined) || '';
-            const matched = matchSubagentModel(allModels, currentModelRef);
-            return (
-              <div
-                key={b.slug}
-                data-testid={`builtin-subagent-${b.slug}`}
-                className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-ui-base font-medium text-foreground">
-                      {formatMsg(locale, b.nameKey)}
-                    </span>
-                    <MetaBadge mono>{b.slug}</MetaBadge>
-                    {currentModelRef && !matched ? (
-                      <MetaBadge>{formatMsg(locale, 'capabilities.subagentModelUnavailable')}</MetaBadge>
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <SectionHeading
+            title={formatMsg(locale, 'capabilities.customSubagents')}
+            description={formatMsg(locale, 'capabilities.customSubagentsDesc')}
+          />
+          <button
+            type="button"
+            data-testid="new-subagent-btn"
+            onClick={openCreateProfileModal}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
+          >
+            <Plus className="size-3.5" />
+            {formatMsg(locale, 'capabilities.newSubagentProfile')}
+          </button>
+        </div>
+
+        <SettingsGroupCard>
+          {customProfiles.length === 0 ? (
+            <EmptyRow>
+              {formatMsg(locale, 'capabilities.usingTheBuiltInExplore')}
+            </EmptyRow>
+          ) : (
+            customProfiles.map((ap) => {
+              const matched = matchSubagentModel(allModels, ap.model_ref || '');
+              return (
+                <div
+                  key={ap.slug}
+                  data-testid={`custom-subagent-${ap.slug}`}
+                  className="flex flex-col gap-3 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-ui-base font-medium text-foreground">
+                        {ap.display_name}
+                      </span>
+                      <MetaBadge mono>{ap.slug}</MetaBadge>
+                      <MetaBadge mono>{ap.isolation_mode}</MetaBadge>
+                      {ap.model_ref && !matched ? (
+                        <MetaBadge>{formatMsg(locale, 'capabilities.subagentModelUnavailable')}</MetaBadge>
+                      ) : null}
+                    </div>
+                    {ap.system_prompt ? (
+                      <p className="mt-1 truncate text-ui-xs text-foreground-subtle">
+                        {ap.system_prompt}
+                      </p>
                     ) : null}
                   </div>
-                  <p className="mt-1 text-ui-xs text-foreground-subtle">
-                    {formatMsg(locale, b.descKey)}
-                  </p>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <SubagentModelControl
+                      locale={locale}
+                      providers={allProviders}
+                      models={allModels}
+                      modelRef={ap.model_ref || ''}
+                      thinkingEffort={(ap.thinking_effort as ThinkingEffort | undefined) || ''}
+                      disabled={savingSlug === ap.slug}
+                      testIdPrefix={`custom-subagent-${ap.slug}`}
+                      onChange={(nextRef, nextEffort) =>
+                        void saveCustomModelOverride(ap, nextRef, nextEffort)
+                      }
+                    />
+                    <button
+                      type="button"
+                      data-testid={`edit-subagent-${ap.slug}`}
+                      onClick={() => openEditProfileModal(ap)}
+                      aria-label={formatMsg(locale, 'capabilities.editSubagent')}
+                      className="flex size-7 shrink-0 items-center justify-center rounded-md text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+                    >
+                      <Pencil className="size-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void removeAgent(ap.slug)}
+                      aria-label={formatMsg(locale, 'capabilities.deleteSubagent')}
+                      className="flex size-7 shrink-0 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-destructive-surface hover:text-destructive-surface-fg"
+                    >
+                      <Trash2 className="size-4" />
+                    </button>
+                  </div>
                 </div>
-                <div className="shrink-0">
-                  <SubagentModelControl
-                    locale={locale}
-                    providers={allProviders}
-                    models={allModels}
-                    modelRef={currentModelRef}
-                    thinkingEffort={currentEffort}
-                    disabled={savingSlug === b.slug}
-                    testIdPrefix={`builtin-subagent-${b.slug}`}
-                    onChange={(nextRef, nextEffort) =>
-                      void saveBuiltInOverride(b, nextRef, nextEffort)
-                    }
-                  />
-                </div>
+              );
+            })
+          )}
+        </SettingsGroupCard>
+      </div>
+
+      {/* Global Instructions Modal */}
+      {globalInstrModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+          onClick={() => !globalInstrSaving && setGlobalInstrModalOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            data-testid="global-instructions-modal"
+            className="w-full max-w-2xl rounded-2xl border border-border bg-popover text-foreground shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <h3 className="text-ui-base font-semibold text-foreground">
+                  {formatMsg(locale, 'settings.instructions.editModalTitle')}
+                </h3>
+                <MetaBadge mono>
+                  {globalInstrPath || formatMsg(locale, 'settings.instructions.path')}
+                </MetaBadge>
               </div>
-            );
-          })}
-        </div>
-      </SettingsGroupCard>
-
-      <SectionHeading
-        title={formatMsg(locale, 'capabilities.newSubagentProfile')}
-        description={
-          formatMsg(locale, 'capabilities.spawnReadOnlyOrIsolated')
-        }
-      />
-
-      <SettingsGroupCard>
-        <div className="grid grid-cols-1 gap-4 px-5 py-4 sm:grid-cols-2">
-          <Field label={formatMsg(locale, 'capabilities.slug')}>
-            <input
-              value={slug}
-              onChange={(e) => setSlug(e.target.value)}
-              placeholder="explore / reviewer"
-              className={settingsMonoInputClass}
-            />
-          </Field>
-          <Field label={formatMsg(locale, 'capabilities.displayName')}>
-            <input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className={settingsInputClass}
-            />
-          </Field>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 px-5 py-4 sm:grid-cols-2">
-          <Field
-            label={formatMsg(locale, 'capabilities.allowedTools')}
-            description={formatMsg(locale, 'capabilities.commaSeparatedToolAllowlist')}
-          >
-            <input
-              value={toolsCsv}
-              onChange={(e) => setToolsCsv(e.target.value)}
-              placeholder="read,grep,glob"
-              className={settingsMonoInputClass}
-            />
-          </Field>
-          <Field
-            label={formatMsg(locale, 'capabilities.isolation')}
-            description={
-              formatMsg(locale, 'capabilities.sharedWorkspaceOrAnIndependent')
-            }
-          >
-            <select
-              value={isolation}
-              onChange={(e) => setIsolation(e.target.value as 'shared' | 'worktree')}
-              className={settingsSelectClass}
-            >
-              <option value="shared">{formatMsg(locale, 'capabilities.sharedWorkspace')}</option>
-              <option value="worktree">{formatMsg(locale, 'capabilities.gitWorktree')}</option>
-            </select>
-          </Field>
-        </div>
-
-        <div className="px-5 py-4">
-          <Field label={formatMsg(locale, 'capabilities.subagentModel')}>
-            <SubagentModelControl
-              locale={locale}
-              providers={allProviders}
-              models={allModels}
-              modelRef={newModelRef}
-              thinkingEffort={newEffort}
-              testIdPrefix="new-subagent"
-              onChange={(nextRef, nextEffort) => {
-                setNewModelRef(nextRef);
-                setNewEffort(nextEffort);
-              }}
-            />
-          </Field>
-        </div>
-
-        <div className="space-y-3 px-5 py-4">
-          <Field
-            label={formatMsg(locale, 'chat.contextUsage.systemPrompt')}
-            description={
-              formatMsg(locale, 'capabilities.appendedWhenThisSubagentIs')
-            }
-          >
-            <CodeEditorWithHighlight
-              rows={4}
-              language="markdown"
-              value={prompt}
-              onChange={setPrompt}
-              placeholder={formatMsg(locale, 'capabilities.roleSpecificSystemPrompt')}
-            />
-          </Field>
-          <div className="flex justify-end">
-            <SaveButton
-              label={formatMsg(locale, 'capabilities.saveSubagent')}
-              onClick={() => void saveAgent()}
-            />
+              <button
+                type="button"
+                disabled={globalInstrSaving}
+                onClick={() => setGlobalInstrModalOpen(false)}
+                aria-label={formatMsg(locale, 'common.close')}
+                className="flex size-7 items-center justify-center rounded-md text-foreground-subtle hover:bg-hover hover:text-foreground disabled:opacity-50"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+            <div className="space-y-3 px-5 py-4">
+              <p className="text-ui-xs leading-relaxed text-foreground-subtle">
+                {formatMsg(locale, 'settings.instructions.hint', {
+                  path: globalInstrPath || formatMsg(locale, 'settings.instructions.path'),
+                })}
+              </p>
+              <textarea
+                rows={14}
+                data-testid="global-instructions-textarea"
+                value={globalInstrDraft}
+                disabled={globalInstrSaving}
+                onChange={(e) => setGlobalInstrDraft(e.target.value)}
+                placeholder={formatMsg(locale, 'settings.instructions.placeholder')}
+                className="w-full resize-y rounded-lg border border-border bg-input p-3 font-mono text-ui-sm leading-relaxed text-foreground placeholder-foreground-subtlest outline-none focus:border-primary"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-3 border-t border-border px-5 py-3">
+              <span className="text-ui-xs text-foreground-subtlest">
+                {formatMsg(locale, 'settings.instructions.charCount', {
+                  count: globalInstrDraft.length,
+                })}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={globalInstrSaving}
+                  onClick={() => setGlobalInstrModalOpen(false)}
+                  className="h-8 rounded-lg border border-border bg-surface px-3.5 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
+                >
+                  {formatMsg(locale, 'common.cancel')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="save-global-instructions-btn"
+                  disabled={globalInstrSaving}
+                  onClick={() => void saveGlobalInstructions()}
+                  className="h-8 rounded-lg bg-primary px-4 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  {globalInstrSaving
+                    ? formatMsg(locale, 'settings.saving')
+                    : formatMsg(locale, 'settings.saveChanges')}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
-      </SettingsGroupCard>
+      )}
 
-      <SectionHeading
-        title={
-          formatMsg(locale, 'capabilities.configuredProfiles', { length: customProfiles.length })
-        }
-      />
-
-      <SettingsGroupCard>
-        {customProfiles.length === 0 ? (
-          <EmptyRow>
-            {formatMsg(locale, 'capabilities.usingTheBuiltInExplore')}
-          </EmptyRow>
-        ) : (
-          customProfiles.map((ap) => {
-            const matched = matchSubagentModel(allModels, ap.model_ref || '');
-            return (
-              <div
-                key={ap.slug}
-                data-testid={`custom-subagent-${ap.slug}`}
-                className="flex flex-col gap-3 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-ui-base font-medium text-foreground">
-                      {ap.display_name}
-                    </span>
-                    <MetaBadge mono>{ap.slug}</MetaBadge>
-                    <MetaBadge mono>{ap.isolation_mode}</MetaBadge>
-                    <MetaBadge>
-                      {matched
-                        ? matched.display_name || matched.id
-                        : ap.model_ref
-                          ? `${ap.model_ref} — ${formatMsg(locale, 'capabilities.subagentModelUnavailable')}`
-                          : formatMsg(locale, 'capabilities.subagentModelDefaultMain')}
-                    </MetaBadge>
-                  </div>
-                  <p className="mt-1 truncate text-ui-sm text-foreground-subtle">{ap.system_prompt}</p>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <SubagentModelControl
-                    locale={locale}
-                    providers={allProviders}
-                    models={allModels}
-                    modelRef={ap.model_ref || ''}
-                    thinkingEffort={(ap.thinking_effort as ThinkingEffort | undefined) || ''}
-                    disabled={savingSlug === ap.slug}
-                    testIdPrefix={`custom-subagent-${ap.slug}`}
-                    onChange={(nextRef, nextEffort) =>
-                      void saveCustomModelOverride(ap, nextRef, nextEffort)
-                    }
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void removeAgent(ap.slug)}
-                    aria-label={formatMsg(locale, 'capabilities.deleteSubagent')}
-                    className="flex size-7 shrink-0 items-center justify-center rounded-md text-foreground-subtlest transition-colors hover:bg-destructive-surface hover:text-destructive-surface-fg"
-                  >
-                    <Trash2 className="size-4" />
-                  </button>
-                </div>
+      {/* Create / Edit Subagent Profile Modal */}
+      {profileModalMode && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+          onClick={() => !profileSaving && setProfileModalMode(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            data-testid="subagent-editor-modal"
+            className="w-full max-w-2xl rounded-2xl border border-border bg-popover text-foreground shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3.5">
+              <div className="flex min-w-0 items-center gap-2">
+                <h3 className="text-ui-base font-semibold text-foreground">
+                  {profileModalMode === 'edit'
+                    ? formatMsg(locale, 'capabilities.editSubagentProfile')
+                    : formatMsg(locale, 'capabilities.newSubagentProfile')}
+                </h3>
+                {profileModalMode === 'edit' && slug ? <MetaBadge mono>{slug}</MetaBadge> : null}
               </div>
-            );
-          })
-        )}
-      </SettingsGroupCard>
+              <button
+                type="button"
+                disabled={profileSaving}
+                onClick={() => setProfileModalMode(null)}
+                aria-label={formatMsg(locale, 'common.close')}
+                className="flex size-7 items-center justify-center rounded-md text-foreground-subtle hover:bg-hover hover:text-foreground disabled:opacity-50"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+            <div className="max-h-[75vh] space-y-4 overflow-y-auto px-5 py-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Field label={formatMsg(locale, 'capabilities.slug')}>
+                  <input
+                    data-testid="subagent-modal-slug"
+                    value={slug}
+                    disabled={profileModalMode === 'edit'}
+                    onChange={(e) => setSlug(e.target.value)}
+                    placeholder="explore / reviewer"
+                    className={`${settingsMonoInputClass} disabled:cursor-not-allowed disabled:opacity-60`}
+                  />
+                </Field>
+                <Field label={formatMsg(locale, 'capabilities.displayName')}>
+                  <input
+                    data-testid="subagent-modal-name"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    className={settingsInputClass}
+                  />
+                </Field>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Field
+                  label={formatMsg(locale, 'capabilities.allowedTools')}
+                  description={formatMsg(locale, 'capabilities.commaSeparatedToolAllowlist')}
+                >
+                  <input
+                    data-testid="subagent-modal-tools"
+                    value={toolsCsv}
+                    onChange={(e) => setToolsCsv(e.target.value)}
+                    placeholder="read,grep,glob"
+                    className={settingsMonoInputClass}
+                  />
+                </Field>
+                <Field
+                  label={formatMsg(locale, 'capabilities.isolation')}
+                  description={formatMsg(locale, 'capabilities.sharedWorkspaceOrAnIndependent')}
+                >
+                  <select
+                    data-testid="subagent-modal-isolation"
+                    value={isolation}
+                    onChange={(e) => setIsolation(e.target.value as 'shared' | 'worktree')}
+                    className={settingsSelectClass}
+                  >
+                    <option value="shared">{formatMsg(locale, 'capabilities.sharedWorkspace')}</option>
+                    <option value="worktree">{formatMsg(locale, 'capabilities.gitWorktree')}</option>
+                  </select>
+                </Field>
+              </div>
+
+              <Field label={formatMsg(locale, 'capabilities.subagentModel')}>
+                <SubagentModelControl
+                  locale={locale}
+                  providers={allProviders}
+                  models={allModels}
+                  modelRef={newModelRef}
+                  thinkingEffort={newEffort}
+                  testIdPrefix="subagent-modal"
+                  onChange={(nextRef, nextEffort) => {
+                    setNewModelRef(nextRef);
+                    setNewEffort(nextEffort);
+                  }}
+                />
+              </Field>
+
+              <Field
+                label={formatMsg(locale, 'chat.contextUsage.systemPrompt')}
+                description={formatMsg(locale, 'capabilities.appendedWhenThisSubagentIs')}
+              >
+                <CodeEditorWithHighlight
+                  rows={8}
+                  language="markdown"
+                  value={prompt}
+                  onChange={setPrompt}
+                  placeholder={formatMsg(locale, 'capabilities.roleSpecificSystemPrompt')}
+                />
+              </Field>
+            </div>
+            <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
+              <button
+                type="button"
+                disabled={profileSaving}
+                onClick={() => setProfileModalMode(null)}
+                className="h-8 rounded-lg border border-border bg-surface px-3.5 text-ui-sm font-medium text-foreground transition-colors hover:bg-hover disabled:opacity-50"
+              >
+                {formatMsg(locale, 'common.cancel')}
+              </button>
+              <button
+                type="button"
+                data-testid="subagent-modal-save-btn"
+                disabled={profileSaving || !slug.trim()}
+                onClick={() => void saveAgent()}
+                className="h-8 rounded-lg bg-primary px-4 text-ui-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {profileSaving
+                  ? formatMsg(locale, 'settings.saving')
+                  : formatMsg(locale, 'capabilities.saveSubagent')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

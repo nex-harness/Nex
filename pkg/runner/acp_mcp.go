@@ -2,10 +2,16 @@ package runner
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
+	"sort"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -13,6 +19,7 @@ import (
 	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
 	"github.com/nex-harness/nex/pkg/harness/computer"
+	"github.com/nex-harness/nex/pkg/harness/prompts"
 	"github.com/nex-harness/nex/pkg/harness/tools"
 	"github.com/nex-harness/nex/pkg/store"
 )
@@ -50,9 +57,23 @@ func (t acpTool) Execute(ctx context.Context, dir string, args json.RawMessage, 
 	return t.Tool.Execute(ctx, dir, args, update)
 }
 
+// acpHasMCPToolGroups reports whether any authorized group requires the
+// loopback `nex` HTTP MCP server (as opposed to process-level capabilities such
+// as `env` and `skills`).
+func acpHasMCPToolGroups(groups []string) bool {
+	for _, g := range groups {
+		for _, allowedGroup := range acpToolGroup {
+			if g == allowedGroup {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (n *Node) startACPMCP(ctx context.Context, sess store.SessionRecord, cfg acp.Config, hasUI bool) ([]map[string]any, func(), error) {
 	noop := func() {}
-	if len(cfg.Tools) == 0 {
+	if !acpHasMCPToolGroups(cfg.Tools) {
 		return nil, noop, nil
 	}
 	if cfg.RunnerID != n.cfg.RunnerID || !cfg.Enabled || sess.RunnerID != n.cfg.RunnerID || sess.ProviderID != "acp:"+cfg.AgentID {
@@ -192,4 +213,147 @@ func buildACPMCPPromptReminder(cfg acp.Config, hasUI bool) string {
 		"`Arguments: {\"questions\": [{\"header\": \"...\", \"question\": \"...\", \"options\": [{\"label\": \"...\", \"description\": \"...\"}], \"multi_select\": false}]}`).\n" +
 		"Do NOT call your built-in `ask_question` / `AskUserQuestion` tool or print plain-text `[1] [2]` option lists, because built-in question tools cannot render interactive UI cards over ACP.\n" +
 		"</system-reminder>"
+}
+
+const (
+	maxACPSkillsReminderBytes       = 12 * 1024
+	maxACPGlobalInstructionsBytes   = 16 * 1024
+	maxACPSkillsReminderCount       = 64
+	maxACPSkillDescriptionRunes     = 200
+)
+
+// buildACPContextReminder builds a deterministic `<system-reminder>` block sharing
+// Nex-managed environment variable names (never values), Nex MCP namespaces
+// reachable through `codemode`, and visible Nex Skills + global instructions
+// (`~/.nex/AGENTS.md`) according to the authorized ACP capability groups.
+// It returns both the reminder text and its SHA-256 digest so callers only inject
+// it on new sessions or when the effective Nex context changes.
+func buildACPContextReminder(ctx context.Context, n *Node, cfg acp.Config, workDir string, envKeys []string) (string, string) {
+	var sections []string
+
+	if slices.Contains(cfg.Tools, "env") && len(envKeys) > 0 {
+		cleanKeys := make([]string, 0, len(envKeys))
+		seen := make(map[string]bool, len(envKeys))
+		for _, k := range envKeys {
+			k = strings.TrimSpace(k)
+			if k == "" || seen[k] {
+				continue
+			}
+			seen[k] = true
+			cleanKeys = append(cleanKeys, k)
+		}
+		sort.Strings(cleanKeys)
+		if len(cleanKeys) > 0 {
+			sections = append(sections,
+				"## Nex Environment Variables\n"+
+					"Configured runtime CLI environment variables are already injected into your process and shell environment: "+
+					strings.Join(cleanKeys, ", ")+".\n"+
+					"Use them directly via `$VAR` in commands/scripts; never run `env`/`printenv` or print secret values.")
+		}
+	}
+
+	if slices.Contains(cfg.Tools, "codemode") && n != nil {
+		if mcpSummary := strings.TrimSpace(loadMCPNamespaceSummary(ctx, n, workDir)); mcpSummary != "" {
+			sections = append(sections,
+				"## Nex MCP Servers (via `nex` MCP `codemode`)\n"+
+					"Invoke Nex-configured MCP servers through the connected `nex` MCP server's `codemode` tool (`searchTools`, `describeTool`, `tools.<namespace>.<tool>`):\n"+
+					mcpSummary)
+		}
+	}
+
+	if slices.Contains(cfg.Tools, "skills") && n != nil {
+		if skillsBlock := formatACPSkillsBlock(loadSkillInfosScoped(ctx, n, workDir, false)); skillsBlock != "" {
+			sections = append(sections, skillsBlock)
+		}
+		if globalInstr := loadACPGlobalInstructions(ctx, n); globalInstr != "" {
+			sections = append(sections, "## Nex Global Instructions (~/.nex/AGENTS.md)\n"+globalInstr)
+		}
+	}
+
+	if len(sections) == 0 {
+		return "", ""
+	}
+	body := "<system-reminder>\n" +
+		"Nex workspace context for this ACP session:\n\n" +
+		strings.Join(sections, "\n\n") +
+		"\n</system-reminder>"
+	sum := sha256.Sum256([]byte(body))
+	return body, hex.EncodeToString(sum[:])
+}
+
+func formatACPSkillsBlock(skills []prompts.SkillInfo) string {
+	if len(skills) == 0 {
+		return ""
+	}
+	cleaned := make([]prompts.SkillInfo, 0, len(skills))
+	for _, sk := range skills {
+		name := strings.TrimSpace(sk.Name)
+		if name == "" {
+			continue
+		}
+		desc := strings.TrimSpace(strings.ReplaceAll(sk.Description, "\n", " "))
+		if utf8.RuneCountInString(desc) > maxACPSkillDescriptionRunes {
+			runes := []rune(desc)
+			desc = string(runes[:maxACPSkillDescriptionRunes]) + "..."
+		}
+		if desc == "" {
+			desc = "(no description)"
+		}
+		cleaned = append(cleaned, prompts.SkillInfo{
+			Name:        name,
+			Description: desc,
+			Path:        strings.TrimSpace(sk.Path),
+		})
+	}
+	if len(cleaned) == 0 {
+		return ""
+	}
+	sort.Slice(cleaned, func(i, j int) bool {
+		if cleaned[i].Name == cleaned[j].Name {
+			return cleaned[i].Path < cleaned[j].Path
+		}
+		return cleaned[i].Name < cleaned[j].Name
+	})
+
+	var sb strings.Builder
+	sb.WriteString("## Nex Skills\n")
+	sb.WriteString("When a task matches a skill below, read its `SKILL.md` file before proceeding:\n")
+	shown := 0
+	for _, sk := range cleaned {
+		if shown >= maxACPSkillsReminderCount || sb.Len() >= maxACPSkillsReminderBytes {
+			break
+		}
+		if sk.Path != "" {
+			sb.WriteString("- " + sk.Name + ": " + sk.Description + " (file: " + sk.Path + ")\n")
+		} else {
+			sb.WriteString("- " + sk.Name + ": " + sk.Description + "\n")
+		}
+		shown++
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
+
+func loadACPGlobalInstructions(ctx context.Context, n *Node) string {
+	var raw string
+	if path, err := globalInstructionsPath(); err == nil {
+		if b, err := os.ReadFile(path); err == nil {
+			raw = strings.TrimSpace(string(b))
+		}
+	}
+	if raw == "" && n != nil && n.store != nil {
+		if prefs, err := n.store.GetUserPreferences(ctx); err == nil {
+			raw = strings.TrimSpace(prefs.GlobalInstructions)
+		}
+	}
+	if raw == "" {
+		return ""
+	}
+	if len(raw) <= maxACPGlobalInstructionsBytes {
+		return raw
+	}
+	cut := maxACPGlobalInstructionsBytes
+	for cut > 0 && !utf8.RuneStart(raw[cut]) {
+		cut--
+	}
+	return raw[:cut] + "\n... [truncated]"
 }

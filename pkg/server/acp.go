@@ -36,6 +36,8 @@ var acpToolGroups = map[string]bool{
 	"team":      true,
 	"todo":      true,
 	"questions": true,
+	"env":       true,
+	"skills":    true,
 }
 
 func (s *Server) loadGlobalACPTools(ctx context.Context) ([]string, bool) {

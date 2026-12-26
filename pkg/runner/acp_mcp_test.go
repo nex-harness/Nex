@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -519,5 +521,84 @@ func TestBuildACPMCPPromptReminder(t *testing.T) {
 		!strings.Contains(got, "ask_user_question") ||
 		!strings.Contains(got, `ServerName: "nex"`) {
 		t.Fatalf("unexpected reminder content: %q", got)
+	}
+}
+
+func TestACPHasMCPToolGroupsAndContextReminder(t *testing.T) {
+	if acpHasMCPToolGroups(nil) {
+		t.Fatal("empty tools must not require HTTP MCP")
+	}
+	if acpHasMCPToolGroups([]string{"env", "skills"}) {
+		t.Fatal("env and skills alone must not require HTTP MCP")
+	}
+	if !acpHasMCPToolGroups([]string{"env", "codemode"}) {
+		t.Fatal("codemode must require HTTP MCP")
+	}
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ws := t.TempDir()
+	skillDir := filepath.Join(ws, ".nex", "skills", "deploy-check")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: deploy-check\ndescription: Verify release artifacts\n---\nBody"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".nex"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".nex", "AGENTS.md"), []byte("Always write concise Go."), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "runner.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.UpsertMCPServer(context.Background(), store.MCPServerRecord{
+		Name:        "github",
+		Description: "GitHub API tools",
+		HostMode:    "runner_local",
+		Transport:   "stdio",
+		Command:     "echo",
+		Exposure:    "codemode",
+		Scope:       "global",
+		Enabled:     true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	node := &Node{cfg: Config{RunnerID: "run_1", DataDir: t.TempDir()}, store: st}
+
+	cfgOff := acp.Config{AgentID: "agy", Enabled: true, Tools: []string{"sessions"}}
+	if body, digest := buildACPContextReminder(context.Background(), node, cfgOff, ws, []string{"MY_SECRET"}); body != "" || digest != "" {
+		t.Fatalf("expected empty reminder when env/codemode/skills disabled, got body=%q digest=%q", body, digest)
+	}
+
+	cfgOn := acp.Config{AgentID: "agy", Enabled: true, Tools: []string{"env", "codemode", "skills"}}
+	body, digest := buildACPContextReminder(context.Background(), node, cfgOn, ws, []string{"Z_KEY", "A_KEY", "Z_KEY"})
+	if digest == "" {
+		t.Fatal("expected non-empty digest")
+	}
+	for _, want := range []string{
+		"## Nex Environment Variables",
+		"A_KEY, Z_KEY",
+		"## Nex MCP Servers",
+		"github",
+		"## Nex Skills",
+		"deploy-check",
+		"Verify release artifacts",
+		"## Nex Global Instructions",
+		"Always write concise Go.",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("context reminder missing %q:\n%s", want, body)
+		}
+	}
+	// Deterministic digest across repeated calls
+	_, digest2 := buildACPContextReminder(context.Background(), node, cfgOn, ws, []string{"A_KEY", "Z_KEY"})
+	if digest != digest2 {
+		t.Fatalf("expected deterministic digest, got %q != %q", digest, digest2)
 	}
 }

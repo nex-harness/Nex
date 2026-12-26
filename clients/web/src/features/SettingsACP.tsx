@@ -67,6 +67,8 @@ export const ACP_TOOL_GROUPS = [
   'team',
   'todo',
   'questions',
+  'env',
+  'skills',
 ] as const;
 
 export type ACPToolGroup = (typeof ACP_TOOL_GROUPS)[number];
@@ -115,6 +117,8 @@ const TOOL_GROUP_KEYS: Record<ACPToolGroup, { title: MessageKey; desc: MessageKe
   team: { title: 'settings.acp.tool.team', desc: 'settings.acp.toolDesc.team' },
   todo: { title: 'settings.acp.tool.todo', desc: 'settings.acp.toolDesc.todo' },
   questions: { title: 'settings.acp.tool.questions', desc: 'settings.acp.toolDesc.questions' },
+  env: { title: 'settings.acp.tool.env', desc: 'settings.acp.toolDesc.env' },
+  skills: { title: 'settings.acp.tool.skills', desc: 'settings.acp.toolDesc.skills' },
 };
 
 const CUSTOM_ID_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;

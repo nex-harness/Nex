@@ -30,6 +30,7 @@ type acpBinding struct {
 	Turn          int     `json:"turn"`
 	ContextWindow int     `json:"context_window,omitempty"`
 	LastCostUSD   float64 `json:"last_cost_usd,omitempty"`
+	ContextDigest string  `json:"context_digest,omitempty"`
 }
 
 type acpInput struct {
@@ -203,6 +204,7 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 	var sess store.SessionRecord
 	var binding acpBinding
 	var started bool
+	var redactor *tools.SecretRedactor
 	parent := ctx
 	persist := context.WithoutCancel(ctx)
 	emit := func(ev agent.Event) {
@@ -220,7 +222,11 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 	defer func() {
 		end := agent.Event{Type: agent.EventAgentEnd, Reason: "completed"}
 		if runErr != nil {
-			end.Reason, end.Error = "error", runErr.Error()
+			errText := runErr.Error()
+			if redactor != nil {
+				errText = redactor.Redact(errText)
+			}
+			end.Reason, end.Error = "error", errText
 		}
 		if parent.Err() != nil || errors.Is(runErr, context.Canceled) {
 			end.Reason, end.Error = "aborted", ""
@@ -422,16 +428,26 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 	msg := ai.NewUserTextMessage(p.Text)
 	msg.Content = append(msg.Content, p.Images...)
 	emit(agent.Event{Type: agent.EventMessageEnd, Message: &msg})
-	client, err := acp.StartWithCommand(ctx, agentID, launchCmd, cwd, r.handle)
+	var sessionEnv map[string]string
+	var configuredEnvKeys []string
+	if slices.Contains(cfg.Tools, "env") {
+		sessionEnv, configuredEnvKeys = n.store.ResolveEffectiveEnv(ctx, n.cfg.RunnerID, cwd, triggerSource, p.CronCredentialIDs)
+		redactor = tools.NewSecretRedactor(sessionEnv)
+	}
+	client, err := acp.StartWithOptions(ctx, agentID, launchCmd, cwd, sessionEnv, r.handle)
 	if err != nil {
 		return nil, err
 	}
 	defer client.Close()
 	caps := client.Capabilities()
-	if len(cfg.Tools) > 0 && !caps.HTTP {
+	if acpHasMCPToolGroups(cfg.Tools) && !caps.HTTP {
 		return nil, errors.New("ACP: agent has no HTTP MCP support for the requested Nex tools")
 	}
-	servers, cleanup, err := n.startACPMCP(context.WithValue(ctx, acpRunKey{}, r), sess, cfg, hasUI)
+	mcpCtx := context.WithValue(ctx, acpRunKey{}, r)
+	if len(sessionEnv) > 0 {
+		mcpCtx = context.WithValue(mcpCtx, sessionEnvKey{}, sessionEnv)
+	}
+	servers, cleanup, err := n.startACPMCP(mcpCtx, sess, cfg, hasUI)
 	if err != nil {
 		return nil, err
 	}
@@ -483,6 +499,8 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 	r.setEffectivePermissionMode(acpToolPermissionMode(launchCmd, wantACPMode, acpReportedMode(result)))
 	done()
 	reanchorNotified := false
+	contextReminder, contextDigest := buildACPContextReminder(ctx, n, cfg, cwd, configuredEnvKeys)
+	shouldSendContext := contextReminder != "" && (method == "session/new" || binding.ContextDigest != contextDigest)
 	for {
 		blocks, err := acpContent(msg, caps.Image)
 		if err != nil {
@@ -495,6 +513,16 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 				"text": fmt.Sprintf("<system-reminder>\nThe previous isolated Git worktree for this conversation was deleted on disk. This ACP session has been re-anchored to the main repository workspace (%s).\n</system-reminder>", cwd),
 			})
 		}
+		if shouldSendContext {
+			shouldSendContext = false
+			blocks = append(blocks, map[string]any{"type": "text", "text": contextReminder})
+			if binding.ContextDigest != contextDigest {
+				binding.ContextDigest = contextDigest
+				if encoded, mErr := json.Marshal(binding); mErr == nil {
+					_ = n.store.SetKVSetting(persist, key, string(encoded))
+				}
+			}
+		}
 		if slices.Contains(cfg.Tools, "sessions") {
 			if reminder := tools.BuildReferencedSessionReminder(ctx, &runnerSessionLookup{node: n}, msg.PlainText()); reminder != "" {
 				blocks = append(blocks, map[string]any{"type": "text", "text": reminder})
@@ -506,7 +534,7 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 		emit(agent.Event{Type: agent.EventTurnStart})
 		turnStart := time.Now()
 		r.mu.Lock()
-		r.id, r.events = binding.SessionID, newACPEvents(emit)
+		r.id, r.events = binding.SessionID, newACPEventsWithRedactor(emit, redactor)
 		r.mu.Unlock()
 		var response struct {
 			StopReason string         `json:"stopReason"`

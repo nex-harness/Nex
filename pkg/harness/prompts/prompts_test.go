@@ -443,3 +443,12 @@ func TestBuildSystemSectionsPlanModeAndMultiLevelAgentsCLAUDE(t *testing.T) {
 		t.Fatalf("expected outer-to-inner instruction order, got indices root=%d svc=%d api=%d", rootIdx, svcIdx, apiIdx)
 	}
 }
+
+func TestStableCorePromptIncludesWorkspaceFilePlacementGuidance(t *testing.T) {
+	core := StableCorePrompt()
+	for _, want := range []string{"File placement", "workspace", "/tmp", ".nex/scratch/"} {
+		if !strings.Contains(core, want) {
+			t.Fatalf("StableCorePrompt missing %q:\n%s", want, core)
+		}
+	}
+}

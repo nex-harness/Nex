@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -182,6 +183,10 @@ func defaultCommand(agentID string) (string, []string, error) {
 }
 
 func commandWithCustom(agentID, customCmd, cwd string) (*exec.Cmd, error) {
+	return commandWithCustomAndEnv(agentID, customCmd, cwd, nil)
+}
+
+func commandWithCustomAndEnv(agentID, customCmd, cwd string, extraEnv map[string]string) (*exec.Cmd, error) {
 	var bin string
 	var args []string
 	var err error
@@ -206,12 +211,28 @@ func commandWithCustom(agentID, customCmd, cwd string) (*exec.Cmd, error) {
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = cwd
+	envMap := make(map[string]string, 32+len(extraEnv))
 	for _, k := range []string{"HOME", "USER", "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "SYSTEMROOT", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "SSL_CERT_FILE", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY", "CLAUDE_CODE_EXECUTABLE", "CODEX_PATH"} {
 		if v, ok := os.LookupEnv(k); ok {
-			cmd.Env = append(cmd.Env, k+"="+v)
+			envMap[k] = v
 		}
 	}
-	cmd.Env = append(cmd.Env, "AGY_CLI_DISABLE_AUTO_UPDATE=true", "TERM=dumb")
+	for k, v := range extraEnv {
+		if k == "" || strings.ContainsAny(k, "=\x00") || k == "TERM" || k == "AGY_CLI_DISABLE_AUTO_UPDATE" {
+			continue
+		}
+		envMap[k] = v
+	}
+	envMap["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+	envMap["TERM"] = "dumb"
+	keys := make([]string, 0, len(envMap))
+	for k := range envMap {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		cmd.Env = append(cmd.Env, k+"="+envMap[k])
+	}
 	return cmd, nil
 }
 
@@ -224,7 +245,11 @@ func Start(ctx context.Context, agentID, cwd string, handler Handler) (*Client, 
 }
 
 func StartWithCommand(ctx context.Context, agentID, customCmd, cwd string, handler Handler) (*Client, error) {
-	cmd, err := commandWithCustom(agentID, customCmd, cwd)
+	return StartWithOptions(ctx, agentID, customCmd, cwd, nil, handler)
+}
+
+func StartWithOptions(ctx context.Context, agentID, customCmd, cwd string, extraEnv map[string]string, handler Handler) (*Client, error) {
+	cmd, err := commandWithCustomAndEnv(agentID, customCmd, cwd, extraEnv)
 	if err != nil {
 		return nil, err
 	}

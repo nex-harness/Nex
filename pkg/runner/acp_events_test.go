@@ -7,6 +7,7 @@ import (
 
 	"github.com/nex-harness/nex/pkg/agent"
 	"github.com/nex-harness/nex/pkg/ai"
+	"github.com/nex-harness/nex/pkg/harness/tools"
 )
 
 func collectACPEvents() (*acpEvents, *[]agent.Event) {
@@ -641,5 +642,59 @@ func TestACPEventsCapsOversizedPayloadsWhilePreservingDiffStats(t *testing.T) {
 	}
 	if len(writeEnd.ToolResult.Diff) > maxACPToolDiffBytes+256 {
 		t.Fatalf("expected huge diff to be capped, got len=%d", len(writeEnd.ToolResult.Diff))
+	}
+}
+
+func TestACPEventsRedactsInjectedSecretsAcrossChunksAndTools(t *testing.T) {
+	secretVal := "ghp_SuperSecretToken1234567890"
+	redactor := tools.NewSecretRedactor(map[string]string{
+		"GITHUB_TOKEN": secretVal,
+	})
+	var evs []agent.Event
+	a := newACPEventsWithRedactor(func(ev agent.Event) {
+		evs = append(evs, ev)
+	}, redactor)
+
+	// Split the secret across two text chunks to verify streaming holdback redaction.
+	a.update(updateParams(t, map[string]any{
+		"sessionId": "sess-sec",
+		"update": map[string]any{
+			"sessionUpdate": "agent_message_chunk",
+			"content":       map[string]any{"type": "text", "text": "Token is ghp_SuperSecret"},
+		},
+	}))
+	a.update(updateParams(t, map[string]any{
+		"sessionId": "sess-sec",
+		"update": map[string]any{
+			"sessionUpdate": "agent_message_chunk",
+			"content":       map[string]any{"type": "text", "text": "Token1234567890 done."},
+		},
+	}))
+	a.update(updateParams(t, map[string]any{
+		"sessionId": "sess-sec",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "c-bash",
+			"title":         "bash",
+			"status":        "completed",
+			"rawInput":      map[string]any{"command": "curl -H 'Authorization: Bearer " + secretVal + "'"},
+			"content":       []any{map[string]any{"type": "text", "text": "echoed=" + secretVal}},
+		},
+	}))
+	msg := a.finish()
+	if msg == nil {
+		t.Fatal("expected assistant message")
+	}
+	if strings.Contains(msg.PlainText(), secretVal) {
+		t.Fatalf("final message leaked secret: %q", msg.PlainText())
+	}
+	if !strings.Contains(msg.PlainText(), "***[REDACTED:GITHUB_TOKEN]***") {
+		t.Fatalf("final message missing redaction marker: %q", msg.PlainText())
+	}
+	for _, ev := range evs {
+		raw, _ := json.Marshal(ev)
+		if strings.Contains(string(raw), secretVal) {
+			t.Fatalf("emitted event %s leaked secret: %s", ev.Type, string(raw))
+		}
 	}
 }

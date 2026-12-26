@@ -50,6 +50,10 @@ type acpEvents struct {
 	planSeq      int
 	lastPlanJSON string
 
+	redactor      *tools.SecretRedactor
+	textFilter    *tools.StreamFilter
+	thoughtFilter *tools.StreamFilter
+
 	firstDeltaAt     time.Time
 	hasUsageUpdate   bool
 	usageUsed        int
@@ -227,10 +231,45 @@ type acpContentBlock struct {
 
 // newACPEvents creates a translator emitting into the provided sink.
 func newACPEvents(emit func(agent.Event)) *acpEvents {
-	return &acpEvents{
-		emit:  emit,
-		tools: make(map[string]*acpToolState),
+	return newACPEventsWithRedactor(emit, nil)
+}
+
+// newACPEventsWithRedactor creates a translator that scrubs injected secrets from
+// emitted chunks, final messages, tool arguments, tool outputs, and diffs.
+func newACPEventsWithRedactor(emit func(agent.Event), redactor *tools.SecretRedactor) *acpEvents {
+	a := &acpEvents{
+		emit:     emit,
+		tools:    make(map[string]*acpToolState),
+		redactor: redactor,
 	}
+	if redactor != nil {
+		a.textFilter = tools.NewStreamFilter(redactor)
+		a.thoughtFilter = tools.NewStreamFilter(redactor)
+	}
+	return a
+}
+
+func (a *acpEvents) redactText(s string) string {
+	if a == nil || a.redactor == nil || s == "" {
+		return s
+	}
+	return a.redactor.Redact(s)
+}
+
+func (a *acpEvents) redactJSON(raw json.RawMessage) json.RawMessage {
+	if a == nil || a.redactor == nil || len(raw) == 0 {
+		return raw
+	}
+	return json.RawMessage(a.redactor.Redact(string(raw)))
+}
+
+func (a *acpEvents) redactToolResult(res tools.Result) tools.Result {
+	if a == nil || a.redactor == nil {
+		return res
+	}
+	res.Output = a.redactor.Redact(res.Output)
+	res.Diff = a.redactor.Redact(res.Diff)
+	return res
 }
 
 // update consumes one raw `session/update` params payload. Unknown or malformed payloads are ignored.
@@ -290,7 +329,7 @@ func (a *acpEvents) finishWithError(aborted bool) *ai.Message {
 			continue
 		}
 		st.done = true
-		res := st.result
+		res := a.redactToolResult(st.result)
 		if aborted {
 			res.IsError = true
 		}
@@ -298,7 +337,7 @@ func (a *acpEvents) finishWithError(aborted bool) *ai.Message {
 			Type:       agent.EventToolExecutionEnd,
 			ToolCallID: st.id,
 			ToolName:   st.name,
-			ToolArgs:   st.args,
+			ToolArgs:   a.redactJSON(st.args),
 			ToolResult: &res,
 		})
 	}
@@ -335,11 +374,21 @@ func (a *acpEvents) handleChunk(messageID, kind string, content json.RawMessage)
 			a.firstDeltaAt = time.Now()
 		}
 		a.appendBlock(kind, text)
-		a.emitEvent(agent.Event{
-			Type:      agent.EventMessageUpdate,
-			DeltaKind: kind,
-			Delta:     text,
-		})
+		emitDelta := text
+		if a.redactor != nil {
+			if kind == "thinking" {
+				emitDelta = a.thoughtFilter.Push(text)
+			} else {
+				emitDelta = a.textFilter.Push(text)
+			}
+		}
+		if emitDelta != "" {
+			a.emitEvent(agent.Event{
+				Type:      agent.EventMessageUpdate,
+				DeltaKind: kind,
+				Delta:     emitDelta,
+			})
+		}
 	}
 	for _, img := range images {
 		a.blocks = append(a.blocks, img)
@@ -382,6 +431,22 @@ func (a *acpEvents) flushSegment() {
 	if !a.open {
 		return
 	}
+	if a.redactor != nil {
+		if tail := a.thoughtFilter.Flush(); tail != "" {
+			a.emitEvent(agent.Event{
+				Type:      agent.EventMessageUpdate,
+				DeltaKind: "thinking",
+				Delta:     tail,
+			})
+		}
+		if tail := a.textFilter.Flush(); tail != "" {
+			a.emitEvent(agent.Event{
+				Type:      agent.EventMessageUpdate,
+				DeltaKind: "text",
+				Delta:     tail,
+			})
+		}
+	}
 	a.open = false
 	a.messageID = ""
 	a.lastKind = ""
@@ -389,6 +454,12 @@ func (a *acpEvents) flushSegment() {
 	a.blocks = nil
 	if len(blocks) == 0 {
 		return
+	}
+	if a.redactor != nil {
+		for i := range blocks {
+			blocks[i].Text = a.redactText(blocks[i].Text)
+			blocks[i].Thinking = a.redactText(blocks[i].Thinking)
+		}
 	}
 	msg := a.buildMessage(blocks)
 	a.all = append(a.all, blocks...)
@@ -411,7 +482,7 @@ func (a *acpEvents) handlePlan(entries []acpPlanEntry) {
 	}
 	todos := make([]map[string]any, 0, len(entries))
 	for _, entry := range entries {
-		content := strings.TrimSpace(entry.Content)
+		content := strings.TrimSpace(a.redactText(entry.Content))
 		if content == "" {
 			continue
 		}
@@ -486,6 +557,7 @@ func (a *acpEvents) handleTool(p *acpUpdateParams) {
 			rawInput:  acpCleanRawJSON(u.RawInput),
 		}
 		st.name, st.args = acpResolveToolCall(st.rawName, st.title, st.kind, st.rawInput, st.locations, "")
+		st.args = a.redactJSON(st.args)
 		a.tools[id] = st
 		a.order = append(a.order, id)
 
@@ -521,6 +593,7 @@ func (a *acpEvents) handleTool(p *acpUpdateParams) {
 			st.rawInput = rawIn
 		}
 		st.name, st.args = acpResolveToolCall(st.rawName, st.title, st.kind, st.rawInput, st.locations, st.diffPath)
+		st.args = a.redactJSON(st.args)
 		metaChanged = st.name != prevName || string(st.args) != prevArgs
 	}
 
@@ -528,19 +601,20 @@ func (a *acpEvents) handleTool(p *acpUpdateParams) {
 	parsedRes, hasRes := acpToolResult(u.Content, u.RawOutput)
 	if hasRes {
 		// ACP tool content replaces the previous content wholesale.
-		st.result.Output = parsedRes.output
-		st.result.Diff = parsedRes.diff
+		st.result.Output = a.redactText(parsedRes.output)
+		st.result.Diff = a.redactText(parsedRes.diff)
 		st.result.Additions = parsedRes.additions
 		st.result.Deletions = parsedRes.deletions
 		st.result.ExtraBlocks = parsedRes.images
 		if parsedRes.diffPath != "" {
 			st.diffPath = parsedRes.diffPath
 			st.name, st.args = acpResolveToolCall(st.rawName, st.title, st.kind, st.rawInput, st.locations, st.diffPath)
+			st.args = a.redactJSON(st.args)
 		}
 	}
 
 	if !terminal && (hasRes || metaChanged) {
-		res := st.result
+		res := a.redactToolResult(st.result)
 		a.emitEvent(agent.Event{
 			Type:       agent.EventToolExecutionUpdate,
 			ToolCallID: st.id,
@@ -554,12 +628,13 @@ func (a *acpEvents) handleTool(p *acpUpdateParams) {
 		st.result.IsError = u.Status == "failed"
 		if !st.result.IsError && st.result.Diff == "" && (st.name == "edit" || st.name == "write") {
 			if diff, adds, dels := acpSynthesizeDiffFromArgs(st.name, st.rawInput, st.args); diff != "" {
-				st.result.Diff = diff
+				st.result.Diff = a.redactText(diff)
 				st.result.Additions = adds
 				st.result.Deletions = dels
 			}
 		}
 		acpCapToolResult(st.name, st.args, &st.result)
+		st.result = a.redactToolResult(st.result)
 		if st.name == "todo_write" {
 			if todos := acpExtractNormalizedTodos(st.args); len(todos) > 0 {
 				if st.result.Metadata == nil {

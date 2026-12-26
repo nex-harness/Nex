@@ -467,3 +467,40 @@ func TestCommandEnvIsAllowlisted(t *testing.T) {
 		t.Errorf("fixed env = %v", seen)
 	}
 }
+
+func TestCommandWithCustomAndEnvOverlaysExtraEnv(t *testing.T) {
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "agy")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("HOME", dir)
+
+	cmd, err := commandWithCustomAndEnv("agy", "", dir, map[string]string{
+		"GITHUB_TOKEN":                "ghp_example123",
+		"TERM":                        "xterm-256color",
+		"AGY_CLI_DISABLE_AUTO_UPDATE": "false",
+		"BAD=KEY":                     "ignored",
+	})
+	if err != nil {
+		t.Fatalf("commandWithCustomAndEnv: %v", err)
+	}
+	seen := map[string]string{}
+	for _, kv := range cmd.Env {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			t.Fatalf("malformed env entry %q", kv)
+		}
+		seen[k] = v
+	}
+	if seen["GITHUB_TOKEN"] != "ghp_example123" {
+		t.Fatalf("GITHUB_TOKEN = %q, want ghp_example123", seen["GITHUB_TOKEN"])
+	}
+	if seen["TERM"] != "dumb" || seen["AGY_CLI_DISABLE_AUTO_UPDATE"] != "true" {
+		t.Fatalf("protected transport env vars must not be overridden: TERM=%q AGY=%q", seen["TERM"], seen["AGY_CLI_DISABLE_AUTO_UPDATE"])
+	}
+	if _, ok := seen["BAD=KEY"]; ok {
+		t.Fatal("invalid env key must be ignored")
+	}
+}

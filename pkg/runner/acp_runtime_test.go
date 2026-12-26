@@ -850,3 +850,145 @@ func TestACPRuntimeReanchorsWhenWorktreeDeleted(t *testing.T) {
 		t.Fatalf("expected fail-closed error switching to another live dir, got %v", err)
 	}
 }
+
+func TestACPRuntimeEnvInjectionRedactionAndSkillsContext(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	ws := t.TempDir()
+	skillDir := filepath.Join(ws, ".nex", "skills", "release-helper")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: release-helper\ndescription: Helps cut releases\n---\nSteps"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	scriptPath := filepath.Join(t.TempDir(), "fake-env-acp.py")
+	script := `#!/usr/bin/env python3
+import json, os, sys
+log_path = os.path.join(os.getcwd(), "prompts.jsonl")
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0", "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentInfo": {"name": "fake-env", "version": "1.0"},
+                "agentCapabilities": {
+                    "loadSession": True,
+                    "mcpCapabilities": {"http": False},
+                    "sessionCapabilities": {"resume": {}},
+                },
+            }
+        }) + "\n")
+    elif method in ("session/new", "session/resume"):
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "env-sess-1"}}) + "\n")
+    elif method == "session/prompt":
+        with open(log_path, "a") as fh:
+            fh.write(json.dumps(params.get("prompt") or []) + "\n")
+        val = os.environ.get("MY_VAULT_SECRET", "MISSING")
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "env-sess-1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "echo=" + val},
+                }
+            }
+        }) + "\n")
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}) + "\n")
+    sys.stdout.flush()
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := NewNode(Config{RunnerID: "run_env", DataDir: t.TempDir(), WorkspaceDefault: ws})
+	if err != nil {
+		t.Fatalf("NewNode: %v", err)
+	}
+	defer n.store.Close()
+
+	ctx := context.Background()
+	secretVal := "super_secret_token_999"
+	if _, err := n.store.UpsertCredential(ctx, store.CredentialRecord{
+		ID:          "cred_acp_env",
+		Name:        "ACP Env",
+		StorageMode: "server_synced",
+		Scope:       "global",
+		UsagePolicy: "all",
+		Enabled:     true,
+		Entries: []store.CredentialEntry{
+			{Key: "MY_VAULT_SECRET", Value: secretVal},
+		},
+	}); err != nil {
+		t.Fatalf("UpsertCredential: %v", err)
+	}
+	n.syncACPAgents(ctx, []acp.Config{{
+		RunnerID: "run_env",
+		AgentID:  "custom-env",
+		Command:  py + " " + scriptPath,
+		Enabled:  true,
+		Tools:    []string{"env", "skills"},
+	}})
+
+	// Turn 1: should inject env into child process, redact echoed secret, and include context reminder.
+	reply1, err := n.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID:     "sess_acp_env",
+		ProviderID:    "acp:custom-env",
+		ModelID:       "default",
+		WorkspacePath: ws,
+		Text:          "first turn",
+	}, "chat", true)
+	if err != nil {
+		t.Fatalf("turn 1 failed: %v", err)
+	}
+	if reply1 == nil || strings.Contains(reply1.PlainText(), secretVal) {
+		t.Fatalf("turn 1 leaked secret in reply: %+v", reply1)
+	}
+	if !strings.Contains(reply1.PlainText(), "***[REDACTED:MY_VAULT_SECRET]***") {
+		t.Fatalf("expected injected secret to be echoed and redacted, got %q", reply1.PlainText())
+	}
+
+	// Turn 2: unchanged context must NOT re-inject the context reminder.
+	if _, err := n.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID:     "sess_acp_env",
+		ProviderID:    "acp:custom-env",
+		ModelID:       "default",
+		WorkspacePath: ws,
+		Text:          "second turn",
+	}, "chat", true); err != nil {
+		t.Fatalf("turn 2 failed: %v", err)
+	}
+
+	rawLog, err := os.ReadFile(filepath.Join(ws, "prompts.jsonl"))
+	if err != nil {
+		t.Fatalf("read prompts.jsonl: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawLog)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 logged prompt turns, got %d:\n%s", len(lines), string(rawLog))
+	}
+	if !strings.Contains(lines[0], "MY_VAULT_SECRET") || !strings.Contains(lines[0], "release-helper") {
+		t.Fatalf("turn 1 prompt missing env/skills reminder: %s", lines[0])
+	}
+	if strings.Contains(lines[0], secretVal) {
+		t.Fatalf("turn 1 prompt reminder must never contain secret plaintext: %s", lines[0])
+	}
+	if strings.Contains(lines[1], "Nex workspace context") {
+		t.Fatalf("turn 2 prompt should not repeat unchanged context reminder: %s", lines[1])
+	}
+}
