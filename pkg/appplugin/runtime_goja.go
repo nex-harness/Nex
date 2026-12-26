@@ -13,6 +13,7 @@ import (
 
 	"github.com/dop251/goja"
 	"github.com/evanw/esbuild/pkg/api"
+	"github.com/nex-harness/nex/pkg/store"
 )
 
 // NotifyMessage describes an event delivered to enabled "notify.channel" plugins.
@@ -83,7 +84,11 @@ func toStringMap(val any) map[string]string {
 }
 
 func (h *Host) execBackendFn(ctx context.Context, pluginID, fnName string, args ...any) (any, error) {
-	found, res, err := h.execBackendFnOptional(ctx, pluginID, fnName, args...)
+	return h.execBackendFnWithTimeout(ctx, pluginID, 30*time.Second, fnName, args...)
+}
+
+func (h *Host) execBackendFnWithTimeout(ctx context.Context, pluginID string, timeout time.Duration, fnName string, args ...any) (any, error) {
+	found, res, err := h.execBackendFnOptionalWithTimeout(ctx, pluginID, timeout, fnName, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -94,6 +99,13 @@ func (h *Host) execBackendFn(ctx context.Context, pluginID, fnName string, args 
 }
 
 func (h *Host) execBackendFnOptional(ctx context.Context, pluginID, fnName string, args ...any) (bool, any, error) {
+	return h.execBackendFnOptionalWithTimeout(ctx, pluginID, 30*time.Second, fnName, args...)
+}
+
+func (h *Host) execBackendFnOptionalWithTimeout(ctx context.Context, pluginID string, timeout time.Duration, fnName string, args ...any) (bool, any, error) {
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
 	lk := h.getPluginMutex(pluginID)
 	lk.Lock()
 	defer lk.Unlock()
@@ -127,7 +139,7 @@ func (h *Host) execBackendFnOptional(ctx context.Context, pluginID, fnName strin
 	vm := goja.New()
 	vm.SetFieldNameMapper(goja.TagFieldNameMapper("json", true))
 
-	timer := time.AfterFunc(30*time.Second, func() {
+	timer := time.AfterFunc(timeout, func() {
 		vm.Interrupt("appplugin execution timeout")
 	})
 	defer timer.Stop()
@@ -290,6 +302,261 @@ func (h *Host) execBackendFnOptional(ctx context.Context, pluginID, fnName strin
 		return res
 	})
 	_ = nexObj.Set("http", httpObj)
+
+	// Media download primitive (streams binary straight to disk without copying into JS heap).
+	mediaObj := vm.NewObject()
+	_ = mediaObj.Set("downloadToTemp", func(rawReq any, fallbackName, fallbackMime string) *ChannelMediaInfo {
+		res, mErr := h.DownloadChannelMedia(ctx, m, parseHTTPReq(rawReq), fallbackName, fallbackMime)
+		if mErr != nil {
+			throwJS(mErr)
+		}
+		return res
+	})
+	_ = nexObj.Set("media", mediaObj)
+
+	// Go-hosted debounce timers (nex.timers.debounce / cancel).
+	timersObj := vm.NewObject()
+	_ = timersObj.Set("debounce", func(key string, delayMS int, payload any) {
+		if tErr := h.DebounceTimer(m, key, delayMS, payload); tErr != nil {
+			throwJS(tErr)
+		}
+	})
+	_ = timersObj.Set("cancel", func(key string) bool {
+		return h.CancelTimer(m.ID, key)
+	})
+	_ = nexObj.Set("timers", timersObj)
+
+	// Notification dispatch primitive (gated by notify:dispatch).
+	_ = nexObj.Set("notify", func(rawMsg any) {
+		if !m.HasPermission("notify:dispatch") {
+			throwJS(fmt.Errorf("plugin %q lacks permission notify:dispatch", m.ID))
+		}
+		var nMsg NotifyMessage
+		if b, mErr := json.Marshal(rawMsg); mErr == nil {
+			_ = json.Unmarshal(b, &nMsg)
+		}
+		if strings.TrimSpace(nMsg.Kind) == "" {
+			nMsg.Kind = "plugin:" + m.ID
+		}
+		h.DispatchNotificationAsync(nMsg)
+	})
+
+	// Session orchestration primitives (gated by sessions:drive).
+	sessionsObj := vm.NewObject()
+	requireSessionBridge := func() HostBridge {
+		if !m.HasPermission("sessions:drive") {
+			throwJS(fmt.Errorf("plugin %q lacks permission sessions:drive", m.ID))
+		}
+		b := h.getBridge()
+		if b == nil {
+			throwJS(errors.New("appplugin: session orchestration bridge is unavailable"))
+		}
+		return b
+	}
+	_ = sessionsObj.Set("findOrCreate", func(rawReq any) map[string]any {
+		b := requireSessionBridge()
+		var req PluginSessionCreateReq
+		if jb, mErr := json.Marshal(rawReq); mErr == nil {
+			_ = json.Unmarshal(jb, &req)
+		}
+		res, sErr := b.FindOrCreatePluginSession(ctx, m.ID, req)
+		if sErr != nil {
+			throwJS(sErr)
+		}
+		return res
+	})
+	_ = sessionsObj.Set("get", func(sessionID string) map[string]any {
+		b := requireSessionBridge()
+		res, sErr := b.GetPluginSession(ctx, m.ID, sessionID)
+		if sErr != nil {
+			throwJS(sErr)
+		}
+		return res
+	})
+	_ = sessionsObj.Set("list", func(rawFilter any) []map[string]any {
+		b := requireSessionBridge()
+		fm := toMap(rawFilter)
+		limit := 0
+		if lv, ok := fm["limit"]; ok {
+			switch n := lv.(type) {
+			case float64:
+				limit = int(n)
+			case int64:
+				limit = int(n)
+			case int:
+				limit = n
+			}
+		}
+		res, sErr := b.ListPluginSessions(ctx, m.ID, stringOrEmpty(fm["externalKeyPrefix"]), stringOrEmpty(fm["status"]), limit)
+		if sErr != nil {
+			throwJS(sErr)
+		}
+		return res
+	})
+	_ = sessionsObj.Set("update", func(sessionID string, rawPatch any) map[string]any {
+		b := requireSessionBridge()
+		var patch PluginSessionUpdateReq
+		if jb, mErr := json.Marshal(rawPatch); mErr == nil {
+			_ = json.Unmarshal(jb, &patch)
+		}
+		res, sErr := b.UpdatePluginSession(ctx, m.ID, sessionID, patch)
+		if sErr != nil {
+			throwJS(sErr)
+		}
+		return res
+	})
+	_ = sessionsObj.Set("sendPrompt", func(sessionID string, rawReq any) map[string]any {
+		b := requireSessionBridge()
+		var req PluginSendPromptReq
+		if jb, mErr := json.Marshal(rawReq); mErr == nil {
+			_ = json.Unmarshal(jb, &req)
+		}
+		res, sErr := b.SendPluginPrompt(ctx, m.ID, sessionID, req)
+		if sErr != nil {
+			throwJS(sErr)
+		}
+		return res
+	})
+	_ = sessionsObj.Set("appendContext", func(sessionID string, rawReq any) map[string]any {
+		b := requireSessionBridge()
+		var req PluginAppendContextReq
+		if jb, mErr := json.Marshal(rawReq); mErr == nil {
+			_ = json.Unmarshal(jb, &req)
+		}
+		res, sErr := b.AppendPluginContext(ctx, m.ID, sessionID, req)
+		if sErr != nil {
+			throwJS(sErr)
+		}
+		return res
+	})
+	_ = sessionsObj.Set("abort", func(sessionID string, clearQueue bool) bool {
+		b := requireSessionBridge()
+		ok, sErr := b.AbortPluginSession(ctx, m.ID, sessionID, clearQueue)
+		if sErr != nil {
+			throwJS(sErr)
+		}
+		return ok
+	})
+	_ = nexObj.Set("sessions", sessionsObj)
+
+	// Cron primitives: native Cron management + lightweight Server-side onCron triggers (gated by cron:manage).
+	cronObj := vm.NewObject()
+	requireCronBridge := func() HostBridge {
+		if !m.HasPermission("cron:manage") {
+			throwJS(fmt.Errorf("plugin %q lacks permission cron:manage", m.ID))
+		}
+		b := h.getBridge()
+		if b == nil {
+			throwJS(errors.New("appplugin: cron management bridge is unavailable"))
+		}
+		return b
+	}
+	_ = cronObj.Set("list", func() []store.CronJobRecord {
+		b := requireCronBridge()
+		res, cErr := b.ListPluginCronJobs(ctx, m.ID)
+		if cErr != nil {
+			throwJS(cErr)
+		}
+		return res
+	})
+	_ = cronObj.Set("upsert", func(rawJob any) store.CronJobRecord {
+		b := requireCronBridge()
+		var job store.CronJobRecord
+		if jb, mErr := json.Marshal(rawJob); mErr == nil {
+			_ = json.Unmarshal(jb, &job)
+		}
+		res, cErr := b.UpsertPluginCronJob(ctx, m.ID, job)
+		if cErr != nil {
+			throwJS(cErr)
+		}
+		return res
+	})
+	_ = cronObj.Set("delete", func(jobID string) bool {
+		b := requireCronBridge()
+		if cErr := b.DeletePluginCronJob(ctx, m.ID, jobID); cErr != nil {
+			throwJS(cErr)
+		}
+		return true
+	})
+	_ = cronObj.Set("runNow", func(jobID string) bool {
+		b := requireCronBridge()
+		if cErr := b.RunPluginCronJobNow(ctx, m.ID, jobID); cErr != nil {
+			throwJS(cErr)
+		}
+		return true
+	})
+	_ = cronObj.Set("listLocal", func() []LocalCronSpec {
+		res, cErr := h.loadLocalCrons(ctx, m)
+		if cErr != nil {
+			throwJS(cErr)
+		}
+		return res
+	})
+	_ = cronObj.Set("upsertLocal", func(rawSpec any) LocalCronSpec {
+		var spec LocalCronSpec
+		spec.Enabled = true
+		if jb, mErr := json.Marshal(rawSpec); mErr == nil {
+			_ = json.Unmarshal(jb, &spec)
+		}
+		res, cErr := h.UpsertLocalCron(ctx, m, spec)
+		if cErr != nil {
+			throwJS(cErr)
+		}
+		return res
+	})
+	_ = cronObj.Set("deleteLocal", func(key string) bool {
+		if cErr := h.DeleteLocalCron(ctx, m, key); cErr != nil {
+			throwJS(cErr)
+		}
+		return true
+	})
+	_ = nexObj.Set("cron", cronObj)
+
+	// Read-only Host metadata primitives (gated by host:metadata).
+	hostObj := vm.NewObject()
+	requireHostBridge := func() HostBridge {
+		if !m.HasPermission("host:metadata") {
+			throwJS(fmt.Errorf("plugin %q lacks permission host:metadata", m.ID))
+		}
+		b := h.getBridge()
+		if b == nil {
+			throwJS(errors.New("appplugin: host metadata bridge is unavailable"))
+		}
+		return b
+	}
+	_ = hostObj.Set("listRunners", func() []map[string]any {
+		b := requireHostBridge()
+		res, hErr := b.ListHostRunners(ctx)
+		if hErr != nil {
+			throwJS(hErr)
+		}
+		return res
+	})
+	_ = hostObj.Set("listModels", func() map[string]any {
+		b := requireHostBridge()
+		res, hErr := b.ListHostModels(ctx)
+		if hErr != nil {
+			throwJS(hErr)
+		}
+		return res
+	})
+	_ = hostObj.Set("listProfiles", func() []map[string]any {
+		b := requireHostBridge()
+		res, hErr := b.ListHostProfiles(ctx)
+		if hErr != nil {
+			throwJS(hErr)
+		}
+		return res
+	})
+	_ = hostObj.Set("browseDirs", func(runnerID, dirPath string, includeHidden bool) map[string]any {
+		b := requireHostBridge()
+		res, hErr := b.BrowseHostDirs(ctx, runnerID, dirPath, includeHidden)
+		if hErr != nil {
+			throwJS(hErr)
+		}
+		return res
+	})
+	_ = nexObj.Set("host", hostObj)
 
 	_ = vm.Set("nex", nexObj)
 
@@ -575,6 +842,81 @@ func (h *Host) HandleUIRPC(ctx context.Context, pluginID, method string, params 
 			return nil, fmt.Errorf("appplugin: plugin %q lacks capability permission to invoke %q", m.ID, targetID)
 		}
 		return h.InvokeAction(ctx, targetID, action, payload)
+
+	case "host.listRunners":
+		if !m.HasPermission("host:metadata") {
+			return nil, fmt.Errorf("appplugin: plugin %q lacks permission host:metadata", m.ID)
+		}
+		b := h.getBridge()
+		if b == nil {
+			return nil, errors.New("appplugin: host metadata bridge is unavailable")
+		}
+		return b.ListHostRunners(ctx)
+
+	case "host.listModels":
+		if !m.HasPermission("host:metadata") {
+			return nil, fmt.Errorf("appplugin: plugin %q lacks permission host:metadata", m.ID)
+		}
+		b := h.getBridge()
+		if b == nil {
+			return nil, errors.New("appplugin: host metadata bridge is unavailable")
+		}
+		return b.ListHostModels(ctx)
+
+	case "host.listProfiles":
+		if !m.HasPermission("host:metadata") {
+			return nil, fmt.Errorf("appplugin: plugin %q lacks permission host:metadata", m.ID)
+		}
+		b := h.getBridge()
+		if b == nil {
+			return nil, errors.New("appplugin: host metadata bridge is unavailable")
+		}
+		return b.ListHostProfiles(ctx)
+
+	case "host.browseDirs":
+		if !m.HasPermission("host:metadata") {
+			return nil, fmt.Errorf("appplugin: plugin %q lacks permission host:metadata", m.ID)
+		}
+		b := h.getBridge()
+		if b == nil {
+			return nil, errors.New("appplugin: host metadata bridge is unavailable")
+		}
+		incHidden, _ := params["include_hidden"].(bool)
+		return b.BrowseHostDirs(ctx, stringOrEmpty(params["runner_id"]), stringOrEmpty(params["path"]), incHidden)
+
+	case "sessions.list":
+		if !m.HasPermission("sessions:drive") {
+			return nil, fmt.Errorf("appplugin: plugin %q lacks permission sessions:drive", m.ID)
+		}
+		b := h.getBridge()
+		if b == nil {
+			return nil, errors.New("appplugin: session orchestration bridge is unavailable")
+		}
+		limit := 0
+		if lv, ok := params["limit"].(float64); ok {
+			limit = int(lv)
+		}
+		return b.ListPluginSessions(ctx, m.ID, stringOrEmpty(params["external_key_prefix"]), stringOrEmpty(params["status"]), limit)
+
+	case "sessions.get":
+		if !m.HasPermission("sessions:drive") {
+			return nil, fmt.Errorf("appplugin: plugin %q lacks permission sessions:drive", m.ID)
+		}
+		b := h.getBridge()
+		if b == nil {
+			return nil, errors.New("appplugin: session orchestration bridge is unavailable")
+		}
+		return b.GetPluginSession(ctx, m.ID, stringOrEmpty(params["session_id"]))
+
+	case "cron.list":
+		if !m.HasPermission("cron:manage") {
+			return nil, fmt.Errorf("appplugin: plugin %q lacks permission cron:manage", m.ID)
+		}
+		b := h.getBridge()
+		if b == nil {
+			return nil, errors.New("appplugin: cron management bridge is unavailable")
+		}
+		return b.ListPluginCronJobs(ctx, m.ID)
 
 	default:
 		return nil, fmt.Errorf("appplugin: unknown rpc method %q", method)

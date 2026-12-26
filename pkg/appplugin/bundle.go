@@ -88,5 +88,18 @@ func (h *Host) BuildRunnerBundle(ctx context.Context, pluginID string) (*protoco
 		})
 	}
 
+	for _, st := range m.ServerTools {
+		bundle.ServerTools = append(bundle.ServerTools, protocol.PluginServerToolSync{
+			CanonicalName: CanonicalServerToolName(rec.ID, st.Name),
+			PluginID:      rec.ID,
+			ToolName:      st.Name,
+			Description:   st.Description,
+			InputSchema:   st.InputSchema,
+			ReadOnly:      st.ReadOnly,
+			TimeoutMS:     st.TimeoutMS,
+			Keywords:      st.Keywords,
+		})
+	}
+
 	return bundle, nil
 }

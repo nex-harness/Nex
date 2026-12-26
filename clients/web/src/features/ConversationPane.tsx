@@ -4732,7 +4732,27 @@ function CompactionDivider({
   );
 }
 
-function PluginStatusDivider({ item }: { item: ChatTurnItem }) {
+function PluginStatusDivider({ item, locale }: { item: ChatTurnItem; locale: LocaleCode }) {
+  if (item.externalContext) {
+    const ext = item.externalContext;
+    return (
+      <div data-testid="external-context-sync-card" className="my-2 w-full">
+        <div className="rounded-xl border border-border/80 bg-surface/70 px-3.5 py-2 text-ui-xs text-foreground-subtle">
+          <div className="mb-1 flex items-center justify-between gap-2 text-foreground-subtlest">
+            <span className="font-medium">
+              {formatMsg(locale, 'chat.externalContextSync', { sender: ext.sender })}
+            </span>
+            {ext.sourcePluginId && (
+              <span className="font-mono text-[10px] opacity-80">{ext.sourcePluginId}</span>
+            )}
+          </div>
+          <p className="whitespace-pre-wrap break-words text-ui-xs leading-relaxed text-foreground-subtle">
+            {ext.text}
+          </p>
+        </div>
+      </div>
+    );
+  }
   const ps = item.pluginStatus;
   if (!ps) return null;
   const isError = /error|fail/i.test(ps.badge);
@@ -5033,7 +5053,7 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
       ) : item.role === 'goal' ? (
         <GoalDivider item={item} locale={locale} />
       ) : item.role === 'plugin' ? (
-        <PluginStatusDivider item={item} />
+        <PluginStatusDivider item={item} locale={locale} />
       ) : item.role === 'background' ? (
         <BackgroundNoticeDivider item={item} locale={locale} />
       ) : (

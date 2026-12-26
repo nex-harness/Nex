@@ -305,6 +305,12 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 		if sess.ProjectPath == "" && projPath != "" {
 			sess.ProjectPath = projPath
 		}
+		if sess.SourcePluginID == "" && strings.TrimSpace(p.SourcePluginID) != "" {
+			sess.SourcePluginID = strings.TrimSpace(p.SourcePluginID)
+		}
+		if sess.ExternalKey == "" && strings.TrimSpace(p.ExternalKey) != "" {
+			sess.ExternalKey = strings.TrimSpace(p.ExternalKey)
+		}
 	} else {
 		title, _ := buildUserTurnText(p.Text)
 		wtID := strings.TrimSpace(p.WorktreeID)
@@ -330,6 +336,8 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 			WorktreeID:       wtID,
 			ProjectPath:      projPath,
 			AgentProfileSlug: p.AgentProfileSlug,
+			SourcePluginID:   strings.TrimSpace(p.SourcePluginID),
+			ExternalKey:      strings.TrimSpace(p.ExternalKey),
 		}
 	}
 	if p.PermissionMode == string(agent.PermissionReadOnly) || p.PermissionMode == string(agent.PermissionPlan) {

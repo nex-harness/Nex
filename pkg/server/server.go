@@ -191,6 +191,7 @@ type Server struct {
 	teamSweepStop      chan struct{}
 	appPluginHost      *appplugin.Host
 	appPluginSchedStop chan struct{}
+	pluginOrch         *pluginPromptQueueState
 	channelHub         *channel.Hub
 	sessionSubMu       sync.RWMutex
 	sessionSubs        map[string]func(sessionID string, ev store.SessionEvent)
@@ -439,6 +440,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.channelHub = channel.NewHub(cfg.Store, s.appPluginHost, s, channelHC)
 	_ = s.channelHub.Start(ctx)
+	s.initPluginOrchestration(ctx)
 
 	s.registerRoutes()
 
@@ -488,6 +490,9 @@ func (s *Server) Close() error {
 	}
 	if s.channelHub != nil {
 		s.channelHub.Close()
+	}
+	if s.appPluginHost != nil {
+		s.appPluginHost.Close()
 	}
 	if s.appPluginSchedStop != nil {
 		select {
@@ -708,7 +713,7 @@ func (s *Server) buildConfigSnapshot(ctx context.Context, runnerID string) (*pro
 		man, pErr := appplugin.ParseManifest(ap.ManifestJSON)
 		hasRunnerTarget := sliceContainsFold(ap.Targets, appplugin.TargetRunner)
 		if !hasRunnerTarget && pErr == nil {
-			hasRunnerTarget = man.HasTarget(appplugin.TargetRunner)
+			hasRunnerTarget = man.HasTarget(appplugin.TargetRunner) || len(man.ServerTools) > 0
 		}
 		if !hasRunnerTarget || !appPluginAllowed(ap) {
 			continue

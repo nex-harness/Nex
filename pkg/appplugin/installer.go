@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nex-harness/nex/pkg/store"
+	"github.com/robfig/cron/v3"
 )
 
 // Host manages installed Nex App Plugins, lifecycle, sandboxed primitives, and JS execution.
@@ -27,6 +28,20 @@ type Host struct {
 	pluginMu      map[string]*sync.Mutex
 	compiledMu    sync.RWMutex
 	compiledCache map[string]compiledScriptEntry
+
+	bridgeMu sync.RWMutex
+	bridge   HostBridge
+
+	timerMu  sync.Mutex
+	timerSeq uint64
+	timers   map[string]map[string]*debounceTimerEntry
+
+	triggerSyncMu sync.Mutex
+	triggerMu     sync.Mutex
+	eventTriggers map[string]*runningEventTrigger
+
+	cronMu    sync.Mutex
+	cronSched *cron.Cron
 }
 
 type compiledScriptEntry struct {

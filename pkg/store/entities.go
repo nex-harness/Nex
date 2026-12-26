@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -357,6 +358,9 @@ type SessionRecord struct {
 	ThinkingEffort      string `json:"thinking_effort,omitempty"`
 	PermissionMode      string `json:"permission_mode"`
 	AcpMode             string `json:"acp_mode,omitempty"`
+	SourcePluginID      string `json:"source_plugin_id,omitempty"`
+	ExternalKey         string `json:"external_key,omitempty"`
+	SidebarVisibility   string `json:"sidebar_visibility,omitempty"`
 	Status              string `json:"status"`
 	LatestContextTokens int    `json:"latest_context_tokens"`
 	ContextWindowLimit  int    `json:"context_window_limit"`
@@ -364,6 +368,29 @@ type SessionRecord struct {
 	CreatedAt           int64  `json:"created_at"`
 	UpdatedAt           int64  `json:"updated_at"`
 	LastActiveAt        int64  `json:"last_active_at"`
+}
+
+// PendingContextEntry represents an external context message queued for silent delivery
+// on the next prompt turn (for cross-Runner and ACP session continuity).
+type PendingContextEntry struct {
+	ID             int64  `json:"id"`
+	SessionID      string `json:"session_id"`
+	SourcePluginID string `json:"source_plugin_id,omitempty"`
+	Sender         string `json:"sender,omitempty"`
+	Content        string `json:"content"`
+	CreatedAt      int64  `json:"created_at"`
+	ConsumedAt     int64  `json:"consumed_at,omitempty"`
+}
+
+func NormalizeSidebarVisibility(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "attention_only":
+		return "attention_only"
+	case "hidden":
+		return "hidden"
+	default:
+		return "default"
+	}
 }
 
 func (s *Store) CreateOrUpdateSession(ctx context.Context, sess SessionRecord) (SessionRecord, error) {
@@ -379,6 +406,11 @@ func (s *Store) CreateOrUpdateSession(ctx context.Context, sess SessionRecord) (
 	}
 	if sess.Status == "" {
 		sess.Status = "idle"
+	}
+	if sess.SidebarVisibility == "" {
+		sess.SidebarVisibility = "default"
+	} else {
+		sess.SidebarVisibility = NormalizeSidebarVisibility(sess.SidebarVisibility)
 	}
 	if sess.ContextWindowLimit <= 0 {
 		sess.ContextWindowLimit = 200000
@@ -396,9 +428,10 @@ func (s *Store) CreateOrUpdateSession(ctx context.Context, sess SessionRecord) (
 	_, err := s.mainDB.ExecContext(ctx, `
 		INSERT INTO sessions (
 			id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path, worktree_id, project_path,
-			agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode, status,
+			agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode,
+			source_plugin_id, external_key, sidebar_visibility, status,
 			latest_context_tokens, context_window_limit, created_at, updated_at, last_active_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			parent_session_id=CASE WHEN sessions.parent_session_id = '' AND excluded.parent_session_id != '' THEN excluded.parent_session_id ELSE sessions.parent_session_id END,
 			parent_tool_call_id=CASE WHEN sessions.parent_tool_call_id = '' AND excluded.parent_tool_call_id != '' THEN excluded.parent_tool_call_id ELSE sessions.parent_tool_call_id END,
@@ -413,11 +446,15 @@ func (s *Store) CreateOrUpdateSession(ctx context.Context, sess SessionRecord) (
 			thinking_effort=CASE WHEN excluded.thinking_effort != '' THEN excluded.thinking_effort ELSE sessions.thinking_effort END,
 			permission_mode=excluded.permission_mode,
 			acp_mode=excluded.acp_mode,
+			source_plugin_id=CASE WHEN sessions.source_plugin_id = '' AND excluded.source_plugin_id != '' THEN excluded.source_plugin_id ELSE sessions.source_plugin_id END,
+			external_key=CASE WHEN sessions.external_key = '' AND excluded.external_key != '' THEN excluded.external_key ELSE sessions.external_key END,
+			sidebar_visibility=CASE WHEN excluded.sidebar_visibility != '' AND excluded.sidebar_visibility != 'default' THEN excluded.sidebar_visibility ELSE sessions.sidebar_visibility END,
 			latest_context_tokens=CASE WHEN excluded.latest_context_tokens > 0 THEN excluded.latest_context_tokens ELSE sessions.latest_context_tokens END,
 			context_window_limit=CASE WHEN excluded.context_window_limit > 0 THEN excluded.context_window_limit ELSE sessions.context_window_limit END,
 			updated_at=excluded.updated_at, last_active_at=excluded.last_active_at
 	`, sess.ID, sess.RunnerID, sess.ParentSessionID, sess.ParentToolCallID, sess.Depth, sess.Title, sess.WorkspacePath, sess.WorktreeID, sess.ProjectPath,
-		sess.AgentProfileSlug, sess.ModelID, sess.ProviderID, sess.ThinkingEffort, sess.PermissionMode, sess.AcpMode, sess.Status,
+		sess.AgentProfileSlug, sess.ModelID, sess.ProviderID, sess.ThinkingEffort, sess.PermissionMode, sess.AcpMode,
+		sess.SourcePluginID, sess.ExternalKey, sess.SidebarVisibility, sess.Status,
 		sess.LatestContextTokens, sess.ContextWindowLimit, sess.CreatedAt, sess.UpdatedAt, sess.LastActiveAt)
 	return sess, err
 }
@@ -425,10 +462,172 @@ func (s *Store) CreateOrUpdateSession(ctx context.Context, sess SessionRecord) (
 func (s *Store) GetSession(ctx context.Context, id string) (*SessionRecord, error) {
 	return scanSessionRow(s.mainDB.QueryRowContext(ctx, `
 		SELECT id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path, worktree_id, project_path,
-		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode, status,
+		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode,
+		       source_plugin_id, external_key, sidebar_visibility, status,
 		       latest_context_tokens, context_window_limit, created_at, updated_at, last_active_at
 		FROM sessions WHERE id = ?
 	`, id))
+}
+
+// FindSessionByExternalKey looks up an active session bound to (sourcePluginID, externalKey).
+func (s *Store) FindSessionByExternalKey(ctx context.Context, sourcePluginID, externalKey string) (*SessionRecord, error) {
+	pid := strings.TrimSpace(sourcePluginID)
+	ext := strings.TrimSpace(externalKey)
+	if pid == "" || ext == "" {
+		return nil, sql.ErrNoRows
+	}
+	return scanSessionRow(s.mainDB.QueryRowContext(ctx, `
+		SELECT id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path, worktree_id, project_path,
+		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode,
+		       source_plugin_id, external_key, sidebar_visibility, status,
+		       latest_context_tokens, context_window_limit, created_at, updated_at, last_active_at
+		FROM sessions WHERE source_plugin_id = ? AND external_key = ?
+	`, pid, ext))
+}
+
+// FindOrCreatePluginSession atomically resolves or creates a 1:1 session bound to (source_plugin_id, external_key).
+func (s *Store) FindOrCreatePluginSession(ctx context.Context, sess SessionRecord) (SessionRecord, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	pid := strings.TrimSpace(sess.SourcePluginID)
+	ext := strings.TrimSpace(sess.ExternalKey)
+	if pid == "" || ext == "" {
+		return SessionRecord{}, false, errors.New("store: source_plugin_id and external_key are required")
+	}
+	if existing, err := s.FindSessionByExternalKey(ctx, pid, ext); err == nil && existing != nil {
+		return *existing, false, nil
+	}
+	sess.SourcePluginID = pid
+	sess.ExternalKey = ext
+	if strings.TrimSpace(sess.SidebarVisibility) == "" {
+		sess.SidebarVisibility = "attention_only"
+	} else {
+		sess.SidebarVisibility = NormalizeSidebarVisibility(sess.SidebarVisibility)
+	}
+	created, err := s.CreateOrUpdateSession(ctx, sess)
+	if err != nil {
+		// Race fallback against unique index
+		if existing, fErr := s.FindSessionByExternalKey(ctx, pid, ext); fErr == nil && existing != nil {
+			return *existing, false, nil
+		}
+		return SessionRecord{}, false, err
+	}
+	return created, true, nil
+}
+
+// UpdatePluginSession explicitly updates mutable execution & presentation fields on a session.
+func (s *Store) UpdatePluginSession(ctx context.Context, sess SessionRecord) (*SessionRecord, error) {
+	now := time.Now().UnixMilli()
+	vis := NormalizeSidebarVisibility(sess.SidebarVisibility)
+	_, err := s.mainDB.ExecContext(ctx, `
+		UPDATE sessions
+		SET runner_id = ?, workspace_path = ?, title = ?, agent_profile_slug = ?,
+		    provider_id = ?, model_id = ?, thinking_effort = ?, permission_mode = ?,
+		    sidebar_visibility = ?, updated_at = ?
+		WHERE id = ?
+	`, sess.RunnerID, sess.WorkspacePath, sess.Title, sess.AgentProfileSlug,
+		sess.ProviderID, sess.ModelID, sess.ThinkingEffort, sess.PermissionMode,
+		vis, now, sess.ID)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetSession(ctx, sess.ID)
+}
+
+// ListSessionsByPlugin returns active sessions owned by sourcePluginID with optional prefix/status filters.
+func (s *Store) ListSessionsByPlugin(ctx context.Context, sourcePluginID, externalKeyPrefix, status string, limit int) ([]SessionRecord, error) {
+	pid := strings.TrimSpace(sourcePluginID)
+	if pid == "" {
+		return nil, nil
+	}
+	q := `SELECT id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path, worktree_id, project_path,
+	             agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode,
+	             source_plugin_id, external_key, sidebar_visibility, status,
+	             latest_context_tokens, context_window_limit, created_at, updated_at, last_active_at
+	      FROM sessions WHERE source_plugin_id = ?`
+	args := []any{pid}
+	if pref := strings.TrimSpace(externalKeyPrefix); pref != "" {
+		q += ` AND external_key LIKE ?`
+		args = append(args, pref+"%")
+	}
+	if st := strings.TrimSpace(status); st != "" {
+		q += ` AND status = ?`
+		args = append(args, st)
+	}
+	q += ` ORDER BY last_active_at DESC`
+	if limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, limit)
+	}
+	rows, err := s.mainDB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SessionRecord
+	for rows.Next() {
+		r, err := scanSessionRows(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// AppendPendingContext queues an external context entry to be injected into the next prompt turn.
+func (s *Store) AppendPendingContext(ctx context.Context, entry PendingContextEntry) (PendingContextEntry, error) {
+	if entry.CreatedAt == 0 {
+		entry.CreatedAt = time.Now().UnixMilli()
+	}
+	res, err := s.mainDB.ExecContext(ctx, `
+		INSERT INTO session_pending_context (session_id, source_plugin_id, sender, content, created_at, consumed_at)
+		VALUES (?, ?, ?, ?, ?, 0)
+	`, entry.SessionID, entry.SourcePluginID, entry.Sender, entry.Content, entry.CreatedAt)
+	if err != nil {
+		return entry, err
+	}
+	if id, err := res.LastInsertId(); err == nil {
+		entry.ID = id
+	}
+	return entry, nil
+}
+
+// ListPendingContext returns all unconsumed external context entries for sessionID in chronological order.
+func (s *Store) ListPendingContext(ctx context.Context, sessionID string) ([]PendingContextEntry, error) {
+	rows, err := s.mainDB.QueryContext(ctx, `
+		SELECT id, session_id, source_plugin_id, sender, content, created_at, consumed_at
+		FROM session_pending_context
+		WHERE session_id = ? AND consumed_at = 0
+		ORDER BY id ASC
+	`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PendingContextEntry
+	for rows.Next() {
+		var e PendingContextEntry
+		if err := rows.Scan(&e.ID, &e.SessionID, &e.SourcePluginID, &e.Sender, &e.Content, &e.CreatedAt, &e.ConsumedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// MarkPendingContextConsumed marks pending context entries up to maxID as consumed.
+func (s *Store) MarkPendingContextConsumed(ctx context.Context, sessionID string, maxID int64) error {
+	if maxID <= 0 {
+		return nil
+	}
+	_, err := s.mainDB.ExecContext(ctx, `
+		UPDATE session_pending_context
+		SET consumed_at = ?
+		WHERE session_id = ? AND id <= ? AND consumed_at = 0
+	`, time.Now().UnixMilli(), sessionID, maxID)
+	return err
 }
 
 // BindSessionWorktree explicitly updates a session's active workspace_path, worktree_id, and project_path
@@ -526,6 +725,7 @@ func (s *Store) DeleteActiveSession(ctx context.Context, sessionID string) error
 	if _, err := tx.ExecContext(ctx, activeSessionTreeCTE+` DELETE FROM outbox_events WHERE session_id IN (SELECT id FROM _tree)`, sessionID); err != nil {
 		return err
 	}
+	_, _ = tx.ExecContext(ctx, activeSessionTreeCTE+` DELETE FROM session_pending_context WHERE session_id IN (SELECT id FROM _tree)`, sessionID)
 	_, _ = tx.ExecContext(ctx, activeSessionTreeCTE+` DELETE FROM file_checkpoints WHERE session_id IN (SELECT id FROM _tree)`, sessionID)
 	_, _ = tx.ExecContext(ctx, activeSessionTreeCTE+` DELETE FROM turn_telemetry WHERE session_id IN (SELECT id FROM _tree)`, sessionID)
 	_, _ = tx.ExecContext(ctx, activeSessionTreeCTE+` DELETE FROM session_events WHERE session_id IN (SELECT id FROM _tree)`, sessionID)
@@ -566,7 +766,8 @@ func (s *Store) DeleteResourceByName(ctx context.Context, table, keyCol, val str
 
 func (s *Store) ListSessions(ctx context.Context, runnerID string, includeChildren bool) ([]SessionRecord, error) {
 	q := `SELECT id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path, worktree_id, project_path,
-	             agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode, status,
+	             agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode,
+	             source_plugin_id, external_key, sidebar_visibility, status,
 	             latest_context_tokens, context_window_limit, created_at, updated_at, last_active_at
 	      FROM sessions WHERE 1=1`
 	var args []any
@@ -585,10 +786,8 @@ func (s *Store) ListSessions(ctx context.Context, runnerID string, includeChildr
 	defer rows.Close()
 	var out []SessionRecord
 	for rows.Next() {
-		var r SessionRecord
-		if err := rows.Scan(&r.ID, &r.RunnerID, &r.ParentSessionID, &r.ParentToolCallID, &r.Depth, &r.Title, &r.WorkspacePath, &r.WorktreeID, &r.ProjectPath,
-			&r.AgentProfileSlug, &r.ModelID, &r.ProviderID, &r.ThinkingEffort, &r.PermissionMode, &r.AcpMode, &r.Status,
-			&r.LatestContextTokens, &r.ContextWindowLimit, &r.CreatedAt, &r.UpdatedAt, &r.LastActiveAt); err != nil {
+		r, err := scanSessionRows(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -624,7 +823,8 @@ func (s *Store) ListSessions(ctx context.Context, runnerID string, includeChildr
 func (s *Store) ListChildSessions(ctx context.Context, parentSessionID string) ([]SessionRecord, error) {
 	rows, err := s.mainDB.QueryContext(ctx, `
 		SELECT id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path, worktree_id, project_path,
-		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode, status,
+		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode,
+		       source_plugin_id, external_key, sidebar_visibility, status,
 		       latest_context_tokens, context_window_limit, created_at, updated_at, last_active_at
 		FROM sessions WHERE parent_session_id = ? ORDER BY created_at ASC
 	`, parentSessionID)
@@ -634,10 +834,8 @@ func (s *Store) ListChildSessions(ctx context.Context, parentSessionID string) (
 	defer rows.Close()
 	var out []SessionRecord
 	for rows.Next() {
-		var r SessionRecord
-		if err := rows.Scan(&r.ID, &r.RunnerID, &r.ParentSessionID, &r.ParentToolCallID, &r.Depth, &r.Title, &r.WorkspacePath, &r.WorktreeID, &r.ProjectPath,
-			&r.AgentProfileSlug, &r.ModelID, &r.ProviderID, &r.ThinkingEffort, &r.PermissionMode, &r.AcpMode, &r.Status,
-			&r.LatestContextTokens, &r.ContextWindowLimit, &r.CreatedAt, &r.UpdatedAt, &r.LastActiveAt); err != nil {
+		r, err := scanSessionRows(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -649,7 +847,8 @@ func (s *Store) ListChildSessions(ctx context.Context, parentSessionID string) (
 func (s *Store) ListSessionsByWorktree(ctx context.Context, worktreeID string) ([]SessionRecord, error) {
 	rows, err := s.mainDB.QueryContext(ctx, `
 		SELECT id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path, worktree_id, project_path,
-		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode, status,
+		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode,
+		       source_plugin_id, external_key, sidebar_visibility, status,
 		       latest_context_tokens, context_window_limit, created_at, updated_at, last_active_at
 		FROM sessions WHERE worktree_id = ? ORDER BY last_active_at DESC
 	`, worktreeID)
@@ -659,10 +858,8 @@ func (s *Store) ListSessionsByWorktree(ctx context.Context, worktreeID string) (
 	defer rows.Close()
 	var out []SessionRecord
 	for rows.Next() {
-		var r SessionRecord
-		if err := rows.Scan(&r.ID, &r.RunnerID, &r.ParentSessionID, &r.ParentToolCallID, &r.Depth, &r.Title, &r.WorkspacePath, &r.WorktreeID, &r.ProjectPath,
-			&r.AgentProfileSlug, &r.ModelID, &r.ProviderID, &r.ThinkingEffort, &r.PermissionMode, &r.AcpMode, &r.Status,
-			&r.LatestContextTokens, &r.ContextWindowLimit, &r.CreatedAt, &r.UpdatedAt, &r.LastActiveAt); err != nil {
+		r, err := scanSessionRows(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -670,10 +867,20 @@ func (s *Store) ListSessionsByWorktree(ctx context.Context, worktreeID string) (
 	return out, rows.Err()
 }
 
+func scanSessionRows(rows *sql.Rows) (SessionRecord, error) {
+	var r SessionRecord
+	err := rows.Scan(&r.ID, &r.RunnerID, &r.ParentSessionID, &r.ParentToolCallID, &r.Depth, &r.Title, &r.WorkspacePath, &r.WorktreeID, &r.ProjectPath,
+		&r.AgentProfileSlug, &r.ModelID, &r.ProviderID, &r.ThinkingEffort, &r.PermissionMode, &r.AcpMode,
+		&r.SourcePluginID, &r.ExternalKey, &r.SidebarVisibility, &r.Status,
+		&r.LatestContextTokens, &r.ContextWindowLimit, &r.CreatedAt, &r.UpdatedAt, &r.LastActiveAt)
+	return r, err
+}
+
 func scanSessionRow(row *sql.Row) (*SessionRecord, error) {
 	var r SessionRecord
 	err := row.Scan(&r.ID, &r.RunnerID, &r.ParentSessionID, &r.ParentToolCallID, &r.Depth, &r.Title, &r.WorkspacePath, &r.WorktreeID, &r.ProjectPath,
-		&r.AgentProfileSlug, &r.ModelID, &r.ProviderID, &r.ThinkingEffort, &r.PermissionMode, &r.AcpMode, &r.Status,
+		&r.AgentProfileSlug, &r.ModelID, &r.ProviderID, &r.ThinkingEffort, &r.PermissionMode, &r.AcpMode,
+		&r.SourcePluginID, &r.ExternalKey, &r.SidebarVisibility, &r.Status,
 		&r.LatestContextTokens, &r.ContextWindowLimit, &r.CreatedAt, &r.UpdatedAt, &r.LastActiveAt)
 	if err != nil {
 		return nil, err

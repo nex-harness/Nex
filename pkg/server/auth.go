@@ -249,6 +249,15 @@ func isAppPluginAssetRequest(method, p string) bool {
 	return len(parts) == 3 && parts[0] != "" && parts[1] == "assets" && parts[2] != ""
 }
 
+func isAppPluginWebhookRequest(p string) bool {
+	if !strings.HasPrefix(p, "/api/v1/app-plugins/") {
+		return false
+	}
+	rest := strings.TrimPrefix(p, "/api/v1/app-plugins/")
+	parts := strings.SplitN(rest, "/", 3)
+	return len(parts) == 2 && parts[0] != "" && parts[1] == "webhook"
+}
+
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
@@ -262,6 +271,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			p == "/api/v1/runners/install.sh" ||
 			strings.HasPrefix(p, "/api/v1/runners/binary/") ||
 			strings.HasPrefix(p, "/api/v1/channels/webhook/") ||
+			isAppPluginWebhookRequest(p) ||
 			isAppPluginAssetRequest(r.Method, p) ||
 			strings.HasPrefix(p, "/api/internal/teamwork/") ||
 			strings.HasPrefix(p, "/api/artifacts/") ||

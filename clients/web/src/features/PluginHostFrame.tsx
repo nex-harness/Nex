@@ -14,6 +14,8 @@ export function PluginHostFrame({ pluginId, slot, active = true }: PluginHostFra
   const theme = useNexStore((s) => s.preferences.theme);
   const appendComposerRef = useNexStore((s) => s.appendComposerRef);
   const closePluginView = useNexStore((s) => s.closePluginView);
+  const selectSession = useNexStore((s) => s.selectSession);
+  const refreshSessions = useNexStore((s) => s.refreshSessions);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const revealTimerRef = useRef<number | null>(null);
@@ -158,6 +160,39 @@ export function PluginHostFrame({ pluginId, slot, active = true }: PluginHostFra
         return;
       }
 
+      if (msg.method === 'session.open') {
+        const perms = plugin?.manifest?.permissions || [];
+        const permitted =
+          perms.includes('ui:navigate') ||
+          perms.includes('sessions:drive') ||
+          perms.includes('sessions:*');
+        if (!permitted) {
+          reply(false, undefined, 'Plugin lacks ui:navigate or sessions:drive permission');
+          return;
+        }
+        const rawSid = msg.params?.sessionId ?? msg.params?.session_id;
+        const sessionId = typeof rawSid === 'string' ? rawSid.trim() : '';
+        if (!sessionId) {
+          reply(false, undefined, 'sessionId is required');
+          return;
+        }
+        const openNow = async () => {
+          const st = useNexStore.getState();
+          const exists = st.sessions.some((s) => s.id === sessionId);
+          if (!exists && typeof refreshSessions === 'function') {
+            await refreshSessions();
+          }
+          await selectSession(sessionId);
+          if (slot === 'rail') {
+            closePluginView();
+          }
+        };
+        void openNow()
+          .then(() => reply(true, { ok: true, sessionId }))
+          .catch((err) => reply(false, undefined, err instanceof Error ? err.message : String(err)));
+        return;
+      }
+
       void apiFetch<{ ok?: boolean; data?: unknown; error?: string }>(
         `/api/v1/app-plugins/${encodeURIComponent(pluginId)}/rpc`,
         {
@@ -182,7 +217,7 @@ export function PluginHostFrame({ pluginId, slot, active = true }: PluginHostFra
 
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [pluginId, plugin?.manifest?.permissions, slot, resolvedTheme, locale, appendComposerRef, closePluginView]);
+  }, [pluginId, plugin?.manifest?.permissions, slot, resolvedTheme, locale, appendComposerRef, closePluginView, selectSession, refreshSessions]);
 
   if (!plugin || !iframeSrc) {
     return null;

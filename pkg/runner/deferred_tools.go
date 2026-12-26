@@ -122,6 +122,22 @@ func classifySessionTool(t tools.Tool, isSubagent bool, role string, hasCodemode
 	name := t.Name()
 	cat := t.Category()
 
+	// Server-executed plugin tools: eager for plugin-owned sessions or explicitly
+	// allowlisted AgentProfiles; deferred via tool_search for normal main sessions;
+	// mutating server tools are omitted for read-only subagents.
+	if cat == "plugin_server" {
+		if isSubagent && isReadOnlySubagentRole(role) && !t.IsReadOnly(nil) {
+			return toolMountOmit
+		}
+		if meta, ok := t.(serverToolMeta); ok && meta.ShouldMountEager() {
+			return toolMountEager
+		}
+		if isSubagent && !t.IsReadOnly(nil) {
+			return toolMountOmit
+		}
+		return toolMountDeferred
+	}
+
 	// Plugin-registered custom tools and direct MCP tools stay eager (filtered to
 	// read-only for explore/reviewer/researcher subagents).
 	if cat == "plugin" || strings.HasPrefix(name, "mcp__") {
@@ -470,7 +486,11 @@ func (u *unifiedToolSearch) matchBuiltins(queries []string, limit int) []tools.T
 				continue
 			}
 			tl := u.builtins[name]
-			hay := strings.ToLower(name + " " + deferredToolKeywords[name] + " " + tl.Definition().Description)
+			extraKW := deferredToolKeywords[name]
+			if meta, ok := tl.(serverToolMeta); ok {
+				extraKW = extraKW + " " + meta.PluginID() + " " + meta.Keywords()
+			}
+			hay := strings.ToLower(name + " " + extraKW + " " + tl.Definition().Description)
 			ok := true
 			for _, term := range terms {
 				if !strings.Contains(hay, term) {

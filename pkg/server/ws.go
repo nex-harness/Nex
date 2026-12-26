@@ -253,6 +253,9 @@ func (s *Server) handleRunnerWS(w http.ResponseWriter, r *http.Request) {
 		case protocol.TypeCronManage:
 			go s.handleRunnerCronManage(ctx, rc, env)
 
+		case protocol.TypePluginToolExec:
+			go s.handleRunnerPluginToolExec(ctx, rc, env)
+
 		case protocol.TypeTeamRunnersList:
 			go s.handleTeamRunnersList(ctx, rc, env)
 
@@ -1343,6 +1346,15 @@ func (s *Server) dispatchPromptInternal(ctx context.Context, cc *clientConn, env
 		if existing.ProjectPath != "" && p.ProjectPath == "" {
 			p.ProjectPath = existing.ProjectPath
 		}
+		if existing.AgentProfileSlug != "" && p.AgentProfileSlug == "" {
+			p.AgentProfileSlug = existing.AgentProfileSlug
+		}
+		if existing.SourcePluginID != "" && p.SourcePluginID == "" {
+			p.SourcePluginID = existing.SourcePluginID
+		}
+		if existing.ExternalKey != "" && p.ExternalKey == "" {
+			p.ExternalKey = existing.ExternalKey
+		}
 		if p.ProviderID != "" {
 			existing.ProviderID = p.ProviderID
 		}
@@ -1428,8 +1440,11 @@ func (s *Server) dispatchPromptInternal(ctx context.Context, cc *clientConn, env
 		if promptEnvID == "" {
 			promptEnvID = "prompt_" + uuid.NewString()
 		}
+		dispatchPayload := p
+		var consumedPendingID int64
+		dispatchPayload.Text, consumedPendingID = s.prependPendingExternalContext(dctx, p.SessionID, p.Text)
 		preSeq := s.sessionLatestEventSeq(dctx, p.SessionID)
-		fwdEnv, _ := protocol.NewEnvelope(protocol.TypeSessionPrompt, p)
+		fwdEnv, _ := protocol.NewEnvelope(protocol.TypeSessionPrompt, dispatchPayload)
 		fwdEnv.ID = promptEnvID
 		fwdEnv.SessionID = p.SessionID
 		fwdEnv.RunnerID = p.RunnerID
@@ -1444,6 +1459,9 @@ func (s *Server) dispatchPromptInternal(ctx context.Context, cc *clientConn, env
 			s.dropPromptAck(promptEnvID)
 			failPromptDispatch(dctx, "failed to deliver prompt to runner: "+sendErr.Error())
 			return
+		}
+		if consumedPendingID > 0 {
+			_ = s.store.MarkPendingContextConsumed(dctx, p.SessionID, consumedPendingID)
 		}
 		go s.awaitPromptDelivery(p.SessionID, p.RunnerID, rc, promptEnvID, preSeq, waiter, failPromptDispatch)
 	}

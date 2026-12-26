@@ -488,6 +488,8 @@ func (n *Node) ExecutePrompt(
 			ModelID:            modelID,
 			ThinkingEffort:     string(p.ThinkingEffort),
 			PermissionMode:     string(permMode),
+			SourcePluginID:     strings.TrimSpace(p.SourcePluginID),
+			ExternalKey:        strings.TrimSpace(p.ExternalKey),
 			Status:             "running",
 			ContextWindowLimit: modelMeta.ContextWindow,
 		})
@@ -515,6 +517,12 @@ func (n *Node) ExecutePrompt(
 		}
 		if strings.TrimSpace(p.PermissionMode) != "" || strings.TrimSpace(sessRec.PermissionMode) == "" {
 			sessRec.PermissionMode = string(permMode)
+		}
+		if sessRec.SourcePluginID == "" && strings.TrimSpace(p.SourcePluginID) != "" {
+			sessRec.SourcePluginID = strings.TrimSpace(p.SourcePluginID)
+		}
+		if sessRec.ExternalKey == "" && strings.TrimSpace(p.ExternalKey) != "" {
+			sessRec.ExternalKey = strings.TrimSpace(p.ExternalKey)
 		}
 		if strings.TrimSpace(p.WorkspacePath) != "" && (filepath.Clean(sessRec.WorkspacePath) != filepath.Clean(workDir) || sessRec.WorktreeID != strings.TrimSpace(p.WorktreeID)) {
 			projPath := strings.TrimSpace(p.ProjectPath)
@@ -650,6 +658,11 @@ func (n *Node) ExecutePrompt(
 	if extCleanup != nil {
 		defer extCleanup()
 	}
+
+	if serverTools := n.buildServerPluginTools(parentCtx, sessRec, workDir); len(serverTools) > 0 {
+		candidateTools = append(candidateTools, serverTools...)
+	}
+	candidateTools = n.filterToolsByAgentProfile(parentCtx, sessRec, candidateTools)
 
 	hasCodemodeMCP := hasCodemodeExposureServers(parentCtx, n, workDir)
 	sessionTools, toolSearch := partitionSessionTools(

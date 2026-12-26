@@ -53,11 +53,13 @@ func (s *Store) ArchiveSession(ctx context.Context, sessionID string) error {
 	res, err := tx.ExecContext(ctx, mainSessionTreeCTE+`
 		INSERT OR REPLACE INTO cold_archive.sessions (
 			id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path, worktree_id, project_path,
-			agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode, status,
+			agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode,
+			source_plugin_id, external_key, sidebar_visibility, status,
 			latest_context_tokens, context_window_limit, created_at, updated_at, last_active_at, archived_at
 		)
 		SELECT id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path, worktree_id, project_path,
-		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode, 'archived',
+		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode,
+		       source_plugin_id, external_key, sidebar_visibility, 'archived',
 		       latest_context_tokens, context_window_limit, created_at, updated_at, last_active_at, ?
 		FROM main.sessions
 		WHERE id IN (SELECT id FROM _tree)
@@ -134,11 +136,13 @@ func (s *Store) UnarchiveSession(ctx context.Context, sessionID string) error {
 	res, err := tx.ExecContext(ctx, coldSessionTreeCTE+`
 		INSERT OR REPLACE INTO main.sessions (
 			id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path, worktree_id, project_path,
-			agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode, status,
+			agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode,
+			source_plugin_id, external_key, sidebar_visibility, status,
 			latest_context_tokens, context_window_limit, created_at, updated_at, last_active_at
 		)
 		SELECT id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path, worktree_id, project_path,
-		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode, 'idle',
+		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode,
+		       source_plugin_id, external_key, sidebar_visibility, 'idle',
 		       latest_context_tokens, context_window_limit, created_at, ?, ?
 		FROM cold_archive.sessions
 		WHERE id IN (SELECT id FROM _tree)
@@ -192,7 +196,8 @@ func (s *Store) ListArchivedSessions(ctx context.Context, limit, offset int) ([]
 	}
 	rows, err := s.archiveDB.QueryContext(ctx, `
 		SELECT id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path, worktree_id, project_path,
-		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode, status,
+		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode,
+		       source_plugin_id, external_key, sidebar_visibility, status,
 		       latest_context_tokens, context_window_limit, created_at, updated_at, last_active_at, archived_at
 		FROM sessions WHERE parent_session_id = '' ORDER BY archived_at DESC LIMIT ? OFFSET ?
 	`, limit, offset)
@@ -204,7 +209,8 @@ func (s *Store) ListArchivedSessions(ctx context.Context, limit, offset int) ([]
 	for rows.Next() {
 		var r ArchivedSessionRecord
 		if err := rows.Scan(&r.ID, &r.RunnerID, &r.ParentSessionID, &r.ParentToolCallID, &r.Depth, &r.Title, &r.WorkspacePath, &r.WorktreeID, &r.ProjectPath,
-			&r.AgentProfileSlug, &r.ModelID, &r.ProviderID, &r.ThinkingEffort, &r.PermissionMode, &r.AcpMode, &r.Status,
+			&r.AgentProfileSlug, &r.ModelID, &r.ProviderID, &r.ThinkingEffort, &r.PermissionMode, &r.AcpMode,
+			&r.SourcePluginID, &r.ExternalKey, &r.SidebarVisibility, &r.Status,
 			&r.LatestContextTokens, &r.ContextWindowLimit, &r.CreatedAt, &r.UpdatedAt, &r.LastActiveAt, &r.ArchivedAt); err != nil {
 			return nil, err
 		}

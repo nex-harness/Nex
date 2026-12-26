@@ -1321,6 +1321,32 @@ export function applySessionEvent(
       break;
     }
 
+    case 'external_context_sync': {
+      const text = String(p.text || '').trim();
+      const sender = String(p.sender || 'external').trim() || 'external';
+      const sourcePluginId = String(p.source_plugin_id || '').trim() || undefined;
+      const timestamp = typeof p.timestamp === 'number' ? p.timestamp : ev.created_at;
+      if (text) {
+        const dup = ev.seq > 0 && items.some((it) => it.role === 'plugin' && it.seq === ev.seq && Boolean(it.externalContext));
+        if (!dup) {
+          items = [
+            ...items,
+            {
+              id: `extctx-${ev.seq || Date.now()}-${items.length}`,
+              seq: ev.seq,
+              startSeq: ev.seq,
+              role: 'plugin',
+              text,
+              thinking: '',
+              toolCalls: [],
+              externalContext: { sender, text, sourcePluginId, timestamp },
+            },
+          ];
+        }
+      }
+      break;
+    }
+
     case 'turn_end':
       if (typeof p.error === 'string' && p.error.trim()) {
         lastError = p.error.trim();
@@ -2452,6 +2478,29 @@ export function applySessionEvents(
             }
           } else {
             delete uiBadges[key];
+          }
+        }
+        break;
+      }
+
+      case 'external_context_sync': {
+        const text = String(p.text || '').trim();
+        const sender = String(p.sender || 'external').trim() || 'external';
+        const sourcePluginId = String(p.source_plugin_id || '').trim() || undefined;
+        const timestamp = typeof p.timestamp === 'number' ? p.timestamp : ev.created_at;
+        if (text) {
+          const dup = ev.seq > 0 && items.some((it) => it.role === 'plugin' && it.seq === ev.seq && Boolean(it.externalContext));
+          if (!dup) {
+            items.push({
+              id: `extctx-${ev.seq || Date.now()}-${items.length}`,
+              seq: ev.seq,
+              startSeq: ev.seq,
+              role: 'plugin',
+              text,
+              thinking: '',
+              toolCalls: [],
+              externalContext: { sender, text, sourcePluginId, timestamp },
+            });
           }
         }
         break;

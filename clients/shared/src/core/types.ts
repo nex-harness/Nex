@@ -498,6 +498,9 @@ export interface CronJobRecord {
   thinking_effort?: string;
   permission_mode: string;
   credential_ids?: string[];
+  source_plugin_id?: string;
+  target_session_id?: string;
+  agent_profile_slug?: string;
   recurring: boolean;
   max_runs: number;
   run_count?: number;
@@ -521,6 +524,9 @@ export interface SessionRecord {
   thinking_effort?: string;
   permission_mode: 'full_access' | 'interactive' | 'autonomous' | 'read_only' | 'plan';
   acp_mode?: string;
+  source_plugin_id?: string;
+  external_key?: string;
+  sidebar_visibility?: 'default' | 'attention_only' | 'hidden';
   status: string;
   latest_context_tokens: number;
   context_window_limit: number;
@@ -688,6 +694,13 @@ export interface BackgroundNoticeCard {
   output?: string;
 }
 
+export interface ExternalContextSyncCard {
+  sender: string;
+  text: string;
+  sourcePluginId?: string;
+  timestamp?: number;
+}
+
 export interface ChatTurnItem {
   id: string;
   seq?: number;
@@ -702,6 +715,7 @@ export interface ChatTurnItem {
   compaction?: CompactionCard;
   goalDivider?: GoalDividerCard;
   pluginStatus?: PluginStatusCard;
+  externalContext?: ExternalContextSyncCard;
   backgroundNotice?: BackgroundNoticeCard;
   streaming?: boolean;
   optimistic?: boolean;
@@ -1663,6 +1677,29 @@ export interface ChannelProbeResult {
   message?: string;
 }
 
+export interface AppPluginEventTriggerManifest {
+  transports?: string[];
+  default_mode?: string;
+  max_debounce_keys?: number;
+}
+
+export interface AppPluginServerToolManifest {
+  name: string;
+  description: string;
+  input_schema?: Record<string, unknown>;
+  read_only?: boolean;
+  timeout_ms?: number;
+  keywords?: string;
+}
+
+export interface AppPluginCronTriggerManifest {
+  key: string;
+  cron_expr: string;
+  timezone?: string;
+  description?: string;
+  enabled?: boolean;
+}
+
 export interface AppPluginManifest {
   id: string;
   name: string;
@@ -1683,6 +1720,9 @@ export interface AppPluginManifest {
   skills?: AppPluginSkillManifest[];
   stream?: AppPluginStreamManifest;
   channel?: ChannelManifest;
+  event_trigger?: AppPluginEventTriggerManifest;
+  server_tools?: AppPluginServerToolManifest[];
+  cron_triggers?: AppPluginCronTriggerManifest[];
 }
 
 export interface AppPluginRecord {

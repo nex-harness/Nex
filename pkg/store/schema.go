@@ -167,6 +167,9 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
     thinking_effort     TEXT NOT NULL DEFAULT '',
     permission_mode     TEXT NOT NULL DEFAULT 'autonomous',
     credential_ids_json TEXT NOT NULL DEFAULT '[]',
+    source_plugin_id    TEXT NOT NULL DEFAULT '',
+    target_session_id   TEXT NOT NULL DEFAULT '',
+    agent_profile_slug  TEXT NOT NULL DEFAULT '',
     recurring           INTEGER NOT NULL DEFAULT 1,
     max_runs            INTEGER NOT NULL DEFAULT 0,
     run_count           INTEGER NOT NULL DEFAULT 0,
@@ -218,6 +221,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     thinking_effort         TEXT NOT NULL DEFAULT '',
     permission_mode         TEXT NOT NULL DEFAULT 'interactive',
     acp_mode                TEXT NOT NULL DEFAULT '',
+    source_plugin_id        TEXT NOT NULL DEFAULT '',
+    external_key            TEXT NOT NULL DEFAULT '',
+    sidebar_visibility      TEXT NOT NULL DEFAULT 'default',
     status                  TEXT NOT NULL DEFAULT 'idle',
     latest_context_tokens   INTEGER NOT NULL DEFAULT 0,
     context_window_limit    INTEGER NOT NULL DEFAULT 200000,
@@ -228,6 +234,19 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_runner_active ON sessions(runner_id, last_active_at DESC);
+
+CREATE TABLE IF NOT EXISTS session_pending_context (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id       TEXT NOT NULL,
+    source_plugin_id TEXT NOT NULL DEFAULT '',
+    sender           TEXT NOT NULL DEFAULT '',
+    content          TEXT NOT NULL,
+    created_at       INTEGER NOT NULL,
+    consumed_at      INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_pending_ctx_session
+    ON session_pending_context(session_id, consumed_at, id);
 
 CREATE TABLE IF NOT EXISTS worktrees (
     id                    TEXT PRIMARY KEY,
@@ -625,6 +644,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     thinking_effort         TEXT NOT NULL DEFAULT '',
     permission_mode         TEXT NOT NULL DEFAULT 'interactive',
     acp_mode                TEXT NOT NULL DEFAULT '',
+    source_plugin_id        TEXT NOT NULL DEFAULT '',
+    external_key            TEXT NOT NULL DEFAULT '',
+    sidebar_visibility      TEXT NOT NULL DEFAULT 'default',
     status                  TEXT NOT NULL DEFAULT 'archived',
     latest_context_tokens   INTEGER NOT NULL DEFAULT 0,
     context_window_limit    INTEGER NOT NULL DEFAULT 200000,

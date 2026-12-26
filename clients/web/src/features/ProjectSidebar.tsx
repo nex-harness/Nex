@@ -272,14 +272,21 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
     return map;
   }, [runners]);
 
-  const isHiddenCronSession = (s: SessionRecord): boolean => {
+  const isHiddenManagedSession = (s: SessionRecord): boolean => {
     const st = streams[s.id];
     const running = st ? st.running : s.status === 'running';
-    return s.id.startsWith('sess_cron_') && s.id !== activeSessionId && !running;
+    const hasBlocker = Boolean(st?.pendingUIPrompt || st?.pendingApproval);
+    if (s.sidebar_visibility === 'hidden') {
+      return s.id !== activeSessionId;
+    }
+    if (s.sidebar_visibility === 'attention_only') {
+      return s.id !== activeSessionId && !running && !hasBlocker;
+    }
+    return s.id.startsWith('sess_cron_') && s.id !== activeSessionId && !running && !hasBlocker;
   };
 
   const isSessionAttention = (s: SessionRecord): boolean => {
-    if (isHiddenCronSession(s)) return false;
+    if (isHiddenManagedSession(s)) return false;
     const st = streams[s.id];
     if (st?.pendingUIPrompt || st?.pendingApproval) return true;
     if (st ? st.running : s.status === 'running') return true;
@@ -402,9 +409,9 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
   const filteredSessions = useMemo(() => {
     const tokens = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return sessions.filter((s) => {
-      // Hide idle/completed scheduled automation runs from the main list (viewable under Automations -> Run History),
-      // while still showing currently running or active-selected cron sessions.
-      if (isHiddenCronSession(s)) {
+      // Hide idle/completed scheduled automation runs and attention-only plugin sessions
+      // until they are running, active, or waiting on an interactive prompt/approval.
+      if (isHiddenManagedSession(s)) {
         return false;
       }
       if (effectiveRunnerFilter === 'active') {

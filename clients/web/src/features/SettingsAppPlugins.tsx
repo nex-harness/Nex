@@ -985,6 +985,9 @@ export function SettingsAppPlugins({
     const isOAuthProvider = isProviderPlugin && p.manifest?.provider?.auth_mode === 'oauth';
     const bundledWorkflows = p.manifest?.workflows || [];
     const bundledSkills = p.manifest?.skills || [];
+    const serverTools = p.manifest?.server_tools || [];
+    const eventTransports = p.manifest?.event_trigger?.transports || [];
+    const cronTriggers = p.manifest?.cron_triggers || [];
 
     return (
       <div className="space-y-4">
@@ -1033,6 +1036,27 @@ export function SettingsAppPlugins({
             <div data-testid={`app-plugin-skills-${p.id}`} className="text-ui-xs text-foreground-subtlest">
               {formatMsg(locale, 'appPlugins.bundledSkills', {
                 count: bundledSkills.length,
+              })}
+            </div>
+          )}
+          {serverTools.length > 0 && (
+            <div data-testid={`app-plugin-server-tools-${p.id}`} className="font-mono text-ui-xs text-foreground-subtle">
+              {formatMsg(locale, 'appPlugins.serverToolsLabel', {
+                list: serverTools.map((t) => t.name).join(', '),
+              })}
+            </div>
+          )}
+          {eventTransports.length > 0 && (
+            <div data-testid={`app-plugin-event-transports-${p.id}`} className="text-ui-xs text-foreground-subtlest">
+              {formatMsg(locale, 'appPlugins.eventTriggerLabel', {
+                list: eventTransports.join(', '),
+              })}
+            </div>
+          )}
+          {cronTriggers.length > 0 && (
+            <div data-testid={`app-plugin-cron-triggers-${p.id}`} className="text-ui-xs text-foreground-subtlest">
+              {formatMsg(locale, 'appPlugins.cronTriggersLabel', {
+                count: cronTriggers.length,
               })}
             </div>
           )}

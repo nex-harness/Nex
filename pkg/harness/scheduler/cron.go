@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 	_ "time/tzdata"
@@ -154,14 +155,20 @@ func BuildPromptForCron(job store.CronJobRecord) protocol.PromptPayload {
 	if perm == "" {
 		perm = "autonomous"
 	}
+	sessID := strings.TrimSpace(job.TargetSessionID)
+	if sessID == "" {
+		sessID = fmt.Sprintf("sess_cron_%s_%d", job.ID, time.Now().UnixNano())
+	}
 	return protocol.PromptPayload{
-		SessionID:         fmt.Sprintf("sess_cron_%s_%d", job.ID, time.Now().UnixNano()),
+		SessionID:         sessID,
 		RunnerID:          job.RunnerID,
 		WorkspacePath:     job.WorkspacePath,
+		AgentProfileSlug:  strings.TrimSpace(job.AgentProfileSlug),
 		ProviderID:        job.ProviderID,
 		ModelID:           job.ModelID,
 		ThinkingEffort:    ai.ThinkingEffort(job.ThinkingEffort),
 		PermissionMode:    perm,
+		SourcePluginID:    strings.TrimSpace(job.SourcePluginID),
 		CronCredentialIDs: job.CredentialIDs,
 		Text:              job.Prompt,
 	}

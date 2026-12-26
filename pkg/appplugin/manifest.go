@@ -1,6 +1,7 @@
 package appplugin
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +27,57 @@ const (
 )
 
 var validPluginIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+var validServerToolNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
+
+// CanonicalServerToolName builds the deterministic globally-unique LLM tool name for a Server-hosted plugin tool.
+func CanonicalServerToolName(pluginID, toolName string) string {
+	norm := func(s string) string {
+		s = strings.ToLower(strings.TrimSpace(s))
+		s = strings.ReplaceAll(s, "-", "_")
+		return s
+	}
+	return "plugin__" + norm(pluginID) + "__" + norm(toolName)
+}
+
+// EventTriggerManifest declares Go-hosted inbound event transports for `provides: ["trigger.event"]`.
+type EventTriggerManifest struct {
+	Transports      []string `json:"transports,omitempty"`        // "websocket" | "sse" | "http_poll" | "webhook"
+	DefaultMode     string   `json:"default_mode,omitempty"`      // preferred transport mode
+	MaxDebounceKeys int      `json:"max_debounce_keys,omitempty"` // default 256, max 2048
+}
+
+// SupportsTransport reports whether the event trigger manifest declares the given transport.
+func (e *EventTriggerManifest) SupportsTransport(t string) bool {
+	if e == nil {
+		return false
+	}
+	want := strings.ToLower(strings.TrimSpace(t))
+	for _, item := range e.Transports {
+		if strings.ToLower(strings.TrimSpace(item)) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// ServerToolManifest declares a Server-executed tool exposed across all connected Runners.
+type ServerToolManifest struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema json.RawMessage `json:"input_schema"`
+	ReadOnly    bool            `json:"read_only,omitempty"`
+	TimeoutMS   int             `json:"timeout_ms,omitempty"` // default 30000, max 120000
+	Keywords    string          `json:"keywords,omitempty"`
+}
+
+// CronTriggerManifest declares a lightweight Server-side cron callback (`onCron`) for `provides: ["trigger.cron"]`.
+type CronTriggerManifest struct {
+	Key         string `json:"key"`
+	CronExpr    string `json:"cron_expr"`
+	Timezone    string `json:"timezone,omitempty"`
+	Description string `json:"description,omitempty"`
+	Enabled     *bool  `json:"enabled,omitempty"`
+}
 
 // OAuthManifest describes OAuth2 / Device Flow configuration for an ai.provider plugin.
 type OAuthManifest struct {
@@ -169,9 +221,12 @@ type Manifest struct {
 	Provider       *ProviderManifest `json:"provider,omitempty"`
 	Workflows      []WorkflowManifest `json:"workflows,omitempty"`
 	Skills         []SkillManifest   `json:"skills,omitempty"`
-	Stream         *StreamManifest   `json:"stream,omitempty"`
-	Sidecar        *SidecarManifest  `json:"sidecar,omitempty"`
-	Channel        *ChannelManifest  `json:"channel,omitempty"`
+	Stream         *StreamManifest       `json:"stream,omitempty"`
+	Sidecar        *SidecarManifest      `json:"sidecar,omitempty"`
+	Channel        *ChannelManifest      `json:"channel,omitempty"`
+	EventTrigger   *EventTriggerManifest `json:"event_trigger,omitempty"`
+	ServerTools    []ServerToolManifest  `json:"server_tools,omitempty"`
+	CronTriggers   []CronTriggerManifest `json:"cron_triggers,omitempty"`
 }
 
 // ParseManifest parses and validates manifest.json bytes.
@@ -306,6 +361,84 @@ func ParseManifest(raw []byte) (*Manifest, error) {
 		}
 	}
 
+	if m.EventTrigger != nil {
+		seenET := make(map[string]bool, len(m.EventTrigger.Transports))
+		normET := make([]string, 0, len(m.EventTrigger.Transports))
+		for _, t := range m.EventTrigger.Transports {
+			norm := strings.ToLower(strings.TrimSpace(t))
+			if norm == "" {
+				continue
+			}
+			switch norm {
+			case "websocket", "sse", "http_poll", "webhook":
+			default:
+				return nil, fmt.Errorf("appplugin: unsupported event_trigger transport %q", t)
+			}
+			if !seenET[norm] {
+				seenET[norm] = true
+				normET = append(normET, norm)
+			}
+		}
+		m.EventTrigger.Transports = normET
+		m.EventTrigger.DefaultMode = strings.ToLower(strings.TrimSpace(m.EventTrigger.DefaultMode))
+		if m.EventTrigger.DefaultMode != "" && len(normET) > 0 && !seenET[m.EventTrigger.DefaultMode] {
+			return nil, fmt.Errorf("appplugin: event_trigger default_mode %q is not in transports", m.EventTrigger.DefaultMode)
+		}
+		if m.EventTrigger.MaxDebounceKeys <= 0 {
+			m.EventTrigger.MaxDebounceKeys = 256
+		}
+		if m.EventTrigger.MaxDebounceKeys > 2048 {
+			m.EventTrigger.MaxDebounceKeys = 2048
+		}
+	}
+
+	if len(m.ServerTools) > 0 {
+		seenTools := make(map[string]bool, len(m.ServerTools))
+		for i := range m.ServerTools {
+			st := &m.ServerTools[i]
+			st.Name = strings.ToLower(strings.TrimSpace(st.Name))
+			if !validServerToolNameRe.MatchString(st.Name) {
+				return nil, fmt.Errorf("appplugin: server_tools[%d].name %q is invalid", i, st.Name)
+			}
+			canonical := CanonicalServerToolName(m.ID, st.Name)
+			if len(canonical) > 64 {
+				return nil, fmt.Errorf("appplugin: server_tools[%d] canonical name %q exceeds 64 chars", i, canonical)
+			}
+			if seenTools[st.Name] {
+				return nil, fmt.Errorf("appplugin: duplicate server_tools name %q", st.Name)
+			}
+			seenTools[st.Name] = true
+			if len(bytes.TrimSpace(st.InputSchema)) == 0 {
+				st.InputSchema = json.RawMessage(`{"type":"object","properties":{}}`)
+			} else if !json.Valid(st.InputSchema) {
+				return nil, fmt.Errorf("appplugin: server_tools[%d].input_schema is invalid json", i)
+			}
+			if st.TimeoutMS <= 0 {
+				st.TimeoutMS = 30000
+			}
+			if st.TimeoutMS > 120000 {
+				st.TimeoutMS = 120000
+			}
+		}
+	}
+
+	if len(m.CronTriggers) > 0 {
+		seenCron := make(map[string]bool, len(m.CronTriggers))
+		for i := range m.CronTriggers {
+			ct := &m.CronTriggers[i]
+			ct.Key = strings.TrimSpace(ct.Key)
+			ct.CronExpr = strings.TrimSpace(ct.CronExpr)
+			ct.Timezone = strings.TrimSpace(ct.Timezone)
+			if ct.Key == "" || ct.CronExpr == "" {
+				return nil, fmt.Errorf("appplugin: cron_triggers[%d] requires key and cron_expr", i)
+			}
+			if seenCron[ct.Key] {
+				return nil, fmt.Errorf("appplugin: duplicate cron_triggers key %q", ct.Key)
+			}
+			seenCron[ct.Key] = true
+		}
+	}
+
 	targets, err := normalizeAndInferTargets(&m)
 	if err != nil {
 		return nil, err
@@ -348,11 +481,11 @@ func normalizeAndInferTargets(m *Manifest) ([]string, error) {
 		inferred = append(inferred, t)
 	}
 
-	if m.Backend != "" || m.Provider != nil ||
-		m.ProvidesAny("notify.channel", "sync.provider", "ai.provider", "im.channel", "trigger", "telemetry.exporter") {
+	if m.Backend != "" || m.Provider != nil || m.EventTrigger != nil || len(m.ServerTools) > 0 || len(m.CronTriggers) > 0 ||
+		m.ProvidesAny("notify.channel", "sync.provider", "ai.provider", "im.channel", "trigger", "trigger.event", "trigger.cron", "telemetry.exporter") {
 		addTarget(TargetServer)
 	}
-	if m.RunnerEntry != "" || len(m.Workflows) > 0 || len(m.Skills) > 0 ||
+	if m.RunnerEntry != "" || len(m.Workflows) > 0 || len(m.Skills) > 0 || len(m.ServerTools) > 0 ||
 		m.ProvidesAny("agent.tool", "agent.hook", "agent.skill", "agent.command", "agent.acp", "workflow") {
 		addTarget(TargetRunner)
 	}

@@ -169,6 +169,10 @@ const (
 	TypePluginCatalogFetch = "plugin.catalog.fetch"
 	TypePluginBundleFetch  = "plugin.bundle.fetch"
 
+	// Server-executed Plugin Tools (Runner -> Server RPC)
+	TypePluginToolExec   = "plugin.tool_exec"
+	TypePluginToolResult = "plugin.tool_result"
+
 	TypeError = "error"
 )
 
@@ -667,20 +671,52 @@ type PluginSkillSync struct {
 }
 
 // PluginBundleSync carries unified plugin state, compiled runner scripts, and assets to a Runner.
+// PluginServerToolSync carries a Server-executed plugin tool schema to Runners.
+type PluginServerToolSync struct {
+	CanonicalName string          `json:"canonical_name"`
+	PluginID      string          `json:"plugin_id"`
+	ToolName      string          `json:"tool_name"`
+	Description   string          `json:"description"`
+	InputSchema   json.RawMessage `json:"input_schema"`
+	ReadOnly      bool            `json:"read_only,omitempty"`
+	TimeoutMS     int             `json:"timeout_ms,omitempty"`
+	Keywords      string          `json:"keywords,omitempty"`
+}
+
+// PluginToolExecPayload asks nex-server to invoke a Server-executed plugin tool on behalf of a Runner session.
+type PluginToolExecPayload struct {
+	PluginID      string          `json:"plugin_id"`
+	ToolName      string          `json:"tool_name"`
+	CanonicalName string          `json:"canonical_name,omitempty"`
+	SessionID     string          `json:"session_id"`
+	ExternalKey   string          `json:"external_key,omitempty"`
+	RunnerID      string          `json:"runner_id"`
+	WorkspacePath string          `json:"workspace_path,omitempty"`
+	Arguments     json.RawMessage `json:"arguments"`
+	TimeoutMS     int             `json:"timeout_ms,omitempty"`
+}
+
+// PluginToolResultPayload carries the result of a Server-executed plugin tool back to the Runner.
+type PluginToolResultPayload struct {
+	Output  string `json:"output"`
+	IsError bool   `json:"is_error,omitempty"`
+}
+
 type PluginBundleSync struct {
-	ID           string               `json:"id"`
-	Name         string               `json:"name"`
-	Version      string               `json:"version"`
-	Runtime      string               `json:"runtime"`
-	Builtin      bool                 `json:"builtin,omitempty"`
-	Provides     []string             `json:"provides,omitempty"`
-	Permissions  []string             `json:"permissions,omitempty"`
-	Enabled      bool                 `json:"enabled"`
-	Config       map[string]any       `json:"config,omitempty"`
-	RunnerJS     string               `json:"runner_js,omitempty"`
-	RunnerJSHash string               `json:"runner_js_hash,omitempty"`
-	Workflows    []PluginWorkflowSync `json:"workflows,omitempty"`
-	Skills       []PluginSkillSync    `json:"skills,omitempty"`
+	ID           string                 `json:"id"`
+	Name         string                 `json:"name"`
+	Version      string                 `json:"version"`
+	Runtime      string                 `json:"runtime"`
+	Builtin      bool                   `json:"builtin,omitempty"`
+	Provides     []string               `json:"provides,omitempty"`
+	Permissions  []string               `json:"permissions,omitempty"`
+	Enabled      bool                   `json:"enabled"`
+	Config       map[string]any         `json:"config,omitempty"`
+	RunnerJS     string                 `json:"runner_js,omitempty"`
+	RunnerJSHash string                 `json:"runner_js_hash,omitempty"`
+	Workflows    []PluginWorkflowSync   `json:"workflows,omitempty"`
+	Skills       []PluginSkillSync      `json:"skills,omitempty"`
+	ServerTools  []PluginServerToolSync `json:"server_tools,omitempty"`
 }
 
 // ConfigSnapshot carries centralized configuration down to an autonomous Runner.
@@ -792,6 +828,8 @@ type PromptPayload struct {
 	ThinkingEffort    ai.ThinkingEffort `json:"thinking_effort,omitempty"`
 	PermissionMode    string            `json:"permission_mode,omitempty"`
 	ACPMode           string            `json:"acp_mode,omitempty"`
+	SourcePluginID    string            `json:"source_plugin_id,omitempty"`
+	ExternalKey       string            `json:"external_key,omitempty"`
 	CronCredentialIDs []string          `json:"cron_credential_ids,omitempty"`
 	Text              string            `json:"text"`
 	Images            []ai.ContentBlock `json:"images,omitempty"`

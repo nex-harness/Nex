@@ -399,6 +399,7 @@ func (s *Server) handleAppPluginInstallURL(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		s.reconcileProviderPlugin(r.Context(), rec.ID)
+		s.syncPluginOrchestrators(r.Context())
 		s.BroadcastConfigSync(r.Context())
 		writeJSON(w, http.StatusCreated, rec)
 		return
@@ -457,6 +458,7 @@ func (s *Server) handleAppPluginInstallURL(w http.ResponseWriter, r *http.Reques
 			}
 		}
 		s.reconcileProviderPlugin(r.Context(), rec.ID)
+		s.syncPluginOrchestrators(r.Context())
 		s.BroadcastConfigSync(r.Context())
 		writeJSON(w, http.StatusCreated, rec)
 		return
@@ -514,6 +516,7 @@ func (s *Server) handleAppPluginInstallURL(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.reconcileProviderPlugin(r.Context(), rec.ID)
+	s.syncPluginOrchestrators(r.Context())
 	s.BroadcastConfigSync(r.Context())
 	writeJSON(w, http.StatusCreated, rec)
 }
@@ -617,6 +620,7 @@ func (s *Server) handleAppPluginInstallDir(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.reconcileProviderPlugin(r.Context(), rec.ID)
+	s.syncPluginOrchestrators(r.Context())
 	s.BroadcastConfigSync(r.Context())
 	writeJSON(w, http.StatusCreated, rec)
 }
@@ -661,6 +665,7 @@ func (s *Server) handleAppPluginInstallArchive(w http.ResponseWriter, r *http.Re
 		return
 	}
 	s.reconcileProviderPlugin(r.Context(), rec.ID)
+	s.syncPluginOrchestrators(r.Context())
 	s.BroadcastConfigSync(r.Context())
 	writeJSON(w, http.StatusCreated, rec)
 }
@@ -771,6 +776,7 @@ func (s *Server) handleAppPluginSubroutes(w http.ResponseWriter, r *http.Request
 			if s.channelHub != nil {
 				s.channelHub.ReconcileByPlugin(ctx, pluginID)
 			}
+			s.syncPluginOrchestrators(ctx)
 			s.BroadcastConfigSync(ctx)
 			saved, _ := s.store.GetAppPlugin(ctx, pluginID)
 			writeJSON(w, http.StatusOK, saved)
@@ -788,6 +794,7 @@ func (s *Server) handleAppPluginSubroutes(w http.ResponseWriter, r *http.Request
 			if s.channelHub != nil {
 				s.channelHub.ReconcileByPlugin(ctx, pluginID)
 			}
+			s.syncPluginOrchestrators(ctx)
 			s.BroadcastConfigSync(ctx)
 			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 
@@ -883,6 +890,11 @@ func (s *Server) handleAppPluginSubroutes(w http.ResponseWriter, r *http.Request
 		s.reconcileProviderPlugin(ctx, pluginID)
 		s.BroadcastConfigSync(ctx)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "data": data})
+		return
+	}
+
+	if sub == "webhook" {
+		s.handleAppPluginWebhook(w, r, pluginID)
 		return
 	}
 

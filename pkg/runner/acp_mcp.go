@@ -73,7 +73,15 @@ func acpHasMCPToolGroups(groups []string) bool {
 
 func (n *Node) startACPMCP(ctx context.Context, sess store.SessionRecord, cfg acp.Config, hasUI bool) ([]map[string]any, func(), error) {
 	noop := func() {}
-	if !acpHasMCPToolGroups(cfg.Tools) {
+	serverPluginTools := n.buildServerPluginTools(ctx, &sess, sess.WorkspacePath)
+	hasEagerServerTools := false
+	for _, tl := range serverPluginTools {
+		if meta, ok := tl.(serverToolMeta); ok && meta.ShouldMountEager() {
+			hasEagerServerTools = true
+			break
+		}
+	}
+	if !acpHasMCPToolGroups(cfg.Tools) && !hasEagerServerTools {
 		return nil, noop, nil
 	}
 	if cfg.RunnerID != n.cfg.RunnerID || !cfg.Enabled || sess.RunnerID != n.cfg.RunnerID || sess.ProviderID != "acp:"+cfg.AgentID {
@@ -141,6 +149,14 @@ func (n *Node) startACPMCP(ctx context.Context, sess store.SessionRecord, cfg ac
 			bindACPReports(ctx, t)
 		}
 		allowed = append(allowed, acpTool{t})
+	}
+	for _, st := range serverPluginTools {
+		meta, ok := st.(serverToolMeta)
+		if !ok || !meta.ShouldMountEager() || seen[st.Name()] {
+			continue
+		}
+		seen[st.Name()] = true
+		allowed = append(allowed, acpTool{st})
 	}
 	if len(allowed) == 0 {
 		release()
