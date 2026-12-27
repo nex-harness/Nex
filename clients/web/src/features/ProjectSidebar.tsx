@@ -625,7 +625,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
             <span className={`block truncate text-ui-caption leading-snug ${titleWeight}`} title={sess.title}>
               {sess.title}
             </span>
-            <SessionDraftPreview sessionId={sess.id} />
+            {!active && <SessionDraftPreview sessionId={sess.id} />}
             {wtBranchLabel && (
               <span
                 data-testid={`session-worktree-badge-${sess.id}`}
@@ -777,7 +777,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
             <span className={`block truncate text-ui-caption ${titleWeight}`} title={sess.title}>
               {sess.title}
             </span>
-            <SessionDraftPreview sessionId={sess.id} />
+            {!active && <SessionDraftPreview sessionId={sess.id} />}
           </span>
         </button>
 
