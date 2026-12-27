@@ -1028,9 +1028,11 @@ function parseNestedList(
 export const MarkdownRenderer = memo(function MarkdownRendererImpl({
   content,
   streaming = false,
+  compact = false,
 }: {
   content: string;
   streaming?: boolean;
+  compact?: boolean;
 }) {
   if (!content) return null;
 
@@ -1053,7 +1055,7 @@ export const MarkdownRenderer = memo(function MarkdownRendererImpl({
       }
 
       if (isHorizontalRule(trimmed)) {
-        blocks.push(<hr key={nextKey()} className="my-6 border-0 border-t border-border" />);
+        blocks.push(<hr key={nextKey()} className={`${compact ? 'my-3' : 'my-6'} border-0 border-t border-border`} />);
         i++;
         continue;
       }
@@ -1068,14 +1070,14 @@ export const MarkdownRenderer = memo(function MarkdownRendererImpl({
           i++;
         }
         blocks.push(
-          <div key={nextKey()} className="my-4 w-full overflow-x-auto">
-            <table className="w-max min-w-full border-separate border-spacing-0 text-ui-base">
+          <div key={nextKey()} className={`${compact ? 'my-2.5' : 'my-4'} w-full overflow-x-auto`}>
+            <table className={`w-max min-w-full border-separate border-spacing-0 ${compact ? 'text-ui-sm' : 'text-ui-base'}`}>
               <thead>
                 <tr>
                   {headers.map((h, hi) => (
                     <th
                       key={hi}
-                      className="min-w-16 max-w-md border-b border-border px-3 py-2 text-left font-normal whitespace-normal break-words text-foreground-subtlest"
+                      className={`min-w-16 max-w-md border-b border-border ${compact ? 'px-2.5 py-1.5' : 'px-3 py-2'} text-left font-normal whitespace-normal break-words text-foreground-subtlest`}
                     >
                       {renderInline(h)}
                     </th>
@@ -1088,7 +1090,7 @@ export const MarkdownRenderer = memo(function MarkdownRendererImpl({
                     {headers.map((_, ci) => (
                       <td
                         key={ci}
-                        className="min-w-16 max-w-md border-b border-border px-3 py-2 align-top whitespace-normal break-words text-foreground"
+                        className={`min-w-16 max-w-md border-b border-border ${compact ? 'px-2.5 py-1.5' : 'px-3 py-2'} align-top whitespace-normal break-words text-foreground`}
                       >
                         {renderInline(row[ci] || '')}
                       </td>
@@ -1104,7 +1106,7 @@ export const MarkdownRenderer = memo(function MarkdownRendererImpl({
 
       if (trimmed.startsWith('###### ')) {
         blocks.push(
-          <h6 key={nextKey()} className="mt-6 mb-4 text-ui-base font-normal text-foreground">
+          <h6 key={nextKey()} className={`${compact ? 'mt-3 mb-1.5 text-ui-sm' : 'mt-6 mb-4 text-ui-base'} font-normal text-foreground`}>
             {renderInline(trimmed.slice(7))}
           </h6>,
         );
@@ -1113,7 +1115,7 @@ export const MarkdownRenderer = memo(function MarkdownRendererImpl({
       }
       if (trimmed.startsWith('##### ')) {
         blocks.push(
-          <h5 key={nextKey()} className="mt-6 mb-4 text-ui-base font-medium text-foreground">
+          <h5 key={nextKey()} className={`${compact ? 'mt-3 mb-1.5 text-ui-sm' : 'mt-6 mb-4 text-ui-base'} font-medium text-foreground`}>
             {renderInline(trimmed.slice(6))}
           </h5>,
         );
@@ -1122,7 +1124,7 @@ export const MarkdownRenderer = memo(function MarkdownRendererImpl({
       }
       if (trimmed.startsWith('#### ')) {
         blocks.push(
-          <h4 key={nextKey()} className="mt-6 mb-4 text-ui-base font-semibold text-foreground">
+          <h4 key={nextKey()} className={`${compact ? 'mt-3 mb-1.5 text-ui-sm' : 'mt-6 mb-4 text-ui-base'} font-semibold text-foreground`}>
             {renderInline(trimmed.slice(5))}
           </h4>,
         );
@@ -1131,7 +1133,7 @@ export const MarkdownRenderer = memo(function MarkdownRendererImpl({
       }
       if (trimmed.startsWith('### ')) {
         blocks.push(
-          <h3 key={nextKey()} className="mt-6 mb-4 text-ui-base font-semibold text-foreground">
+          <h3 key={nextKey()} className={`${compact ? 'mt-3.5 mb-1.5 text-ui-sm' : 'mt-6 mb-4 text-ui-base'} font-semibold text-foreground`}>
             {renderInline(trimmed.slice(4))}
           </h3>,
         );
@@ -1140,7 +1142,7 @@ export const MarkdownRenderer = memo(function MarkdownRendererImpl({
       }
       if (trimmed.startsWith('## ')) {
         blocks.push(
-          <h2 key={nextKey()} className="mt-6 mb-4 text-ui-lg font-semibold text-foreground">
+          <h2 key={nextKey()} className={`${compact ? 'mt-4 mb-2 text-ui-base' : 'mt-6 mb-4 text-ui-lg'} font-semibold text-foreground`}>
             {renderInline(trimmed.slice(3))}
           </h2>,
         );
@@ -1149,7 +1151,7 @@ export const MarkdownRenderer = memo(function MarkdownRendererImpl({
       }
       if (trimmed.startsWith('# ')) {
         blocks.push(
-          <h1 key={nextKey()} className="mt-6 mb-4 text-ui-xl font-semibold text-foreground">
+          <h1 key={nextKey()} className={`${compact ? 'mt-4 mb-2 text-[15px]' : 'mt-6 mb-4 text-ui-xl'} font-semibold text-foreground`}>
             {renderInline(trimmed.slice(2))}
           </h1>,
         );
@@ -1172,7 +1174,7 @@ export const MarkdownRenderer = memo(function MarkdownRendererImpl({
         blocks.push(
           <blockquote
             key={nextKey()}
-            className="my-4 border-l-2 border-border pl-3 text-foreground-subtle [&_p]:my-0 [&_p+p]:mt-2"
+            className={`${compact ? 'my-2.5' : 'my-4'} border-l-2 border-border pl-3 text-foreground-subtle [&_p]:my-0 [&_p+p]:mt-2`}
           >
             {nonEmptyParas.map((p, pi) => (
               <p key={pi} className="whitespace-pre-wrap">
@@ -1240,7 +1242,13 @@ export const MarkdownRenderer = memo(function MarkdownRendererImpl({
   }
 
   return (
-    <div className="min-w-0 size-full space-y-4 text-ui-base leading-[1.75] tracking-wide [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
+    <div
+      className={
+        compact
+          ? 'min-w-0 size-full space-y-2.5 text-ui-sm leading-[1.6] [&>*:first-child]:mt-0 [&>*:last-child]:mb-0'
+          : 'min-w-0 size-full space-y-4 text-ui-base leading-[1.75] tracking-wide [&>*:first-child]:mt-0 [&>*:last-child]:mb-0'
+      }
+    >
       {blocks}
     </div>
   );

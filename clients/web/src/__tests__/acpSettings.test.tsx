@@ -2,7 +2,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useNexStore, type AppState } from '../core/store';
-import { acpCatalog, acpCatalogAllRunners, acpModeTone, localizeACPMode, resolveACPMode, sortACPEffortOptions } from '../core/acp';
+import { acpCatalog, acpCatalogAllRunners, acpModeTone, localizeACPMode, resolveACPMode, sortACPEffortOptions, sortACPModeOptions } from '../core/acp';
 import { resolveEffortLevels } from '../core/effort';
 import type { RunnerRecord } from '../core/types';
 import {
@@ -702,6 +702,30 @@ describe('SettingsACP agents card', () => {
     expect(acpModeTone({ id: 'bypassPermissions', name: 'Bypass permissions' })).toBe('full_access');
     expect(acpModeTone({ id: 'read-only', name: 'Read only' })).toBe('read_only');
     expect(acpModeTone(null)).toBe('interactive');
+
+    // Canonical order matches API permission menu: Default -> Auto/Accept edits -> Full access -> Plan -> Read-only -> Custom
+    expect(sortACPModeOptions(agyModes).map((m) => m.id)).toEqual([
+      'default',
+      'accept-edits',
+      'auto',
+      'full-access',
+      'plan',
+    ]);
+    expect(sortACPModeOptions(grokModes).map((m) => m.id)).toEqual([
+      'default',
+      'auto',
+      'bypassPermissions',
+      'plan',
+    ]);
+    expect(
+      sortACPModeOptions([
+        { id: 'plan', name: 'Plan' },
+        { id: 'custom-mode', name: 'Custom' },
+        { id: 'read-only', name: 'Read only' },
+        { id: 'bypassPermissions', name: 'Bypass permissions' },
+        { id: 'default', name: 'Default' },
+      ]).map((m) => m.id),
+    ).toEqual(['default', 'bypassPermissions', 'plan', 'read-only', 'custom-mode']);
   });
 
   it('localizes known ACP permission modes for zh-CN/en-US and preserves unknown custom modes', () => {

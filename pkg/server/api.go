@@ -392,6 +392,32 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 			prefs.ImageACPAgents = cleanACPImg
 		}
 		normalizeWorktreePreferences(&prefs)
+		if len(prefs.RecentModels) > 0 {
+			seen := make(map[string]bool, len(prefs.RecentModels))
+			cleanRecent := make([]store.RecentModelEntry, 0, len(prefs.RecentModels))
+			for _, entry := range prefs.RecentModels {
+				pid := strings.TrimSpace(entry.ProviderID)
+				mid := strings.TrimSpace(entry.ModelID)
+				if pid == "" || mid == "" {
+					continue
+				}
+				key := pid + "::" + mid
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				cleanRecent = append(cleanRecent, store.RecentModelEntry{
+					ProviderID: pid,
+					ModelID:    mid,
+					LastUsedAt: entry.LastUsedAt,
+					Pinned:     entry.Pinned,
+				})
+				if len(cleanRecent) >= 16 {
+					break
+				}
+			}
+			prefs.RecentModels = cleanRecent
+		}
 		if err := s.store.SaveUserPreferences(r.Context(), prefs); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return

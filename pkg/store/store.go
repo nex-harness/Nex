@@ -213,6 +213,14 @@ type ICEServerRecord struct {
 	Credential string   `json:"credential,omitempty"`
 }
 
+// RecentModelEntry records a recently used or pinned (provider, model) pair for quick switching.
+type RecentModelEntry struct {
+	ProviderID string `json:"provider_id"`
+	ModelID    string `json:"model_id"`
+	LastUsedAt int64  `json:"last_used_at"`
+	Pinned     bool   `json:"pinned,omitempty"`
+}
+
 type UserPreferences struct {
 	Theme                        string                      `json:"theme"` // "dark" | "light" | "system"
 	InterfaceTheme               string                      `json:"interface_theme,omitempty"`
@@ -238,6 +246,7 @@ type UserPreferences struct {
 	ModelOrder                   map[string][]string         `json:"model_order,omitempty"`                   // custom per-provider model display order (provider ID -> model IDs)
 	ModelEfforts                 map[string]string           `json:"model_efforts,omitempty"`                 // remembered per-model thinking effort ("providerID::modelID" -> effort|"off")
 	DraftModelsByScope           map[string]string           `json:"draft_models_by_scope,omitempty"`         // remembered new-session default model ("ws::<runnerID>::<workspace>" or "runner::<runnerID>" -> "providerID::modelID")
+	RecentModels                 []RecentModelEntry          `json:"recent_models,omitempty"`                 // recently used & pinned (provider, model) pairs for quick switching
 	AutoArchiveAfterDays         int                         `json:"auto_archive_after_days"`                 // 0 = disabled
 	CronAutoArchiveAfterDays     int                         `json:"cron_auto_archive_after_days"`            // Shorter retention for sess_cron_* runs (default 7 days; 0 = disabled)
 	MemoryAutoExtract            bool                        `json:"memory_auto_extract"`                     // Background auto-extract after turns

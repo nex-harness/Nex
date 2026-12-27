@@ -561,8 +561,8 @@ export function AgentsSettingsSection({ onFlash }: { onFlash: (msg: string) => v
             >
               <option value="interactive">{formatMsg(locale, 'mode.default')}</option>
               <option value="full_access">{formatMsg(locale, 'mode.fullAccess')}</option>
-              <option value="read_only">{formatMsg(locale, 'mode.readOnly')}</option>
               <option value="plan">{formatMsg(locale, 'mode.plan')}</option>
+              <option value="read_only">{formatMsg(locale, 'mode.readOnly')}</option>
             </select>
           </SettingsRow>
 

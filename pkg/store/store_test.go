@@ -49,6 +49,10 @@ func TestStoreBlobsRegistriesArchiveAndStats(t *testing.T) {
 		"ws::run_mac::/Users/dev/app": "acp:agy::gemini-neon",
 		"runner::run_linux":           "openai::gpt-5-codex",
 	}
+	prefs.RecentModels = []RecentModelEntry{
+		{ProviderID: "mp", ModelID: "deepseek-chat", LastUsedAt: 2000, Pinned: true},
+		{ProviderID: "acp:agy", ModelID: "gemini-neon", LastUsedAt: 3000},
+	}
 	if err := st.SaveUserPreferences(ctx, prefs); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +67,10 @@ func TestStoreBlobsRegistriesArchiveAndStats(t *testing.T) {
 		gotPrefs.ModelEfforts["acp:agy::gemini-neon"] != "high" ||
 		gotPrefs.ModelEfforts["openai::gpt-5-mini"] != "off" ||
 		gotPrefs.DraftModelsByScope["ws::run_mac::/Users/dev/app"] != "acp:agy::gemini-neon" ||
-		gotPrefs.DraftModelsByScope["runner::run_linux"] != "openai::gpt-5-codex" {
+		gotPrefs.DraftModelsByScope["runner::run_linux"] != "openai::gpt-5-codex" ||
+		len(gotPrefs.RecentModels) != 2 ||
+		gotPrefs.RecentModels[0].ProviderID != "mp" || gotPrefs.RecentModels[0].ModelID != "deepseek-chat" || !gotPrefs.RecentModels[0].Pinned ||
+		gotPrefs.RecentModels[1].ProviderID != "acp:agy" || gotPrefs.RecentModels[1].ModelID != "gemini-neon" {
 		t.Fatalf("prefs mismatch: %+v err=%v", gotPrefs, err)
 	}
 

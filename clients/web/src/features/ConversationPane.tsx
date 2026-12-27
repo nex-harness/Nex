@@ -52,6 +52,7 @@ import {
   ShieldCheck,
   Sparkles,
   Square,
+  SquarePen,
   SquareTerminal,
   Target,
   X,
@@ -59,8 +60,8 @@ import {
 } from 'lucide-react';
 import { type PointerEvent as ReactPointerEvent, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clampEffortIndex, formatEffortLabel, resolveEffortLevels } from '../core/effort';
-import { acpCatalog, acpModeTone, acpSupportsUsage, acpUsageKey, changesRuntime, isACP, localizeACPMode, resolveACPMode, runnerSupportsACP } from '../core/acp';
-import { emptyStreamState } from '../core/reducer';
+import { acpCatalog, acpModeTone, acpSupportsUsage, acpUsageKey, changesRuntime, isACP, localizeACPMode, resolveACPMode, runnerSupportsACP, sortACPModeOptions } from '../core/acp';
+import { emptyStreamState, type SessionStreamState } from '../core/reducer';
 import { getRunnerTint, hideLocalRunnerLabel } from '../core/runnerColors';
 import {
   buildSessionDisplayToken,
@@ -81,7 +82,7 @@ import {
   normalizeToolName,
   resolveToolDiffInfo,
 } from '../core/toolNormalization';
-import { ChatTurnItem, ThinkingEffort, ToolCallCard, WorkflowRecord } from '../core/types';
+import { ChatTurnItem, ModelMeta, ThinkingEffort, ToolCallCard, WorkflowRecord } from '../core/types';
 import { formatMsg, type LocaleCode, type MessageKey } from '../i18n/messages';
 import { resolveCanonicalProjectPath } from './runnerWorkspaces';
 import { AboutModal } from './AboutModal';
@@ -95,7 +96,7 @@ import {
   scrollConversationRangeIntoView,
 } from './conversationFind';
 import { ContextWindowsButton } from './ContextPopover';
-import { InlineQuestionCard } from './ControlModals';
+import { InlinePlanApprovalCard, InlineQuestionCard, type PendingPlanApproval } from './ControlModals';
 import {
   ConversationStatusPanel,
   useConversationStatusPanelHasContent,
@@ -128,6 +129,39 @@ function parseToolArgs(tc: ToolCallCard): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+function extractPendingPlanApproval(
+  sessionId: string | null,
+  stream: SessionStreamState,
+  permissionMode: 'full_access' | 'interactive' | 'read_only' | 'plan',
+): PendingPlanApproval | null {
+  if (!sessionId || stream.running || permissionMode !== 'plan') return null;
+  const lastItem = stream.items[stream.items.length - 1];
+  if (!lastItem || lastItem.role !== 'assistant' || lastItem.streaming) return null;
+  let planCall: ToolCallCard | null = null;
+  for (let i = lastItem.toolCalls.length - 1; i >= 0; i--) {
+    const tc = lastItem.toolCalls[i];
+    if (tc.status === 'completed' && normalizeToolName(tc.name) === 'exit_plan_mode') {
+      planCall = tc;
+      break;
+    }
+  }
+  if (!planCall) return null;
+  const args = parseToolArgs(planCall);
+  const title = typeof args.title === 'string' ? args.title.trim() : '';
+  const argMarkdown =
+    (typeof args.plan_markdown === 'string' && args.plan_markdown.trim()) ||
+    (typeof args.plan === 'string' && args.plan.trim()) ||
+    (typeof args.content === 'string' && args.content.trim()) ||
+    '';
+  const markdown = argMarkdown || lastItem.text.trim();
+  return {
+    key: `${sessionId}:${planCall.id}`,
+    toolCallId: planCall.id,
+    title,
+    markdown,
+  };
 }
 
 interface ParsedArtifactRef {
@@ -676,6 +710,72 @@ function ToolSummaryRow({ tc, dense = false }: { tc: ToolCallCard; dense?: boole
             <div className="nex-collapsible-inner">
               <div className="ml-2 mt-1 max-h-60 overflow-auto border-l border-border pl-3.5 font-mono text-ui-sm whitespace-pre-wrap text-foreground-subtle">
                 {output}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (toolName === 'enter_plan_mode') {
+    const reason = String(args.reason || '').trim();
+    return (
+      <div className="flex max-w-full flex-col">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
+        >
+          <ListTodo className={`size-3.5 shrink-0 ${iconToneClass}`} />
+          <span className="shrink-0 font-medium text-foreground-subtle">
+            {running ? formatMsg(locale, 'planCard.enteringPlanMode') : formatMsg(locale, 'planCard.enteredPlanMode')}
+          </span>
+          {reason && <span className="min-w-0 truncate text-foreground-subtle">{truncateText(reason, 72)}</span>}
+          {output && chevron()}
+        </button>
+        {open && output && (
+          <div className="nex-collapsible" data-open={true}>
+            <div className="nex-collapsible-inner">
+              <div className="ml-2 mt-1 max-h-40 overflow-auto border-l border-border pl-3.5 text-ui-sm whitespace-pre-wrap text-foreground-subtle">
+                {output}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (toolName === 'exit_plan_mode') {
+    const planTitle = String(args.title || '').trim();
+    const planMarkdown =
+      (typeof args.plan_markdown === 'string' && args.plan_markdown.trim()) ||
+      (typeof args.plan === 'string' && args.plan.trim()) ||
+      '';
+    return (
+      <div className="flex max-w-full flex-col">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className={`group/tool inline-flex max-w-full items-center gap-2 py-0.5 text-left ${rowClass}`}
+        >
+          <ListTodo className={`size-3.5 shrink-0 ${iconToneClass}`} />
+          <span className="shrink-0 font-medium text-foreground-subtle">
+            {running ? formatMsg(locale, 'planCard.submittingPlan') : formatMsg(locale, 'planCard.submittedPlan')}
+          </span>
+          {planTitle && <span className="min-w-0 truncate text-foreground-subtle">{truncateText(planTitle, 72)}</span>}
+          {(planMarkdown || output) && chevron()}
+        </button>
+        {open && (planMarkdown || output) && (
+          <div className="nex-collapsible" data-open={true}>
+            <div className="nex-collapsible-inner">
+              <div className="ml-2 mt-1.5 max-h-72 overflow-y-auto overflow-x-hidden rounded-xl border border-border bg-surface/60 px-3.5 py-2.5 text-foreground">
+                {planMarkdown ? (
+                  <MarkdownRenderer content={planMarkdown} compact />
+                ) : (
+                  <div className="text-ui-sm whitespace-pre-wrap text-foreground-subtle">{output}</div>
+                )}
               </div>
             </div>
           </div>
@@ -2357,7 +2457,10 @@ function Composer({
     : '';
   const activeAcpUsageLoading = activeAcpUsageKey ? Boolean(acpUsageLoading[activeAcpUsageKey]) : false;
   const activeAcpUsageError = activeAcpUsageKey ? acpUsageErrors[activeAcpUsageKey] || '' : '';
-  const acpModes = activeChannelProvider?.probe?.modes || [];
+  const acpModes = useMemo(
+    () => sortACPModeOptions(activeChannelProvider?.probe?.modes),
+    [activeChannelProvider?.probe?.modes],
+  );
   const activeSessionRec = activeSessionId
     ? sessions.find((sess) => sess.id === activeSessionId)
     : undefined;
@@ -2387,6 +2490,9 @@ function Composer({
   const hiddenModelKeys = useNexStore((s) => s.hiddenModelKeys);
   const providerOrder = useNexStore((s) => s.providerOrder);
   const modelOrder = useNexStore((s) => s.modelOrder);
+  const recentModels = useNexStore((s) => s.recentModels);
+  const togglePinRecentModel = useNexStore((s) => s.togglePinRecentModel);
+  const startNewSessionWithModel = useNexStore((s) => s.startNewSessionWithModel);
   const composerAttachments = useNexStore((s) => s.composerAttachments);
   const addComposerAttachment = useNexStore((s) => s.addComposerAttachment);
   const uploadWorkspaceFile = useNexStore((s) => s.uploadWorkspaceFile);
@@ -2508,6 +2614,67 @@ function Composer({
       return true;
     });
   }, [models, hiddenModelKeys, providers, selectedRunnerId]);
+  const pinnedModelKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const entry of recentModels) {
+      if (entry.pinned) set.add(`${entry.provider_id}::${entry.model_id}`);
+    }
+    return set;
+  }, [recentModels]);
+
+  const recentModelItems = useMemo(() => {
+    if (!recentModels || recentModels.length === 0) return [];
+    const providerById = new Map(providers.map((p) => [p.id, p]));
+    const modelByKey = new Map(allVisibleModels.map((m) => [`${m.provider_id}::${m.id}`, m]));
+    const resolved: Array<{
+      providerId: string;
+      modelId: string;
+      providerName: string;
+      isAcp: boolean;
+      model: ModelMeta;
+      pinned: boolean;
+      isCurrent: boolean;
+      needsNewChat: boolean;
+    }> = [];
+    for (const entry of recentModels) {
+      const m = modelByKey.get(`${entry.provider_id}::${entry.model_id}`);
+      if (!m) continue;
+      const prov = providerById.get(entry.provider_id);
+      resolved.push({
+        providerId: entry.provider_id,
+        modelId: entry.model_id,
+        providerName: prov?.name || entry.provider_id,
+        isAcp: isACP(entry.provider_id),
+        model: m,
+        pinned: Boolean(entry.pinned),
+        isCurrent: entry.provider_id === selectedProviderId && entry.model_id === selectedModelId,
+        needsNewChat: !isDraft && changesRuntime(selectedProviderId, entry.provider_id),
+      });
+    }
+    const pinnedCount = resolved.filter((r) => r.pinned).length;
+    const maxItems = Math.max(4, Math.min(5, pinnedCount + 1));
+    const trimmed = resolved.slice(0, maxItems);
+    if (!trimmed.some((r) => !r.isCurrent) && !trimmed.some((r) => r.pinned)) return [];
+    return trimmed;
+  }, [recentModels, providers, allVisibleModels, selectedProviderId, selectedModelId, isDraft]);
+
+  // Alt+M (Option+M on macOS) quick-switches to the most recent other compatible model.
+  useEffect(() => {
+    if (recentModelItems.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.repeat) return;
+      if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+      if (e.code !== 'KeyM') return;
+      if (e.target instanceof Element && e.target.closest('[role="dialog"], .xterm')) return;
+      const candidate = recentModelItems.find((r) => !r.isCurrent && !r.needsNewChat);
+      if (!candidate) return;
+      e.preventDefault();
+      setSelectedModel(candidate.providerId, candidate.modelId);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [recentModelItems, setSelectedModel]);
+
   const providerModels = useMemo(() => {
     const base = !effectiveProviderId
       ? allVisibleModels
@@ -3891,6 +4058,86 @@ function Composer({
                 </div>
               )}
 
+              {/* Recent & Pinned Models (cross-provider 1-click switch) */}
+              {recentModelItems.length > 0 &&
+                !((providerMenuOpen && providerSubmenuSide === 'inline') ||
+                  (usageMenuOpen && usageSubmenuSide === 'inline' && acpUsageSupported)) && (
+                <div data-testid="composer-recent-models" className="border-b border-border">
+                  <div className="px-3 pt-2 pb-1 text-ui-xs font-medium text-foreground-subtlest">
+                    {formatMsg(locale, 'chat.model.recent')}
+                  </div>
+                  <div className="px-1.5 pb-1.5">
+                    {recentModelItems.map((item) => {
+                      const displayLabel =
+                        item.isAcp && item.modelId === 'default'
+                          ? formatMsg(locale, 'composer.acp.default')
+                          : item.model.display_name || item.modelId;
+                      return (
+                        <div
+                          key={`recent::${item.providerId}::${item.modelId}`}
+                          className={`group/recent flex items-center gap-1 rounded-lg transition-colors hover:bg-menu-hover ${
+                            item.isCurrent ? 'bg-selected' : ''
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            data-testid={`recent-model-option-${item.providerId}::${item.modelId}`}
+                            title={
+                              item.needsNewChat
+                                ? formatMsg(locale, 'chat.model.newChatWithModel')
+                                : `${item.providerName} · ${displayLabel}`
+                            }
+                            onClick={() => {
+                              if (item.needsNewChat) {
+                                startNewSessionWithModel(item.providerId, item.modelId);
+                              } else {
+                                setSelectedModel(item.providerId, item.modelId);
+                              }
+                              setOpenMenu(null);
+                              setProviderMenuOpen(false);
+                              setUsageMenuOpen(false);
+                            }}
+                            className="flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-1.5 text-left"
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate text-ui-base text-foreground">{displayLabel}</span>
+                              <span className="max-w-[108px] shrink-0 truncate rounded-full bg-surface px-1.5 py-px text-[10px] font-medium text-foreground-subtle">
+                                {item.providerName}
+                              </span>
+                            </span>
+                            {item.isCurrent ? (
+                              <Check className="size-3.5 shrink-0 text-foreground-subtle" />
+                            ) : item.needsNewChat ? (
+                              <SquarePen
+                                data-testid={`recent-model-new-chat-${item.providerId}::${item.modelId}`}
+                                className="size-3.5 shrink-0 text-foreground-subtlest"
+                              />
+                            ) : null}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`recent-model-pin-${item.providerId}::${item.modelId}`}
+                            aria-label={formatMsg(locale, item.pinned ? 'chat.model.unpin' : 'chat.model.pin')}
+                            title={formatMsg(locale, item.pinned ? 'chat.model.unpin' : 'chat.model.pin')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              togglePinRecentModel(item.providerId, item.modelId);
+                            }}
+                            className={`mr-1 flex size-6 shrink-0 items-center justify-center rounded-md transition-opacity hover:bg-hover ${
+                              item.pinned
+                                ? 'text-accent opacity-100'
+                                : 'text-foreground-subtlest opacity-0 group-hover/recent:opacity-100 focus:opacity-100'
+                            }`}
+                          >
+                            {item.pinned ? <PinOff className="size-3" /> : <Pin className="size-3" />}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Models List (scoped to selected provider) */}
               <div
                 className={
@@ -3921,34 +4168,56 @@ function Composer({
                   ) : (
                     providerModels.map((m) => {
                       const active = m.provider_id === selectedProviderId && m.id === selectedModelId;
+                      const pinned = pinnedModelKeys.has(`${m.provider_id}::${m.id}`);
                       return (
-                        <button
+                        <div
                           key={`${m.provider_id}::${m.id}`}
-                          type="button"
-                          data-testid={`model-option-${m.id}`}
-                          onClick={() => {
-                            setSelectedModel(m.provider_id, m.id);
-                            setOpenMenu(null);
-                          }}
-                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-menu-hover ${
+                          className={`group/modelrow flex items-center gap-1 rounded-lg transition-colors hover:bg-menu-hover ${
                             active ? 'bg-selected' : ''
                           }`}
                         >
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            <span className="truncate text-ui-base text-foreground">{external && m.id === 'default' ? formatMsg(locale, 'composer.acp.default') : m.display_name || m.id}</span>
-                            {m.context_window > 0 && (
-                              <span className="shrink-0 rounded bg-secondary/70 px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtle">
-                                {formatContextLabel(m.context_window)}
-                              </span>
-                            )}
-                            {m.supports_vision && (
-                              <span className="shrink-0 rounded-full border border-border px-1.5 py-px text-[10px] text-foreground-subtle">
-                                Vision
-                              </span>
-                            )}
-                          </span>
-                          {active && <Check className="size-4 shrink-0 text-foreground-subtle" />}
-                        </button>
+                          <button
+                            type="button"
+                            data-testid={`model-option-${m.id}`}
+                            onClick={() => {
+                              setSelectedModel(m.provider_id, m.id);
+                              setOpenMenu(null);
+                            }}
+                            className="flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-1.5 text-left"
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate text-ui-base text-foreground">{external && m.id === 'default' ? formatMsg(locale, 'composer.acp.default') : m.display_name || m.id}</span>
+                              {m.context_window > 0 && (
+                                <span className="shrink-0 rounded bg-secondary/70 px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtle">
+                                  {formatContextLabel(m.context_window)}
+                                </span>
+                              )}
+                              {m.supports_vision && (
+                                <span className="shrink-0 rounded-full border border-border px-1.5 py-px text-[10px] text-foreground-subtle">
+                                  Vision
+                                </span>
+                              )}
+                            </span>
+                            {active && <Check className="size-4 shrink-0 text-foreground-subtle" />}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`model-pin-${m.provider_id}::${m.id}`}
+                            aria-label={formatMsg(locale, pinned ? 'chat.model.unpin' : 'chat.model.pin')}
+                            title={formatMsg(locale, pinned ? 'chat.model.unpin' : 'chat.model.pin')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              togglePinRecentModel(m.provider_id, m.id);
+                            }}
+                            className={`mr-1 flex size-6 shrink-0 items-center justify-center rounded-md transition-opacity hover:bg-hover ${
+                              pinned
+                                ? 'text-accent opacity-100'
+                                : 'text-foreground-subtlest opacity-0 group-hover/modelrow:opacity-100 focus:opacity-100'
+                            }`}
+                          >
+                            {pinned ? <PinOff className="size-3" /> : <Pin className="size-3" />}
+                          </button>
+                        </div>
                       );
                     })
                   )}
@@ -5015,9 +5284,6 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
   const [rewinding, setRewinding] = useState(false);
   const [rewindNotice, setRewindNotice] = useState('');
   const activeSessionId = useNexStore((s) => s.activeSessionId);
-  const permissionMode = useNexStore((s) => s.permissionMode);
-  const setComposerText = useNexStore((s) => s.setComposerText);
-  const sendPromptOrSteer = useNexStore((s) => s.sendPromptOrSteer);
   const forkSession = useNexStore((s) => s.forkSession);
   const rewindSessionFiles = useNexStore((s) => s.rewindSessionFiles);
   const expandThinking = useNexStore((s) => s.preferences.expand_thinking);
@@ -5027,9 +5293,6 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
     return n === 'write' || n === 'edit';
   });
   const rewindBeforeSeq = item.startSeq || item.seq || 0;
-  const showPlanApproval =
-    isLast && !sessionRunning && !item.streaming && permissionMode === 'plan' &&
-    item.toolCalls.some((tc) => tc.status === 'completed' && normalizeToolName(tc.name) === 'exit_plan_mode');
 
   return (
     <div
@@ -5065,43 +5328,6 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
           />
 
           <ChangeSummaryCard item={item} />
-
-          {showPlanApproval && (
-            <div
-              data-testid="plan-approval-bar"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-violet-500/30 bg-violet-500/8 px-3.5 py-2.5"
-            >
-              <div className="flex items-center gap-2 text-ui-sm text-foreground">
-                <ListTodo className="size-4 shrink-0 text-violet-600 dark:text-violet-400" />
-                <span className="font-medium">
-                  {formatMsg(locale, 'chat.planReadyForReview')}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setComposerText(formatMsg(locale, 'chat.pleaseReviseThePlan'))}
-                  className="h-7 rounded-lg border border-border bg-card px-2.5 text-ui-xs font-medium text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
-                >
-                  {formatMsg(locale, 'chat.revisePlan')}
-                </button>
-                <button
-                  type="button"
-                  data-testid="approve-plan-btn"
-                  onClick={() => {
-                    sendPromptOrSteer(
-                      formatMsg(locale, 'chat.planApprovedProceedWithImplementation'),
-                      'approve_plan',
-                    );
-                  }}
-                  className="inline-flex h-7 items-center gap-1 rounded-lg bg-violet-600 px-3 text-ui-xs font-medium text-white transition-opacity hover:opacity-90"
-                >
-                  <Check className="size-3.5" />
-                  <span>{formatMsg(locale, 'chat.approveExecute')}</span>
-                </button>
-              </div>
-            </div>
-          )}
 
           {!item.streaming && (item.text || item.toolCalls.length > 0) && (
             <div className="flex items-center gap-1 pt-0.5 opacity-0 transition-opacity group-hover/assistant:opacity-100" data-nex-find-ignore="true">
@@ -5324,7 +5550,14 @@ export function ConversationPane() {
   const [findQuery, setFindQuery] = useState('');
   const [findMatches, setFindMatches] = useState<Range[]>([]);
   const [findActiveIdx, setFindActiveIdx] = useState(0);
+  const [dismissedPlanKey, setDismissedPlanKey] = useState('');
   const hasStatusPanel = useConversationStatusPanelHasContent();
+
+  const pendingPlanApproval = useMemo(
+    () => extractPendingPlanApproval(activeSessionId, currentStream, permissionMode),
+    [activeSessionId, currentStream, permissionMode],
+  );
+  const planApprovalDismissed = Boolean(pendingPlanApproval && dismissedPlanKey === pendingPlanApproval.key);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const scrollViewportRef = useRef<HTMLDivElement | null>(null);
@@ -5571,7 +5804,7 @@ export function ConversationPane() {
   }, []);
 
   const handleSendPromptOrSteer = useCallback(
-    (overrideText?: string, mode?: 'follow_up' | 'steer') => {
+    (overrideText?: string, mode?: 'follow_up' | 'steer' | 'approve_plan' | 'approve_plan_full') => {
       followingRef.current = true;
       setScrolledUp(false);
       if (activeSessionId) {
@@ -6664,38 +6897,78 @@ export function ConversationPane() {
         <ConversationStatusPanel canDock={canDockStatus} />
       </div>
 
-      {/* Sticky bottom Question Card or Composer (draft mode renders its own centered tray inside the canvas) */}
+      {/* Sticky bottom Question Card, Plan Approval Card, or Composer (draft mode renders its own centered tray inside the canvas) */}
       {!isDraft && (
         <div className="shrink-0 px-4 pb-3.5 pt-2 @min-[640px]/conversation:px-8">
           <MagpieDetectBanner variant="workspace" />
           {currentStream.pendingUIPrompt ? (
             <InlineQuestionCard key={currentStream.pendingUIPrompt.requestId} prompt={currentStream.pendingUIPrompt} />
-          ) : (
-            <Composer
-              isDraft={false}
-              locale={locale}
-              stream={currentStream}
-              models={models}
-              runners={runners}
-              selectedProviderId={selectedProviderId}
-              selectedModelId={selectedModelId}
-              thinkingEffort={thinkingEffort}
-              permissionMode={permissionMode}
-              selectedRunnerId={selectedRunnerId}
-              selectedWorkspacePath={selectedWorkspacePath}
-              activeModelLimit={activeModelMeta?.context_window || 200000}
-              activeModelAutoCompactPct={activeModelMeta?.auto_compact_threshold_pct}
-              activeModelPricing={activeModelMeta?.pricing}
-              setComposerText={setComposerText}
-              setSelectedRunner={setSelectedRunner}
-              setSelectedProvider={setSelectedProvider}
-              setSelectedModel={setSelectedModel}
-              setThinkingEffort={setThinkingEffort}
-              setPermissionMode={setPermissionMode}
-              sendPromptOrSteer={handleSendPromptOrSteer}
-              abortActiveSession={abortActiveSession}
-              composerText={composerText}
+          ) : pendingPlanApproval && !planApprovalDismissed ? (
+            <InlinePlanApprovalCard
+              key={pendingPlanApproval.key}
+              plan={pendingPlanApproval}
+              onApprove={(targetMode) => {
+                setDismissedPlanKey('');
+                handleSendPromptOrSteer(
+                  formatMsg(locale, 'chat.planApprovedProceedWithImplementation'),
+                  targetMode === 'full_access' ? 'approve_plan_full' : 'approve_plan',
+                );
+              }}
+              onRevise={(feedback) => {
+                setDismissedPlanKey('');
+                handleSendPromptOrSteer(feedback);
+              }}
+              onDismiss={() => setDismissedPlanKey(pendingPlanApproval.key)}
             />
+          ) : (
+            <>
+              {pendingPlanApproval && planApprovalDismissed && (
+                <div
+                  data-testid="plan-approval-reopen-bar"
+                  className="mx-auto mb-2 flex w-full max-w-4xl items-center justify-between gap-2 rounded-xl border border-violet-500/30 bg-violet-500/8 px-3.5 py-2"
+                >
+                  <div className="flex min-w-0 items-center gap-2 text-ui-sm text-foreground">
+                    <ListTodo className="size-4 shrink-0 text-violet-600 dark:text-violet-400" />
+                    <span className="truncate font-medium">
+                      {pendingPlanApproval.title || formatMsg(locale, 'planCard.defaultTitle')}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="plan-reopen-btn"
+                    onClick={() => setDismissedPlanKey('')}
+                    className="h-7 shrink-0 rounded-lg bg-foreground px-3 text-ui-xs font-medium text-background transition-opacity hover:opacity-90"
+                  >
+                    {formatMsg(locale, 'planCard.reviewPlan')}
+                  </button>
+                </div>
+              )}
+              <Composer
+                isDraft={false}
+                locale={locale}
+                stream={currentStream}
+                models={models}
+                runners={runners}
+                selectedProviderId={selectedProviderId}
+                selectedModelId={selectedModelId}
+                thinkingEffort={thinkingEffort}
+                permissionMode={permissionMode}
+                selectedRunnerId={selectedRunnerId}
+                selectedWorkspacePath={selectedWorkspacePath}
+                activeModelLimit={activeModelMeta?.context_window || 200000}
+                activeModelAutoCompactPct={activeModelMeta?.auto_compact_threshold_pct}
+                activeModelPricing={activeModelMeta?.pricing}
+                setComposerText={setComposerText}
+                setSelectedRunner={setSelectedRunner}
+                setSelectedProvider={setSelectedProvider}
+                setSelectedModel={setSelectedModel}
+                setThinkingEffort={setThinkingEffort}
+                setPermissionMode={setPermissionMode}
+                sendPromptOrSteer={handleSendPromptOrSteer}
+                abortActiveSession={abortActiveSession}
+                composerText={composerText}
+              />
+            </>
           )}
         </div>
       )}

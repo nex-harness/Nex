@@ -210,3 +210,41 @@ func TestStripClientUnusedEventPayloadsSlimsHistoricalACPBloat(t *testing.T) {
 		t.Fatalf("expected compaction snapshot fields stripped")
 	}
 }
+
+func TestStripClientUnusedEventPayloads_PreservesLargePlanMarkdown(t *testing.T) {
+	longPlan := "## Plan\n" + strings.Repeat("- Step details with file_path:123 references\n", 600) // ~27 KB > 16 KB default
+	planArgs, err := json.Marshal(map[string]any{
+		"title":         "Large Architecture Plan",
+		"plan_markdown": longPlan,
+	})
+	if err != nil {
+		t.Fatalf("marshal planArgs: %v", err)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"tool_call_id": "tc_plan_big",
+		"tool_name":    "exit_plan_mode",
+		"tool_args":    json.RawMessage(planArgs),
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	evs := []store.SessionEvent{
+		{
+			Seq:       1,
+			EventType: "tool_execution_start",
+			Payload:   payload,
+		},
+	}
+
+	stripClientUnusedEventPayloads(evs)
+
+	var start map[string]any
+	if err := json.Unmarshal(evs[0].Payload, &start); err != nil {
+		t.Fatalf("unmarshal start: %v", err)
+	}
+	argsMap := start["tool_args"].(map[string]any)
+	gotPlan, _ := argsMap["plan_markdown"].(string)
+	if gotPlan != longPlan {
+		t.Fatalf("expected full %d-byte plan_markdown preserved, got len=%d", len(longPlan), len(gotPlan))
+	}
+}

@@ -43,6 +43,7 @@ import {
   ComposerAttachment,
   CredentialRecord,
   CronJobRecord,
+  RecentModelEntry,
   DirEntry,
   FilePreview,
   GitSummary,
@@ -275,6 +276,9 @@ const UNREAD_SESSIONS_STORAGE_KEY = 'nex.unread.sessions';
 const DRAFT_MODEL_STORAGE_KEY = 'nex.draftModel';
 const DRAFT_MODELS_BY_SCOPE_STORAGE_KEY = 'nex.draftModelsByScope.v1';
 const MAX_SCOPED_DRAFT_MODELS = 200;
+const RECENT_MODELS_STORAGE_KEY = 'nex.recentModels.v1';
+const MAX_UNPINNED_RECENT_MODELS = 6;
+const MAX_TOTAL_RECENT_MODELS = 12;
 const DRAFT_EFFORT_STORAGE_KEY = 'nex.draftThinkingEffort';
 const DRAFT_ACP_MODE_STORAGE_KEY = 'nex.acpMode';
 const FOLLOW_UP_QUEUES_STORAGE_KEY = 'nex.follow_up_queues.v1';
@@ -372,6 +376,159 @@ function readStoredDraftModelsByScope(): Record<string, string> {
 
 function persistDraftModelsByScope(map: Record<string, string>): void {
   safeStorageSet(DRAFT_MODELS_BY_SCOPE_STORAGE_KEY, JSON.stringify(map));
+}
+
+function normalizeRecentModels(raw: unknown): RecentModelEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const byKey = new Map<string, RecentModelEntry>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Partial<RecentModelEntry>;
+    const providerId = typeof rec.provider_id === 'string' ? rec.provider_id.trim() : '';
+    const modelId = typeof rec.model_id === 'string' ? rec.model_id.trim() : '';
+    if (!providerId || !modelId) continue;
+    const key = `${providerId}::${modelId}`;
+    const lastUsed =
+      typeof rec.last_used_at === 'number' && Number.isFinite(rec.last_used_at) && rec.last_used_at > 0
+        ? rec.last_used_at
+        : 0;
+    const pinned = Boolean(rec.pinned);
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, {
+        provider_id: providerId,
+        model_id: modelId,
+        last_used_at: lastUsed,
+        ...(pinned ? { pinned: true } : {}),
+      });
+    } else {
+      byKey.set(key, {
+        provider_id: providerId,
+        model_id: modelId,
+        last_used_at: Math.max(existing.last_used_at, lastUsed),
+        ...(existing.pinned || pinned ? { pinned: true } : {}),
+      });
+    }
+  }
+  const all = Array.from(byKey.values());
+  const pinnedList = all
+    .filter((e) => e.pinned)
+    .sort((a, b) => b.last_used_at - a.last_used_at)
+    .slice(0, MAX_TOTAL_RECENT_MODELS);
+  const unpinnedBudget = Math.max(0, Math.min(MAX_UNPINNED_RECENT_MODELS, MAX_TOTAL_RECENT_MODELS - pinnedList.length));
+  const unpinnedList = all
+    .filter((e) => !e.pinned)
+    .sort((a, b) => b.last_used_at - a.last_used_at)
+    .slice(0, unpinnedBudget);
+  return [...pinnedList, ...unpinnedList];
+}
+
+function readStoredRecentModels(): RecentModelEntry[] {
+  try {
+    const raw = safeStorageGet(RECENT_MODELS_STORAGE_KEY);
+    if (!raw) return [];
+    return normalizeRecentModels(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+function persistRecentModels(entries: RecentModelEntry[]): void {
+  safeStorageSet(RECENT_MODELS_STORAGE_KEY, JSON.stringify(entries));
+}
+
+function recordRecentModel(
+  current: RecentModelEntry[],
+  providerId: string,
+  modelId: string,
+  nowMs = Date.now(),
+): RecentModelEntry[] {
+  const pid = (providerId || '').trim();
+  const mid = (modelId || '').trim();
+  if (!pid || !mid) return current;
+  const existing = current.find((e) => e.provider_id === pid && e.model_id === mid);
+  const nextEntry: RecentModelEntry = {
+    provider_id: pid,
+    model_id: mid,
+    last_used_at: Math.max(nowMs, (existing?.last_used_at || 0) + 1),
+    ...(existing?.pinned ? { pinned: true } : {}),
+  };
+  return normalizeRecentModels([
+    nextEntry,
+    ...current.filter((e) => !(e.provider_id === pid && e.model_id === mid)),
+  ]);
+}
+
+function togglePinnedRecentModel(
+  current: RecentModelEntry[],
+  providerId: string,
+  modelId: string,
+  nowMs = Date.now(),
+): RecentModelEntry[] {
+  const pid = (providerId || '').trim();
+  const mid = (modelId || '').trim();
+  if (!pid || !mid) return current;
+  const existing = current.find((e) => e.provider_id === pid && e.model_id === mid);
+  const nextPinned = !existing?.pinned;
+  const updated: RecentModelEntry = {
+    provider_id: pid,
+    model_id: mid,
+    last_used_at: existing?.last_used_at || nowMs,
+    ...(nextPinned ? { pinned: true } : {}),
+  };
+  return normalizeRecentModels([
+    updated,
+    ...current.filter((e) => !(e.provider_id === pid && e.model_id === mid)),
+  ]);
+}
+
+function mergeRecentModels(local: RecentModelEntry[], remote: RecentModelEntry[]): RecentModelEntry[] {
+  if (remote.length === 0) return local;
+  if (local.length === 0) return remote;
+  const byKey = new Map<string, RecentModelEntry>();
+  for (const e of local) {
+    byKey.set(`${e.provider_id}::${e.model_id}`, e);
+  }
+  for (const r of remote) {
+    const k = `${r.provider_id}::${r.model_id}`;
+    const prev = byKey.get(k);
+    if (!prev) {
+      byKey.set(k, r);
+    } else {
+      byKey.set(k, {
+        provider_id: r.provider_id,
+        model_id: r.model_id,
+        last_used_at: Math.max(prev.last_used_at, r.last_used_at),
+        // Server pin state is authoritative when the entry exists on server.
+        ...(r.pinned ? { pinned: true } : {}),
+      });
+    }
+  }
+  return normalizeRecentModels(Array.from(byKey.values()));
+}
+
+function seedRecentModelsFromSessions(sessions: SessionRecord[]): RecentModelEntry[] {
+  if (!Array.isArray(sessions) || sessions.length === 0) return [];
+  const sorted = sessions
+    .filter((s) => !s.parent_session_id && Boolean((s.provider_id || '').trim()) && Boolean((s.model_id || '').trim()))
+    .slice()
+    .sort((a, b) => (b.last_active_at || b.updated_at || 0) - (a.last_active_at || a.updated_at || 0));
+  const out: RecentModelEntry[] = [];
+  const seen = new Set<string>();
+  for (const s of sorted) {
+    const pid = (s.provider_id || '').trim();
+    const mid = (s.model_id || '').trim();
+    const key = `${pid}::${mid}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      provider_id: pid,
+      model_id: mid,
+      last_used_at: s.last_active_at || s.updated_at || Date.now(),
+    });
+    if (out.length >= 4) break;
+  }
+  return normalizeRecentModels(out);
 }
 
 function recordScopedDraftModel(
@@ -1250,6 +1407,7 @@ export interface AppState {
   draftProviderId: string;
   draftModelId: string;
   draftModelsByScope: Record<string, string>;
+  recentModels: RecentModelEntry[];
   draftThinkingEffort: ThinkingEffort;
   sessionModels: Record<string, { providerId: string; modelId: string }>;
   sessionEfforts: Record<string, ThinkingEffort>;
@@ -1399,6 +1557,8 @@ export interface AppState {
   ) => Promise<void>;
   loadOlderEvents: (sessionId: string) => Promise<void>;
   startNewSession: (runnerId?: string, workspacePath?: string) => void;
+  startNewSessionWithModel: (providerId: string, modelId: string) => void;
+  togglePinRecentModel: (providerId: string, modelId: string) => void;
   renameSession: (sessionId: string, newTitle: string) => Promise<void>;
   detachSession: (sessionId: string) => Promise<SessionRecord | null>;
   renameRunner: (runnerId: string, name: string) => Promise<void>;
@@ -1417,7 +1577,7 @@ export interface AppState {
   }) => Promise<{ before_count: number; after_count: number; summary: string; memories: MemoryRecord[] } | null>;
   sendPromptOrSteer: (
     overrideText?: string,
-    mode?: 'follow_up' | 'steer' | 'approve_plan',
+    mode?: 'follow_up' | 'steer' | 'approve_plan' | 'approve_plan_full',
     overrideAttachments?: ComposerAttachment[],
   ) => void;
   resumeGoal: (goalId: string, objective: string) => void;
@@ -1797,6 +1957,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   draftProviderId: readStoredDraftModel().providerId,
   draftModelId: readStoredDraftModel().modelId,
   draftModelsByScope: readStoredDraftModelsByScope(),
+  recentModels: readStoredRecentModels(),
   draftThinkingEffort: (() => {
     const saved = decodeStoredEffort(safeStorageGet(DRAFT_EFFORT_STORAGE_KEY));
     return saved !== undefined ? saved : DEFAULT_NEW_SESSION_EFFORT;
@@ -2191,10 +2352,18 @@ export const useNexStore = create<AppState>((set, get) => ({
         providerId,
         nextModelId,
       );
+      const nextRecent = nextModelId
+        ? recordRecentModel(cur.recentModels, providerId, nextModelId)
+        : cur.recentModels;
+      if (nextRecent !== cur.recentModels) persistRecentModels(nextRecent);
       let nextPrefs = cur.preferences;
-      if (nextScoped !== cur.draftModelsByScope) {
-        persistDraftModelsByScope(nextScoped);
-        nextPrefs = { ...cur.preferences, draft_models_by_scope: nextScoped };
+      if (nextScoped !== cur.draftModelsByScope || nextRecent !== cur.recentModels) {
+        if (nextScoped !== cur.draftModelsByScope) persistDraftModelsByScope(nextScoped);
+        nextPrefs = {
+          ...cur.preferences,
+          ...(nextScoped !== cur.draftModelsByScope ? { draft_models_by_scope: nextScoped } : {}),
+          ...(nextRecent !== cur.recentModels ? { recent_models: nextRecent } : {}),
+        };
         void apiFetch('/api/v1/preferences', {
           method: 'PUT',
           body: JSON.stringify(nextPrefs),
@@ -2206,6 +2375,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         draftProviderId: providerId,
         draftModelId: nextModelId,
         draftModelsByScope: nextScoped,
+        recentModels: nextRecent,
         preferences: nextPrefs,
         thinkingEffort: nextEffort,
         draftThinkingEffort: nextEffort,
@@ -2217,12 +2387,26 @@ export const useNexStore = create<AppState>((set, get) => ({
     const hasSession = cur.sessions.some((sess) => sess.id === sid);
     const effortChanged = nextEffort !== cur.thinkingEffort;
     const encodedEffort = encodeStoredEffort(nextEffort);
+    const nextRecent = nextModelId
+      ? recordRecentModel(cur.recentModels, providerId, nextModelId)
+      : cur.recentModels;
+    let nextPrefs = cur.preferences;
+    if (nextRecent !== cur.recentModels) {
+      persistRecentModels(nextRecent);
+      nextPrefs = { ...cur.preferences, recent_models: nextRecent };
+      void apiFetch('/api/v1/preferences', {
+        method: 'PUT',
+        body: JSON.stringify(nextPrefs),
+      }).catch(() => {});
+    }
     set((s) => {
       const nextEfforts = effortChanged ? { ...s.sessionEfforts, [sid]: nextEffort } : s.sessionEfforts;
       if (effortChanged) persistSessionEfforts(nextEfforts);
       return {
         selectedProviderId: providerId,
         selectedModelId: nextModelId,
+        recentModels: nextRecent,
+        preferences: nextPrefs,
         thinkingEffort: nextEffort,
         sessionEfforts: nextEfforts,
         sessionModels: {
@@ -2270,7 +2454,11 @@ export const useNexStore = create<AppState>((set, get) => ({
       nextModelMeta,
       cur.thinkingEffort,
     );
+    const nextRecent = recordRecentModel(cur.recentModels, providerId, modelId);
+    if (nextRecent !== cur.recentModels) persistRecentModels(nextRecent);
     if (!cur.activeSessionId) {
+      const nextAcpMode = isACP(providerId) && providerId !== cur.selectedProviderId ? '' : cur.acpMode;
+      if (nextAcpMode !== cur.acpMode) safeStorageRemove(DRAFT_ACP_MODE_STORAGE_KEY);
       persistDraftModel(providerId, modelId);
       const canonicalWs =
         resolveCanonicalProjectPath(cur.selectedWorkspacePath, cur.selectedRunnerId, {
@@ -2285,9 +2473,13 @@ export const useNexStore = create<AppState>((set, get) => ({
         modelId,
       );
       let nextPrefs = cur.preferences;
-      if (nextScoped !== cur.draftModelsByScope) {
-        persistDraftModelsByScope(nextScoped);
-        nextPrefs = { ...cur.preferences, draft_models_by_scope: nextScoped };
+      if (nextScoped !== cur.draftModelsByScope || nextRecent !== cur.recentModels) {
+        if (nextScoped !== cur.draftModelsByScope) persistDraftModelsByScope(nextScoped);
+        nextPrefs = {
+          ...cur.preferences,
+          ...(nextScoped !== cur.draftModelsByScope ? { draft_models_by_scope: nextScoped } : {}),
+          ...(nextRecent !== cur.recentModels ? { recent_models: nextRecent } : {}),
+        };
         void apiFetch('/api/v1/preferences', {
           method: 'PUT',
           body: JSON.stringify(nextPrefs),
@@ -2299,9 +2491,11 @@ export const useNexStore = create<AppState>((set, get) => ({
         draftProviderId: providerId,
         draftModelId: modelId,
         draftModelsByScope: nextScoped,
+        recentModels: nextRecent,
         preferences: nextPrefs,
         thinkingEffort: nextEffort,
         draftThinkingEffort: nextEffort,
+        acpMode: nextAcpMode,
       });
       return;
     }
@@ -2309,12 +2503,22 @@ export const useNexStore = create<AppState>((set, get) => ({
     const hasSession = cur.sessions.some((sess) => sess.id === sid);
     const effortChanged = nextEffort !== cur.thinkingEffort;
     const encodedEffort = encodeStoredEffort(nextEffort);
+    let nextPrefs = cur.preferences;
+    if (nextRecent !== cur.recentModels) {
+      nextPrefs = { ...cur.preferences, recent_models: nextRecent };
+      void apiFetch('/api/v1/preferences', {
+        method: 'PUT',
+        body: JSON.stringify(nextPrefs),
+      }).catch(() => {});
+    }
     set((s) => {
       const nextEfforts = effortChanged ? { ...s.sessionEfforts, [sid]: nextEffort } : s.sessionEfforts;
       if (effortChanged) persistSessionEfforts(nextEfforts);
       return {
         selectedProviderId: providerId,
         selectedModelId: modelId,
+        recentModels: nextRecent,
+        preferences: nextPrefs,
         thinkingEffort: nextEffort,
         sessionEfforts: nextEfforts,
         sessionModels: {
@@ -4009,6 +4213,15 @@ export const useNexStore = create<AppState>((set, get) => ({
         persistDraftModelsByScope(nextDraftModelsByScope);
       }
 
+      const serverRecentModels = normalizeRecentModels(loadedPrefs.recent_models);
+      let nextRecentModels = mergeRecentModels(state.recentModels, serverRecentModels);
+      if (nextRecentModels.length === 0 && Array.isArray(allSessions) && allSessions.length > 0) {
+        nextRecentModels = seedRecentModelsFromSessions(allSessions);
+      }
+      if (nextRecentModels !== state.recentModels) {
+        persistRecentModels(nextRecentModels);
+      }
+
       const nextDraftWorkspacePath = !state.activeSessionId
         ? resolveCanonicalProjectPath(state.selectedWorkspacePath, nextRunner, {
             worktrees: loadedWorktrees,
@@ -4159,6 +4372,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         modelOrder: nextModelOrder,
         modelEfforts: nextModelEfforts,
         draftModelsByScope: nextDraftModelsByScope,
+        recentModels: nextRecentModels,
         sessions: mergedSessions,
         childSessionsByParent,
         archivedSessions: archives || [],
@@ -4732,6 +4946,23 @@ export const useNexStore = create<AppState>((set, get) => ({
     });
   },
 
+  startNewSessionWithModel: (providerId, modelId) => {
+    get().startNewSession();
+    get().setSelectedModel(providerId, modelId);
+  },
+
+  togglePinRecentModel: (providerId, modelId) => {
+    const cur = get();
+    const nextRecent = togglePinnedRecentModel(cur.recentModels, providerId, modelId);
+    persistRecentModels(nextRecent);
+    const nextPrefs = { ...cur.preferences, recent_models: nextRecent };
+    set({ recentModels: nextRecent, preferences: nextPrefs });
+    void apiFetch('/api/v1/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(nextPrefs),
+    }).catch(() => {});
+  },
+
   renameSession: async (sessionId, newTitle) => {
     await apiFetch(`/api/v1/sessions/${sessionId}`, {
       method: 'PUT',
@@ -4913,7 +5144,8 @@ export const useNexStore = create<AppState>((set, get) => ({
     const currentStream = sessionId ? s.streams[sessionId] : undefined;
 
     // Validate the model and runner before leaving plan mode. Approval is never queued.
-    if (mode === 'approve_plan' && (!sessionId || currentStream?.running || s.permissionMode !== 'plan')) return;
+    const isApprovePlan = mode === 'approve_plan' || mode === 'approve_plan_full';
+    if (isApprovePlan && (!sessionId || currentStream?.running || s.permissionMode !== 'plan')) return;
 
     if (sessionId && currentStream?.running) {
       if (mode === 'steer') {
@@ -4981,7 +5213,12 @@ export const useNexStore = create<AppState>((set, get) => ({
       return;
     }
 
-    let effectivePermMode = mode === 'approve_plan' || isACP(s.selectedProviderId) ? 'interactive' as const : s.permissionMode;
+    let effectivePermMode =
+      mode === 'approve_plan_full' && !isACP(s.selectedProviderId)
+        ? ('full_access' as const)
+        : mode === 'approve_plan' || isACP(s.selectedProviderId)
+          ? ('interactive' as const)
+          : s.permissionMode;
     const effectiveAcpMode = isACP(s.selectedProviderId)
       ? resolveCurrentAcpMode(s, s.selectedProviderId, sessionId)
       : '';
@@ -5059,10 +5296,16 @@ export const useNexStore = create<AppState>((set, get) => ({
         activeModel.provider_id,
         activeModel.id,
       );
+      const nextRecentDraft = recordRecentModel(s.recentModels, activeModel.provider_id, activeModel.id, nowMs);
+      if (nextRecentDraft !== s.recentModels) persistRecentModels(nextRecentDraft);
       let nextPrefsForScope = s.preferences;
-      if (nextScopedDrafts !== s.draftModelsByScope) {
-        persistDraftModelsByScope(nextScopedDrafts);
-        nextPrefsForScope = { ...s.preferences, draft_models_by_scope: nextScopedDrafts };
+      if (nextScopedDrafts !== s.draftModelsByScope || nextRecentDraft !== s.recentModels) {
+        if (nextScopedDrafts !== s.draftModelsByScope) persistDraftModelsByScope(nextScopedDrafts);
+        nextPrefsForScope = {
+          ...s.preferences,
+          ...(nextScopedDrafts !== s.draftModelsByScope ? { draft_models_by_scope: nextScopedDrafts } : {}),
+          ...(nextRecentDraft !== s.recentModels ? { recent_models: nextRecentDraft } : {}),
+        };
         void apiFetch('/api/v1/preferences', {
           method: 'PUT',
           body: JSON.stringify(nextPrefsForScope),
@@ -5113,6 +5356,7 @@ export const useNexStore = create<AppState>((set, get) => ({
           draftProviderId: activeModel.provider_id,
           draftModelId: activeModel.id,
           draftModelsByScope: nextScopedDrafts,
+          recentModels: nextRecentDraft,
           preferences: nextPrefsForScope,
           draftThinkingEffort: s.thinkingEffort,
           sessions: [optimisticSession, ...prev.sessions.filter((it) => it.id !== sessionId)],
@@ -5133,6 +5377,16 @@ export const useNexStore = create<AppState>((set, get) => ({
         effectiveWorkspacePath = existingSess.workspace_path || effectiveWorkspacePath;
       }
       const nowMs = Date.now();
+      const nextRecentExisting = recordRecentModel(s.recentModels, activeModel.provider_id, activeModel.id, nowMs);
+      let nextPrefsExisting = s.preferences;
+      if (nextRecentExisting !== s.recentModels) {
+        persistRecentModels(nextRecentExisting);
+        nextPrefsExisting = { ...s.preferences, recent_models: nextRecentExisting };
+        void apiFetch('/api/v1/preferences', {
+          method: 'PUT',
+          body: JSON.stringify(nextPrefsExisting),
+        }).catch(() => {});
+      }
       set((prev) => {
         let nextUnread = prev.unreadSessionIds;
         if (prev.unreadSessionIds[sessionId]) {
@@ -5145,12 +5399,14 @@ export const useNexStore = create<AppState>((set, get) => ({
         return {
           permissionMode: effectivePermMode,
           acpMode: effectiveAcpMode || prev.acpMode,
+          recentModels: nextRecentExisting,
+          preferences: nextPrefsExisting,
           sessions: prev.sessions.map((it) =>
             it.id === sessionId
               ? {
                   ...it,
                   status: 'running',
-                  ...(mode === 'approve_plan' ? { permission_mode: effectivePermMode } : {}),
+                  ...(isApprovePlan ? { permission_mode: effectivePermMode } : {}),
                   thinking_effort: storedEffort,
                   ...(effectiveAcpMode ? { acp_mode: effectiveAcpMode } : {}),
                   updated_at: nowMs,

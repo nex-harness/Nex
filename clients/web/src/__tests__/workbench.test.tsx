@@ -1691,22 +1691,34 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     const { rerender } = render(<App />);
 
     // Prose alone, failed calls and a still-running turn are not ready for approval.
-    expect(screen.queryByTestId('plan-approval-bar')).toBeNull();
+    expect(screen.queryByTestId('inline-plan-approval-card')).toBeNull();
     const planStream = useNexStore.getState().streams.sess_plan_1;
     const submitPlan = (status: 'error' | 'completed', running = false) => {
-      const tool = { id: 'plan', name: 'exit_plan_mode', argsText: '{}', status, streamOutput: '' };
+      const tool = {
+        id: 'plan',
+        name: 'exit_plan_mode',
+        argsText: JSON.stringify({
+          title: '模块拆分方案',
+          plan_markdown: '## 实施计划\n1. 拆分模块\n2. 补充测试',
+        }),
+        status,
+        streamOutput: '',
+      };
       const items = [planStream.items[0], { ...planStream.items[1], toolCalls: [tool] }];
       act(() => useNexStore.setState({ streams: { sess_plan_1: { ...planStream, running, items } } }));
     };
     submitPlan('error');
-    expect(screen.queryByTestId('plan-approval-bar')).toBeNull();
+    expect(screen.queryByTestId('inline-plan-approval-card')).toBeNull();
     submitPlan('completed', true);
-    expect(screen.queryByTestId('plan-approval-bar')).toBeNull();
+    expect(screen.queryByTestId('inline-plan-approval-card')).toBeNull();
     submitPlan('completed');
-    expect(screen.getByTestId('plan-approval-bar').textContent).toContain('变更前确认');
-    fireEvent.click(screen.getByTestId('approve-plan-btn'));
+    const planCard = screen.getByTestId('inline-plan-approval-card');
+    expect(planCard.textContent).toContain('是否同意按此计划开始实施');
+    expect(planCard.textContent).toContain('模块拆分方案');
+    expect(planCard.textContent).toContain('变更前确认');
+    fireEvent.click(screen.getByTestId('plan-option-interactive'));
     expect(useNexStore.getState().permissionMode).toBe('interactive');
-    expect(screen.queryByTestId('plan-approval-bar')).toBeNull();
+    expect(screen.queryByTestId('inline-plan-approval-card')).toBeNull();
 
     // 2. Settings -> Memory section renders saved memories, engine settings, and consolidate action
     const consolidateSpy = vi.fn().mockResolvedValue({

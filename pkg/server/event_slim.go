@@ -16,6 +16,7 @@ const (
 	clientMaxEditOutputBytes     = 2 * 1024
 	clientMaxToolDiffBytes       = 24 * 1024
 	clientMaxToolArgFieldBytes   = 16 * 1024
+	clientMaxPlanMarkdownBytes   = 128 * 1024
 	clientLargeEditArgThreshold  = 4 * 1024
 )
 
@@ -404,9 +405,14 @@ func slimToolArgsValue(raw json.RawMessage, canonical string, hasResultDiff bool
 		}
 	} else {
 		// Cap individual huge string fields (e.g. massive raw args) so a single call can't blow up JSON size.
+		// Keep a much larger allowance for exit_plan_mode.plan_markdown so full implementation plans survive reload.
 		for k, v := range m {
-			if s, ok := v.(string); ok && len(s) > clientMaxToolArgFieldBytes {
-				m[k] = truncateUTF8HeadTail(s, clientMaxToolArgFieldBytes)
+			limit := clientMaxToolArgFieldBytes
+			if canonical == "exit_plan_mode" && k == "plan_markdown" {
+				limit = clientMaxPlanMarkdownBytes
+			}
+			if s, ok := v.(string); ok && len(s) > limit {
+				m[k] = truncateUTF8HeadTail(s, limit)
 				changed = true
 			}
 		}

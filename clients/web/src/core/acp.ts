@@ -291,6 +291,68 @@ function normalizeACPModeKey(raw?: string): string {
   return (raw || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
+const ACP_MODE_ORDER_RANK: Record<string, number> = {
+  default: 10,
+  interactive: 10,
+  acceptedits: 20,
+  autoedit: 20,
+  auto: 25,
+  code: 28,
+  build: 28,
+  ask: 28,
+  fullaccess: 30,
+  fullaccessturbo: 30,
+  turbo: 30,
+  turbomode: 30,
+  bypasspermissions: 30,
+  bypass: 30,
+  fullauto: 30,
+  yolo: 30,
+  unrestricted: 30,
+  dontask: 32,
+  plan: 40,
+  planmode: 40,
+  readonly: 50,
+  inspect: 50,
+};
+
+function acpModeOrderRank(mode: Pick<ACPModeOption, 'id' | 'name'>): number {
+  const idKey = normalizeACPModeKey(mode.id);
+  if (idKey in ACP_MODE_ORDER_RANK) return ACP_MODE_ORDER_RANK[idKey];
+  const nameKey = normalizeACPModeKey(mode.name);
+  if (nameKey in ACP_MODE_ORDER_RANK) return ACP_MODE_ORDER_RANK[nameKey];
+  switch (acpModeTone(mode)) {
+    case 'full_access':
+      return 30;
+    case 'plan':
+      return 40;
+    case 'read_only':
+      return 50;
+    default:
+      return 99;
+  }
+}
+
+/**
+ * Sort ACP permission modes into the same canonical order as Nex's built-in API
+ * permission menu: Default -> (Accept edits / Auto) -> Full access -> Plan -> Read-only -> Custom.
+ */
+export function sortACPModeOptions(modes: ACPModeOption[] | null | undefined): ACPModeOption[] {
+  if (!modes || modes.length === 0) return [];
+  const deduped: ACPModeOption[] = [];
+  const seen = new Set<string>();
+  for (const m of modes) {
+    const id = (m?.id || '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    deduped.push(m);
+  }
+  return deduped
+    .map((mode, idx) => ({ mode, idx, rank: acpModeOrderRank(mode) }))
+    .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
+    .map((x) => x.mode);
+}
+
 /**
  * Localize well-known ACP permission mode names/descriptions while preserving
  * raw agent-advertised labels for unrecognized custom modes.

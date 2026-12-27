@@ -151,6 +151,13 @@ export interface InterfaceTheme {
   dark: Palette;
 }
 
+export interface RecentModelEntry {
+  provider_id: string;
+  model_id: string;
+  last_used_at: number;
+  pinned?: boolean;
+}
+
 export interface UserPreferences {
   theme: 'dark' | 'light' | 'system';
   interface_theme?: string;
@@ -176,6 +183,7 @@ export interface UserPreferences {
   model_order?: Record<string, string[]>;
   model_efforts?: Record<string, string>;
   draft_models_by_scope?: Record<string, string>;
+  recent_models?: RecentModelEntry[];
   auto_archive_after_days: number;
   cron_auto_archive_after_days?: number;
   memory_auto_extract?: boolean;
