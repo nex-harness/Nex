@@ -12,7 +12,7 @@ afterEach(() => {
 });
 
 describe('Worktree Option C UI & Settings', () => {
-  it('groups worktree sessions under parent project_path, shows branch pill, and drills into WorktreeDrillDown', async () => {
+  it('groups worktree sessions under parent project_path, hides branch details, and drills into WorktreeDrillDown', async () => {
     const wt: WorktreeRecord = {
       id: 'wt_auth1234',
       runner_id: 'run_m4',
@@ -113,10 +113,8 @@ describe('Worktree Option C UI & Settings', () => {
     expect(screen.getByTestId('project-group-run_m4::/Users/dev/Nex-v3')).toBeTruthy();
     expect(screen.queryByTestId(`project-group-run_m4::${wt.worktree_path}`)).toBeNull();
 
-    // Worktree session shows inline branch pill
-    const badge = screen.getByTestId('session-worktree-badge-sess_wt');
-    expect(badge.textContent).toContain('nex/feat-auth');
-    expect(badge.textContent).toContain('+42');
+    // Branch details belong to the project drill-down, not the conversation list.
+    expect(screen.getByTestId('session-row-sess_wt').textContent).toBe(wtSess.title);
 
     // Project row shows [⎇ 1] trigger button; clicking opens WorktreeDrillDown
     const wtBtn = screen.getByTestId('project-worktrees-btn-run_m4::/Users/dev/Nex-v3');
@@ -435,7 +433,7 @@ describe('Worktree Option C UI & Settings', () => {
     expect(st.acpMode).toBe('acceptEdits');
   });
 
-  it('shows Merged status instead of diff stats for clean merged worktrees, and shows diffs again when dirty', () => {
+  it('keeps merged status in the header and hides both clean and dirty worktree details in the sidebar', () => {
     const repoPath = '/Users/dev/Nex-v3';
     const mergedClean: WorktreeRecord = {
       id: 'wt_merged_clean',
@@ -528,17 +526,8 @@ describe('Worktree Option C UI & Settings', () => {
       </>,
     );
 
-    const cleanBadge = screen.getByTestId('session-worktree-badge-sess_clean_merged');
-    expect(cleanBadge.textContent).toContain('nex/memory');
-    expect(cleanBadge.textContent).toContain('Merged');
-    expect(cleanBadge.textContent).not.toContain('+28');
-    expect(cleanBadge.textContent).not.toContain('-14');
-
-    const dirtyBadge = screen.getByTestId('session-worktree-badge-sess_dirty_merged');
-    expect(dirtyBadge.textContent).toContain('nex/memory-v2');
-    expect(dirtyBadge.textContent).toContain('+5');
-    expect(dirtyBadge.textContent).toContain('-1');
-
+    expect(screen.getByTestId('session-row-sess_clean_merged').textContent).toBe(sessClean.title);
+    expect(screen.getByTestId('session-row-sess_dirty_merged').textContent).toBe(sessDirty.title);
     expect(screen.getByTestId('session-worktree-merged-tag').textContent).toContain('Merged');
   });
 });

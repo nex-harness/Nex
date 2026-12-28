@@ -10,10 +10,6 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  CircleAlert,
-  CircleX,
-  LoaderCircle,
-  MessageSquareDot,
   CirclePlus,
   ExternalLink,
   FileInput,
@@ -37,7 +33,7 @@ import { getRunnerTint, hideLocalRunnerLabel } from '../core/runnerColors';
 import { wireTextToComposerDisplay } from '../core/sessionRefs';
 import { useComposerDrafts, useNexStore } from '../core/store';
 import { SessionRecord, TeamMailRecord, TeamTaskRecord } from '../core/types';
-import { formatMsg, formatRelativeTimeShort } from '../i18n/messages';
+import { formatMsg } from '../i18n/messages';
 import { ModeRail } from './ModeRail';
 import { SessionImportModal } from './SessionImportModal';
 import { WorktreeDrillDown } from './WorktreeDrillDown';
@@ -147,35 +143,35 @@ function useSessionIndicator(sessionId: string, status: string): SessionIndicato
   });
 }
 
-const sessionIcons = {
-  idle: [MessageSquare, 'text-foreground-subtlest'],
-  unread: [MessageSquareDot, 'text-accent'],
-  running: [LoaderCircle, 'text-accent motion-safe:animate-spin'],
-  awaiting: [CircleAlert, 'text-warning-surface-fg'],
-  error: [CircleX, 'text-destructive'],
-} as const;
-
-function SessionIcon({ sessionId, indicator, active = false }: {
-  sessionId: string;
-  indicator: SessionIndicatorState;
-  active?: boolean;
-}) {
-  const [Icon, color] = sessionIcons[indicator];
+function SessionStatusDot({ sessionId, indicator }: { sessionId: string; indicator: SessionIndicatorState }) {
+  if (indicator === 'idle') return null;
+  if (indicator === 'running') {
+    return (
+      <span data-testid={`session-status-dot-${sessionId}`} data-status={indicator} className="nex-running-dots shrink-0 text-brand-blue">
+        <span />
+        <span />
+        <span />
+        <span />
+      </span>
+    );
+  }
+  const toneClass = indicator === 'awaiting'
+    ? 'motion-safe:animate-pulse bg-amber-500 ring-amber-500/25'
+    : indicator === 'unread'
+      ? 'bg-brand-blue ring-brand-blue/20'
+      : 'bg-destructive ring-destructive/20';
   return (
     <span
-      data-testid={`session-icon-${sessionId}`}
+      data-testid={`session-status-dot-${sessionId}`}
       data-status={indicator}
-      className={`flex size-3.5 shrink-0 items-center ${active && indicator === 'idle' ? 'text-accent' : color}`}
-    >
-      <Icon className="size-3.5" aria-hidden />
-    </span>
+      className={`size-2 shrink-0 rounded-full ring-2 ${toneClass}`}
+    />
   );
 }
 
-function SessionStatusIcon({ sessionId, status, pinned = false }: { sessionId: string; status: string; pinned?: boolean }) {
+function SessionStatusIcon({ sessionId, status }: { sessionId: string; status: string }) {
   const indicator = useSessionIndicator(sessionId, status);
-  if (indicator === 'idle') return pinned ? <Pin className="size-3.5 text-accent/80" /> : null;
-  return <SessionIcon sessionId={sessionId} indicator={indicator} />;
+  return <SessionStatusDot sessionId={sessionId} indicator={indicator} />;
 }
 
 export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}) {
@@ -587,19 +583,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
       const chSt = streams[ch.id];
       return chSt ? chSt.running : ch.status === 'running';
     }).length;
-    const sessWorktree = sess.worktree_id
-      ? worktrees.find((w) => w.id === sess.worktree_id && w.status !== 'removed')
-      : undefined;
-    const wtBranchLabel = sessWorktree
-      ? sessWorktree.branch_name || formatMsg(locale, 'worktree.detached')
-      : sess.worktree_id
-        ? sess.worktree_id
-        : '';
-    const wtIsCleanMerged = Boolean(
-      sessWorktree && sessWorktree.status === 'merged' && sessWorktree.changed_files === 0,
-    );
-
-    const hasSubLine = Boolean(contextLabel || wtBranchLabel);
+    const hasSubLine = Boolean(contextLabel);
     const { rowSurfaceClass, titleWeight } = sessionRowStyle(active, indicator);
 
     return (
@@ -618,36 +602,14 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
             hasSubLine ? 'items-start' : 'items-center has-[[data-draft]]:items-start'
           }`}
         >
-          <span className={hasSubLine ? 'mt-0.5' : undefined}>
-            <SessionIcon sessionId={sess.id} indicator={indicator} active={active} />
+          <span className="flex h-4.5 w-3.5 shrink-0 items-center justify-center">
+            <SessionStatusDot sessionId={sess.id} indicator={indicator} />
           </span>
           <span className="min-w-0 flex-1">
             <span className={`block truncate text-ui-caption leading-snug ${titleWeight}`} title={sess.title}>
               {sess.title}
             </span>
             {!active && <SessionDraftPreview sessionId={sess.id} />}
-            {wtBranchLabel && (
-              <span
-                data-testid={`session-worktree-badge-${sess.id}`}
-                className="mt-0.5 inline-flex max-w-full items-center gap-1.5 truncate font-mono text-[11px] leading-tight text-foreground-subtlest"
-              >
-                <GitBranch className="size-2.5 shrink-0 dark:opacity-80" />
-                <span className="truncate">{wtBranchLabel}</span>
-                {wtIsCleanMerged ? (
-                  <span className="shrink-0 font-sans text-success">
-                    {formatMsg(locale, 'worktree.statusMerged')}
-                  </span>
-                ) : (
-                  sessWorktree &&
-                  (sessWorktree.additions > 0 || sessWorktree.deletions > 0) && (
-                    <span className="shrink-0">
-                      <span className="text-success">+{sessWorktree.additions}</span>{' '}
-                      <span className="text-destructive">-{sessWorktree.deletions}</span>
-                    </span>
-                  )
-                )}
-              </span>
-            )}
             {contextLabel && (
               <span className="mt-0.5 block truncate text-[11px] leading-tight text-foreground-subtlest">
                 {contextLabel}
@@ -657,7 +619,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
         </button>
 
         <span
-          className={`flex min-w-0 items-center gap-1.5 overflow-hidden text-[11px] tabular-nums text-foreground-subtlest ${
+          className={`flex min-w-0 items-center gap-1.5 overflow-hidden empty:hidden ${
             hasSubLine ? 'mt-[2px]' : ''
           }`}
         >
@@ -698,11 +660,6 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
                 {activeChildrenCount > 0 ? `${activeChildrenCount}/${children.length}` : children.length}
               </span>
             </button>
-          )}
-          {indicator !== 'awaiting' && indicator !== 'error' && (
-            <span className="group-hover:hidden group-focus-within:hidden pointer-coarse:hidden">
-              {formatRelativeTimeShort(sess.last_active_at || sess.updated_at, locale)}
-            </span>
           )}
         </span>
 
@@ -771,7 +728,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
       >
         <button type="button" aria-current={active ? 'true' : undefined} className="flex rounded-md text-left min-w-0 flex-1 items-center gap-2 has-[[data-draft]]:items-start">
           <span className="flex size-4 shrink-0 items-center justify-center">
-            <SessionStatusIcon pinned sessionId={sess.id} status={sess.status} />
+            <SessionStatusDot sessionId={sess.id} indicator={indicator} />
           </span>
           <span className="min-w-0 flex-1">
             <span className={`block truncate text-ui-caption ${titleWeight}`} title={sess.title}>
@@ -781,7 +738,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
           </span>
         </button>
 
-        <span className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums text-foreground-subtlest">
+        <span className="flex shrink-0 items-center gap-1.5 empty:hidden">
           {indicator === 'awaiting' && (
             <span className="rounded bg-warning-surface px-1.5 py-0.5 text-[11px] font-medium leading-none text-warning-surface-fg">
               {formatMsg(locale, 'sidebar.statusAwaiting')}
@@ -790,11 +747,6 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
           {indicator === 'error' && (
             <span className="rounded bg-destructive-surface px-1.5 py-0.5 text-[11px] font-medium leading-none text-destructive-surface-fg">
               {formatMsg(locale, 'sidebar.statusError')}
-            </span>
-          )}
-          {indicator !== 'awaiting' && indicator !== 'error' && (
-            <span className="group-hover:hidden group-focus-within:hidden pointer-coarse:hidden">
-              {formatRelativeTimeShort(sess.last_active_at || sess.updated_at, locale)}
             </span>
           )}
         </span>
@@ -1267,9 +1219,6 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
                               {rLabel}
                             </span>
                           )}
-                          <span className="text-[10px] tabular-nums text-foreground-subtlest group-hover:hidden group-focus-within:hidden pointer-coarse:hidden">
-                            {formatRelativeTimeShort(child.last_active_at || child.updated_at, locale)}
-                          </span>
                           <button
                             type="button"
                             data-testid={`detach-subagent-${child.id}`}
