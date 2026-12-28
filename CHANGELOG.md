@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-28
+
+### Added
+- **Theme Studio & Paired Interface Themes**: added paired light/dark interface themes with a persistent picker and keyboard preview, custom palette editing, validation, and sharing (`pkg/store/custom_themes.go`), and synchronized theme colors across the terminal, code highlighting, diffs, plugin frames, and desktop chrome.
+- **Plugin Event Orchestration, Server Tools & Session Delegation**: added event orchestration and session delegation primitives across `pkg/appplugin/orchestration.go`, `pkg/server/plugin_orchestration.go`, `pkg/runner/plugin_server_tools.go`, `pkg/protocol/frames.go`, `pkg/harness/scheduler/cron.go`, `pkg/store`, and the Web UI, plus Goja runtime, bundle, installer, and manifest enhancements.
+- **Bottom-Docked Plan Approval, Permission Order & Recent Models**: moved the plan approval card to a bottom-docked layout, unified permission mode ordering, and added a recent models switcher.
+- **Sidebar Draft Previews**: unsent drafts now preview in regular and pinned sidebar session rows (shown only after leaving a conversation).
+
+### Changed
+- **Session State Visuals & Pagination Separation**: distinguished session states more clearly in the sidebar and separated pagination controls from conversation rows.
+
+### Fixed
+- **Image Payload Validation & Error Recovery**: validated image payloads in `read` and `generate_image` tools and recovered cleanly from unsupported image errors across AI/tool/agent layers (`a7f83eeb`).
+- **Stable Conversation & Composer Widths**: kept conversation and composer widths steady when the status panel toggles or changes state (`71694584`).
+- **MCP Connectivity Indicator**: showed MCP connectivity status exclusively in the status dot (`15b9f870`).
+
 ## [0.15.2] - 2026-12-26
 
 ### Added
