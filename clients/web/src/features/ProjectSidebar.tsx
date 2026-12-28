@@ -75,7 +75,7 @@ function sessionRowStyle(active: boolean, indicator: SessionIndicatorState) {
   return { rowSurfaceClass, titleWeight };
 }
 
-const TASKS_PER_PROJECT = 4;
+const TASKS_PER_PROJECT = 8;
 const TASKS_LOAD_MORE_STEP = 10;
 const SIDEBAR_GROUP_MODE_KEY = 'nex.sidebar.group_mode.v1';
 
