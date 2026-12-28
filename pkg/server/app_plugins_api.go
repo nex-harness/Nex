@@ -982,9 +982,10 @@ func (s *Server) handleAppPluginSubroutes(w http.ResponseWriter, r *http.Request
 				}
 			}
 			patched := injectPluginHTMLBootThemeWithOptions(rawHTML, pluginHTMLBootThemeOptions{
-				Theme:  themeParam,
-				Skin:   q.Get("skin"),
-				Tokens: overrides,
+				PluginID: pluginID,
+				Theme:    themeParam,
+				Skin:     q.Get("skin"),
+				Tokens:   overrides,
 			})
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			http.ServeContent(w, r, filepath.Base(absAsset), time.Time{}, bytes.NewReader(patched))
@@ -1116,10 +1117,32 @@ func resolvePluginThemeTokens(theme string, overrides map[string]string) map[str
 	return resolved
 }
 
+// Older first-party UIs define private palettes on :root and body.theme-dark.
+// Bridge only those known aliases; never claim generic names in other plugins.
+func legacyPluginThemeCSS(pluginID string) string {
+	var panels string
+	switch pluginID {
+	case "nex-plugin-notes":
+		panels = `--sidebar-bg:var(--color-sidebar);--popover-bg:var(--color-card);--bg-subtle:var(--color-card);--surface-solid:var(--color-sidebar);--code-bg:var(--color-sidebar);--cm-selection:var(--color-accent-soft);`
+	case "nex-plugin-kanban":
+		panels = `--surface:var(--color-sidebar);--card-bg:var(--color-card);--surface-2:color-mix(in srgb,var(--color-sidebar),var(--color-foreground) 6%);`
+	case "nex-plugin-im-host":
+		panels = `--panel:var(--color-card);--panel-alt:var(--color-sidebar);`
+	default:
+		return ""
+	}
+	return `<style id="nex-host-legacy-theme">html:root[data-theme][data-nex-theme],html[data-nex-theme] body[data-theme]{
+		--bg:var(--color-background);--text:var(--color-foreground);--border:var(--color-border);
+		--accent:var(--color-accent);--accent-soft:var(--color-accent-soft);
+		--muted:color-mix(in srgb,var(--color-foreground) 75%,var(--color-background));
+		--text-secondary:var(--muted);` + panels + `}</style>`
+}
+
 type pluginHTMLBootThemeOptions struct {
-	Theme  string
-	Skin   string
-	Tokens map[string]string
+	PluginID string
+	Theme    string
+	Skin     string
+	Tokens   map[string]string
 }
 
 // injectPluginHTMLBootTheme stamps initial dark/light classes and zero-specificity background
@@ -1155,6 +1178,7 @@ func injectPluginHTMLBootThemeWithOptions(raw []byte, opts pluginHTMLBootThemeOp
 		"skin":   skin,
 		"tokens": tokens,
 	})
+	bootSnippet += legacyPluginThemeCSS(opts.PluginID)
 	bootSnippet += pluginThemeBootScriptPrefix + string(initialState) + pluginThemeBootScriptSuffix
 
 	if loc := reHTMLOpenTag.FindStringIndex(html); loc != nil {
@@ -1195,9 +1219,10 @@ const pluginThemeBootScriptSuffix = `;` +
 	`if(tokens&&typeof tokens==='object'){for(var i=0;i<FIELDS.length;i++){var k=FIELDS[i][0],v=safeColor(tokens[k]);if(v){state.tokens[k]=v;r.style.setProperty(FIELDS[i][1],v);}}}` +
 	`}` +
 	`function commit(theme,skin,tokens){var before=snapshot();apply(theme,skin,tokens);var after=snapshot();if(same(before,after))return;try{window.dispatchEvent(new CustomEvent('nex-theme-change',{detail:after}));}catch(e){}var current=listeners.slice();for(var i=0;i<current.length;i++){try{current[i](snapshot());}catch(e){}}}` +
-	`function onMessage(e){var d=e&&e.data;if(!d||typeof d!=='object')return;try{if(window.parent&&e.source&&e.source!==window.parent)return;}catch(err){return;}if(d.type==='nex.host.init'||d.type==='nex.theme.change'||d.type==='nex.theme')commit(d.theme,d.skin,d.tokens);}` +
+	`function onMessage(e){var d=e.data;if(e.source!==window.parent||!d||typeof d!=='object')return;if(d.type==='nex.host.init'||d.type==='nex.theme.change'||d.type==='nex.theme')commit(d.theme,d.skin,d.tokens);}` +
 	`window.addEventListener('message',onMessage);` +
-	`try{apply(state.theme,state.skin,state.tokens);}catch(e){}` +
+	`function syncDocument(){apply(state.theme,state.skin,state.tokens);}` +
+	`syncDocument();if(!document.body)document.addEventListener('DOMContentLoaded',syncDocument,{once:true});` +
 	`var themeApi={get:snapshot,tokens:function(){return copyTokens(state.tokens);},onChange:function(cb){if(typeof cb!=='function')return function(){};listeners.push(cb);return function(){var i=listeners.indexOf(cb);if(i>=0)listeners.splice(i,1);};}};` +
 	`var sdk=(window.NexPlugin&&typeof window.NexPlugin==='object')?window.NexPlugin:{};` +
 	`sdk.version=1;sdk.theme=themeApi;sdk.getTheme=themeApi.get;sdk.getThemeTokens=themeApi.tokens;sdk.onThemeChange=themeApi.onChange;window.NexPlugin=sdk;` +

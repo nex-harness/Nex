@@ -134,6 +134,14 @@ describe('Option A Rail, Adaptive Runner Filter & External App Plugin Host', () 
       expect(readPersistedViewState()).toMatchObject({ mainView: 'plugin', activePluginId: 'notes' });
     });
 
+    const original = screen.getByTestId('plugin-host-frame');
+    fireEvent.click(screen.getByTestId('sidebar-settings-btn'));
+    expect(screen.getByTestId('settings-page')).toBeTruthy();
+    expect(screen.getByTestId('plugin-host-frame-bg-notes')).toBe(original);
+    fireEvent.click(screen.getByTestId('settings-back-btn'));
+    fireEvent.click(screen.getByTestId('rail-plugin-notes'));
+    expect(screen.getByTestId('plugin-host-frame')).toBe(original);
+
     fireEvent.click(screen.getByTestId('rail-mode-chat'));
     await waitFor(() => {
       expect(screen.getByTestId('project-sidebar')).toBeTruthy();

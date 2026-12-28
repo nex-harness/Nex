@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { builtins, paintTheme } from '../core/interfaceThemes';
 import { applySessionEvent, applySessionEvents, emptyStreamState } from '../core/reducer';
 import { useNexStore } from '../core/store';
 import { PluginHostFrame } from '../features/PluginHostFrame';
@@ -145,6 +146,50 @@ describe('Plugin Event Orchestration Web UI', () => {
 
     const live = applySessionEvent(replayed, 'run_1', ev);
     expect(live.items).toHaveLength(1);
+  });
+
+  it.each(['rail', 'workbench_tab'] as const)('syncs the painted palette without navigating a hidden %s', async slot => {
+    const prefs = { ...initialState.preferences, theme: 'light' as const, interface_theme: 'paper', accent_color: 'theme' };
+    const plugin = { id: 'demo', manifest: { ui: { entry: 'ui/index.html', slots: [slot] } } } as AppPluginRecord;
+    useNexStore.setState({ preferences: prefs, appPlugins: [plugin] });
+    paintTheme(prefs);
+    try {
+      const { rerender } = render(<PluginHostFrame pluginId="demo" slot={slot} active={false} />);
+      const frame = screen.getByTestId('plugin-host-frame-bg-demo') as HTMLIFrameElement;
+      const src = frame.src;
+      const query = new URL(src).searchParams;
+      expect(query.get('skin')).toBe('paper');
+      expect(query.get('t_sidebar')).toBe(builtins[1].light.sidebar);
+      const post = vi.fn();
+      Object.defineProperty(frame, 'contentWindow', { value: { postMessage: post }, configurable: true });
+      const draft = { ...builtins[2], id: 'custom-demo' };
+      act(() => paintTheme(prefs, draft)); // changed during load
+      fireEvent.load(frame);
+      expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: 'nex.host.init', skin: draft.id }), '*');
+      post.mockClear();
+      const next = { ...draft, light: { ...draft.light, accent: '#246813' } };
+      await act(async () => { paintTheme(prefs, next); paintTheme(prefs, next); });
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(post.mock.calls[0][0]).toMatchObject({ type: 'nex.theme.change', theme: 'light', skin: draft.id,
+        tokens: { accent: '#246813', background: draft.light.background } });
+      vi.stubGlobal('matchMedia', () => ({ matches: true }));
+      act(() => paintTheme({ ...prefs, theme: 'system' }));
+      const dark = { theme: 'dark', skin: 'paper', tokens: { accent: builtins[1].dark.accent } };
+      expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: 'nex.host.init', theme: 'dark' }), '*');
+      expect(post.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'nex.theme.change', ...dark });
+      for (const method of ['host.context', 'host.theme']) {
+        window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow,
+          data: { type: 'nex.rpc', reqId: method, method } }));
+        expect(post.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'nex.rpc.result', reqId: method, data: dark });
+      }
+      rerender(<PluginHostFrame pluginId="demo" slot={slot} active />);
+      expect(screen.getByTestId('plugin-host-frame')).toBe(frame);
+      expect(frame.src).toBe(src);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+      paintTheme(initialState.preferences);
+    }
   });
 
   it('enforces ui:navigate / sessions:drive permission for session.open in PluginHostFrame', async () => {

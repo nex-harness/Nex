@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dop251/goja"
 	"github.com/nex-harness/nex/pkg/appplugin"
 	"github.com/nex-harness/nex/pkg/protocol"
 	"github.com/nex-harness/nex/pkg/store"
@@ -1638,6 +1639,53 @@ func TestInjectPluginHTMLBootThemeTokensSkinAndSDK(t *testing.T) {
 	}
 	if !strings.Contains(unknown, `--color-background:#654321;`) {
 		t.Fatalf("valid fixed token override missing: %s", unknown)
+	}
+}
+
+func TestPluginThemeSDKLiveUpdates(t *testing.T) {
+	t.Parallel()
+	html := string(injectPluginHTMLBootTheme([]byte(`<html><head></head><body></body></html>`), "light"))
+	_, script, found := strings.Cut(html, `<script id="nex-host-theme-sdk">`)
+	if !found {
+		t.Fatal("missing theme SDK")
+	}
+	script, _, _ = strings.Cut(script, `</script>`)
+	vm := goja.New()
+	_, err := vm.RunString(`
+		function element() { return { dataset:{}, classList:{toggle(){}}, style:{setProperty(k,v){this[k]=v}} }; }
+		var root=element(), document={documentElement:root,addEventListener(k,fn){this[k]=fn}};
+		var window={parent:{}, addEventListener(k,fn){this[k]=fn}, dispatchEvent(){}};
+	` + script + `
+		var changes=0, api=window.NexPlugin.theme, off=api.onChange(()=>changes++);
+		var msg={type:'nex.theme.change',theme:'dark',skin:'custom-demo',tokens:{background:'#123456',accent:'red;display:none'}};
+		window.message({source:{},data:msg});
+		if(changes || api.get().theme!=='light') throw Error('accepted unrelated message');
+		window.message({source:window.parent,data:msg});
+		document.body=element(); document.DOMContentLoaded();
+		window.message({source:window.parent,data:msg});
+		if(changes!==1 || root.style['--color-background']!=='#123456' || root.style['--color-accent']!=='#2563eb' ||
+			document.body.dataset.nexTheme!=='custom-demo' || document.body.dataset.theme!=='dark') throw Error('incorrect sync');
+		off(); msg.tokens.accent='#123abc'; window.message({source:window.parent,data:msg});
+		if(changes!==1 || api.tokens().accent!=='#123abc') throw Error('incorrect unsubscribe or accent update');
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLegacyPluginThemeAliases(t *testing.T) {
+	for id, want := range map[string]string{
+		"nex-plugin-notes":   "--sidebar-bg:var(--color-sidebar)",
+		"nex-plugin-kanban":  "--card-bg:var(--color-card)",
+		"nex-plugin-im-host": "--panel:var(--color-card)",
+	} {
+		out := string(injectPluginHTMLBootThemeWithOptions([]byte(`<html><head></head></html>`), pluginHTMLBootThemeOptions{PluginID: id}))
+		if !strings.Contains(out, want) || !strings.Contains(out, "--bg:var(--color-background)") {
+			t.Errorf("missing legacy aliases for %s", id)
+		}
+	}
+	if legacyPluginThemeCSS("other-plugin") != "" {
+		t.Fatal("private aliases leaked to third-party plugin")
 	}
 }
 

@@ -438,9 +438,21 @@ export default function (nex: NexPluginAPI) {
 
 根节点同时保留 `html.dark` / `html.theme-dark` / `data-theme="dark|light"`（旧插件兼容）、`data-nex-theme="<skin>"` 与 `color-scheme`。插件内的 `:root` 或 `html` 可直接 `var(--color-background)` 等消费；`body` 默认已套用背景/前景。
 
+插件 UI 默认跟随宿主，使用语义变量而不是按 `skin` 枚举颜色或只判断深浅色。已有私有变量可以直接改为别名，**同时移除深色规则中对同名变量的覆盖**。例如：
+
+```css
+:root { --bg: var(--color-background); --text: var(--color-foreground); }
+body { background: var(--bg); color: var(--text); }
+.sidebar { background: var(--color-sidebar); }
+.card { background: var(--color-card); border: 1px solid var(--color-border); }
+.selected { background: var(--color-accent-soft); color: var(--color-accent); }
+```
+
+宿主只为旧版 `nex-plugin-notes`、`nex-plugin-kanban`、`nex-plugin-im-host` 补充特定变量别名，不改写任意插件 CSS；品牌色、状态色和图表配色仍由插件决定。Canvas 等非 CSS 渲染应先调用 `get()`，再通过 `onChange()` 重绘。同一个主题 ID 的颜色也可能因预览或强调色发生变化，不能只比较 ID。
+
 **宿主消息（`window.postMessage`）**
 
-- `nex.host.init`：`{ type, pluginId, slot, theme: 'light' | 'dark', skin, tokens, locale }`，加载与主题变化时下发（兼容旧版只读 `theme` 的插件）。
+- `nex.host.init`：`{ type, pluginId, slot, theme: 'light' | 'dark', skin, tokens, locale }`，加载、语言或明暗模式变化时下发（兼容旧版只读 `theme` 的插件）。
 - `nex.theme.change`：`{ type, pluginId, slot, theme, skin, tokens }`，主题/皮肤/强调色实时切换时下发。
 - `tokens` 仅包含固定键：`background`、`foreground`、`card`、`sidebar`、`border`、`accent`、`accentSoft`，值为通过校验的颜色字符串。
 - RPC 方法 `host.theme` 返回 `{ theme, skin, tokens }`；`host.context` 同样附带这些字段。

@@ -9,9 +9,9 @@ interface PluginHostFrameProps {
 }
 
 type PluginThemeMode = 'light' | 'dark';
-type PluginThemeTokens = Record<string, string>;
+type PluginThemeTokens = Record<(typeof PLUGIN_THEME_FIELDS)[number]['key'], string>;
 
-interface PluginHostTheme {
+interface PluginThemeSnapshot {
   theme: PluginThemeMode;
   skin: string;
   tokens: PluginThemeTokens;
@@ -33,7 +33,7 @@ const PLUGIN_THEME_COLOR_RE =
   /^(?:#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla|oklch|oklab|lab|lch|color)\(\s*[0-9a-zA-Z%.,/+\-\s]+\)|[a-zA-Z]{3,20})$/;
 const PLUGIN_THEME_SKIN_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
-const DEFAULT_PLUGIN_THEME_TOKENS: Record<PluginThemeMode, Record<string, string>> = {
+const DEFAULT_PLUGIN_THEME_TOKENS: Record<PluginThemeMode, PluginThemeTokens> = {
   light: {
     background: '#ffffff',
     foreground: '#18181b',
@@ -65,20 +65,8 @@ function sanitizePluginColor(raw: string): string {
   return PLUGIN_THEME_COLOR_RE.test(value) ? value : '';
 }
 
-function readRootCssValue(varName: string): string {
-  if (typeof document === 'undefined' || typeof window === 'undefined') return '';
-  const root = document.documentElement;
-  let value = '';
-  try {
-    value = window.getComputedStyle(root).getPropertyValue(varName).trim();
-  } catch {
-    value = '';
-  }
-  if (!value) value = root.style.getPropertyValue(varName).trim();
-  return value;
-}
-
-function resolvePluginHostTheme(themePref: string | undefined): PluginHostTheme {
+function resolvePluginHostTheme(): PluginThemeSnapshot {
+  const themePref = useNexStore.getState().preferences.theme;
   const root = typeof document !== 'undefined' ? document.documentElement : null;
   let theme: PluginThemeMode;
   if (root?.classList.contains('dark')) {
@@ -90,10 +78,10 @@ function resolvePluginHostTheme(themePref: string | undefined): PluginHostTheme 
   } else {
     theme = 'light';
   }
-  const defaults = DEFAULT_PLUGIN_THEME_TOKENS[theme];
-  const tokens: PluginThemeTokens = {};
-  for (const field of PLUGIN_THEME_FIELDS) {
-    tokens[field.key] = sanitizePluginColor(readRootCssValue(field.cssVar)) || defaults[field.key];
+  const tokens = { ...DEFAULT_PLUGIN_THEME_TOKENS[theme] };
+  const style = root && window.getComputedStyle(root);
+  for (const { key, cssVar } of PLUGIN_THEME_FIELDS) {
+    tokens[key] = sanitizePluginColor(style?.getPropertyValue(cssVar) || '') || tokens[key];
   }
   return {
     theme,
@@ -115,19 +103,14 @@ export function PluginHostFrame({ pluginId, slot, active = true }: PluginHostFra
   const revealTimerRef = useRef<number | null>(null);
   const plugin = useMemo(() => appPlugins.find((p) => p.id === pluginId), [appPlugins, pluginId]);
 
-  // The host switches .dark / dataset.nexTheme / CSS vars on <html> and dispatches
-  // 'nex-theme-change'. Observe both the event and root attribute changes so live skin/accent
-  // updates (and legacy light/dark toggles) always reach the plugin iframe without a reload.
-  const [themeRevision, setThemeRevision] = useState(0);
+  // The painted palette includes live previews that aren't in preferences. Reconcile
+  // after subscribing too, in case the theme changed between render and mount.
+  const [hostTheme, setHostTheme] = useState(resolvePluginHostTheme);
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return;
-    const signatureOf = () => JSON.stringify(resolvePluginHostTheme(useNexStore.getState().preferences.theme));
-    let lastSignature = signatureOf();
     const sync = () => {
-      const nextSignature = signatureOf();
-      if (nextSignature === lastSignature) return;
-      lastSignature = nextSignature;
-      setThemeRevision((v) => v + 1);
+      const next = resolvePluginHostTheme();
+      setHostTheme(prev => prev.theme === next.theme && prev.skin === next.skin &&
+        PLUGIN_THEME_FIELDS.every(({ key }) => prev.tokens[key] === next.tokens[key]) ? prev : next);
     };
     window.addEventListener('nex-theme-change', sync);
     let observer: MutationObserver | null = null;
@@ -138,34 +121,18 @@ export function PluginHostFrame({ pluginId, slot, active = true }: PluginHostFra
         attributeFilter: ['class', 'style', 'data-nex-theme', 'data-accent'],
       });
     }
+    sync();
     return () => {
       window.removeEventListener('nex-theme-change', sync);
       observer?.disconnect();
     };
-  }, []);
+  }, [theme]);
 
-  const hostTheme = useMemo<PluginHostTheme>(() => {
-    // themeRevision forces re-reading root CSS vars after a live 'nex-theme-change'.
-    void themeRevision;
-    return resolvePluginHostTheme(theme);
-  }, [theme, themeRevision]);
-  const resolvedTheme = hostTheme.theme;
-
-  // Freeze the initial theme snapshot per plugin entry so live theme toggles update via
-  // postMessage instead of tearing down and reloading the iframe.
-  const bootThemeRef = useRef<{ key: string; hostTheme: PluginHostTheme }>({
-    key: `${pluginId}:${plugin?.manifest?.ui?.entry || ''}:${slot}`,
-    hostTheme,
-  });
-  const srcKey = `${pluginId}:${plugin?.manifest?.ui?.entry || ''}:${slot}`;
-  if (bootThemeRef.current.key !== srcKey) {
-    bootThemeRef.current = { key: srcKey, hostTheme };
-  }
-
+  // Read once per entry. Live updates must not navigate the iframe.
   const iframeSrc = useMemo(() => {
     const entry = plugin?.manifest?.ui?.entry;
     if (!entry) return '';
-    const bootTheme = bootThemeRef.current.hostTheme;
+    const bootTheme = resolvePluginHostTheme();
     const params = new URLSearchParams({
       slot,
       theme: bootTheme.theme,
@@ -217,36 +184,24 @@ export function PluginHostFrame({ pluginId, slot, active = true }: PluginHostFra
     };
   }, [iframeSrc]);
 
-  const hostThemeSignature = JSON.stringify(hostTheme);
+  const context = useMemo(() => ({ pluginId, slot, ...hostTheme, locale }), [pluginId, slot, hostTheme, locale]);
+  const lastInit = useRef<typeof context | null>(null);
+
+  function sendInit() {
+    iframeRef.current?.contentWindow?.postMessage({ type: 'nex.host.init', ...context }, '*');
+    lastInit.current = context;
+  }
 
   useEffect(() => {
-    const win = iframeRef.current?.contentWindow;
-    if (!win) return;
-    win.postMessage(
-      {
-        type: 'nex.host.init',
-        pluginId,
-        slot,
-        theme: hostTheme.theme,
-        skin: hostTheme.skin,
-        tokens: hostTheme.tokens,
-        locale,
-      },
-      '*',
-    );
-    win.postMessage(
-      {
-        type: 'nex.theme.change',
-        pluginId,
-        slot,
-        theme: hostTheme.theme,
-        skin: hostTheme.skin,
-        tokens: hostTheme.tokens,
-      },
-      '*',
-    );
-    // hostThemeSignature tracks live .dark / dataset.nexTheme / token updates.
-  }, [pluginId, slot, hostThemeSignature, locale]);
+    const prev = lastInit.current;
+    if (!prev || prev.pluginId !== pluginId || prev.slot !== slot) return; // onLoad sends the latest snapshot
+    // Legacy editors only listen for init to update their dark-mode rendering.
+    if (prev.theme !== context.theme || prev.locale !== locale) sendInit();
+    if (prev.tokens !== context.tokens) {
+      iframeRef.current?.contentWindow?.postMessage({ type: 'nex.theme.change', pluginId, slot, ...hostTheme }, '*');
+    }
+    lastInit.current = context;
+  }, [context]);
 
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
@@ -274,14 +229,7 @@ export function PluginHostFrame({ pluginId, slot, active = true }: PluginHostFra
       };
 
       if (msg.method === 'host.context' || msg.method === 'host.theme') {
-        reply(true, {
-          pluginId,
-          slot,
-          theme: hostTheme.theme,
-          skin: hostTheme.skin,
-          tokens: hostTheme.tokens,
-          locale,
-        });
+        reply(true, context);
         if (msg.method === 'host.context') {
           scheduleRevealAfterPaint(0);
         }
@@ -390,20 +338,9 @@ export function PluginHostFrame({ pluginId, slot, active = true }: PluginHostFra
         title={plugin.manifest?.ui?.title || plugin.name || pluginId}
         src={iframeSrc}
         sandbox="allow-scripts allow-forms allow-popups"
-        style={{ colorScheme: resolvedTheme, backgroundColor: 'var(--color-background)' }}
+        style={{ colorScheme: hostTheme.theme, backgroundColor: 'var(--color-background)' }}
         onLoad={() => {
-          iframeRef.current?.contentWindow?.postMessage(
-            {
-              type: 'nex.host.init',
-              pluginId,
-              slot,
-              theme: hostTheme.theme,
-              skin: hostTheme.skin,
-              tokens: hostTheme.tokens,
-              locale,
-            },
-            '*',
-          );
+          sendInit();
           scheduleRevealAfterPaint(120);
         }}
         className={`h-full w-full border-0 bg-background transition-opacity duration-200 ease-out ${

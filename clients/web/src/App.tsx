@@ -88,6 +88,9 @@ export function App() {
   const appPlugins = useNexStore((s) => s.appPlugins);
   const sidebarVisible = useNexStore((s) => s.sidebarVisible);
   const sidePaneVisible = useNexStore((s) => s.sidePaneVisible);
+  const activeSidePlugin = useNexStore((s) =>
+    (s.rightTabs.find(tab => tab.id === s.activeRightTabId) || s.rightTabs[0])?.kind === 'plugin',
+  );
   const sidePaneFullscreen = useNexStore((s) => s.sidePaneFullscreen);
   const showBottomPanel = useNexStore((s) => s.showBottomPanel);
   const selectedRunnerId = useNexStore((s) => s.selectedRunnerId);
@@ -316,19 +319,7 @@ export function App() {
     );
   }
 
-  if (mainView === 'settings') {
-    return (
-      <div key="view-settings" className="nex-view-enter nex-safe-top nex-safe-bottom h-dvh w-screen overflow-hidden">
-        <SettingsPage />
-        <CommandPaletteModal />
-        <ImagePreviewModal />
-        <NotificationToastStack />
-        <UpdateBanner />
-        {pendingApproval && <ApprovalModal approval={pendingApproval} />}
-      </div>
-    );
-  }
-
+  const isSettings = mainView === 'settings';
   const isPluginView = mainView === 'plugin' && Boolean(activePluginId);
   const desktopSidebarWidth = isPluginView ? 50 : sidebarVisible ? sidebarWidth : 0;
   const desktopSidebarOpen = isPluginView || sidebarVisible;
@@ -336,9 +327,11 @@ export function App() {
 
   return (
     <div
-      key="view-main"
-      className="nex-view-enter nex-safe-top nex-safe-bottom relative flex h-dvh w-screen overflow-hidden bg-background text-foreground"
+      className={`nex-view-enter nex-safe-top nex-safe-bottom h-dvh w-screen overflow-hidden ${
+        isSettings ? '' : 'relative flex bg-background text-foreground'
+      }`}
     >
+      {isSettings ? <SettingsPage /> : <>
       {/* Top-Left Floating Controls when Left Sidebar is Collapsed in Workspace mode */}
       {!isPluginView && <DesktopTopOverlay />}
 
@@ -399,8 +392,10 @@ export function App() {
         )}
       </div>
 
-      {/* Unified Cross-Fading Main Stage: Workspace (Chat + Terminal + SidePane) <-> Keep-Alive Plugin Panels */}
-      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background">
+      </>}
+
+      {/* Keep plugin documents mounted through Settings, but not chat, terminals or non-plugin tabs. */}
+      <div className={isSettings ? 'hidden' : 'relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background'} inert={isSettings}>
         <div
           data-testid="workspace-stage"
           data-active={isPluginView ? 'false' : 'true'}
@@ -410,9 +405,9 @@ export function App() {
         >
           {/* Seamless Full-Bleed Center Column: Conversation + Smooth Animated Bottom Terminal */}
           <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-            <ConversationPane />
+            {!isSettings && <ConversationPane />}
 
-        {shouldMountTerminal && (
+        {!isSettings && shouldMountTerminal && (
           <section
             data-testid="bottom-terminal-panel"
             data-state={showBottomPanel ? 'open' : 'closed'}
@@ -491,7 +486,7 @@ export function App() {
       </div>
 
       {/* Smooth Nex Animated Right Side Pane (Full-screen overlay on Mobile or when Fullscreen expanded) */}
-      {shouldMountSidePane && (
+      {shouldMountSidePane && (!isSettings || activeSidePlugin) && (
         <div
           data-testid="side-pane-container"
           data-state={sidePaneVisible ? 'open' : 'closed'}
