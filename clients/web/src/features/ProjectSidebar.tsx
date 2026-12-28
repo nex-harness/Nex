@@ -592,7 +592,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
         data-testid={`session-row-${sess.id}`}
         onClick={() => handleSelectSession(sess.id)}
         className={`group relative flex cursor-pointer justify-between gap-2 overflow-hidden rounded-lg pr-2 transition-colors ${
-          hasSubLine ? 'items-start py-1.5' : 'min-h-9.5 items-center has-[[data-draft]]:items-start has-[[data-draft]]:py-1.5'
+          hasSubLine ? 'items-start py-1.5' : 'min-h-7.5 pointer-coarse:min-h-9.5 items-center has-[[data-draft]]:items-start has-[[data-draft]]:py-1.5'
         } ${indent ? 'pl-1' : 'pl-2.5'} ${rowSurfaceClass}`}
       >
         <button
@@ -724,7 +724,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
         key={sess.id}
         data-testid={`session-row-${sess.id}`}
         onClick={() => handleSelectSession(sess.id)}
-        className={`group relative flex min-h-9.5 cursor-pointer items-center justify-between gap-2 rounded-lg px-2 transition-colors has-[[data-draft]]:items-start has-[[data-draft]]:py-1.5 ${rowSurfaceClass}`}
+        className={`group relative flex min-h-7.5 pointer-coarse:min-h-9.5 cursor-pointer items-center justify-between gap-2 rounded-lg px-2 transition-colors has-[[data-draft]]:items-start has-[[data-draft]]:py-1.5 ${rowSurfaceClass}`}
       >
         <button type="button" aria-current={active ? 'true' : undefined} className="flex rounded-md text-left min-w-0 flex-1 items-center gap-2 has-[[data-draft]]:items-start">
           <span className="flex size-4 shrink-0 items-center justify-center">
