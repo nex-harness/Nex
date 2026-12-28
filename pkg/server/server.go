@@ -186,6 +186,7 @@ type Server struct {
 	pendingPrompts       map[string]*pendingPromptDispatch
 	promptAcks           map[string]*promptAckWaiter
 	pendingHistorySync   map[string]bool
+	inFlightHistorySync  map[string]*historySyncCall
 	seenPrompts          map[string]int64
 	teamStore          *teamStorage
 	teamSweepStop      chan struct{}
@@ -230,6 +231,21 @@ type promptAckWaiter struct {
 	err  string
 }
 
+// historySyncCall coalesces concurrent Server -> Runner history sync RPCs for a session.
+type historySyncCall struct {
+	done chan struct{}
+	err  error
+}
+
+type sessionForkMeta struct {
+	SourceSessionID string `json:"source_session_id,omitempty"`
+	ForkAtTip       bool   `json:"fork_at_tip,omitempty"`
+}
+
+func forkMetaKVKey(sessionID string) string {
+	return "session.fork_meta." + sessionID
+}
+
 func (s *Server) effectivePromptAckTimeout() time.Duration {
 	if s.promptAckTimeout > 0 {
 		return s.promptAckTimeout
@@ -264,8 +280,8 @@ func (s *Server) promptAlreadyAccepted(sessionID, promptID string) bool {
 	return false
 }
 
-// markHistorySyncNeeded records that the Server persisted a user message the Runner
-// never executed, so the next prompt syncs the authoritative history down first.
+// markHistorySyncNeeded records that the Server persisted a user message or forked history
+// that the Runner has not yet received, so the next prompt syncs authoritative history first.
 func (s *Server) markHistorySyncNeeded(sessionID string) {
 	if strings.TrimSpace(sessionID) == "" {
 		return
@@ -289,6 +305,37 @@ func (s *Server) takeHistorySyncNeeded(sessionID string) bool {
 	}
 	delete(s.pendingHistorySync, sessionID)
 	return true
+}
+
+func (s *Server) saveSessionForkMeta(ctx context.Context, sessionID string, meta sessionForkMeta) {
+	if strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	if b, err := json.Marshal(meta); err == nil {
+		_ = s.store.SetKVSetting(ctx, forkMetaKVKey(sessionID), string(b))
+	}
+}
+
+func (s *Server) loadSessionForkMeta(ctx context.Context, sessionID string) (sessionForkMeta, bool) {
+	if strings.TrimSpace(sessionID) == "" {
+		return sessionForkMeta{}, false
+	}
+	raw, err := s.store.GetKVSetting(ctx, forkMetaKVKey(sessionID))
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return sessionForkMeta{}, false
+	}
+	var meta sessionForkMeta
+	if json.Unmarshal([]byte(raw), &meta) != nil {
+		return sessionForkMeta{}, false
+	}
+	return meta, true
+}
+
+func (s *Server) clearSessionForkMeta(ctx context.Context, sessionID string) {
+	if strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	_ = s.store.SetKVSetting(ctx, forkMetaKVKey(sessionID), "")
 }
 
 // resolvePromptAck resolves a pending prompt delivery waiter from a Runner reply
@@ -397,6 +444,7 @@ func New(cfg Config) (*Server, error) {
 		pendingPrompts:      make(map[string]*pendingPromptDispatch),
 		promptAcks:          make(map[string]*promptAckWaiter),
 		pendingHistorySync:  make(map[string]bool),
+		inFlightHistorySync: make(map[string]*historySyncCall),
 		seenPrompts:         make(map[string]int64),
 		teamStore:          newTeamStorage(cfg.Store.DataDir()),
 		teamSweepStop:      make(chan struct{}),

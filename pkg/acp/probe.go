@@ -35,6 +35,7 @@ func (c *Client) initialize(ctx context.Context) error {
 			SessionCapabilities struct {
 				Resume *struct{} `json:"resume"`
 				Load   *struct{} `json:"load"`
+				Fork   *struct{} `json:"fork"`
 			} `json:"sessionCapabilities"`
 		} `json:"agentCapabilities"`
 		AuthMethods []struct {
@@ -54,7 +55,8 @@ func (c *Client) initialize(ctx context.Context) error {
 	a := res.AgentCapabilities
 	c.cap = ProbeResult{Name: res.AgentInfo.Name, Version: res.AgentInfo.Version, ProtocolVersion: 1,
 		Image: a.PromptCapabilities.Image, Audio: a.PromptCapabilities.Audio, HTTP: a.MCPCapabilities.HTTP,
-		Load: a.LoadSession || a.SessionCapabilities.Load != nil, Resume: a.SessionCapabilities.Resume != nil}
+		Load: a.LoadSession || a.SessionCapabilities.Load != nil, Resume: a.SessionCapabilities.Resume != nil,
+		Fork: a.SessionCapabilities.Fork != nil}
 	for _, method := range res.AuthMethods {
 		c.cap.AuthMethods = append(c.cap.AuthMethods, method.ID)
 	}

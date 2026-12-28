@@ -24,10 +24,20 @@ type Store struct {
 	archivePath   string
 	blobsDir      string
 	mainDB        *sql.DB
+	readDBMu      sync.RWMutex
+	mainReadDB    *sql.DB
 	archiveDB     *sql.DB
 	vaultKey      []byte
 	mu            sync.Mutex
 	sessionMaxSeq map[string]uint64
+
+	vacuumMu      sync.Mutex
+	vacuumMain    bool
+	vacuumArchive bool
+	vacuumClosed  bool
+	vacuumCh      chan struct{}
+	vacuumStop    chan struct{}
+	vacuumWG      sync.WaitGroup
 }
 
 // Open initializes the dual-SQLite + CAS blob store inside dataDir with 0700/0600 permissions.
@@ -58,23 +68,36 @@ func Open(dataDir string) (*Store, error) {
 
 	applyMigrations(mainDB, archiveDB)
 
+	mainReadDB, err := openSQLiteReadOnly(mainPath)
+	if err != nil {
+		_ = mainDB.Close()
+		_ = archiveDB.Close()
+		return nil, fmt.Errorf("store: init main.db read pool: %w", err)
+	}
+
 	vaultKey, err := loadOrCreateVaultKey(dataDir)
 	if err != nil {
+		_ = mainReadDB.Close()
 		_ = mainDB.Close()
 		_ = archiveDB.Close()
 		return nil, err
 	}
 
-	return &Store{
+	st := &Store{
 		dataDir:       dataDir,
 		mainPath:      mainPath,
 		archivePath:   archivePath,
 		blobsDir:      blobsDir,
 		mainDB:        mainDB,
+		mainReadDB:    mainReadDB,
 		archiveDB:     archiveDB,
 		vaultKey:      vaultKey,
 		sessionMaxSeq: make(map[string]uint64),
-	}, nil
+		vacuumCh:      make(chan struct{}, 1),
+		vacuumStop:    make(chan struct{}),
+	}
+	st.startVacuumWorker()
+	return st, nil
 }
 
 func applyMigrations(mainDB, archiveDB *sql.DB) {
@@ -161,6 +184,7 @@ func applyMigrations(mainDB, archiveDB *sql.DB) {
 	_, _ = mainDB.Exec(`ALTER TABLE memories ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0`)
 	_, _ = mainDB.Exec(`CREATE INDEX IF NOT EXISTS idx_memories_scope_proj_status ON memories(scope, project_key, status, pinned DESC, updated_at DESC)`)
 	_, _ = mainDB.Exec(`CREATE INDEX IF NOT EXISTS idx_memories_revision ON memories(revision)`)
+	_, _ = archiveDB.Exec(`CREATE INDEX IF NOT EXISTS idx_arch_telemetry_session ON turn_telemetry(session_id, turn_idx)`)
 	backfillLegacyMemories(mainDB)
 }
 
@@ -180,8 +204,137 @@ func openSQLite(path, ddl string) (*sql.DB, error) {
 	return db, nil
 }
 
-// Close closes both hot and cold SQLite handles.
+func openSQLiteReadOnly(path string) (*sql.DB, error) {
+	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=query_only(ON)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-8000)", filepath.ToSlash(path))
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(4)
+	return db, nil
+}
+
+// readDB returns the WAL concurrent read pool for main.db (falling back to mainDB if closed/reopening).
+func (s *Store) readDB() *sql.DB {
+	s.readDBMu.RLock()
+	rdb := s.mainReadDB
+	s.readDBMu.RUnlock()
+	if rdb != nil {
+		return rdb
+	}
+	return s.mainDB
+}
+
+func (s *Store) closeMainReadDB() {
+	s.readDBMu.Lock()
+	rdb := s.mainReadDB
+	s.mainReadDB = nil
+	s.readDBMu.Unlock()
+	if rdb != nil {
+		_ = rdb.Close()
+	}
+}
+
+func (s *Store) reopenMainReadDB() {
+	rdb, err := openSQLiteReadOnly(s.mainPath)
+	if err != nil {
+		return
+	}
+	s.readDBMu.Lock()
+	old := s.mainReadDB
+	s.mainReadDB = rdb
+	s.readDBMu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+}
+
+func (s *Store) startVacuumWorker() {
+	s.vacuumWG.Add(1)
+	go func() {
+		defer s.vacuumWG.Done()
+		const debounce = 1500 * time.Millisecond
+		for {
+			select {
+			case <-s.vacuumStop:
+				return
+			case <-s.vacuumCh:
+			}
+			timer := time.NewTimer(debounce)
+			select {
+			case <-s.vacuumStop:
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			s.vacuumMu.Lock()
+			doMain := s.vacuumMain
+			doArch := s.vacuumArchive
+			closed := s.vacuumClosed
+			s.vacuumMain = false
+			s.vacuumArchive = false
+			s.vacuumMu.Unlock()
+			if closed {
+				return
+			}
+			if doMain {
+				s.mu.Lock()
+				if !s.isClosed() && s.mainDB != nil {
+					_, _ = s.mainDB.Exec(`PRAGMA incremental_vacuum(128)`)
+				}
+				s.mu.Unlock()
+			}
+			if doArch {
+				s.mu.Lock()
+				if !s.isClosed() && s.archiveDB != nil {
+					_, _ = s.archiveDB.Exec(`PRAGMA incremental_vacuum(128)`)
+				}
+				s.mu.Unlock()
+			}
+		}
+	}()
+}
+
+func (s *Store) isClosed() bool {
+	s.vacuumMu.Lock()
+	closed := s.vacuumClosed
+	s.vacuumMu.Unlock()
+	return closed
+}
+
+// scheduleIncrementalVacuum queues a debounced background incremental_vacuum so hot
+// write endpoints (ArchiveSession, DeleteActiveSession) never block on disk page relocation.
+func (s *Store) scheduleIncrementalVacuum(mainDB, archiveDB bool) {
+	s.vacuumMu.Lock()
+	if s.vacuumClosed {
+		s.vacuumMu.Unlock()
+		return
+	}
+	if mainDB {
+		s.vacuumMain = true
+	}
+	if archiveDB {
+		s.vacuumArchive = true
+	}
+	s.vacuumMu.Unlock()
+	select {
+	case s.vacuumCh <- struct{}{}:
+	default:
+	}
+}
+
+// Close closes both hot and cold SQLite handles cleanly after stopping background maintenance.
 func (s *Store) Close() error {
+	s.vacuumMu.Lock()
+	alreadyClosed := s.vacuumClosed
+	s.vacuumClosed = true
+	s.vacuumMu.Unlock()
+	if !alreadyClosed && s.vacuumStop != nil {
+		close(s.vacuumStop)
+		s.vacuumWG.Wait()
+	}
+	s.closeMainReadDB()
 	e1 := s.mainDB.Close()
 	e2 := s.archiveDB.Close()
 	if e1 != nil {

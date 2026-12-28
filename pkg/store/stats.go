@@ -102,7 +102,7 @@ func (s *Store) QueryUsageSummary(ctx context.Context, runnerID string, window U
 	}
 	q += ` GROUP BY provider_id, model_id, trigger_source`
 
-	rows, err := s.mainDB.QueryContext(ctx, q, args...)
+	rows, err := s.readDB().QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -231,7 +231,7 @@ func (s *Store) buildUsageSeries(ctx context.Context, runnerID string, window Us
 	}
 	q += ` GROUP BY hour_bucket ORDER BY hour_bucket ASC`
 
-	rows, err := s.mainDB.QueryContext(ctx, q, args...)
+	rows, err := s.readDB().QueryContext(ctx, q, args...)
 	if err != nil {
 		return slots
 	}

@@ -882,9 +882,15 @@ type CredentialProbeResult struct {
 }
 
 // SessionForkSyncPayload mirrors a server-forked session and its event snapshot into a Runner's local SQLite.
+// For large histories, Server may split Events into multiple frames with ChunkTotal > 1;
+// ChunkIndex == 0 replaces local events while subsequent chunks append in sequence order.
 type SessionForkSyncPayload struct {
-	Session store.SessionRecord  `json:"session"`
-	Events  []store.SessionEvent `json:"events"`
+	Session         store.SessionRecord  `json:"session"`
+	Events          []store.SessionEvent `json:"events"`
+	SourceSessionID string               `json:"source_session_id,omitempty"`
+	ForkAtTip       bool                 `json:"fork_at_tip,omitempty"`
+	ChunkIndex      int                  `json:"chunk_index,omitempty"`
+	ChunkTotal      int                  `json:"chunk_total,omitempty"`
 }
 
 // ApprovalResolvePayload resolves a pending interactive tool approval request.

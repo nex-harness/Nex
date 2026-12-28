@@ -696,4 +696,6 @@ CREATE TABLE IF NOT EXISTS turn_telemetry (
     duration_ms             INTEGER NOT NULL DEFAULT 0,
     recorded_at             INTEGER NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_arch_telemetry_session ON turn_telemetry(session_id, turn_idx);
 `

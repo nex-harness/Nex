@@ -93,7 +93,7 @@ const BUILTIN_META: Record<BuiltinACPAgentId, { nameKey: MessageKey }> = {
 };
 
 const CAPABILITY_KEYS: Array<{
-  field: keyof Pick<ACPProbeResult, 'image' | 'audio' | 'http' | 'resume' | 'load'>;
+  field: keyof Pick<ACPProbeResult, 'image' | 'audio' | 'http' | 'resume' | 'load' | 'fork'>;
   labelKey: MessageKey;
 }> = [
   { field: 'image', labelKey: 'settings.acp.cap.image' },
@@ -101,6 +101,7 @@ const CAPABILITY_KEYS: Array<{
   { field: 'http', labelKey: 'settings.acp.cap.http' },
   { field: 'resume', labelKey: 'settings.acp.cap.resume' },
   { field: 'load', labelKey: 'settings.acp.cap.load' },
+  { field: 'fork', labelKey: 'settings.acp.cap.fork' },
 ];
 
 const TOOL_GROUP_KEYS: Record<ACPToolGroup, { title: MessageKey; desc: MessageKey }> = {

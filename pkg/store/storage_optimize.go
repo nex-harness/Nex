@@ -94,8 +94,10 @@ func (s *Store) OptimizeStorage(ctx context.Context) (*StorageOptimizeResult, er
 
 	// Step 5: Reclaim freed SQLite pages back to disk.
 	s.mu.Lock()
+	s.closeMainReadDB()
 	_, _ = s.mainDB.ExecContext(ctx, `VACUUM`)
 	_, _ = s.mainDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	s.reopenMainReadDB()
 	_, _ = s.archiveDB.ExecContext(ctx, `VACUUM`)
 	_, _ = s.archiveDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
 	s.mu.Unlock()

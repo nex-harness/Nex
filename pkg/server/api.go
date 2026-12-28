@@ -1596,11 +1596,16 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if err := s.store.ArchiveSession(r.Context(), sessID); err != nil {
+		archivedRec, err := s.store.ArchiveSessionWithRecord(r.Context(), sessID)
+		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"archived": true, "session_id": sessID})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"archived":   true,
+			"session_id": sessID,
+			"session":    archivedRec,
+		})
 
 	case "abort":
 		if r.Method != http.MethodPost {
@@ -1706,25 +1711,25 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 				upTo = body.BeforeSeq - 1
 			}
 		}
-		forked, copied, err := s.store.ForkSession(r.Context(), sessID, upTo, excludeAll, strings.TrimSpace(body.Title))
+		res, err := s.store.ForkSessionMeta(r.Context(), sessID, upTo, excludeAll, strings.TrimSpace(body.Title))
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		// Mirror forked history to the target Runner if currently online so next LLM turn has full history!
+		forked := res.Session
+		// Persist fork metadata & push history asynchronously to the target Runner so HTTP /fork
+		// returns immediately; if a prompt arrives before background sync completes (or while the
+		// Runner is offline), routeClientPrompt awaits/performs the sync before dispatching.
 		if forked.RunnerID != "" {
-			if env, err := protocol.NewEnvelope(protocol.TypeSessionForkSync, protocol.SessionForkSyncPayload{
-				Session: forked,
-				Events:  copied,
-			}); err == nil {
-				env.RunnerID = forked.RunnerID
-				env.SessionID = forked.ID
-				_, _ = s.callRunnerRPC(r.Context(), forked.RunnerID, env, 8*time.Second)
-			}
+			s.saveSessionForkMeta(r.Context(), forked.ID, sessionForkMeta{
+				SourceSessionID: sessID,
+				ForkAtTip:       res.IsAtTip,
+			})
+			s.triggerAsyncHistorySync(forked.RunnerID, forked.ID)
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"session":       forked,
-			"copied_events": len(copied),
+			"copied_events": res.CopiedEvents,
 		})
 
 	case "export":
@@ -1808,17 +1813,9 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
-		// Mirror truncated history to the target Runner if currently online so next LLM turn uses truncated history
+		// Mirror truncated history to the target Runner asynchronously (and lazily on next prompt if offline).
 		if sess.RunnerID != "" {
-			remaining, _ := s.store.ListSessionEventsAfter(r.Context(), sessID, 0)
-			if env, eErr := protocol.NewEnvelope(protocol.TypeSessionForkSync, protocol.SessionForkSyncPayload{
-				Session: *sess,
-				Events:  remaining,
-			}); eErr == nil {
-				env.RunnerID = sess.RunnerID
-				env.SessionID = sessID
-				_, _ = s.callRunnerRPC(r.Context(), sess.RunnerID, env, 8*time.Second)
-			}
+			s.triggerAsyncHistorySync(sess.RunnerID, sessID)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":       true,

@@ -1427,6 +1427,8 @@ export interface AppState {
   composerAttachments: ComposerAttachment[];
   composerAttachmentsBySession: Record<string, ComposerAttachment[]>;
   editingMessage: { sessionId: string; seq: number; originalText: string } | null;
+  forkingSessionId: string;
+  archivingSessionIds: Record<string, boolean>;
 
   streams: Record<string, SessionStreamState>;
   followUpQueues: Record<string, QueuedFollowUp[]>;
@@ -2015,6 +2017,8 @@ export const useNexStore = create<AppState>((set, get) => ({
   composerAttachments: [],
   composerAttachmentsBySession: {},
   editingMessage: null,
+  forkingSessionId: '',
+  archivingSessionIds: {},
 
   streams: {},
   followUpQueues: readPersistedFollowUpQueues(),
@@ -4920,6 +4924,8 @@ export const useNexStore = create<AppState>((set, get) => ({
         composerSessionRefs: restoredDraft.refMap,
         composerAttachments: s.composerAttachmentsBySession[nextKey] || [],
         editingMessage: null,
+  forkingSessionId: '',
+  archivingSessionIds: {},
         selectedRunnerId: nextRunnerId,
         selectedWorkspacePath: canonicalNextWorkspace,
         draftWorktreeMode: 'local',
@@ -4968,7 +4974,17 @@ export const useNexStore = create<AppState>((set, get) => ({
       method: 'PUT',
       body: JSON.stringify({ title: newTitle }),
     });
-    await get().refreshInitialData();
+    set((s) => {
+      const nextSessions = s.sessions.map((it) => (it.id === sessionId ? { ...it, title: newTitle } : it));
+      let nextChildren = s.childSessionsByParent;
+      for (const [pid, list] of Object.entries(s.childSessionsByParent)) {
+        if (list.some((it) => it.id === sessionId)) {
+          if (nextChildren === s.childSessionsByParent) nextChildren = { ...s.childSessionsByParent };
+          nextChildren[pid] = list.map((it) => (it.id === sessionId ? { ...it, title: newTitle } : it));
+        }
+      }
+      return { sessions: nextSessions, childSessionsByParent: nextChildren };
+    });
   },
 
   detachSession: async (sessionId) => {
@@ -4977,7 +4993,14 @@ export const useNexStore = create<AppState>((set, get) => ({
         `/api/v1/sessions/${encodeURIComponent(sessionId)}/detach`,
         { method: 'POST' },
       );
-      await get().refreshInitialData();
+      if (res?.session?.id) {
+        const detached = res.session;
+        set((s) => ({
+          sessions: s.sessions.map((it) => (it.id === detached.id ? { ...it, ...detached } : it)),
+        }));
+      } else {
+        await get().refreshSessions();
+      }
       return res?.session || null;
     } catch {
       return null;
@@ -5014,6 +5037,17 @@ export const useNexStore = create<AppState>((set, get) => ({
     persistComposerDraft(sessionId, '');
     set((s) => {
       const updates: Partial<AppState> = {};
+      updates.sessions = s.sessions.filter((it) => it.id !== sessionId);
+      if (Object.prototype.hasOwnProperty.call(s.childSessionsByParent, sessionId)) {
+        const nextChildren = { ...s.childSessionsByParent };
+        delete nextChildren[sessionId];
+        updates.childSessionsByParent = nextChildren;
+      }
+      if (Object.prototype.hasOwnProperty.call(s.streams, sessionId)) {
+        const nextStreams = { ...s.streams };
+        delete nextStreams[sessionId];
+        updates.streams = nextStreams;
+      }
       const nextAttachMap = { ...s.composerAttachmentsBySession };
       delete nextAttachMap[doomedKey];
       const nextBottomMap = { ...s.bottomTerminalBySession };
@@ -5021,7 +5055,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       updates.bottomTerminalBySession = nextBottomMap;
       if (s.activeSessionId === sessionId) {
         persistActiveSessionId('');
-        const restoredDraft = wireTextToComposerDisplay(readPersistedComposerDraft(''), s.sessions);
+        const restoredDraft = wireTextToComposerDisplay(readPersistedComposerDraft(''), updates.sessions);
         const restoredBottom = nextBottomMap[COMPOSER_DRAFT_NEW_KEY] || EMPTY_BOTTOM_TERMINAL_STATE;
         updates.activeSessionId = '';
         updates.composerText = restoredDraft.text;
@@ -5046,34 +5080,52 @@ export const useNexStore = create<AppState>((set, get) => ({
       }
       return updates;
     });
-    await get().refreshInitialData();
   },
 
   forkSession: async (sessionId, opts) => {
-    const res = await apiFetch<{ session?: SessionRecord; copied_events?: number }>(
-      `/api/v1/sessions/${encodeURIComponent(sessionId)}/fork`,
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          up_to_seq: opts?.upToSeq || 0,
-          before_seq: opts?.beforeSeq || 0,
-          title: opts?.title || '',
-        }),
-      },
-    );
-    const forked = res?.session;
-    if (!forked?.id) return null;
-    await get().refreshInitialData();
-    await get().selectSession(forked.id);
-    if (opts?.prefillText !== undefined) {
-      const converted = wireTextToComposerDisplay(opts.prefillText, get().sessions);
-      persistComposerDraft(forked.id, opts.prefillText);
+    if (!sessionId || get().forkingSessionId) return null;
+    set({ forkingSessionId: sessionId });
+    try {
+      const res = await apiFetch<{ session?: SessionRecord; copied_events?: number }>(
+        `/api/v1/sessions/${encodeURIComponent(sessionId)}/fork`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            up_to_seq: opts?.upToSeq || 0,
+            before_seq: opts?.beforeSeq || 0,
+            title: opts?.title || '',
+          }),
+        },
+      );
+      const forked = res?.session;
+      if (!forked?.id) return null;
       set((s) => ({
-        composerText: converted.text,
-        composerSessionRefs: { ...s.composerSessionRefs, ...converted.refMap },
+        sessions: [forked, ...s.sessions.filter((it) => it.id !== forked.id)],
       }));
+      const copiedCount = res?.copied_events ?? -1;
+      let preloaded: [RawSessionEventRow[], TurnTelemetry[]] | undefined;
+      if (copiedCount === 0) {
+        preloaded = [[], []];
+      } else {
+        // Freshly forked sessions have no turn_telemetry yet; fetch only the event page.
+        const evs = await apiFetch<RawSessionEventRow[]>(
+          `/api/v1/sessions/${encodeURIComponent(forked.id)}/events?limit=${INITIAL_SESSION_EVENTS_LIMIT}`,
+        ).catch(() => []);
+        preloaded = [evs || [], []];
+      }
+      await get().selectSession(forked.id, { preloaded });
+      if (opts?.prefillText !== undefined) {
+        const converted = wireTextToComposerDisplay(opts.prefillText, get().sessions);
+        persistComposerDraft(forked.id, opts.prefillText);
+        set((s) => ({
+          composerText: converted.text,
+          composerSessionRefs: { ...s.composerSessionRefs, ...converted.refMap },
+        }));
+      }
+      return forked.id;
+    } finally {
+      set((s) => (s.forkingSessionId === sessionId ? { forkingSessionId: '' } : {}));
     }
-    return forked.id;
   },
 
   editAndResendMessage: async (sessionId, fromSeq, newText) => {
@@ -5669,13 +5721,29 @@ export const useNexStore = create<AppState>((set, get) => ({
   },
 
   archiveSession: async (sessionId) => {
-    await apiFetch(`/api/v1/sessions/${sessionId}/archive`, { method: 'POST' });
-    persistComposerDraft(sessionId, '');
+    if (!sessionId || get().archivingSessionIds[sessionId]) return;
+    const before = get();
+    const removedIdx = before.sessions.findIndex((it) => it.id === sessionId);
+    const removedSession = removedIdx >= 0 ? before.sessions[removedIdx] : undefined;
+    const removedChildren = before.childSessionsByParent[sessionId];
+    const wasActive = before.activeSessionId === sessionId;
+    const archivedKey = composerDraftKey(sessionId);
+
+    // Optimistically remove from the active sidebar immediately so archiving feels instant.
     set((s) => {
-      const updates: Partial<AppState> = {};
-      const archivedKey = composerDraftKey(sessionId);
+      const nextSessions = s.sessions.filter((it) => it.id !== sessionId);
+      const updates: Partial<AppState> = {
+        sessions: nextSessions,
+        archivingSessionIds: { ...s.archivingSessionIds, [sessionId]: true },
+      };
+      if (Object.prototype.hasOwnProperty.call(s.childSessionsByParent, sessionId)) {
+        const nextChildren = { ...s.childSessionsByParent };
+        delete nextChildren[sessionId];
+        updates.childSessionsByParent = nextChildren;
+      }
       const nextAttachMap = { ...s.composerAttachmentsBySession };
       delete nextAttachMap[archivedKey];
+      updates.composerAttachmentsBySession = nextAttachMap;
       if (s.activeSessionId === sessionId) {
         persistActiveSessionId('');
         const nextBottomMap = saveBottomTerminalForSession(s.bottomTerminalBySession, archivedKey, {
@@ -5684,7 +5752,7 @@ export const useNexStore = create<AppState>((set, get) => ({
           activeBottomTermId: s.activeBottomTermId,
         });
         const restoredBottom = nextBottomMap[COMPOSER_DRAFT_NEW_KEY] || EMPTY_BOTTOM_TERMINAL_STATE;
-        const restoredDraft = wireTextToComposerDisplay(readPersistedComposerDraft(''), s.sessions);
+        const restoredDraft = wireTextToComposerDisplay(readPersistedComposerDraft(''), nextSessions);
         updates.activeSessionId = '';
         updates.composerText = restoredDraft.text;
         updates.composerSessionRefs = restoredDraft.refMap;
@@ -5694,7 +5762,6 @@ export const useNexStore = create<AppState>((set, get) => ({
         updates.bottomTerminals = restoredBottom.bottomTerminals;
         updates.activeBottomTermId = restoredBottom.activeBottomTermId;
       }
-      updates.composerAttachmentsBySession = nextAttachMap;
       if (s.unreadSessionIds[sessionId]) {
         const nextUnread = { ...s.unreadSessionIds };
         delete nextUnread[sessionId];
@@ -5709,22 +5776,81 @@ export const useNexStore = create<AppState>((set, get) => ({
       }
       return updates;
     });
-    await get().refreshInitialData();
+
+    try {
+      const res = await apiFetch<{ archived?: boolean; session_id?: string; session?: SessionRecord }>(
+        `/api/v1/sessions/${encodeURIComponent(sessionId)}/archive`,
+        { method: 'POST' },
+      );
+      persistComposerDraft(sessionId, '');
+      const archivedEntry: SessionRecord | undefined = res?.session
+        ? res.session
+        : removedSession
+          ? { ...removedSession, status: 'archived', archived_at: Date.now() }
+          : undefined;
+      set((s) => {
+        const nextArchiving = { ...s.archivingSessionIds };
+        delete nextArchiving[sessionId];
+        const updates: Partial<AppState> = { archivingSessionIds: nextArchiving };
+        if (archivedEntry) {
+          updates.archivedSessions = [
+            archivedEntry,
+            ...s.archivedSessions.filter((it) => it.id !== archivedEntry.id),
+          ];
+        }
+        if (Object.prototype.hasOwnProperty.call(s.streams, sessionId)) {
+          const nextStreams = { ...s.streams };
+          delete nextStreams[sessionId];
+          updates.streams = nextStreams;
+        }
+        return updates;
+      });
+    } catch (err) {
+      // Roll back optimistic removal if the backend archive request failed.
+      set((s) => {
+        const nextArchiving = { ...s.archivingSessionIds };
+        delete nextArchiving[sessionId];
+        const updates: Partial<AppState> = { archivingSessionIds: nextArchiving };
+        if (removedSession && !s.sessions.some((it) => it.id === sessionId)) {
+          const restored = s.sessions.slice();
+          const insertAt = Math.min(Math.max(removedIdx, 0), restored.length);
+          restored.splice(insertAt, 0, removedSession);
+          updates.sessions = restored;
+        }
+        if (removedChildren) {
+          updates.childSessionsByParent = {
+            ...s.childSessionsByParent,
+            [sessionId]: removedChildren,
+          };
+        }
+        if (wasActive && !s.activeSessionId) {
+          persistActiveSessionId(sessionId);
+          updates.activeSessionId = sessionId;
+        }
+        return updates;
+      });
+      throw err;
+    }
   },
 
   unarchiveSession: async (sessionId) => {
-    await apiFetch(`/api/v1/archives/${sessionId}/unarchive`, { method: 'POST' });
-    await get().refreshInitialData();
+    await apiFetch(`/api/v1/archives/${encodeURIComponent(sessionId)}/unarchive`, { method: 'POST' });
+    set((s) => ({
+      archivedSessions: s.archivedSessions.filter((it) => it.id !== sessionId),
+    }));
+    await get().refreshSessions();
   },
 
   deleteArchivedPermanently: async (sessionId) => {
-    await apiFetch(`/api/v1/archives/${sessionId}`, { method: 'DELETE' });
-    await get().refreshInitialData();
+    await apiFetch(`/api/v1/archives/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+    set((s) => ({
+      archivedSessions: s.archivedSessions.filter((it) => it.id !== sessionId),
+    }));
   },
 
   deleteAllArchivedPermanently: async () => {
     const res = await apiFetch<{ deleted?: number }>('/api/v1/archives', { method: 'DELETE' });
-    await get().refreshInitialData();
+    set({ archivedSessions: [] });
     return res?.deleted ?? 0;
   },
 

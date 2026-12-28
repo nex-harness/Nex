@@ -1610,3 +1610,79 @@ func TestInterfaceThemePreference(t *testing.T) {
 		t.Fatal("theme preference not persisted")
 	}
 }
+
+func TestForkAsyncMetadataChunkingAndArchiveResponseRecord(t *testing.T) {
+	ctx := context.Background()
+	srv, ts, st := newTestServer(t, http.DefaultClient)
+
+	_, err := st.CreateOrUpdateSession(ctx, store.SessionRecord{
+		ID:             "sess_acp_api",
+		RunnerID:       "run_offline_fork",
+		Title:          "ACP API Source",
+		WorkspacePath:  "/repo/wt",
+		WorktreeID:     "wt_42",
+		ProjectPath:    "/repo",
+		ProviderID:     "acp:claude",
+		ModelID:        "default",
+		ThinkingEffort: "medium",
+		AcpMode:        "bypassPermissions",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 2; i++ {
+		_, _ = st.AppendSessionEvent(ctx, store.SessionEvent{
+			SessionID: "sess_acp_api",
+			TurnIdx:   i,
+			EventType: "message_end",
+			Payload:   json.RawMessage(fmt.Sprintf(`{"message":{"role":"user","content":[{"type":"text","text":"msg %d"}]}}`, i)),
+		}, false)
+	}
+
+	rawFork := postJSON(t, ts.URL+"/api/v1/sessions/sess_acp_api/fork", map[string]any{})
+	var forkResp struct {
+		Session      store.SessionRecord `json:"session"`
+		CopiedEvents int                 `json:"copied_events"`
+	}
+	if err := json.Unmarshal(rawFork, &forkResp); err != nil {
+		t.Fatalf("unmarshal fork response: %v", err)
+	}
+	if forkResp.CopiedEvents != 2 {
+		t.Fatalf("expected 2 copied_events, got %d", forkResp.CopiedEvents)
+	}
+	if forkResp.Session.AcpMode != "bypassPermissions" || forkResp.Session.WorktreeID != "wt_42" ||
+		forkResp.Session.ProjectPath != "/repo" || forkResp.Session.ThinkingEffort != "medium" {
+		t.Fatalf("expected fork endpoint to preserve session metadata, got %+v", forkResp.Session)
+	}
+	meta, hasMeta := srv.loadSessionForkMeta(ctx, forkResp.Session.ID)
+	if !hasMeta || meta.SourceSessionID != "sess_acp_api" || !meta.ForkAtTip {
+		t.Fatalf("expected persisted fork meta (source=sess_acp_api, at_tip=true), got meta=%+v has=%v", meta, hasMeta)
+	}
+
+	// Verify chunkSessionEvents splits oversized event histories cleanly into bounded chunks.
+	bigPayload := json.RawMessage(`{"data":"` + strings.Repeat("a", 600) + `"}`)
+	bigEvs := []store.SessionEvent{
+		{SessionID: "s", Seq: 1, EventType: "message_end", Payload: bigPayload},
+		{SessionID: "s", Seq: 2, EventType: "message_end", Payload: bigPayload},
+		{SessionID: "s", Seq: 3, EventType: "message_end", Payload: bigPayload},
+	}
+	chunks := chunkSessionEvents(bigEvs, 1000)
+	if len(chunks) != 3 {
+		t.Fatalf("expected 3 chunks for 1000-byte budget, got %d", len(chunks))
+	}
+
+	// Verify POST /api/v1/sessions/{id}/archive returns the archived session record directly.
+	rawArch := postJSON(t, ts.URL+"/api/v1/sessions/"+forkResp.Session.ID+"/archive", nil)
+	var archResp struct {
+		Archived  bool                        `json:"archived"`
+		SessionID string                      `json:"session_id"`
+		Session   store.ArchivedSessionRecord `json:"session"`
+	}
+	if err := json.Unmarshal(rawArch, &archResp); err != nil {
+		t.Fatalf("unmarshal archive response: %v: %s", err, string(rawArch))
+	}
+	if !archResp.Archived || archResp.SessionID != forkResp.Session.ID ||
+		archResp.Session.ID != forkResp.Session.ID || archResp.Session.Status != "archived" || archResp.Session.ArchivedAt <= 0 {
+		t.Fatalf("unexpected archive response: %+v", archResp)
+	}
+}

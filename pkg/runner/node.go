@@ -215,6 +215,7 @@ type Node struct {
 	pendingApproval map[string]pendingToolApproval
 	pendingUI       map[string]chan protocol.UIResolvePayload
 	pendingRPC      map[string]chan protocol.Envelope
+	pendingACPForks map[string]chan struct{}
 	memoryCfg       protocol.MemoryConfigSync
 	memoryCfgSynced bool
 	anchorCheckAt   map[string]time.Time
@@ -335,6 +336,7 @@ func NewNode(cfg Config) (*Node, error) {
 		pendingApproval: make(map[string]pendingToolApproval),
 		pendingUI:       make(map[string]chan protocol.UIResolvePayload),
 		pendingRPC:      make(map[string]chan protocol.Envelope),
+		pendingACPForks: make(map[string]chan struct{}),
 		pluginBundles:   make(map[string]protocol.PluginBundleSync),
 		metricsSampler:  sysmetrics.NewSampler(),
 	}
@@ -1996,10 +1998,32 @@ func (n *Node) handleServerFrame(ctx context.Context, env protocol.Envelope) {
 			var reply protocol.Envelope
 			if err := json.Unmarshal(env.Payload, &p); err != nil {
 				reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": err.Error()})
-			} else if err := n.store.ImportSessionSnapshot(ctx, p.Session, p.Events); err != nil {
-				reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": err.Error()})
 			} else {
-				reply, _ = protocol.NewEnvelope(protocol.TypeSessionForkSync, map[string]any{"ok": true, "session_id": p.Session.ID})
+				var importErr error
+				if p.ChunkTotal > 1 && p.ChunkIndex > 0 {
+					importErr = n.store.AppendImportedSessionSnapshotChunk(ctx, p.Session.ID, p.Events)
+				} else {
+					importErr = n.store.ImportSessionSnapshot(ctx, p.Session, p.Events)
+				}
+				if importErr != nil {
+					reply, _ = protocol.NewEnvelope(protocol.TypeError, map[string]string{"error": importErr.Error()})
+				} else {
+					isFinalChunk := p.ChunkTotal <= 1 || p.ChunkIndex >= p.ChunkTotal-1
+					if isFinalChunk && strings.HasPrefix(p.Session.ProviderID, "acp:") && strings.TrimSpace(p.SourceSessionID) != "" {
+						var forkMaxSeq uint64
+						if len(p.Events) > 0 {
+							forkMaxSeq = p.Events[len(p.Events)-1].Seq
+						}
+						if forkMaxSeq == 0 && p.ChunkTotal > 1 {
+							if tail, _, tErr := n.store.ListSessionEventsPage(ctx, p.Session.ID, 0, 1); tErr == nil && len(tail) > 0 {
+								forkMaxSeq = tail[len(tail)-1].Seq
+							}
+						}
+						isEmpty := p.ChunkIndex == 0 && len(p.Events) == 0
+						n.prepareACPForkState(ctx, p.Session, p.SourceSessionID, p.ForkAtTip, isEmpty, forkMaxSeq)
+					}
+					reply, _ = protocol.NewEnvelope(protocol.TypeSessionForkSync, map[string]any{"ok": true, "session_id": p.Session.ID})
+				}
 			}
 			reply.ReplyTo = env.ID
 			_ = n.sendEnvelope(ctx, reply)

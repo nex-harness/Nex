@@ -992,3 +992,233 @@ for raw in sys.stdin:
 		t.Fatalf("turn 2 prompt should not repeat unchanged context reminder: %s", lines[1])
 	}
 }
+
+func TestACPRuntimeForkNativeAndContextHandoffFallback(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skipf("python3 not available: %v", err)
+	}
+
+	ws := t.TempDir()
+	scriptPath := filepath.Join(t.TempDir(), "fake-acp-fork")
+	script := `#!/usr/bin/env python3
+import json
+import os
+import sys
+
+LOG = os.path.join(os.getcwd(), "fork-acp.jsonl")
+COUNTER_FILE = os.path.join(os.getcwd(), "fork-counter.txt")
+SUPPORTS_FORK = os.path.exists(os.path.join(os.getcwd(), "enable-native-fork"))
+
+def next_id(prefix):
+    n = 0
+    try:
+        with open(COUNTER_FILE, "r") as fh:
+            n = int(fh.read().strip() or "0")
+    except Exception:
+        n = 0
+    n += 1
+    with open(COUNTER_FILE, "w") as fh:
+        fh.write(str(n))
+    return f"{prefix}-{n}"
+
+def log(obj):
+    with open(LOG, "a") as fh:
+        fh.write(json.dumps(obj) + "\n")
+
+def write(obj):
+    sys.stdout.buffer.write((json.dumps(obj) + "\n").encode())
+    sys.stdout.buffer.flush()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method") or ""
+    params = msg.get("params") or {}
+    if method == "initialize":
+        sc = {"resume": {}}
+        if SUPPORTS_FORK:
+            sc["fork"] = {}
+        write({"jsonrpc": "2.0", "id": mid, "result": {
+            "protocolVersion": 1,
+            "agentInfo": {"name": "fake-fork", "version": "1.0.0"},
+            "authMethods": [],
+            "agentCapabilities": {
+                "sessionCapabilities": sc,
+                "mcpCapabilities": {"http": True},
+                "promptCapabilities": {},
+                "loadSession": False,
+            },
+        }})
+    elif method == "session/new":
+        sid = next_id("new")
+        log({"method": "session/new", "sessionId": sid})
+        write({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}})
+    elif method == "session/fork":
+        sid = next_id("forked")
+        log({"method": "session/fork", "from": params.get("sessionId"), "sessionId": sid})
+        write({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}})
+    elif method == "session/resume":
+        log({"method": "session/resume", "sessionId": params.get("sessionId")})
+        write({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif method == "session/prompt":
+        sid = params.get("sessionId")
+        blocks = params.get("prompt") or []
+        texts = [b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"]
+        log({"method": "session/prompt", "sessionId": sid, "texts": texts})
+        write({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": sid,
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ack:" + sid}},
+        }})
+        write({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(py)+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	ctx := context.Background()
+	n, err := NewNode(Config{RunnerID: "run_fork", DataDir: t.TempDir(), WorkspaceDefault: ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Store().Close()
+
+	n.syncACPAgents(ctx, []acp.Config{{
+		RunnerID: "run_fork",
+		AgentID:  "custom-fork",
+		Command:  scriptPath,
+		Enabled:  true,
+	}})
+
+	// Seed source ACP session with 2 real turns.
+	if _, err := n.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID: "sess_src", ProviderID: "acp:custom-fork", ModelID: "default", WorkspacePath: ws, Text: "turn one secret plan",
+	}, "chat", true); err != nil {
+		t.Fatalf("source turn 1: %v", err)
+	}
+	if _, err := n.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID: "sess_src", ProviderID: "acp:custom-fork", ModelID: "default", WorkspacePath: ws, Text: "turn two followup",
+	}, "chat", true); err != nil {
+		t.Fatalf("source turn 2: %v", err)
+	}
+
+	// Case 1: Native ACP session/fork at tip (enable native fork capability).
+	if err := os.WriteFile(filepath.Join(ws, "enable-native-fork"), []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tipForkRes, err := n.Store().ForkSessionMeta(ctx, "sess_src", 0, false, "Tip Fork")
+	if err != nil {
+		t.Fatalf("ForkSessionMeta tip: %v", err)
+	}
+	tipEvs, _ := n.Store().ListSessionEventsAfter(ctx, tipForkRes.Session.ID, 0)
+	n.prepareACPForkState(ctx, tipForkRes.Session, "sess_src", true, false, tipEvs[len(tipEvs)-1].Seq)
+
+	// Executing first prompt on the tip fork awaits background native fork and resumes the natively forked session!
+	replyTip, err := n.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID: tipForkRes.Session.ID, ProviderID: "acp:custom-fork", ModelID: "default", WorkspacePath: ws, Text: "tip branch prompt",
+	}, "chat", true)
+	if err != nil {
+		t.Fatalf("tip fork prompt failed: %v", err)
+	}
+	if replyTip == nil || !strings.Contains(replyTip.PlainText(), "ack:forked-") {
+		t.Fatalf("expected tip fork to use natively forked ACP session, got %+v", replyTip)
+	}
+	rawLog, _ := os.ReadFile(filepath.Join(ws, "fork-acp.jsonl"))
+	if !strings.Contains(string(rawLog), `"method": "session/fork"`) {
+		t.Fatalf("expected native session/fork call in log:\n%s", string(rawLog))
+	}
+	// Tip native fork must NOT inject <forked-session-context> redundancy.
+	for _, line := range strings.Split(strings.TrimSpace(string(rawLog)), "\n") {
+		if strings.Contains(line, "tip branch prompt") && strings.Contains(line, "<forked-session-context>") {
+			t.Fatalf("native tip fork should not inject forked-session-context: %s", line)
+		}
+	}
+
+	// Case 2: Mid-conversation ACP fork (only turn 1 kept) -> fresh session/new + bounded <forked-session-context>.
+	srcEvs, _ := n.Store().ListSessionEventsAfter(ctx, "sess_src", 0)
+	var turn1EndSeq uint64
+	for _, ev := range srcEvs {
+		if ev.TurnIdx == 1 {
+			turn1EndSeq = ev.Seq
+		}
+	}
+	midForkRes, err := n.Store().ForkSessionMeta(ctx, "sess_src", turn1EndSeq, false, "Mid Fork")
+	if err != nil {
+		t.Fatalf("ForkSessionMeta mid: %v", err)
+	}
+	midEvs, _ := n.Store().ListSessionEventsAfter(ctx, midForkRes.Session.ID, 0)
+	n.prepareACPForkState(ctx, midForkRes.Session, "sess_src", false, false, midEvs[len(midEvs)-1].Seq)
+
+	replyMid, err := n.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID: midForkRes.Session.ID, ProviderID: "acp:custom-fork", ModelID: "default", WorkspacePath: ws, Text: "mid branch prompt",
+	}, "chat", true)
+	if err != nil {
+		t.Fatalf("mid fork prompt failed: %v", err)
+	}
+	if replyMid == nil || !strings.Contains(replyMid.PlainText(), "ack:new-") {
+		t.Fatalf("expected mid fork to start fresh ACP session, got %+v", replyMid)
+	}
+	rawLog, _ = os.ReadFile(filepath.Join(ws, "fork-acp.jsonl"))
+	foundMidContext := false
+	for _, line := range strings.Split(strings.TrimSpace(string(rawLog)), "\n") {
+		if strings.Contains(line, "mid branch prompt") {
+			if !strings.Contains(line, "<forked-session-context>") || !strings.Contains(line, "turn one secret plan") {
+				t.Fatalf("expected mid fork prompt to carry turn 1 context, got: %s", line)
+			}
+			if strings.Contains(line, "turn two followup") {
+				t.Fatalf("mid fork prompt must NOT leak turn 2 past the fork point: %s", line)
+			}
+			foundMidContext = true
+		}
+	}
+	if !foundMidContext {
+		t.Fatalf("mid branch prompt not logged:\n%s", string(rawLog))
+	}
+	// Second turn on the mid fork must resume cleanly without re-injecting <forked-session-context>.
+	if _, err := n.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID: midForkRes.Session.ID, ProviderID: "acp:custom-fork", ModelID: "default", WorkspacePath: ws, Text: "mid branch turn 2",
+	}, "chat", true); err != nil {
+		t.Fatalf("mid fork turn 2 failed: %v", err)
+	}
+	rawLog, _ = os.ReadFile(filepath.Join(ws, "fork-acp.jsonl"))
+	for _, line := range strings.Split(strings.TrimSpace(string(rawLog)), "\n") {
+		if strings.Contains(line, "mid branch turn 2") && strings.Contains(line, "<forked-session-context>") {
+			t.Fatalf("second turn on forked session must not re-inject forked-session-context: %s", line)
+		}
+	}
+
+	// Case 3: Empty fork (before turn 1) -> fresh session/new with NO <forked-session-context>.
+	emptyForkRes, err := n.Store().ForkSessionMeta(ctx, "sess_src", 0, true, "Empty Fork")
+	if err != nil {
+		t.Fatalf("ForkSessionMeta empty: %v", err)
+	}
+	n.prepareACPForkState(ctx, emptyForkRes.Session, "sess_src", false, true, 0)
+	if _, err := n.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID: emptyForkRes.Session.ID, ProviderID: "acp:custom-fork", ModelID: "default", WorkspacePath: ws, Text: "empty branch prompt",
+	}, "chat", true); err != nil {
+		t.Fatalf("empty fork prompt failed: %v", err)
+	}
+	rawLog, _ = os.ReadFile(filepath.Join(ws, "fork-acp.jsonl"))
+	for _, line := range strings.Split(strings.TrimSpace(string(rawLog)), "\n") {
+		if strings.Contains(line, "empty branch prompt") && strings.Contains(line, "<forked-session-context>") {
+			t.Fatalf("empty fork must not inject forked-session-context: %s", line)
+		}
+	}
+
+	// Case 4: Non-forked existing ACP session with missing binding MUST STILL fail closed!
+	_, _ = n.Store().CreateOrUpdateSession(ctx, store.SessionRecord{
+		ID: "sess_corrupted", RunnerID: "run_fork", Title: "Corrupted", WorkspacePath: ws, ProviderID: "acp:custom-fork", ModelID: "default",
+	})
+	_, _ = n.Store().AppendSessionEvent(ctx, store.SessionEvent{
+		SessionID: "sess_corrupted", TurnIdx: 1, EventType: "message_end", Payload: json.RawMessage(`{"message":{"role":"user","content":[{"type":"text","text":"lost"}]}}`),
+	}, false)
+	if _, err := n.ExecutePrompt(ctx, protocol.PromptPayload{
+		SessionID: "sess_corrupted", ProviderID: "acp:custom-fork", ModelID: "default", WorkspacePath: ws, Text: "should fail",
+	}, "chat", true); err == nil || !strings.Contains(err.Error(), "missing session binding") {
+		t.Fatalf("expected non-forked session with missing binding to fail closed, got err=%v", err)
+	}
+}

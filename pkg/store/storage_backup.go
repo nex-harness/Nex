@@ -350,6 +350,7 @@ func (s *Store) RestoreFromSnapshot(ctx context.Context, stagedDir string) error
 	}
 
 	// Checkpoint & close current SQLite connections cleanly.
+	s.closeMainReadDB()
 	_, _ = s.mainDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
 	_, _ = s.archiveDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
 	_ = s.mainDB.Close()
@@ -484,6 +485,8 @@ func (s *Store) reopenLocked() error {
 	s.mainDB = mainDB
 	s.archiveDB = archiveDB
 	s.vaultKey = vaultKey
+	s.reopenMainReadDB()
+	clear(s.sessionMaxSeq)
 	return nil
 }
 

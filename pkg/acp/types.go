@@ -78,6 +78,7 @@ type ProbeResult struct {
 	HTTP            bool     `json:"http"`
 	Resume          bool     `json:"resume"`
 	Load            bool     `json:"load"`
+	Fork            bool     `json:"fork,omitempty"`
 	Models          []Option     `json:"models"`
 	Efforts         []Option     `json:"efforts"`
 	Modes           []ModeOption `json:"modes"`

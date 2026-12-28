@@ -460,7 +460,7 @@ func (s *Store) CreateOrUpdateSession(ctx context.Context, sess SessionRecord) (
 }
 
 func (s *Store) GetSession(ctx context.Context, id string) (*SessionRecord, error) {
-	return scanSessionRow(s.mainDB.QueryRowContext(ctx, `
+	return scanSessionRow(s.readDB().QueryRowContext(ctx, `
 		SELECT id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path, worktree_id, project_path,
 		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode,
 		       source_plugin_id, external_key, sidebar_visibility, status,
@@ -657,11 +657,20 @@ func (s *Store) DeleteActiveSession(ctx context.Context, sessionID string) error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	treeIDs, err := collectSessionTreeIDs(ctx, s.mainDB, activeSessionTreeCTE, sessionID)
+	if err != nil {
+		return err
+	}
+	if len(treeIDs) == 0 {
+		return nil
+	}
+	whereClause, whereArgs := inPlaceholders(treeIDs)
+
 	var hashes []string
-	rows, err := s.mainDB.QueryContext(ctx, activeSessionTreeCTE+`
+	rows, err := s.mainDB.QueryContext(ctx, `
 		SELECT blob_hashes_json FROM session_events
-		WHERE session_id IN (SELECT id FROM _tree)
-	`, sessionID)
+		WHERE session_id `+whereClause+` AND blob_hashes_json != '' AND blob_hashes_json != '[]' AND blob_hashes_json != 'null'
+	`, whereArgs...)
 	if err == nil {
 		for rows.Next() {
 			var raw string
@@ -674,10 +683,10 @@ func (s *Store) DeleteActiveSession(ctx context.Context, sessionID string) error
 		rows.Close()
 	}
 
-	cpRows, err := s.mainDB.QueryContext(ctx, activeSessionTreeCTE+`
+	cpRows, err := s.mainDB.QueryContext(ctx, `
 		SELECT blob_hash FROM file_checkpoints
-		WHERE session_id IN (SELECT id FROM _tree) AND blob_hash != ''
-	`, sessionID)
+		WHERE session_id `+whereClause+` AND blob_hash != ''
+	`, whereArgs...)
 	if err == nil {
 		for cpRows.Next() {
 			var h string
@@ -688,10 +697,9 @@ func (s *Store) DeleteActiveSession(ctx context.Context, sessionID string) error
 		cpRows.Close()
 	}
 
-	telRows, err := s.mainDB.QueryContext(ctx, activeSessionTreeCTE+`
+	telRows, err := s.mainDB.QueryContext(ctx, `
 		SELECT breakdown_json, system_prompt_blob_hash, raw_trace_blob_hash FROM turn_telemetry
-		WHERE session_id IN (SELECT id FROM _tree)
-	`, sessionID)
+		WHERE session_id `+whereClause, whereArgs...)
 	if err == nil {
 		for telRows.Next() {
 			var bdStr, sysH, rawH string
@@ -722,24 +730,26 @@ func (s *Store) DeleteActiveSession(ctx context.Context, sessionID string) error
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.ExecContext(ctx, activeSessionTreeCTE+` DELETE FROM outbox_events WHERE session_id IN (SELECT id FROM _tree)`, sessionID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM outbox_events WHERE session_id `+whereClause, whereArgs...); err != nil {
 		return err
 	}
-	_, _ = tx.ExecContext(ctx, activeSessionTreeCTE+` DELETE FROM session_pending_context WHERE session_id IN (SELECT id FROM _tree)`, sessionID)
-	_, _ = tx.ExecContext(ctx, activeSessionTreeCTE+` DELETE FROM file_checkpoints WHERE session_id IN (SELECT id FROM _tree)`, sessionID)
-	_, _ = tx.ExecContext(ctx, activeSessionTreeCTE+` DELETE FROM turn_telemetry WHERE session_id IN (SELECT id FROM _tree)`, sessionID)
-	_, _ = tx.ExecContext(ctx, activeSessionTreeCTE+` DELETE FROM session_events WHERE session_id IN (SELECT id FROM _tree)`, sessionID)
-	if _, err := tx.ExecContext(ctx, activeSessionTreeCTE+` DELETE FROM sessions WHERE id IN (SELECT id FROM _tree)`, sessionID); err != nil {
+	_, _ = tx.ExecContext(ctx, `DELETE FROM session_pending_context WHERE session_id `+whereClause, whereArgs...)
+	_, _ = tx.ExecContext(ctx, `DELETE FROM file_checkpoints WHERE session_id `+whereClause, whereArgs...)
+	_, _ = tx.ExecContext(ctx, `DELETE FROM turn_telemetry WHERE session_id `+whereClause, whereArgs...)
+	_, _ = tx.ExecContext(ctx, `DELETE FROM session_events WHERE session_id `+whereClause, whereArgs...)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id `+whereClause, whereArgs...); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	clear(s.sessionMaxSeq)
+	for _, id := range treeIDs {
+		delete(s.sessionMaxSeq, id)
+	}
 	if len(hashes) > 0 {
 		_ = s.DecrefBlobs(ctx, hashes)
 	}
-	_, _ = s.mainDB.ExecContext(ctx, `PRAGMA incremental_vacuum(64)`)
+	s.scheduleIncrementalVacuum(true, false)
 	return nil
 }
 
@@ -779,7 +789,8 @@ func (s *Store) ListSessions(ctx context.Context, runnerID string, includeChildr
 		args = append(args, runnerID)
 	}
 	q += ` ORDER BY last_active_at DESC`
-	rows, err := s.mainDB.QueryContext(ctx, q, args...)
+	rdb := s.readDB()
+	rows, err := rdb.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -796,7 +807,7 @@ func (s *Store) ListSessions(ctx context.Context, runnerID string, includeChildr
 		return nil, err
 	}
 	if len(out) > 0 {
-		if twRows, twErr := s.mainDB.QueryContext(ctx, `
+		if twRows, twErr := rdb.QueryContext(ctx, `
 			SELECT DISTINCT root_session_id FROM team_tasks
 			UNION
 			SELECT DISTINCT root_session_id FROM team_mailbox
@@ -821,7 +832,7 @@ func (s *Store) ListSessions(ctx context.Context, runnerID string, includeChildr
 
 // ListChildSessions returns all direct child sessions belonging to parentSessionID.
 func (s *Store) ListChildSessions(ctx context.Context, parentSessionID string) ([]SessionRecord, error) {
-	rows, err := s.mainDB.QueryContext(ctx, `
+	rows, err := s.readDB().QueryContext(ctx, `
 		SELECT id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path, worktree_id, project_path,
 		       agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode,
 		       source_plugin_id, external_key, sidebar_visibility, status,
@@ -1161,7 +1172,7 @@ func (s *Store) AppendSessionEventsBatch(ctx context.Context, events []SessionEv
 
 // ListSessionEventsAfter returns all events for sessionID with seq > afterSeq ordered by seq ASC.
 func (s *Store) ListSessionEventsAfter(ctx context.Context, sessionID string, afterSeq uint64) ([]SessionEvent, error) {
-	return queryEventsFromDB(ctx, s.mainDB, sessionID, afterSeq)
+	return queryEventsFromDB(ctx, s.readDB(), sessionID, afterSeq)
 }
 
 // ListSessionEventsPage returns up to limit events for sessionID ordered by seq ASC.
@@ -1176,13 +1187,14 @@ func (s *Store) ListSessionEventsPage(ctx context.Context, sessionID string, bef
 	fetchLimit := limit + 1
 	var rows *sql.Rows
 	var err error
+	rdb := s.readDB()
 	if beforeSeq > 0 {
-		rows, err = s.mainDB.QueryContext(ctx, `
+		rows, err = rdb.QueryContext(ctx, `
 			SELECT session_id, seq, turn_idx, event_type, payload_json, blob_hashes_json, created_at
 			FROM session_events WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?
 		`, sessionID, beforeSeq, fetchLimit)
 	} else {
-		rows, err = s.mainDB.QueryContext(ctx, `
+		rows, err = rdb.QueryContext(ctx, `
 			SELECT session_id, seq, turn_idx, event_type, payload_json, blob_hashes_json, created_at
 			FROM session_events WHERE session_id = ? ORDER BY seq DESC LIMIT ?
 		`, sessionID, fetchLimit)
@@ -1350,12 +1362,21 @@ func (s *Store) TruncateSessionEventsFrom(ctx context.Context, sessionID string,
 	return n, nil
 }
 
-// ForkSession creates a new session copying events from sourceSessionID up to upToSeq
-// (if upToSeq == 0, copies all events; if excludeAll is true, copies 0 events).
-func (s *Store) ForkSession(ctx context.Context, sourceSessionID string, upToSeq uint64, excludeAll bool, newTitle string) (SessionRecord, []SessionEvent, error) {
+// ForkSessionResult summarizes a forked session without forcing callers to hydrate
+// potentially megabytes of event payloads into Go memory.
+type ForkSessionResult struct {
+	Session      SessionRecord
+	CopiedEvents int
+	IsAtTip      bool
+}
+
+// ForkSessionMeta creates a new session copying events from sourceSessionID up to upToSeq
+// purely inside SQLite (never loading payload_json into Go memory).
+// If upToSeq == 0, copies all events; if excludeAll is true, copies 0 events.
+func (s *Store) ForkSessionMeta(ctx context.Context, sourceSessionID string, upToSeq uint64, excludeAll bool, newTitle string) (ForkSessionResult, error) {
 	src, err := s.GetSession(ctx, sourceSessionID)
 	if err != nil {
-		return SessionRecord{}, nil, err
+		return ForkSessionResult{}, err
 	}
 	title := newTitle
 	if title == "" {
@@ -1367,85 +1388,282 @@ func (s *Store) ForkSession(ctx context.Context, sourceSessionID string, upToSeq
 	}
 
 	now := time.Now().UnixMilli()
+	agentSlug := src.AgentProfileSlug
+	if agentSlug == "" {
+		agentSlug = "main"
+	}
+	permMode := src.PermissionMode
+	if permMode == "" {
+		permMode = "interactive"
+	}
+	ctxLimit := src.ContextWindowLimit
+	if ctxLimit <= 0 {
+		ctxLimit = 200000
+	}
 	forked := SessionRecord{
 		ID:                 newID("sess"),
 		RunnerID:           src.RunnerID,
 		Title:              title,
 		WorkspacePath:      src.WorkspacePath,
-		AgentProfileSlug:   src.AgentProfileSlug,
+		WorktreeID:         src.WorktreeID,
+		ProjectPath:        src.ProjectPath,
+		AgentProfileSlug:   agentSlug,
 		ModelID:            src.ModelID,
 		ProviderID:         src.ProviderID,
-		PermissionMode:     src.PermissionMode,
+		ThinkingEffort:     src.ThinkingEffort,
+		PermissionMode:     permMode,
+		AcpMode:            src.AcpMode,
+		SidebarVisibility:  "default",
 		Status:             "idle",
-		ContextWindowLimit: src.ContextWindowLimit,
+		ContextWindowLimit: ctxLimit,
 		CreatedAt:          now,
 		UpdatedAt:          now,
 		LastActiveAt:       now,
 	}
-	forked, err = s.CreateOrUpdateSession(ctx, forked)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.mainDB.BeginTx(ctx, nil)
 	if err != nil {
-		return SessionRecord{}, nil, err
+		return ForkSessionResult{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO sessions (
+			id, runner_id, parent_session_id, parent_tool_call_id, depth, title, workspace_path, worktree_id, project_path,
+			agent_profile_slug, model_id, provider_id, thinking_effort, permission_mode, acp_mode,
+			source_plugin_id, external_key, sidebar_visibility, status,
+			latest_context_tokens, context_window_limit, created_at, updated_at, last_active_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, forked.ID, forked.RunnerID, forked.ParentSessionID, forked.ParentToolCallID, forked.Depth, forked.Title, forked.WorkspacePath, forked.WorktreeID, forked.ProjectPath,
+		forked.AgentProfileSlug, forked.ModelID, forked.ProviderID, forked.ThinkingEffort, forked.PermissionMode, forked.AcpMode,
+		forked.SourcePluginID, forked.ExternalKey, forked.SidebarVisibility, forked.Status,
+		forked.LatestContextTokens, forked.ContextWindowLimit, forked.CreatedAt, forked.UpdatedAt, forked.LastActiveAt); err != nil {
+		return ForkSessionResult{}, err
 	}
 
 	if excludeAll {
-		return forked, nil, nil
+		var anySeq uint64
+		hasEvents := tx.QueryRowContext(ctx, `SELECT seq FROM session_events WHERE session_id = ? LIMIT 1`, sourceSessionID).Scan(&anySeq) == nil
+		if err := tx.Commit(); err != nil {
+			return ForkSessionResult{}, err
+		}
+		return ForkSessionResult{
+			Session:      forked,
+			CopiedEvents: 0,
+			IsAtTip:      !hasEvents,
+		}, nil
 	}
 
-	srcEvents, err := s.ListSessionEventsAfter(ctx, sourceSessionID, 0)
-	if err != nil {
-		return forked, nil, err
+	type eventMeta struct {
+		seq       uint64
+		turnIdx   int
+		eventType string
 	}
-	var toCopy []SessionEvent
+
+	var metaRows []eventMeta
+	if upToSeq > 0 {
+		rows, qErr := tx.QueryContext(ctx, `
+			SELECT seq, turn_idx, event_type
+			FROM session_events
+			WHERE session_id = ? AND seq <= ?
+			ORDER BY seq ASC
+		`, sourceSessionID, upToSeq)
+		if qErr != nil {
+			return ForkSessionResult{}, qErr
+		}
+		for rows.Next() {
+			var m eventMeta
+			if err := rows.Scan(&m.seq, &m.turnIdx, &m.eventType); err != nil {
+				rows.Close()
+				return ForkSessionResult{}, err
+			}
+			metaRows = append(metaRows, m)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return ForkSessionResult{}, err
+		}
+		rows.Close()
+	} else {
+		rows, qErr := tx.QueryContext(ctx, `
+			SELECT seq, turn_idx, event_type
+			FROM session_events
+			WHERE session_id = ?
+			ORDER BY seq ASC
+		`, sourceSessionID)
+		if qErr != nil {
+			return ForkSessionResult{}, qErr
+		}
+		for rows.Next() {
+			var m eventMeta
+			if err := rows.Scan(&m.seq, &m.turnIdx, &m.eventType); err != nil {
+				rows.Close()
+				return ForkSessionResult{}, err
+			}
+			metaRows = append(metaRows, m)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return ForkSessionResult{}, err
+		}
+		rows.Close()
+	}
+
+	var trailingRows []eventMeta
+	if upToSeq > 0 {
+		tRows, tErr := tx.QueryContext(ctx, `
+			SELECT seq, turn_idx, event_type
+			FROM session_events
+			WHERE session_id = ? AND seq > ?
+			ORDER BY seq ASC
+			LIMIT 3
+		`, sourceSessionID, upToSeq)
+		if tErr != nil {
+			return ForkSessionResult{}, tErr
+		}
+		for tRows.Next() {
+			var m eventMeta
+			if err := tRows.Scan(&m.seq, &m.turnIdx, &m.eventType); err != nil {
+				tRows.Close()
+				return ForkSessionResult{}, err
+			}
+			trailingRows = append(trailingRows, m)
+		}
+		if err := tRows.Err(); err != nil {
+			tRows.Close()
+			return ForkSessionResult{}, err
+		}
+		tRows.Close()
+	}
+
 	openAgentRun := false
 	lastTurnIdx := 0
-	for i, ev := range srcEvents {
-		if upToSeq > 0 && ev.Seq > upToSeq {
-			// Include immediately trailing turn_end / agent_end events that close the forked turn
-			if ev.EventType == "turn_end" && (ev.TurnIdx == lastTurnIdx || lastTurnIdx == 0) {
-				// allow copying closing turn_end
-			} else if ev.EventType == "agent_end" && openAgentRun {
-				// allow copying closing agent_end, then stop
-			} else {
-				break
-			}
-			_ = i
+	copiedCount := 0
+	var copyMaxSeq uint64
+
+	for _, ev := range metaRows {
+		copiedCount++
+		copyMaxSeq = ev.seq
+		if ev.turnIdx > 0 {
+			lastTurnIdx = ev.turnIdx
 		}
-		toCopy = append(toCopy, SessionEvent{
-			SessionID:  forked.ID,
-			TurnIdx:    ev.TurnIdx,
-			EventType:  ev.EventType,
-			Payload:    ev.Payload,
-			BlobHashes: ev.BlobHashes,
-			CreatedAt:  ev.CreatedAt,
-		})
-		if ev.TurnIdx > 0 {
-			lastTurnIdx = ev.TurnIdx
-		}
-		switch ev.EventType {
+		switch ev.eventType {
 		case "agent_start":
 			openAgentRun = true
 		case "agent_end":
 			openAgentRun = false
 		}
-		if upToSeq > 0 && ev.Seq > upToSeq && !openAgentRun {
+	}
+
+	trailingConsumed := 0
+	for _, ev := range trailingRows {
+		// Include immediately trailing turn_end / agent_end events that close the forked turn.
+		if ev.eventType == "turn_end" && (ev.turnIdx == lastTurnIdx || lastTurnIdx == 0) {
+			// allow copying closing turn_end
+		} else if ev.eventType == "agent_end" && openAgentRun {
+			// allow copying closing agent_end, then stop
+		} else {
+			break
+		}
+		copiedCount++
+		trailingConsumed++
+		copyMaxSeq = ev.seq
+		if ev.turnIdx > 0 {
+			lastTurnIdx = ev.turnIdx
+		}
+		switch ev.eventType {
+		case "agent_start":
+			openAgentRun = true
+		case "agent_end":
+			openAgentRun = false
+		}
+		if !openAgentRun {
 			break
 		}
 	}
+
+	isAtTip := upToSeq == 0 || trailingConsumed == len(trailingRows)
+
+	if copiedCount > 0 {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO session_events (session_id, seq, turn_idx, event_type, payload_json, blob_hashes_json, created_at)
+			SELECT ?, ROW_NUMBER() OVER (ORDER BY seq ASC), turn_idx, event_type, payload_json, blob_hashes_json, created_at
+			FROM session_events
+			WHERE session_id = ? AND seq <= ?
+			ORDER BY seq ASC
+		`, forked.ID, sourceSessionID, copyMaxSeq); err != nil {
+			return ForkSessionResult{}, err
+		}
+
+		// Only scan rows that actually reference CAS blobs.
+		var allHashes []string
+		bRows, bErr := tx.QueryContext(ctx, `
+			SELECT blob_hashes_json
+			FROM session_events
+			WHERE session_id = ? AND seq <= ?
+			  AND blob_hashes_json != '' AND blob_hashes_json != '[]' AND blob_hashes_json != 'null'
+		`, sourceSessionID, copyMaxSeq)
+		if bErr == nil {
+			for bRows.Next() {
+				var raw string
+				if bRows.Scan(&raw) == nil && raw != "" && raw != "[]" {
+					var hs []string
+					if json.Unmarshal([]byte(raw), &hs) == nil {
+						allHashes = append(allHashes, hs...)
+					}
+				}
+			}
+			bRows.Close()
+		}
+		if len(allHashes) > 0 {
+			if err := IncrefBlobs(ctx, tx, allHashes); err != nil {
+				return ForkSessionResult{}, err
+			}
+		}
+	}
+
 	// Guarantee a forked session NEVER remains stuck in running/streaming state!
 	if openAgentRun {
-		toCopy = append(toCopy, SessionEvent{
-			SessionID: forked.ID,
-			TurnIdx:   lastTurnIdx,
-			EventType: "agent_end",
-			Payload:   json.RawMessage(`{"type":"agent_end"}`),
-			CreatedAt: now,
-		})
+		copiedCount++
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO session_events (session_id, seq, turn_idx, event_type, payload_json, blob_hashes_json, created_at)
+			VALUES (?, ?, ?, 'agent_end', '{"type":"agent_end"}', '[]', ?)
+		`, forked.ID, copiedCount, lastTurnIdx, now); err != nil {
+			return ForkSessionResult{}, err
+		}
 	}
-	copied, cErr := s.AppendSessionEventsBatch(ctx, toCopy, false)
-	if cErr != nil {
-		return forked, copied, cErr
+
+	if err := tx.Commit(); err != nil {
+		return ForkSessionResult{}, err
 	}
-	return forked, copied, nil
+	if s.sessionMaxSeq != nil && copiedCount > 0 {
+		s.sessionMaxSeq[forked.ID] = uint64(copiedCount)
+	}
+	return ForkSessionResult{
+		Session:      forked,
+		CopiedEvents: copiedCount,
+		IsAtTip:      isAtTip,
+	}, nil
+}
+
+// ForkSession creates a new session copying events from sourceSessionID up to upToSeq
+// (if upToSeq == 0, copies all events; if excludeAll is true, copies 0 events).
+func (s *Store) ForkSession(ctx context.Context, sourceSessionID string, upToSeq uint64, excludeAll bool, newTitle string) (SessionRecord, []SessionEvent, error) {
+	res, err := s.ForkSessionMeta(ctx, sourceSessionID, upToSeq, excludeAll, newTitle)
+	if err != nil {
+		return SessionRecord{}, nil, err
+	}
+	if res.CopiedEvents == 0 {
+		return res.Session, nil, nil
+	}
+	copied, err := s.ListSessionEventsAfter(ctx, res.Session.ID, 0)
+	if err != nil {
+		return res.Session, nil, err
+	}
+	return res.Session, copied, nil
 }
 
 // ImportSessionSnapshot replaces a session's local event log with the authoritative
@@ -1549,6 +1767,81 @@ func (s *Store) ImportSessionSnapshot(ctx context.Context, sess SessionRecord, e
 	}
 	if len(oldHashes) > 0 {
 		_ = s.DecrefBlobs(ctx, oldHashes)
+	}
+	return nil
+}
+
+// AppendImportedSessionSnapshotChunk appends a follow-up chunk of a multi-frame
+// Server snapshot without deleting previously imported events or enqueueing outbox rows.
+func (s *Store) AppendImportedSessionSnapshotChunk(ctx context.Context, sessID string, events []SessionEvent) error {
+	if len(events) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.mainDB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	lastSeq, err := s.sessionMaxSeqLocked(ctx, tx, sessID)
+	if err != nil {
+		return err
+	}
+	insertStmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO session_events (session_id, seq, turn_idx, event_type, payload_json, blob_hashes_json, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(session_id, seq) DO NOTHING
+	`)
+	if err != nil {
+		return err
+	}
+	defer insertStmt.Close()
+
+	var newHashes []string
+	var latestTs int64
+	nowMs := time.Now().UnixMilli()
+	for _, ev := range events {
+		seq := ev.Seq
+		if seq == 0 || seq <= lastSeq {
+			seq = lastSeq + 1
+		}
+		lastSeq = seq
+		if ev.CreatedAt == 0 {
+			ev.CreatedAt = nowMs
+		}
+		if ev.CreatedAt > latestTs {
+			latestTs = ev.CreatedAt
+		}
+		if len(ev.Payload) == 0 {
+			ev.Payload = json.RawMessage(`{}`)
+		}
+		hashesStr := "[]"
+		if len(ev.BlobHashes) > 0 {
+			if hashesJSON, mErr := json.Marshal(ev.BlobHashes); mErr == nil && len(hashesJSON) > 0 && string(hashesJSON) != "null" {
+				hashesStr = string(hashesJSON)
+			}
+			newHashes = append(newHashes, ev.BlobHashes...)
+		}
+		if _, err := insertStmt.ExecContext(ctx, sessID, seq, ev.TurnIdx, ev.EventType, string(ev.Payload), hashesStr, ev.CreatedAt); err != nil {
+			return err
+		}
+	}
+	if len(newHashes) > 0 {
+		if err := IncrefBlobs(ctx, tx, newHashes); err != nil {
+			return err
+		}
+	}
+	if latestTs > 0 {
+		_, _ = tx.ExecContext(ctx, `UPDATE sessions SET updated_at = CASE WHEN ? > updated_at THEN ? ELSE updated_at END, last_active_at = CASE WHEN ? > last_active_at THEN ? ELSE last_active_at END WHERE id = ?`, latestTs, latestTs, latestTs, latestTs, sessID)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if s.sessionMaxSeq != nil && lastSeq > 0 {
+		s.sessionMaxSeq[sessID] = lastSeq
 	}
 	return nil
 }
@@ -1754,7 +2047,7 @@ func (s *Store) RecordTurnTelemetry(ctx context.Context, t TurnTelemetry) error 
 }
 
 func (s *Store) ListSessionTelemetry(ctx context.Context, sessionID string) ([]TurnTelemetry, error) {
-	rows, err := s.mainDB.QueryContext(ctx, `
+	rows, err := s.readDB().QueryContext(ctx, `
 		SELECT id, session_id, turn_idx, runner_id, provider_id, model_id, trigger_source,
 		       context_window, total_context_tokens, window_utilization_pct,
 		       input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cache_hit_rate_pct,

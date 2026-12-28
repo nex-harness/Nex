@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -696,5 +697,144 @@ func TestListSessionsExcludesOrphanSubagentSessions(t *testing.T) {
 	}
 	if len(all) != 4 {
 		t.Fatalf("expected all 4 sessions when includeChildren=true, got %d", len(all))
+	}
+}
+
+func TestForkSessionMetaPreservesMetadataAndIsAtTip(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	blobHash, _, err := st.PutBlob(ctx, []byte("large-payload-blob"), "text/plain", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.CreateOrUpdateSession(ctx, SessionRecord{
+		ID:                 "sess_acp_src",
+		RunnerID:           "run_mac",
+		Title:              "ACP Source",
+		WorkspacePath:      "/repo/wt1",
+		WorktreeID:         "wt_1",
+		ProjectPath:        "/repo",
+		AgentProfileSlug:   "coder",
+		ProviderID:         "acp:claude",
+		ModelID:            "claude-opus",
+		ThinkingEffort:     "high",
+		PermissionMode:     "interactive",
+		AcpMode:            "accept-edits",
+		ContextWindowLimit: 200000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 2; i++ {
+		_, _ = st.AppendSessionEvent(ctx, SessionEvent{SessionID: "sess_acp_src", TurnIdx: i, EventType: "agent_start", Payload: json.RawMessage(`{"type":"agent_start"}`)}, false)
+		var hashes []string
+		if i == 1 {
+			hashes = []string{blobHash, blobHash}
+		}
+		_, _ = st.AppendSessionEvent(ctx, SessionEvent{SessionID: "sess_acp_src", TurnIdx: i, EventType: "message_end", Payload: json.RawMessage(fmt.Sprintf(`{"message":{"role":"user","content":[{"type":"text","text":"turn %d"}]}}`, i)), BlobHashes: hashes}, false)
+		_, _ = st.AppendSessionEvent(ctx, SessionEvent{SessionID: "sess_acp_src", TurnIdx: i, EventType: "turn_end", Payload: json.RawMessage(`{"type":"turn_end"}`)}, false)
+		_, _ = st.AppendSessionEvent(ctx, SessionEvent{SessionID: "sess_acp_src", TurnIdx: i, EventType: "agent_end", Payload: json.RawMessage(`{"type":"agent_end"}`)}, false)
+	}
+
+	// Mid-conversation fork after turn 1 message_end (seq=2) should include closing turn_end/agent_end (4 events) and IsAtTip=false.
+	midRes, err := st.ForkSessionMeta(ctx, "sess_acp_src", 2, false, "Mid Fork")
+	if err != nil {
+		t.Fatalf("ForkSessionMeta mid: %v", err)
+	}
+	if midRes.IsAtTip {
+		t.Fatalf("expected mid-conversation fork IsAtTip=false")
+	}
+	if midRes.CopiedEvents != 4 {
+		t.Fatalf("expected 4 copied events for turn 1, got %d", midRes.CopiedEvents)
+	}
+	if midRes.Session.WorktreeID != "wt_1" || midRes.Session.ProjectPath != "/repo" ||
+		midRes.Session.ThinkingEffort != "high" || midRes.Session.AcpMode != "accept-edits" ||
+		midRes.Session.ProviderID != "acp:claude" || midRes.Session.AgentProfileSlug != "coder" {
+		t.Fatalf("ForkSessionMeta dropped session metadata: %+v", midRes.Session)
+	}
+
+	// Tip fork after turn 2 message_end (seq=6) consumes trailing turn_end+agent_end (seq 7,8) -> IsAtTip=true!
+	tipRes, err := st.ForkSessionMeta(ctx, "sess_acp_src", 6, false, "Tip Fork")
+	if err != nil {
+		t.Fatalf("ForkSessionMeta tip: %v", err)
+	}
+	if !tipRes.IsAtTip {
+		t.Fatalf("expected tip fork IsAtTip=true")
+	}
+	if tipRes.CopiedEvents != 8 {
+		t.Fatalf("expected 8 copied events for tip fork, got %d", tipRes.CopiedEvents)
+	}
+
+	// Empty fork (excludeAll=true) -> 0 copied events, IsAtTip=false.
+	emptyRes, err := st.ForkSessionMeta(ctx, "sess_acp_src", 0, true, "Empty Fork")
+	if err != nil {
+		t.Fatalf("ForkSessionMeta empty: %v", err)
+	}
+	if emptyRes.CopiedEvents != 0 || emptyRes.IsAtTip {
+		t.Fatalf("unexpected empty fork result: %+v", emptyRes)
+	}
+
+	// Verify blob ref_count incremented cleanly across both non-empty forks (1 initial + 2 on src + 2 on mid + 2 on tip = 7).
+	var refCount int
+	if err := st.mainDB.QueryRowContext(ctx, `SELECT ref_count FROM blob_refs WHERE hash = ?`, blobHash).Scan(&refCount); err != nil {
+		t.Fatalf("query blob ref_count: %v", err)
+	}
+	if refCount != 7 {
+		t.Fatalf("expected blob ref_count=7, got %d", refCount)
+	}
+}
+
+func TestArchiveSessionWithRecordAndChunkedImport(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	_, _ = st.CreateOrUpdateSession(ctx, SessionRecord{ID: "sess_keep", RunnerID: "run_1", Title: "Keep"})
+	_, _ = st.AppendSessionEvent(ctx, SessionEvent{SessionID: "sess_keep", TurnIdx: 1, EventType: "message_end", Payload: json.RawMessage(`{"k":1}`)}, false)
+
+	// Test multi-chunk snapshot import (chunk 0 replaces, chunk 1 appends).
+	sessChunk := SessionRecord{ID: "sess_chunked", RunnerID: "run_1", Title: "Chunked"}
+	if err := st.ImportSessionSnapshot(ctx, sessChunk, []SessionEvent{
+		{SessionID: "sess_chunked", Seq: 1, TurnIdx: 1, EventType: "message_end", Payload: json.RawMessage(`{"n":1}`)},
+		{SessionID: "sess_chunked", Seq: 2, TurnIdx: 1, EventType: "agent_end", Payload: json.RawMessage(`{"n":2}`)},
+	}); err != nil {
+		t.Fatalf("ImportSessionSnapshot chunk 0: %v", err)
+	}
+	if err := st.AppendImportedSessionSnapshotChunk(ctx, "sess_chunked", []SessionEvent{
+		{SessionID: "sess_chunked", Seq: 3, TurnIdx: 2, EventType: "message_end", Payload: json.RawMessage(`{"n":3}`)},
+	}); err != nil {
+		t.Fatalf("AppendImportedSessionSnapshotChunk chunk 1: %v", err)
+	}
+	evs, err := st.ListSessionEventsAfter(ctx, "sess_chunked", 0)
+	if err != nil || len(evs) != 3 || evs[2].Seq != 3 {
+		t.Fatalf("expected 3 chunked events ending at seq 3, got %+v err=%v", evs, err)
+	}
+
+	// Archive sess_chunked and verify returned ArchivedSessionRecord + preserved unrelated sessionMaxSeq + archive telemetry index.
+	archRec, err := st.ArchiveSessionWithRecord(ctx, "sess_chunked")
+	if err != nil {
+		t.Fatalf("ArchiveSessionWithRecord: %v", err)
+	}
+	if archRec == nil || archRec.ID != "sess_chunked" || archRec.Status != "archived" || archRec.ArchivedAt <= 0 {
+		t.Fatalf("unexpected archived record: %+v", archRec)
+	}
+	if _, ok := st.sessionMaxSeq["sess_keep"]; !ok {
+		t.Fatalf("expected unrelated active sessionMaxSeq entry for sess_keep to remain cached")
+	}
+	if _, ok := st.sessionMaxSeq["sess_chunked"]; ok {
+		t.Fatalf("expected archived sessionMaxSeq entry for sess_chunked to be evicted")
+	}
+
+	var idxName string
+	if err := st.archiveDB.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type='index' AND name='idx_arch_telemetry_session'`).Scan(&idxName); err != nil {
+		t.Fatalf("expected idx_arch_telemetry_session index on archive.db: %v", err)
 	}
 }

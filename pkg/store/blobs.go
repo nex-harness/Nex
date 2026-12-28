@@ -136,12 +136,27 @@ func (s *Store) HasBlob(ctx context.Context, hash string) bool {
 }
 
 // IncrefBlobs increments reference counts for non-empty hashes inside an existing transaction.
+// Duplicate hashes are aggregated in memory and applied via a single prepared statement.
 func IncrefBlobs(ctx context.Context, tx *sql.Tx, hashes []string) error {
+	if len(hashes) == 0 {
+		return nil
+	}
+	counts := make(map[string]int, len(hashes))
 	for _, h := range hashes {
-		if h == "" {
-			continue
+		if h != "" {
+			counts[h]++
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE blob_refs SET ref_count = ref_count + 1 WHERE hash = ?`, h); err != nil {
+	}
+	if len(counts) == 0 {
+		return nil
+	}
+	stmt, err := tx.PrepareContext(ctx, `UPDATE blob_refs SET ref_count = ref_count + ? WHERE hash = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for h, n := range counts {
+		if _, err := stmt.ExecContext(ctx, n, h); err != nil {
 			return err
 		}
 	}

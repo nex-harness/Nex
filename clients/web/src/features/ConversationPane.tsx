@@ -1274,7 +1274,9 @@ function UserBubble({
   const startEditingMessage = useNexStore((s) => s.startEditingMessage);
   const deleteMessageFromSeq = useNexStore((s) => s.deleteMessageFromSeq);
   const forkSession = useNexStore((s) => s.forkSession);
+  const forkingSessionId = useNexStore((s) => s.forkingSessionId);
   const openImagePreview = useNexStore((s) => s.openImagePreview);
+  const isForking = Boolean(activeSessionId && forkingSessionId === activeSessionId);
   const [copied, setCopied] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const displayText = cleanUserDisplayText(text);
@@ -1358,12 +1360,13 @@ function UserBubble({
           <button
             type="button"
             data-testid={`fork-before-${seq}`}
+            disabled={isForking}
             onClick={() => void forkSession(activeSessionId, { beforeSeq: seq, prefillText: displayText })}
             title={formatMsg(locale, 'chat.branchEditFromBeforeThis')}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-ui-xs text-foreground-subtlest transition-colors hover:text-foreground"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-ui-xs text-foreground-subtlest transition-colors hover:text-foreground disabled:opacity-50"
           >
-            <GitBranch className="size-3" />
-            <span>{formatMsg(locale, 'chat.branchEdit')}</span>
+            {isForking ? <LoaderCircle className="size-3 animate-spin" /> : <GitBranch className="size-3" />}
+            <span>{isForking ? formatMsg(locale, 'chat.forking') : formatMsg(locale, 'chat.branchEdit')}</span>
           </button>
         )}
         {canEdit && activeSessionId && seq && seq > 0 && (
@@ -5285,7 +5288,9 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
   const [rewindNotice, setRewindNotice] = useState('');
   const activeSessionId = useNexStore((s) => s.activeSessionId);
   const forkSession = useNexStore((s) => s.forkSession);
+  const forkingSessionId = useNexStore((s) => s.forkingSessionId);
   const rewindSessionFiles = useNexStore((s) => s.rewindSessionFiles);
+  const isForking = Boolean(activeSessionId && forkingSessionId === activeSessionId);
   const expandThinking = useNexStore((s) => s.preferences.expand_thinking);
   const showLiveProcess = useNexStore((s) => Boolean(s.preferences.show_live_process));
   const hasFileMutations = item.toolCalls.some((tc) => {
@@ -5349,11 +5354,12 @@ const MemoTurnItem = memo(function MemoTurnItemImpl({
                 <button
                   type="button"
                   data-testid={`fork-after-${item.seq}`}
+                  disabled={isForking}
                   onClick={() => void forkSession(activeSessionId, { upToSeq: item.seq })}
-                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-ui-xs text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground"
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-ui-xs text-foreground-subtlest transition-colors hover:bg-hover hover:text-foreground disabled:opacity-50"
                 >
-                  <GitBranch className="size-3" />
-                  <span>{formatMsg(locale, 'chat.forkHere')}</span>
+                  {isForking ? <LoaderCircle className="size-3 animate-spin" /> : <GitBranch className="size-3" />}
+                  <span>{isForking ? formatMsg(locale, 'chat.forking') : formatMsg(locale, 'chat.forkHere')}</span>
                 </button>
               )}
               {activeSessionId && hasFileMutations && rewindBeforeSeq > 0 && (

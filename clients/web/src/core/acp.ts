@@ -28,6 +28,7 @@ export interface ACPProbeResult {
   http: boolean;
   load: boolean;
   resume: boolean;
+  fork?: boolean;
   models: ACPOption[] | null;
   efforts: ACPOption[] | null;
   modes?: ACPModeOption[] | null;

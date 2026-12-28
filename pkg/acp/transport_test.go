@@ -112,7 +112,7 @@ func TestHelperProcess(t *testing.T) {
 			}
 			switch req.Method {
 			case "initialize":
-				emit(rpcFrame{ID: req.ID, Result: json.RawMessage(`{"protocolVersion":1,"agentInfo":{"name":"Fake","version":"1.2.3"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true},"mcpCapabilities":{"http":true},"sessionCapabilities":{"resume":{}}}}`)})
+				emit(rpcFrame{ID: req.ID, Result: json.RawMessage(`{"protocolVersion":1,"agentInfo":{"name":"Fake","version":"1.2.3"},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true},"mcpCapabilities":{"http":true},"sessionCapabilities":{"resume":{},"fork":{}}}}`)})
 			case "session/new":
 				emit(rpcFrame{ID: req.ID, Result: json.RawMessage(`{"sessionId":"s1","modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default","description":"Ask first"},{"id":"plan","name":"Plan","description":"Plan only"}]},"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"m1","options":[{"value":"m1","name":"M1"}]},{"id":"mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default","description":"Ask first"},{"value":"accept-edits","name":"Accept edits","description":"Auto accept edits"},{"value":"plan","name":"Plan"}]}],"_meta":{"antigravity":{"tier":{"name":"Google AI Ultra","id":"g1-ultra-tier"}}}}`)})
 			default:
@@ -303,7 +303,7 @@ func TestProbeWithCommandParsesModes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProbeWithCommand: %v", err)
 	}
-	if !res.Installed || !res.Authenticated || res.Version != "1.2.3" {
+	if !res.Installed || !res.Authenticated || res.Version != "1.2.3" || !res.Resume || !res.Load || !res.Fork {
 		t.Fatalf("unexpected probe result: %+v", res)
 	}
 	if len(res.Models) != 1 || res.Models[0].Value != "m1" {

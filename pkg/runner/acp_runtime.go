@@ -33,6 +33,292 @@ type acpBinding struct {
 	ContextDigest string  `json:"context_digest,omitempty"`
 }
 
+// acpForkMeta records an explicit user-initiated fork of an ACP session on the same
+// runner, provider, and workspace until its first prompt either completes a native ACP
+// `session/fork` or initializes a new ACP session seeded with the forked history.
+type acpForkMeta struct {
+	SourceSessionID string `json:"source_session_id"`
+	Provider        string `json:"provider"`
+	Workspace       string `json:"workspace"`
+	AtTip           bool   `json:"at_tip,omitempty"`
+	Empty           bool   `json:"empty,omitempty"`
+	SourceTurn      int    `json:"source_turn,omitempty"`
+	ForkMaxSeq      uint64 `json:"fork_max_seq,omitempty"`
+	NativeTried     bool   `json:"native_tried,omitempty"`
+}
+
+const maxACPForkContextBytes = 32 * 1024
+
+func acpForkKVKey(sessionID string) string {
+	return "acp.fork." + sessionID
+}
+
+func (n *Node) waitPendingACPFork(ctx context.Context, sessionID string) error {
+	n.mu.Lock()
+	ch := n.pendingACPForks[sessionID]
+	n.mu.Unlock()
+	if ch == nil {
+		return nil
+	}
+	select {
+	case <-ch:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// prepareACPForkState records local fork metadata for a newly synced ACP forked session
+// and, for non-empty tip forks, proactively attempts a background native ACP `session/fork`
+// so the forked session binds cleanly before the user's next turn (and before the source
+// conversation can advance further).
+func (n *Node) prepareACPForkState(ctx context.Context, forked store.SessionRecord, sourceSessionID string, atTip, isEmpty bool, forkMaxSeq uint64) {
+	if forked.ID == "" || !strings.HasPrefix(forked.ProviderID, "acp:") {
+		return
+	}
+	// Never overwrite an already-established ACP binding (idempotent re-sync).
+	if raw, err := n.store.GetKVSetting(ctx, "acp.session."+forked.ID); err == nil && strings.TrimSpace(raw) != "" {
+		return
+	}
+	cwd := forked.WorkspacePath
+	if cwd != "" {
+		if abs, err := filepath.Abs(cwd); err == nil {
+			cwd = abs
+		}
+	}
+
+	var srcBinding acpBinding
+	srcValid := false
+	if srcRaw, err := n.store.GetKVSetting(ctx, "acp.session."+sourceSessionID); err == nil && strings.TrimSpace(srcRaw) != "" {
+		if json.Unmarshal([]byte(srcRaw), &srcBinding) == nil &&
+			srcBinding.SessionID != "" &&
+			srcBinding.Provider == forked.ProviderID &&
+			sameNormalizedPath(srcBinding.Workspace, cwd) {
+			srcValid = true
+		}
+	}
+
+	meta := acpForkMeta{
+		SourceSessionID: sourceSessionID,
+		Provider:        forked.ProviderID,
+		Workspace:       cwd,
+		AtTip:           atTip && srcValid,
+		Empty:           isEmpty,
+		SourceTurn:      srcBinding.Turn,
+		ForkMaxSeq:      forkMaxSeq,
+	}
+	if encoded, err := json.Marshal(meta); err == nil {
+		_ = n.store.SetKVSetting(ctx, acpForkKVKey(forked.ID), string(encoded))
+	}
+
+	if isEmpty || !atTip || !srcValid || cwd == "" {
+		return
+	}
+
+	n.mu.Lock()
+	if n.pendingACPForks == nil {
+		n.pendingACPForks = make(map[string]chan struct{})
+	}
+	if _, running := n.pendingACPForks[forked.ID]; running {
+		n.mu.Unlock()
+		return
+	}
+	// Don't compete with an active turn on the source session; executeACPPrompt will handle it safely.
+	if n.activeSessions[sourceSessionID] != nil {
+		n.mu.Unlock()
+		return
+	}
+	done := make(chan struct{})
+	n.pendingACPForks[forked.ID] = done
+	n.mu.Unlock()
+
+	go n.tryNativeACPForkBackground(forked, srcBinding, meta, cwd, done)
+}
+
+func (n *Node) tryNativeACPForkBackground(forked store.SessionRecord, srcBinding acpBinding, meta acpForkMeta, cwd string, done chan struct{}) {
+	defer func() {
+		n.mu.Lock()
+		if n.pendingACPForks[forked.ID] == done {
+			delete(n.pendingACPForks, forked.ID)
+		}
+		n.mu.Unlock()
+		close(done)
+	}()
+
+	bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	markTried := func() {
+		meta.NativeTried = true
+		if encoded, err := json.Marshal(meta); err == nil {
+			_ = n.store.SetKVSetting(context.Background(), acpForkKVKey(forked.ID), string(encoded))
+		}
+	}
+
+	// Abort native fork if the source session already advanced past the fork turn.
+	if curRaw, err := n.store.GetKVSetting(bgCtx, "acp.session."+meta.SourceSessionID); err != nil || strings.TrimSpace(curRaw) == "" {
+		markTried()
+		return
+	} else {
+		var curSrc acpBinding
+		if json.Unmarshal([]byte(curRaw), &curSrc) != nil || curSrc.SessionID != srcBinding.SessionID || curSrc.Turn != meta.SourceTurn {
+			markTried()
+			return
+		}
+	}
+
+	agentID := strings.TrimPrefix(forked.ProviderID, "acp:")
+	cfg, ok := n.acpAgentConfig(bgCtx, agentID)
+	if !ok {
+		markTried()
+		return
+	}
+	launchCmd, _ := acp.CommandForMode(agentID, cfg.Command, strings.TrimSpace(forked.AcpMode))
+	var sessionEnv map[string]string
+	if slices.Contains(cfg.Tools, "env") {
+		sessionEnv, _ = n.store.ResolveEffectiveEnv(bgCtx, n.cfg.RunnerID, cwd, "chat", nil)
+	}
+	client, err := acp.StartWithOptions(bgCtx, agentID, launchCmd, cwd, sessionEnv, nil)
+	if err != nil {
+		markTried()
+		return
+	}
+	defer client.Close()
+
+	if !client.Capabilities().Fork {
+		markTried()
+		return
+	}
+
+	var forkRes struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := client.Call(bgCtx, "session/fork", map[string]any{
+		"sessionId":  srcBinding.SessionID,
+		"cwd":        cwd,
+		"mcpServers": []any{},
+	}, &forkRes); err != nil || strings.TrimSpace(forkRes.SessionID) == "" {
+		markTried()
+		return
+	}
+
+	newBinding := acpBinding{
+		SessionID:     strings.TrimSpace(forkRes.SessionID),
+		Provider:      forked.ProviderID,
+		Workspace:     cwd,
+		Turn:          srcBinding.Turn,
+		ContextWindow: srcBinding.ContextWindow,
+		ContextDigest: srcBinding.ContextDigest,
+	}
+	if encoded, err := json.Marshal(newBinding); err == nil {
+		if n.store.SetKVSetting(bgCtx, "acp.session."+forked.ID, string(encoded)) == nil {
+			_ = n.store.SetKVSetting(bgCtx, acpForkKVKey(forked.ID), "")
+		}
+	}
+}
+
+// buildACPForkContextReminder reconstructs a bounded transcript up to maxSeq so a forked ACP
+// session whose agent cannot natively fork at that point retains full conversational continuity
+// on its first turn (strictly within the same runner, provider, and workspace).
+func buildACPForkContextReminder(ctx context.Context, st *store.Store, sessionID string, maxSeq uint64) string {
+	evs, err := st.ListSessionEventsAfter(ctx, sessionID, 0)
+	if err != nil || len(evs) == 0 {
+		return ""
+	}
+	type turnEntry struct {
+		role string
+		text string
+	}
+	var turns []turnEntry
+	for _, ev := range evs {
+		if maxSeq > 0 && ev.Seq > maxSeq {
+			break
+		}
+		if ev.EventType != string(agent.EventMessageEnd) || len(ev.Payload) == 0 {
+			continue
+		}
+		var env struct {
+			Message *ai.Message `json:"message"`
+		}
+		if json.Unmarshal(ev.Payload, &env) != nil || env.Message == nil {
+			continue
+		}
+		role := string(env.Message.Role)
+		if role != string(ai.RoleUser) && role != string(ai.RoleAssistant) {
+			continue
+		}
+		text := strings.TrimSpace(env.Message.PlainText())
+		if text == "" {
+			var toolNames []string
+			for _, b := range env.Message.Content {
+				if b.Type == ai.BlockToolCall && b.ToolName != "" {
+					toolNames = append(toolNames, b.ToolName)
+				}
+			}
+			if len(toolNames) > 0 {
+				text = "[called tools: " + strings.Join(toolNames, ", ") + "]"
+			}
+		}
+		if text == "" {
+			continue
+		}
+		const maxPerTurn = 4096
+		if len(text) > maxPerTurn {
+			text = text[:maxPerTurn] + "\n...[truncated]"
+		}
+		label := "User"
+		if role == string(ai.RoleAssistant) {
+			label = "Assistant"
+		}
+		turns = append(turns, turnEntry{role: label, text: text})
+	}
+	if len(turns) == 0 {
+		return ""
+	}
+
+	const header = "<forked-session-context>\nThis conversation was branched from an earlier session at a prior point in its history.\nBelow is the conversation transcript up to the fork point so you have continuity before responding to the user's next message:\n\n"
+	const footer = "\n</forked-session-context>"
+	budget := maxACPForkContextBytes - len(header) - len(footer)
+
+	formatEntry := func(e turnEntry) string {
+		return "[" + e.role + "]\n" + e.text
+	}
+
+	// Keep as many most-recent turns as fit; if older turns are dropped, try to preserve the first turn too.
+	var tailParts []string
+	used := 0
+	firstKept := len(turns)
+	for i := len(turns) - 1; i >= 0; i-- {
+		part := formatEntry(turns[i])
+		need := len(part) + 2
+		if len(tailParts) > 0 && used+need > budget {
+			break
+		}
+		if len(tailParts) == 0 && need > budget && budget > 64 {
+			part = part[:budget-16] + "\n...[truncated]"
+			need = len(part) + 2
+		}
+		tailParts = append(tailParts, part)
+		used += need
+		firstKept = i
+	}
+	slices.Reverse(tailParts)
+
+	var bodyParts []string
+	if firstKept > 0 {
+		firstPart := formatEntry(turns[0])
+		const omittedNote = "[... earlier turns omitted for brevity ...]"
+		if firstKept > 1 && used+len(firstPart)+len(omittedNote)+6 <= budget {
+			bodyParts = append(bodyParts, firstPart, omittedNote)
+		} else {
+			bodyParts = append(bodyParts, omittedNote)
+		}
+	}
+	bodyParts = append(bodyParts, tailParts...)
+
+	return header + strings.Join(bodyParts, "\n\n") + footer
+}
+
 type acpInput struct {
 	msg    ai.Message
 	taskID string
@@ -356,6 +642,9 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 	if err != nil {
 		return nil, err
 	}
+	if err := n.waitPendingACPFork(ctx, p.SessionID); err != nil {
+		return nil, err
+	}
 	key := "acp.session." + p.SessionID
 	raw, err := n.store.GetKVSetting(ctx, key)
 	if err != nil {
@@ -384,12 +673,16 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 			}
 		}
 	}
+	var pendingFork *acpForkMeta
+	var forkContextReminder string
 	if old != nil && binding.SessionID == "" && !reanchoredFromDeletedWT {
 		// Subagent launchers (local RunChildSession and remote handleIncomingTeamSpawn)
 		// pre-register the child session record (Depth > 0) before the first turn runs,
 		// so a brand-new child with zero recorded events is allowed to start a new ACP session.
-		// Any existing root session or session that already has transcript events must still
-		// fail closed if its external ACP binding was lost.
+		// Explicitly forked sessions carry a same-runner/same-provider/same-workspace
+		// `acp.fork.<id>` marker so they can perform native ACP `session/fork` or seed a
+		// fresh ACP session with the truncated history up to the fork point.
+		// Any other existing root session or session whose binding was lost still fails closed.
 		allowFreshChild := false
 		if old.Depth > 0 {
 			if evs, evErr := n.store.ListSessionEventsAfter(ctx, p.SessionID, 0); evErr == nil && len(evs) == 0 {
@@ -397,6 +690,21 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 			}
 		}
 		if !allowFreshChild {
+			if forkRaw, fErr := n.store.GetKVSetting(ctx, acpForkKVKey(p.SessionID)); fErr == nil && strings.TrimSpace(forkRaw) != "" {
+				var fm acpForkMeta
+				if json.Unmarshal([]byte(forkRaw), &fm) == nil && fm.SourceSessionID != "" {
+					if fm.Provider != p.ProviderID || !sameNormalizedPath(fm.Workspace, cwd) {
+						return nil, errors.New("ACP: start a new session to change execution backend, runner or workspace")
+					}
+					pendingFork = &fm
+					if !fm.Empty {
+						// Capture history BEFORE emitting the new user prompt event below.
+						forkContextReminder = buildACPForkContextReminder(ctx, n.store, p.SessionID, fm.ForkMaxSeq)
+					}
+				}
+			}
+		}
+		if !allowFreshChild && pendingFork == nil {
 			return nil, errors.New("ACP: missing session binding for existing conversation, start a new session")
 		}
 	}
@@ -465,6 +773,7 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 	}
 	params := map[string]any{"cwd": cwd, "mcpServers": servers}
 	method := "session/new"
+	usedNativeFork := false
 	if binding.SessionID != "" {
 		params["sessionId"] = binding.SessionID
 		switch {
@@ -479,21 +788,62 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 	setupCtx, done := context.WithTimeout(ctx, 60*time.Second)
 	defer done()
 	var result json.RawMessage
-	if err = client.Call(setupCtx, method, params, &result); err != nil {
-		return nil, fmt.Errorf("ACP %s: %w", method, err)
+	if binding.SessionID == "" && pendingFork != nil && pendingFork.AtTip && !pendingFork.Empty && !pendingFork.NativeTried && caps.Fork {
+		if srcRaw, sErr := n.store.GetKVSetting(ctx, "acp.session."+pendingFork.SourceSessionID); sErr == nil && strings.TrimSpace(srcRaw) != "" {
+			var srcBinding acpBinding
+			if json.Unmarshal([]byte(srcRaw), &srcBinding) == nil &&
+				srcBinding.SessionID != "" &&
+				srcBinding.Provider == p.ProviderID &&
+				sameNormalizedPath(srcBinding.Workspace, cwd) &&
+				srcBinding.Turn == pendingFork.SourceTurn {
+				forkParams := map[string]any{
+					"sessionId":  srcBinding.SessionID,
+					"cwd":        cwd,
+					"mcpServers": servers,
+				}
+				var forkResult json.RawMessage
+				if fErr := client.Call(setupCtx, "session/fork", forkParams, &forkResult); fErr == nil {
+					var remote struct {
+						SessionID string `json:"sessionId"`
+					}
+					if json.Unmarshal(forkResult, &remote) == nil && strings.TrimSpace(remote.SessionID) != "" {
+						result = forkResult
+						method = "session/fork"
+						usedNativeFork = true
+						binding = acpBinding{
+							SessionID:     strings.TrimSpace(remote.SessionID),
+							Provider:      p.ProviderID,
+							Workspace:     cwd,
+							Turn:          srcBinding.Turn + 1,
+							ContextWindow: srcBinding.ContextWindow,
+							ContextDigest: srcBinding.ContextDigest,
+						}
+						forkContextReminder = ""
+					}
+				}
+			}
+		}
 	}
-	if method == "session/new" {
-		var remote struct {
-			SessionID string `json:"sessionId"`
+	if !usedNativeFork {
+		if err = client.Call(setupCtx, method, params, &result); err != nil {
+			return nil, fmt.Errorf("ACP %s: %w", method, err)
 		}
-		if json.Unmarshal(result, &remote) != nil || remote.SessionID == "" {
-			return nil, errors.New("ACP: missing session ID")
+		if method == "session/new" {
+			var remote struct {
+				SessionID string `json:"sessionId"`
+			}
+			if json.Unmarshal(result, &remote) != nil || remote.SessionID == "" {
+				return nil, errors.New("ACP: missing session ID")
+			}
+			binding.SessionID, binding.Provider, binding.Workspace = remote.SessionID, p.ProviderID, cwd
 		}
-		binding.SessionID, binding.Provider, binding.Workspace = remote.SessionID, p.ProviderID, cwd
 	}
 	encoded, _ := json.Marshal(binding)
 	if err = n.store.SetKVSetting(ctx, key, string(encoded)); err != nil {
 		return nil, err
+	}
+	if pendingFork != nil {
+		_ = n.store.SetKVSetting(ctx, acpForkKVKey(p.SessionID), "")
 	}
 	if err = configureACPSession(setupCtx, client, binding.SessionID, result, p.ModelID, string(p.ThinkingEffort), effectiveACPMode); err != nil {
 		return nil, err
@@ -513,6 +863,14 @@ func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, d
 		blocks, err := acpContent(msg, caps.Image)
 		if err != nil {
 			return nil, err
+		}
+		if forkContextReminder != "" {
+			txt := forkContextReminder
+			if redactor != nil {
+				txt = redactor.Redact(txt)
+			}
+			forkContextReminder = ""
+			blocks = append([]map[string]any{{"type": "text", "text": txt}}, blocks...)
 		}
 		if reanchoredFromDeletedWT && !reanchorNotified {
 			reanchorNotified = true

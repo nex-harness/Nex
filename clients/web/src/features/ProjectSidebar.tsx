@@ -198,6 +198,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
   const renameSession = useNexStore((s) => s.renameSession);
   const detachSession = useNexStore((s) => s.detachSession);
   const archiveSession = useNexStore((s) => s.archiveSession);
+  const archivingSessionIds = useNexStore((s) => s.archivingSessionIds);
   const togglePinSession = useNexStore((s) => s.togglePinSession);
   const toggleSidebar = useNexStore((s) => s.toggleSidebar);
   const setQuickSearchOpen = useNexStore((s) => s.setQuickSearchOpen);
@@ -688,14 +689,15 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
           </button>
           <button
             type="button"
+            disabled={Boolean(archivingSessionIds[sess.id])}
             title={formatMsg(locale, 'taskList.archive')}
             onClick={(e) => {
               e.stopPropagation();
               void archiveSession(sess.id);
             }}
-            className="flex size-5 items-center justify-center rounded-md text-foreground-subtle transition-colors hover:bg-selected hover:text-foreground"
+            className="flex size-5 items-center justify-center rounded-md text-foreground-subtle transition-colors hover:bg-selected hover:text-foreground disabled:opacity-50"
           >
-            <Archive className="size-3" />
+            {archivingSessionIds[sess.id] ? <LoaderCircle className="size-3 animate-spin" /> : <Archive className="size-3" />}
           </button>
         </div>
       </div>
@@ -777,14 +779,15 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
           </button>
           <button
             type="button"
+            disabled={Boolean(archivingSessionIds[sess.id])}
             title={formatMsg(locale, 'taskList.archive')}
             onClick={(e) => {
               e.stopPropagation();
               void archiveSession(sess.id);
             }}
-            className="flex size-5 items-center justify-center rounded-md text-foreground-subtle transition-colors hover:bg-selected hover:text-foreground"
+            className="flex size-5 items-center justify-center rounded-md text-foreground-subtle transition-colors hover:bg-selected hover:text-foreground disabled:opacity-50"
           >
-            <Archive className="size-3" />
+            {archivingSessionIds[sess.id] ? <LoaderCircle className="size-3 animate-spin" /> : <Archive className="size-3" />}
           </button>
         </div>
       </div>

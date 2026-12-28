@@ -1429,12 +1429,10 @@ func (s *Server) dispatchPromptInternal(ctx context.Context, cc *clientConn, env
 			failPromptDispatch(dctx, err.Error())
 			return
 		}
-		if s.takeHistorySyncNeeded(p.SessionID) {
-			if syncErr := s.syncSessionHistoryToRunner(dctx, p.RunnerID, p.SessionID); syncErr != nil {
-				s.markHistorySyncNeeded(p.SessionID)
-				failPromptDispatch(dctx, "failed to sync session history to runner: "+syncErr.Error())
-				return
-			}
+		if syncErr := s.ensureSessionHistorySynced(dctx, p.RunnerID, p.SessionID); syncErr != nil {
+			s.markHistorySyncNeeded(p.SessionID)
+			failPromptDispatch(dctx, "failed to sync session history to runner: "+syncErr.Error())
+			return
 		}
 		promptEnvID := envID
 		if promptEnvID == "" {
@@ -1525,39 +1523,194 @@ func (s *Server) sessionLatestEventSeq(ctx context.Context, sessionID string) ui
 	return evs[len(evs)-1].Seq
 }
 
-// syncSessionHistoryToRunner pushes the Server's authoritative event log to a Runner so a
-// prompt that previously failed to dispatch is still present in the Runner's restored history.
+const maxForkSyncChunkBytes = 4 * 1024 * 1024
+
+func chunkSessionEvents(evs []store.SessionEvent, maxBytes int) [][]store.SessionEvent {
+	if len(evs) == 0 {
+		return [][]store.SessionEvent{nil}
+	}
+	if maxBytes <= 0 {
+		maxBytes = maxForkSyncChunkBytes
+	}
+	var chunks [][]store.SessionEvent
+	var cur []store.SessionEvent
+	curBytes := 0
+	for _, ev := range evs {
+		// Conservative byte estimate: payload + metadata overhead.
+		est := len(ev.Payload) + 256
+		for _, h := range ev.BlobHashes {
+			est += len(h) + 4
+		}
+		if len(cur) > 0 && curBytes+est > maxBytes {
+			chunks = append(chunks, cur)
+			cur = nil
+			curBytes = 0
+		}
+		cur = append(cur, ev)
+		curBytes += est
+	}
+	if len(cur) > 0 {
+		chunks = append(chunks, cur)
+	}
+	return chunks
+}
+
+// triggerAsyncHistorySync marks sessionID for sync and proactively mirrors it in the background
+// if the target Runner is online, so HTTP /fork and /truncate return immediately.
+func (s *Server) triggerAsyncHistorySync(runnerID, sessionID string) {
+	if strings.TrimSpace(runnerID) == "" || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	s.markHistorySyncNeeded(sessionID)
+	s.mu.RLock()
+	online := s.runners[runnerID] != nil
+	s.mu.RUnlock()
+	if !online {
+		return
+	}
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_ = s.ensureSessionHistorySynced(bgCtx, runnerID, sessionID)
+	}()
+}
+
+// ensureSessionHistorySynced joins any in-flight history sync or performs one if
+// sessionID has pending unsynced state (in-memory flag or persisted fork metadata).
+func (s *Server) ensureSessionHistorySynced(ctx context.Context, runnerID, sessionID string) error {
+	return s.doSessionHistorySync(ctx, runnerID, sessionID, true)
+}
+
+// syncSessionHistoryToRunner unconditionally pushes the Server's authoritative event log
+// to a Runner (chunked safely below the WebSocket frame limit), coalescing concurrent syncs.
 func (s *Server) syncSessionHistoryToRunner(ctx context.Context, runnerID, sessionID string) error {
+	return s.doSessionHistorySync(ctx, runnerID, sessionID, false)
+}
+
+func (s *Server) doSessionHistorySync(ctx context.Context, runnerID, sessionID string, onlyIfNeeded bool) error {
+	if strings.TrimSpace(runnerID) == "" || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+
+	s.mu.Lock()
+	if s.inFlightHistorySync == nil {
+		s.inFlightHistorySync = make(map[string]*historySyncCall)
+	}
+	if existing := s.inFlightHistorySync[sessionID]; existing != nil {
+		s.mu.Unlock()
+		select {
+		case <-existing.done:
+			if existing.err == nil {
+				return nil
+			}
+			// If the in-flight call failed and caller needs sync, fall through to retry once.
+			if !onlyIfNeeded {
+				return existing.err
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		s.mu.Lock()
+		if existing2 := s.inFlightHistorySync[sessionID]; existing2 != nil {
+			s.mu.Unlock()
+			select {
+			case <-existing2.done:
+				return existing2.err
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+
+	pendingFlag := s.pendingHistorySync[sessionID]
+	if onlyIfNeeded && !pendingFlag {
+		s.mu.Unlock()
+		if _, hasMeta := s.loadSessionForkMeta(ctx, sessionID); !hasMeta {
+			return nil
+		}
+		s.mu.Lock()
+		if existing := s.inFlightHistorySync[sessionID]; existing != nil {
+			s.mu.Unlock()
+			select {
+			case <-existing.done:
+				return existing.err
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+
+	call := &historySyncCall{done: make(chan struct{})}
+	s.inFlightHistorySync[sessionID] = call
+	s.mu.Unlock()
+
+	var syncErr error
+	defer func() {
+		call.err = syncErr
+		s.mu.Lock()
+		if syncErr == nil {
+			delete(s.pendingHistorySync, sessionID)
+		}
+		if s.inFlightHistorySync[sessionID] == call {
+			delete(s.inFlightHistorySync, sessionID)
+		}
+		s.mu.Unlock()
+		close(call.done)
+	}()
+
 	sess, err := s.store.GetSession(ctx, sessionID)
 	if err != nil || sess == nil {
-		return fmt.Errorf("session %s not found", sessionID)
+		syncErr = fmt.Errorf("session %s not found", sessionID)
+		return syncErr
 	}
 	evs, err := s.store.ListSessionEventsAfter(ctx, sessionID, 0)
 	if err != nil {
-		return err
+		syncErr = err
+		return syncErr
 	}
-	env, err := protocol.NewEnvelope(protocol.TypeSessionForkSync, protocol.SessionForkSyncPayload{
-		Session: *sess,
-		Events:  evs,
-	})
-	if err != nil {
-		return err
-	}
-	env.RunnerID = runnerID
-	env.SessionID = sessionID
-	reply, err := s.callRunnerRPC(ctx, runnerID, env, 8*time.Second)
-	if err != nil {
-		return err
-	}
-	if reply.Type == protocol.TypeError {
-		var payload struct {
-			Error string `json:"error"`
+	forkMeta, hasForkMeta := s.loadSessionForkMeta(ctx, sessionID)
+	chunks := chunkSessionEvents(evs, maxForkSyncChunkBytes)
+	total := len(chunks)
+
+	for i, chunk := range chunks {
+		payload := protocol.SessionForkSyncPayload{
+			Session:    *sess,
+			Events:     chunk,
+			ChunkIndex: i,
+			ChunkTotal: total,
 		}
-		_ = json.Unmarshal(reply.Payload, &payload)
-		if strings.TrimSpace(payload.Error) != "" {
-			return fmt.Errorf("%s", payload.Error)
+		if hasForkMeta && i == total-1 {
+			payload.SourceSessionID = forkMeta.SourceSessionID
+			payload.ForkAtTip = forkMeta.ForkAtTip
 		}
-		return fmt.Errorf("runner rejected session history sync")
+		env, err := protocol.NewEnvelope(protocol.TypeSessionForkSync, payload)
+		if err != nil {
+			syncErr = err
+			return syncErr
+		}
+		env.RunnerID = runnerID
+		env.SessionID = sessionID
+		reply, err := s.callRunnerRPC(ctx, runnerID, env, 10*time.Second)
+		if err != nil {
+			syncErr = err
+			return syncErr
+		}
+		if reply.Type == protocol.TypeError {
+			var errBody struct {
+				Error string `json:"error"`
+			}
+			_ = json.Unmarshal(reply.Payload, &errBody)
+			if strings.TrimSpace(errBody.Error) != "" {
+				syncErr = fmt.Errorf("%s", errBody.Error)
+			} else {
+				syncErr = fmt.Errorf("runner rejected session history sync")
+			}
+			return syncErr
+		}
+	}
+
+	if hasForkMeta {
+		s.clearSessionForkMeta(ctx, sessionID)
 	}
 	return nil
 }
