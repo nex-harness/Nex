@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { App } from '../App';
 import { ConversationStatusPanel } from '../features/ConversationStatusPanel';
@@ -195,7 +195,7 @@ describe('ConversationStatusPanel per-session isolation', () => {
     expect(panel.getAttribute('data-state')).toBe('expanded');
   });
 
-  it('uses an overlay in narrow conversations and resumes automatic layout when space returns', () => {
+  it('automatically shows active work at any width and allows explicit dismissal', () => {
     const sid = 'sess_float';
     useNexStore.setState({
       activeSessionId: sid,
@@ -206,16 +206,54 @@ describe('ConversationStatusPanel per-session isolation', () => {
     const { rerender } = render(<ConversationStatusPanel canDock={false} />);
     const panel = screen.getByTestId('conversation-status-panel');
     const trigger = screen.getByTestId('status-panel-mini');
-    expect(panel.dataset.state).toBe('collapsed');
-    fireEvent.click(trigger);
+    expect(panel.dataset.state).toBe('expanded');
+    rerender(<ConversationStatusPanel canDock />);
+    expect(panel.dataset.state).toBe('expanded');
+    rerender(<ConversationStatusPanel canDock={false} />);
+    fireEvent.mouseDown(document.body);
     expect(panel.dataset.state).toBe('expanded');
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(panel.dataset.state).toBe('collapsed');
     fireEvent.click(trigger);
+    expect(panel.dataset.state).toBe('expanded');
     fireEvent.mouseDown(document.body);
     expect(panel.dataset.state).toBe('collapsed');
-    rerender(<ConversationStatusPanel canDock />);
+  });
+
+  it('auto-expands a floating plan or open terminal and clears manual overrides across work cycles', () => {
+    const sid = 'sess_plan';
+    const progress = (completed: number) => ({
+      [sid]: { ...emptyStreamState(), todos: ['A', 'B', 'C', 'D'].map((content, i) => ({
+        content, status: i < completed ? 'completed' as const : 'pending' as const,
+      })) },
+    });
+    useNexStore.setState({
+      activeSessionId: sid, streams: progress(2), bottomTerminals: [], rightTabs: [],
+      gitSummary: { is_git_repo: true, branch: 'main', changed_files: 1, additions: 1408, deletions: 6 },
+    });
+    render(<ConversationStatusPanel canDock={false} />);
+    const panel = screen.getByTestId('conversation-status-panel');
+    const update = (patch: Partial<ReturnType<typeof useNexStore.getState>>) => {
+      act(() => useNexStore.setState(patch));
+    };
     expect(panel.dataset.state).toBe('expanded');
+    fireEvent.click(screen.getByTestId('status-panel-collapse'));
+    update({ streams: progress(3) });
+    expect(panel.dataset.state).toBe('collapsed');
+    update({ streams: progress(4) });
+    expect(panel.dataset.displayMode).toBe('auto');
+    expect(panel.dataset.state).toBe('collapsed');
+    update({ bottomTerminals: [{ id: 'term', ptyId: 'pty', runnerId: 'runner', title: 'bash', createdAt: Date.now() }] });
+    expect(panel.dataset.state).toBe('expanded');
+    update({ streams: progress(2) });
+    update({ streams: progress(4) });
+    expect(panel.dataset.state).toBe('expanded');
+    update({ bottomTerminals: [] });
+    expect(panel.dataset.state).toBe('collapsed');
+    update({ streams: progress(2) });
+    expect(panel.dataset.state).toBe('expanded');
+    update({ streams: progress(4) });
+    expect(panel.dataset.state).toBe('collapsed');
   });
 
   it('stays expanded when a terminal remains active after the run ends, then collapses once the terminal closes', () => {

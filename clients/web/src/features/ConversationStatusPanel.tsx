@@ -382,8 +382,19 @@ export function ConversationStatusPanel({
     runningSubagents.length > 0 ||
     bgAgentTasks.length > 0 ||
     hasRunningChild;
-  const expanded = mode === 'panel' || (mode === 'auto' && canDock && hasActiveWorkload);
+  // Space determines placement, not whether active work is visible.
+  const expanded = mode === 'panel' || (mode === 'auto' && hasActiveWorkload);
   const floating = expanded && !canDock;
+
+  // A manual choice applies to this session's current active/idle period only.
+  const lastActivity = useRef<Record<string, boolean>>({});
+  useEffect(() => {
+    const previous = lastActivity.current[sessionKey];
+    lastActivity.current[sessionKey] = hasActiveWorkload;
+    if (previous !== undefined && previous !== hasActiveWorkload && controlledMode === undefined && mode !== 'auto') {
+      setMode('auto');
+    }
+  }, [sessionKey, hasActiveWorkload, controlledMode, mode, setMode]);
 
   const needsTicker = hasRunningGoal || hasTerminals || bgAgentTasks.length > 0;
   useEffect(() => {
@@ -394,14 +405,16 @@ export function ConversationStatusPanel({
 
   useEffect(() => {
     if (!menuOpen && !floating) return;
+    const dismiss = () => setMode(hasActiveWorkload ? 'mini' : 'auto');
     const handleDown = (event: MouseEvent) => {
       if (menuOpen && !menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
-      if (floating && !panelRef.current?.contains(event.target as Node)) setMode('auto');
+      // Focusing the terminal or composer must not dismiss automatic progress.
+      if (floating && mode === 'panel' && !panelRef.current?.contains(event.target as Node)) dismiss();
     };
     const handleKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       if (menuOpen) setMenuOpen(false);
-      else if (floating) setMode('auto');
+      else if (floating) dismiss();
     };
     document.addEventListener('mousedown', handleDown);
     document.addEventListener('keydown', handleKey);
@@ -409,7 +422,7 @@ export function ConversationStatusPanel({
       document.removeEventListener('mousedown', handleDown);
       document.removeEventListener('keydown', handleKey);
     };
-  }, [menuOpen, floating, setMode]);
+  }, [menuOpen, floating, mode, hasActiveWorkload, setMode]);
 
   if (!activeSessionId || !(hasGit || hasGoal || hasProgress || hasTerminals || hasAgents || hasPlugins)) return null;
 
