@@ -124,16 +124,16 @@ func TestSessionTitle_ResolveDedicatedModelAndSkipACP(t *testing.T) {
 	prefs.TitleModelID = "deepseek-chat"
 	_ = st.SaveUserPreferences(ctx, prefs)
 
-	prov, pid, mid, err := srv.resolveTitleModel(ctx, "", "")
+	prov, pid, mid, meta, err := srv.resolveTitleModel(ctx, "", "")
 	if err != nil || prov == nil {
 		t.Fatalf("resolveTitleModel failed: err=%v", err)
 	}
-	if pid != "mp" || mid != "deepseek-chat" {
-		t.Fatalf("got (%q, %q), want (mp, deepseek-chat)", pid, mid)
+	if pid != "mp" || mid != "deepseek-chat" || meta == nil {
+		t.Fatalf("got (%q, %q, meta=%v), want (mp, deepseek-chat, non-nil)", pid, mid, meta)
 	}
 
 	// ACP provider ids are never chosen for title generation.
-	_, pid2, _, err := srv.resolveTitleModel(ctx, "acp:agy", "gemini-neon")
+	_, pid2, _, _, err := srv.resolveTitleModel(ctx, "acp:agy", "gemini-neon")
 	if err != nil || pid2 == "acp:agy" {
 		t.Fatalf("expected fallback to API provider, got pid=%q err=%v", pid2, err)
 	}
@@ -176,8 +176,21 @@ func TestSessionTitle_ManualAIRenameEndpoint(t *testing.T) {
 	if err != nil || got.Title != resp.Title {
 		t.Fatalf("persisted title = %q, want %q (err=%v)", got.Title, resp.Title, err)
 	}
-	if stub.lastReq == nil || stub.lastReq.ThinkingEffort != "" || stub.lastReq.MaxOutputTokens != 48 {
-		t.Fatalf("expected lightweight request with thinking off & max_tokens=48, got %+v", stub.lastReq)
+	if stub.lastReq == nil || stub.lastReq.MaxOutputTokens != 2048 {
+		t.Fatalf("expected reasoning-safe max_tokens=2048, got %+v", stub.lastReq)
+	}
+
+	// Inline <think>...</think> tags emitted by local/reasoning models must be stripped cleanly.
+	if cleaned := cleanGeneratedSessionTitle("<think>\nAnalyzing the conversation...\n</think>\n「登录鉴权重构」"); cleaned != "登录鉴权重构" {
+		t.Fatalf("cleanGeneratedSessionTitle stripped think = %q, want %q", cleaned, "登录鉴权重构")
+	}
+
+	// resolveTitleThinkingEffort prefers off/none/minimal/low when declared by a reasoning model.
+	if eff := resolveTitleThinkingEffort(&ai.ModelMeta{ReasoningMap: map[string]string{"off": "none"}}); eff != "off" {
+		t.Fatalf("effort with off map = %q, want off", eff)
+	}
+	if eff := resolveTitleThinkingEffort(&ai.ModelMeta{ReasoningLevels: []string{"low", "medium", "high"}}); eff != "low" {
+		t.Fatalf("effort with low..high = %q, want low", eff)
 	}
 }
 
@@ -273,4 +286,208 @@ func TestSessionTitle_AutoRenameOnFirstTurnForACPSessionAndRespectsGuards(t *tes
 	if raceSess.Title != "我的手动标题" {
 		t.Fatalf("auto-rename clobbered manual title: got %q, want %q", raceSess.Title, "我的手动标题")
 	}
+}
+
+func TestSessionTitle_RealWireProviders_DeepSeekQwenAnthropicOpenAI(t *testing.T) {
+	t.Run("deepseek_reasoning_content_stream", func(t *testing.T) {
+		var captured map[string]any
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&captured)
+			w.Header().Set("Content-Type", "text/event-stream")
+			// Simulate DeepSeek emitting >100 tokens of reasoning_content before the short title.
+			chunks := []string{
+				`data: {"id":"cmpl-1","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"用户想给对话起一个简洁的中文标题。我们先分析核心议题：优化 Plan 审批卡片和自动重命名。"}}]}`,
+				`data: {"id":"cmpl-1","choices":[{"index":0,"delta":{"reasoning_content":"控制在14字以内，不要标点和引号。"}}]}`,
+				`data: {"id":"cmpl-1","choices":[{"index":0,"delta":{"content":"Plan 审批与"}}]}`,
+				`data: {"id":"cmpl-1","choices":[{"index":0,"delta":{"content":"自动重命名优化"}}]}`,
+				`data: {"id":"cmpl-1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+				`data: [DONE]`,
+			}
+			for _, line := range chunks {
+				_, _ = w.Write([]byte(line + "\n\n"))
+			}
+		}))
+		defer upstream.Close()
+
+		srv, st := newTestTitleServer(t)
+		ctx := context.Background()
+		_ = st.UpsertProvider(ctx, store.ProviderRecord{
+			ID: "mp", Name: "MP", Driver: ai.DriverOpenAIChat, BaseURL: upstream.URL + "/v1", APIKey: "sk-test", Enabled: true,
+		})
+		_ = st.UpsertModelsBatch(ctx, []ai.ModelMeta{
+			{ID: "deepseek-reasoner", ProviderID: "mp", DisplayName: "DeepSeek", SupportsReasoning: true},
+		}, true)
+		prefs, _ := st.GetUserPreferences(ctx)
+		prefs.TitleProviderID = "mp"
+		prefs.TitleModelID = "deepseek-reasoner"
+		_ = st.SaveUserPreferences(ctx, prefs)
+
+		seedTitleSessionEvents(t, st, store.SessionRecord{
+			ID: "sess_ds_wire", RunnerID: "run_1", Title: "原始长标题", ProviderID: "acp:agy", ModelID: "gemini-neon",
+		}, "帮我优化 Plan 审批卡片并加上 AI 自动重命名", "已完成两项功能。", 1)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/sess_ds_wire/ai-rename", bytes.NewBufferString(`{}`))
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("DeepSeek ai-rename failed: status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var resp aiRenameSessionResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		if resp.Title != "Plan 审批与自动重命名优化" {
+			t.Fatalf("got title=%q, want %q", resp.Title, "Plan 审批与自动重命名优化")
+		}
+		if captured["reasoning_effort"] != "low" {
+			t.Fatalf("expected DeepSeek reasoning_effort=low, got %v", captured["reasoning_effort"])
+		}
+		if maxTok, _ := captured["max_tokens"].(float64); maxTok != 2048 {
+			t.Fatalf("expected max_tokens=2048, got %v", captured["max_tokens"])
+		}
+	})
+
+	t.Run("local_qwen_inline_think_tags", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			chunks := []string{
+				`data: {"id":"cmpl-2","choices":[{"index":0,"delta":{"role":"assistant","content":"<think>\n先思考一下标题...\n</think>\n"}}]}`,
+				`data: {"id":"cmpl-2","choices":[{"index":0,"delta":{"content":"最近模型快捷切换设计"}}]}`,
+				`data: {"id":"cmpl-2","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+				`data: [DONE]`,
+			}
+			for _, line := range chunks {
+				_, _ = w.Write([]byte(line + "\n\n"))
+			}
+		}))
+		defer upstream.Close()
+
+		srv, st := newTestTitleServer(t)
+		ctx := context.Background()
+		_ = st.UpsertProvider(ctx, store.ProviderRecord{
+			ID: "local", Name: "Local", Driver: ai.DriverOpenAIChat, BaseURL: upstream.URL + "/v1", Enabled: true,
+		})
+		_ = st.UpsertModelsBatch(ctx, []ai.ModelMeta{
+			{ID: "qwen3-14b", ProviderID: "local", DisplayName: "Qwen3 14B"},
+		}, true)
+		prefs, _ := st.GetUserPreferences(ctx)
+		prefs.TitleProviderID = "local"
+		prefs.TitleModelID = "qwen3-14b"
+		_ = st.SaveUserPreferences(ctx, prefs)
+
+		seedTitleSessionEvents(t, st, store.SessionRecord{
+			ID: "sess_qwen_wire", RunnerID: "run_1", Title: "草稿", ProviderID: "local", ModelID: "qwen3-14b",
+		}, "设计一个最近使用模型的快捷切换区", "已给出方案。", 1)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/sess_qwen_wire/ai-rename", bytes.NewBufferString(`{}`))
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Local Qwen ai-rename failed: status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var resp aiRenameSessionResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		if resp.Title != "最近模型快捷切换设计" {
+			t.Fatalf("got title=%q, want %q", resp.Title, "最近模型快捷切换设计")
+		}
+	})
+
+	t.Run("anthropic_disables_thinking_for_title", func(t *testing.T) {
+		var captured map[string]any
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&captured)
+			w.Header().Set("Content-Type", "text/event-stream")
+			lines := []string{
+				"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"role\":\"assistant\",\"content\":[],\"usage\":{\"input_tokens\":120}}}\n\n",
+				"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+				"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Fix Plan Mode Approval\"}}\n\n",
+				"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":6}}\n\n",
+				"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+			}
+			for _, l := range lines {
+				_, _ = w.Write([]byte(l))
+			}
+		}))
+		defer upstream.Close()
+
+		srv, st := newTestTitleServer(t)
+		ctx := context.Background()
+		_ = st.UpsertProvider(ctx, store.ProviderRecord{
+			ID: "anthropic", Name: "Anthropic", Driver: ai.DriverAnthropic, BaseURL: upstream.URL + "/v1", APIKey: "sk-ant", Enabled: true,
+		})
+		_ = st.UpsertModelsBatch(ctx, []ai.ModelMeta{
+			{ID: "claude-sonnet-4-5", ProviderID: "anthropic", DisplayName: "Claude Sonnet 4.5", SupportsReasoning: true},
+		}, true)
+		prefs, _ := st.GetUserPreferences(ctx)
+		prefs.TitleProviderID = "anthropic"
+		prefs.TitleModelID = "claude-sonnet-4-5"
+		_ = st.SaveUserPreferences(ctx, prefs)
+
+		seedTitleSessionEvents(t, st, store.SessionRecord{
+			ID: "sess_ant_wire", RunnerID: "run_1", Title: "Fix plan approval", ProviderID: "anthropic", ModelID: "claude-sonnet-4-5",
+		}, "Fix plan mode approval card height and restoration", "Updated plan approval card.", 1)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/sess_ant_wire/ai-rename", bytes.NewBufferString(`{}`))
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Anthropic ai-rename failed: status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var resp aiRenameSessionResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		if resp.Title != "Fix Plan Mode Approval" {
+			t.Fatalf("got title=%q, want %q", resp.Title, "Fix Plan Mode Approval")
+		}
+		if _, hasThinking := captured["thinking"]; hasThinking {
+			t.Fatalf("expected thinking disabled for Claude title generation, got %v", captured["thinking"])
+		}
+	})
+
+	t.Run("openai_responses_stream_with_reasoning_off", func(t *testing.T) {
+		var captured map[string]any
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&captured)
+			w.Header().Set("Content-Type", "text/event-stream")
+			lines := []string{
+				"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"AI 会话标题\"}\n\n",
+				"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"自动重命名\"}\n\n",
+				"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"AI 会话标题自动重命名\"}]}],\"usage\":{\"input_tokens\":100,\"output_tokens\":8}}}\n\n",
+			}
+			for _, l := range lines {
+				_, _ = w.Write([]byte(l))
+			}
+		}))
+		defer upstream.Close()
+
+		srv, st := newTestTitleServer(t)
+		ctx := context.Background()
+		_ = st.UpsertProvider(ctx, store.ProviderRecord{
+			ID: "openai", Name: "OpenAI", Driver: ai.DriverOpenAIResponses, BaseURL: upstream.URL + "/v1", APIKey: "sk-oa", Enabled: true,
+		})
+		_ = st.UpsertModelsBatch(ctx, []ai.ModelMeta{
+			{ID: "gpt-5-mini", ProviderID: "openai", DisplayName: "GPT-5 mini", SupportsReasoning: true, ReasoningMap: map[string]string{"off": "none"}},
+		}, true)
+		prefs, _ := st.GetUserPreferences(ctx)
+		prefs.TitleProviderID = "openai"
+		prefs.TitleModelID = "gpt-5-mini"
+		_ = st.SaveUserPreferences(ctx, prefs)
+
+		seedTitleSessionEvents(t, st, store.SessionRecord{
+			ID: "sess_oa_wire", RunnerID: "run_1", Title: "AI重命名", ProviderID: "openai", ModelID: "gpt-5-mini",
+		}, "实现 AI 自动与手动重命名功能", "已完成实现。", 1)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/sess_oa_wire/ai-rename", bytes.NewBufferString(`{}`))
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("OpenAI Responses ai-rename failed: status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var resp aiRenameSessionResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		if resp.Title != "AI 会话标题自动重命名" {
+			t.Fatalf("got title=%q, want %q", resp.Title, "AI 会话标题自动重命名")
+		}
+		reasoningObj, _ := captured["reasoning"].(map[string]any)
+		if reasoningObj == nil || reasoningObj["effort"] != "none" {
+			t.Fatalf("expected reasoning.effort=none via ReasoningMap off, got %v", captured["reasoning"])
+		}
+	})
 }

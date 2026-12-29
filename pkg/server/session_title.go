@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"regexp"
@@ -18,7 +19,10 @@ import (
 
 const sessionTitleSystemPrompt = "Generate a concise conversation title (max 14 Chinese characters or 7 English words) matching the user's primary language. Return ONLY the plain title text without quotes, markdown, prefixes, or trailing punctuation."
 
-var systemReminderTagRe = regexp.MustCompile(`(?s)<system-reminder>.*?</system-reminder>`)
+var (
+	systemReminderTagRe = regexp.MustCompile(`(?s)<system-reminder>.*?</system-reminder>`)
+	thinkTagBlockRe     = regexp.MustCompile(`(?is)<think>.*?</think>`)
+)
 
 type aiRenameSessionResponse struct {
 	SessionID  string `json:"session_id"`
@@ -72,7 +76,7 @@ func (s *Server) broadcastSessionTitleUpdated(ctx context.Context, sessionID, ru
 
 // resolveTitleModel picks the dedicated lightweight API model for AI session title generation
 // (never ACP, so generating a title never spawns an external CLI process or burns ACP quota).
-func (s *Server) resolveTitleModel(ctx context.Context, reqProvID, reqModelID string) (ai.Provider, string, string, error) {
+func (s *Server) resolveTitleModel(ctx context.Context, reqProvID, reqModelID string) (ai.Provider, string, string, *ai.ModelMeta, error) {
 	prefs, _ := s.store.GetUserPreferences(ctx)
 	provID := strings.TrimSpace(reqProvID)
 	modelID := strings.TrimSpace(reqModelID)
@@ -90,7 +94,7 @@ func (s *Server) resolveTitleModel(ctx context.Context, reqProvID, reqModelID st
 
 	provs, err := s.store.ListProviders(ctx)
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", "", nil, err
 	}
 	enabledByID := make(map[string]*store.ProviderRecord, len(provs))
 	for i := range provs {
@@ -126,7 +130,7 @@ func (s *Server) resolveTitleModel(ctx context.Context, reqProvID, reqModelID st
 		}
 	}
 	if chosen == nil {
-		return nil, "", "", errors.New("no enabled API provider configured for AI title generation")
+		return nil, "", "", nil, errors.New("no enabled API provider configured for AI title generation")
 	}
 
 	apiKey := chosen.APIKey
@@ -138,8 +142,8 @@ func (s *Server) resolveTitleModel(ctx context.Context, reqProvID, reqModelID st
 		}
 	}
 
+	mods, _ := s.store.ListModels(ctx, chosen.ID)
 	if modelID == "" {
-		mods, _ := s.store.ListModels(ctx, chosen.ID)
 		if len(mods) > 0 {
 			if orderedModels := prefs.ModelOrder[chosen.ID]; len(orderedModels) > 0 {
 				modSet := make(map[string]bool, len(mods))
@@ -163,6 +167,15 @@ func (s *Server) resolveTitleModel(ctx context.Context, reqProvID, reqModelID st
 		}
 	}
 
+	var matchedMeta *ai.ModelMeta
+	for i := range mods {
+		if mods[i].ID == modelID {
+			m := mods[i]
+			matchedMeta = &m
+			break
+		}
+	}
+
 	prov, err := ai.NewProviderWithOptions(ai.ProviderOptions{
 		Driver:       chosen.Driver,
 		BaseURL:      chosen.BaseURL,
@@ -172,9 +185,32 @@ func (s *Server) resolveTitleModel(ctx context.Context, reqProvID, reqModelID st
 		ProxyURL:     chosen.ProxyURL,
 	})
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", "", nil, err
 	}
-	return prov, chosen.ID, modelID, nil
+	return prov, chosen.ID, modelID, matchedMeta, nil
+}
+
+// resolveTitleThinkingEffort picks the lowest/off reasoning effort declared by the model so
+// reasoning-capable models (e.g. DeepSeek, Qwen3, GPT-5, Gemini) do not burn tokens thinking.
+func resolveTitleThinkingEffort(meta *ai.ModelMeta) ai.ThinkingEffort {
+	if meta == nil {
+		return ""
+	}
+	for k := range meta.ReasoningMap {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		if lk == "off" || lk == "none" {
+			return ai.ThinkingEffort("off")
+		}
+	}
+	levels := ai.DefaultReasoningLevels(*meta)
+	for _, want := range []string{"none", "off", "minimal", "low"} {
+		for _, lvl := range levels {
+			if strings.EqualFold(strings.TrimSpace(lvl), want) {
+				return ai.ThinkingEffort(lvl)
+			}
+		}
+	}
+	return ""
 }
 
 type titleTurnSnippet struct {
@@ -273,7 +309,7 @@ func clipTitleRunes(s string, maxRunes int) string {
 }
 
 func cleanGeneratedSessionTitle(raw string) string {
-	s := strings.TrimSpace(raw)
+	s := strings.TrimSpace(thinkTagBlockRe.ReplaceAllString(raw, ""))
 	if s == "" {
 		return ""
 	}
@@ -303,39 +339,59 @@ func (s *Server) generateSessionTitle(ctx context.Context, sessionID, transcript
 		return "", "", "", errors.New("conversation has no text content to summarize")
 	}
 	var prov ai.Provider
+	var modelMeta *ai.ModelMeta
 	if s.titleProviderOverride != nil {
 		prov, provID, modelID, err = s.titleProviderOverride(ctx, reqProvID, reqModelID)
 	} else {
-		prov, provID, modelID, err = s.resolveTitleModel(ctx, reqProvID, reqModelID)
+		prov, provID, modelID, modelMeta, err = s.resolveTitleModel(ctx, reqProvID, reqModelID)
 	}
 	if err != nil {
 		return "", "", "", err
 	}
 
+	// Keep MaxOutputTokens generous (2048) so reasoning/thinking models that cannot disable
+	// internal reasoning still have budget left to emit the short title text instead of
+	// exhausting a tiny cap on reasoning_content alone. Non-thinking models still stop
+	// immediately after ~15-25 output tokens at EndTurn.
 	req := &ai.StreamRequest{
 		Model:           modelID,
 		SystemPrompt:    sessionTitleSystemPrompt,
 		Messages:        []ai.Message{ai.NewUserTextMessage(transcript)},
-		MaxOutputTokens: 48,
-		ThinkingEffort:  "",
+		MaxOutputTokens: 2048,
+		ThinkingEffort:  resolveTitleThinkingEffort(modelMeta),
 		SessionID:       sessionID,
+	}
+	if modelMeta != nil {
+		req.ReasoningLevels = ai.DefaultReasoningLevels(*modelMeta)
+		req.ReasoningMap = modelMeta.ReasoningMap
 	}
 	ch, err := prov.Stream(ctx, req)
 	if err != nil {
 		return "", provID, modelID, err
 	}
 	var sb strings.Builder
+	var thinkingLen int
+	var stopReason ai.StopReason
 	for ev := range ch {
-		if ev.Type == ai.StreamEventTextDelta {
+		switch ev.Type {
+		case ai.StreamEventTextDelta:
 			sb.WriteString(ev.TextDelta)
-		} else if ev.Type == ai.StreamEventDone && ev.Message != nil && sb.Len() == 0 {
-			sb.WriteString(ev.Message.PlainText())
-		} else if ev.Type == ai.StreamEventError && ev.Err != nil {
-			return "", provID, modelID, ev.Err
+		case ai.StreamEventThinkingDelta:
+			thinkingLen += len(ev.ThinkingDelta)
+		case ai.StreamEventDone:
+			stopReason = ev.StopReason
+			if ev.Message != nil && sb.Len() == 0 {
+				sb.WriteString(ev.Message.PlainText())
+			}
+		case ai.StreamEventError:
+			if ev.Err != nil {
+				return "", provID, modelID, ev.Err
+			}
 		}
 	}
 	clean := cleanGeneratedSessionTitle(sb.String())
 	if clean == "" {
+		log.Printf("[session_title] empty title from %s/%s (stop=%s thinking_bytes=%d)", provID, modelID, stopReason, thinkingLen)
 		return "", provID, modelID, errors.New("model returned an empty title")
 	}
 	return clean, provID, modelID, nil
@@ -369,7 +425,7 @@ func (s *Server) handleSessionAIRename(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 
-	genCtx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	genCtx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
 	cleanTitle, provID, modelID, err := s.generateSessionTitle(genCtx, sessID, transcript, reqBody.ProviderID, reqBody.ModelID)
@@ -427,7 +483,7 @@ func (s *Server) maybeAutoRenameSessionAsync(sessionID, runnerID string) {
 			s.mu.Unlock()
 		}()
 
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 
 		sess, err := s.store.GetSession(ctx, sessionID)
