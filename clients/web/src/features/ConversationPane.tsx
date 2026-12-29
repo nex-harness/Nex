@@ -1871,8 +1871,12 @@ function AssistantTurnTimeline({
   // fold completed intermediate steps into the collapsible summary pill while keeping
   // only the currently active step(s) and any streaming final answer visible live.
   if (isRunning && !showLiveProcess && !expandThinking) {
+    const finalNodeSet = new Set(finalNodes);
     const completedLiveNodes = processNodes.filter((n) => !isTimelineNodeActive(n));
-    const activeLiveNodes = processNodes.filter((n) => isTimelineNodeActive(n));
+    const activeNodeSet = new Set(processNodes.filter((n) => isTimelineNodeActive(n)));
+    // Keep surfaced prose and active thinking/tool steps in true chronological order so a new
+    // streaming step after earlier prose renders below that prose while keeping a single top pill.
+    const surfacedLiveNodes = nodes.filter((n) => finalNodeSet.has(n) || activeNodeSet.has(n));
     const completedSummary = summarizeTimelineNodes(completedLiveNodes, {
       running: true,
       hasFinalNodes: finalNodes.length > 0,
@@ -1934,8 +1938,7 @@ function AssistantTurnTimeline({
           </div>
         )}
 
-        {renderWebTimelineNodes(activeLiveNodes, locale, false)}
-        {renderWebTimelineNodes(finalNodes, locale, false)}
+        {renderWebTimelineNodes(surfacedLiveNodes, locale, false)}
       </div>
     );
   }

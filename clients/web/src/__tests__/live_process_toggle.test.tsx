@@ -600,4 +600,116 @@ describe('Live process visibility preference (show_live_process)', () => {
       useNexStore.setState({ preferences: prevPrefs, streams: {}, sessions: [], activeSessionId: '' });
     }
   });
+
+  it('keeps earlier surfaced prose above a newly started live thinking block while preserving a single top pill', () => {
+    const sid = 'sess_live_prose_before_thinking';
+    const prevPrefs = useNexStore.getState().preferences;
+    let stream = emptyStreamState();
+    stream = applySessionEvent(stream, 'run_1', {
+      session_id: sid,
+      seq: 1,
+      turn_idx: 1,
+      event_type: 'message_end',
+      payload: { message: { role: 'user', content: [{ type: 'text', text: '分析多实例方案' }] } },
+    });
+    stream = { ...stream, running: true };
+    stream = applySessionEvent(stream, 'run_1', {
+      session_id: sid,
+      seq: 2,
+      turn_idx: 1,
+      event_type: 'message_end',
+      created_at: 1000,
+      payload: {
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: 'Earlier step reasoning.' },
+            { type: 'tool_call', tool_call_id: 'tc_r1', tool_name: 'read', arguments: { file_path: 'a.go' } },
+          ],
+        },
+      },
+    });
+    stream = applySessionEvent(stream, 'run_1', {
+      session_id: sid,
+      seq: 3,
+      turn_idx: 1,
+      event_type: 'tool_execution_end',
+      created_at: 1002,
+      payload: { tool_call_id: 'tc_r1', tool_name: 'read', tool_result: { output: 'ok', is_error: false } },
+    });
+    // Substantive prose emitted before the next thinking step begins
+    const earlierProse =
+      '当前内嵌 CPA 的方案在多实例部署下确实有状态不一致的问题：\n\n- 每个实例各自启动一份 CPA，文件保存在本地临时目录\n- OAuth 刷新多实例并发还可能互相把 refresh token 刷失效';
+    stream = applySessionEvent(stream, 'run_1', {
+      session_id: sid,
+      seq: 4,
+      turn_idx: 1,
+      event_type: 'message_end',
+      created_at: 1005,
+      payload: {
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: earlierProse }],
+        },
+      },
+    });
+    // New streaming thinking block starts AFTER earlier prose
+    stream = applySessionEvent(stream, 'run_1', {
+      session_id: sid,
+      seq: 5,
+      turn_idx: 1,
+      event_type: 'message_update',
+      created_at: 1008,
+      payload: { delta_kind: 'thinking', delta: 'Now explain how multi-instance sync works.' },
+    });
+
+    useNexStore.setState({
+      serverConnectRequired: false,
+      authEnabled: false,
+      authenticated: true,
+      locale: 'zh-CN',
+      mainView: 'workspace',
+      activeSessionId: sid,
+      selectedRunnerId: 'run_1',
+      preferences: { ...prevPrefs, expand_thinking: false, show_live_process: false },
+      sessions: [
+        {
+          id: sid,
+          runner_id: 'run_1',
+          depth: 0,
+          title: 'Chronological Live Order',
+          workspace_path: '/tmp/ws',
+          agent_profile_slug: 'main',
+          model_id: 'm1',
+          provider_id: 'p1',
+          thinking_effort: '',
+          permission_mode: 'interactive',
+          status: 'running',
+          latest_context_tokens: 0,
+          context_window_limit: 200000,
+          created_at: 1000,
+          updated_at: 2000,
+          last_active_at: 2000,
+        },
+      ],
+      streams: { [sid]: stream },
+    });
+
+    try {
+      render(<App />);
+
+      // Exactly one collapsed summary pill at the top
+      const pills = screen.getAllByTestId('turn-process-summary');
+      expect(pills).toHaveLength(1);
+      expect(pills[0].textContent).toContain('已完成 2 步');
+
+      // Earlier prose MUST appear BEFORE the newly streaming thinking disclosure in DOM order
+      const proseEl = screen.getByTestId('assistant-prose');
+      const thinkingEl = screen.getByTestId('thinking-disclosure');
+      expect(proseEl.compareDocumentPosition(thinkingEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(thinkingEl.textContent).toContain('Now explain how multi-instance sync works.');
+    } finally {
+      useNexStore.setState({ preferences: prevPrefs, streams: {}, sessions: [], activeSessionId: '' });
+    }
+  });
 });
