@@ -378,6 +378,8 @@ func (s *Server) handlePreferences(w http.ResponseWriter, r *http.Request) {
 		}
 		prefs.GoalVerifierProviderID = strings.TrimSpace(prefs.GoalVerifierProviderID)
 		prefs.GoalVerifierModelID = strings.TrimSpace(prefs.GoalVerifierModelID)
+		prefs.TitleProviderID = strings.TrimSpace(prefs.TitleProviderID)
+		prefs.TitleModelID = strings.TrimSpace(prefs.TitleModelID)
 		prefs.WebSearchBackend = normalizeWebSearchBackend(prefs.WebSearchBackend)
 		prefs.WebSearchSearxURL = strings.TrimSpace(prefs.WebSearchSearxURL)
 		prefs.WebSearchProviderID = strings.TrimSpace(prefs.WebSearchProviderID)
@@ -1401,6 +1403,9 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 	case "handoff":
 		s.handleSessionHandoff(w, r, sessID)
 		return
+	case "ai-rename":
+		s.handleSessionAIRename(w, r, sessID)
+		return
 	case "export-bundle":
 		if r.Method != http.MethodGet {
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -1455,6 +1460,7 @@ func (s *Server) handleSessionSubroutes(w http.ResponseWriter, r *http.Request) 
 			}
 			if patch.Title != nil && strings.TrimSpace(*patch.Title) != "" {
 				sess.Title = strings.TrimSpace(*patch.Title)
+				s.markSessionTitleFinalized(sessID)
 			}
 			if patch.PermissionMode != nil {
 				mode := strings.TrimSpace(*patch.PermissionMode)

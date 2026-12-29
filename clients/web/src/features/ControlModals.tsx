@@ -637,11 +637,13 @@ export interface PendingPlanApproval {
 
 export function InlinePlanApprovalCard({
   plan,
+  defaultApproveMode = 'interactive',
   onApprove,
   onRevise,
   onDismiss,
 }: {
   plan: PendingPlanApproval;
+  defaultApproveMode?: 'interactive' | 'full_access';
   onApprove: (mode: 'interactive' | 'full_access') => void;
   onRevise: (feedback: string) => void;
   onDismiss: () => void;
@@ -661,23 +663,28 @@ export function InlinePlanApprovalCard({
   const customInputRef = useRef<HTMLInputElement | null>(null);
   const rowBtnRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  const options = useMemo(
-    () => [
-      {
-        mode: 'interactive' as const,
-        testId: 'plan-option-interactive',
-        label: formatMsg(locale, 'planCard.approveInteractive'),
-        description: formatMsg(locale, 'planCard.approveInteractiveDesc'),
-      },
-      {
-        mode: 'full_access' as const,
-        testId: 'plan-option-full-access',
-        label: formatMsg(locale, 'planCard.approveFullAccess'),
-        description: formatMsg(locale, 'planCard.approveFullAccessDesc'),
-      },
-    ],
-    [locale],
-  );
+  const options = useMemo(() => {
+    const interactiveOpt = {
+      mode: 'interactive' as const,
+      testId: 'plan-option-interactive',
+      label: formatMsg(locale, 'planCard.approveInteractive'),
+      description: formatMsg(locale, 'planCard.approveInteractiveDesc'),
+    };
+    const fullAccessOpt = {
+      mode: 'full_access' as const,
+      testId: 'plan-option-full-access',
+      label: formatMsg(locale, 'planCard.approveFullAccess'),
+      description: formatMsg(
+        locale,
+        defaultApproveMode === 'full_access'
+          ? 'planCard.resumeFullAccessDesc'
+          : 'planCard.approveFullAccessDesc',
+      ),
+    };
+    return defaultApproveMode === 'full_access'
+      ? [fullAccessOpt, interactiveOpt]
+      : [interactiveOpt, fullAccessOpt];
+  }, [locale, defaultApproveMode]);
 
   const rowCount = options.length + 1;
   const customRowIdx = options.length;

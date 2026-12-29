@@ -174,7 +174,10 @@ type Server struct {
 	ptyToRunner      map[string]string
 	browserToRunner  map[string]string
 	computerToRunner map[string]string
-	planNotifiedSess map[string]bool
+	planNotifiedSess      map[string]bool
+	titleFinalizedSess    map[string]bool
+	titleInFlight         map[string]bool
+	titleProviderOverride func(ctx context.Context, reqProvID, reqModelID string) (ai.Provider, string, string, error)
 	pendingRPC       map[string]chan protocol.Envelope
 	teamTasks        map[string]*teamTaskRoute
 	teamChildIndex   map[string]string
@@ -435,6 +438,8 @@ func New(cfg Config) (*Server, error) {
 		browserToRunner:  make(map[string]string),
 		computerToRunner: make(map[string]string),
 		planNotifiedSess: make(map[string]bool),
+		titleFinalizedSess: make(map[string]bool),
+		titleInFlight:    make(map[string]bool),
 		pendingRPC:       make(map[string]chan protocol.Envelope),
 		teamTasks:        make(map[string]*teamTaskRoute),
 		teamChildIndex:   make(map[string]string),

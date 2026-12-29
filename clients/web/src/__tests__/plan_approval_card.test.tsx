@@ -240,4 +240,35 @@ describe('InlinePlanApprovalCard', () => {
     expect(sendSpy).toHaveBeenCalledWith('请补充回滚方案', undefined);
     expect(useNexStore.getState().permissionMode).toBe('plan');
   });
+
+  it('remembers full_access before entering plan mode and restores full_access as the default Submit action', () => {
+    seedPlanSession({
+      title: '恢复全权限计划',
+      plan_markdown: '1. 修改代码\n2. 跑通测试',
+    });
+    // Simulate session starting in full_access before switching into plan mode.
+    useNexStore.setState({
+      permissionMode: 'full_access',
+      defaultPermissionMode: 'interactive',
+      prePlanPermissionModes: {},
+      sessions: useNexStore.getState().sessions.map((s) => ({ ...s, permission_mode: 'full_access' })),
+    });
+    act(() => {
+      useNexStore.getState().setPermissionMode('plan');
+    });
+    expect(useNexStore.getState().prePlanPermissionModes.sess_plan_card).toBe('full_access');
+
+    render(<ConversationPane />);
+
+    const card = screen.getByTestId('inline-plan-approval-card');
+    expect(card.textContent).toContain('恢复「完全访问」模式执行');
+    // Option 1 (pre-selected) should be full_access, so clicking Submit restores full_access!
+    expect(screen.getByTestId('plan-option-full-access').getAttribute('aria-selected')).toBe('true');
+
+    act(() => {
+      fireEvent.click(screen.getByTestId('plan-submit-btn'));
+    });
+    expect(useNexStore.getState().permissionMode).toBe('full_access');
+    expect(useNexStore.getState().prePlanPermissionModes.sess_plan_card).toBeUndefined();
+  });
 });

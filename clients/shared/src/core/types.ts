@@ -191,6 +191,9 @@ export interface UserPreferences {
   memory_archive_retention_days?: number;
   memory_provider_id?: string;
   memory_model_id?: string;
+  title_auto_rename?: boolean;
+  title_provider_id?: string;
+  title_model_id?: string;
   browser_enabled?: boolean;
   browser_mode?: 'managed_cdp' | 'attach_cdp' | string;
   browser_headless?: boolean;

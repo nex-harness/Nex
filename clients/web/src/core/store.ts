@@ -759,6 +759,63 @@ function normalizePermissionMode(raw?: string | null): PermissionModeValue | und
   return undefined;
 }
 
+const PRE_PLAN_PERMISSION_MODES_KEY = 'nex.prePlanPermissionModes.v1';
+const MAX_PRE_PLAN_PERMISSION_MODES = 60;
+const PRE_PLAN_DRAFT_KEY = '__draft__';
+
+type PlanExitMode = 'interactive' | 'full_access';
+
+function readStoredPrePlanModes(): Record<string, PlanExitMode> {
+  try {
+    const raw = safeStorageGet(PRE_PLAN_PERMISSION_MODES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, PlanExitMode> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v === 'interactive' || v === 'full_access') out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function persistPrePlanModes(map: Record<string, PlanExitMode>): void {
+  safeStorageSet(PRE_PLAN_PERMISSION_MODES_KEY, JSON.stringify(map));
+}
+
+function recordPrePlanMode(
+  current: Record<string, PlanExitMode>,
+  key: string,
+  prevMode?: PermissionModeValue | null,
+): Record<string, PlanExitMode> {
+  if (!key || (prevMode !== 'interactive' && prevMode !== 'full_access')) return current;
+  if (current[key] === prevMode) return current;
+  const next: Record<string, PlanExitMode> = { ...current };
+  delete next[key];
+  next[key] = prevMode;
+  const keys = Object.keys(next);
+  let excess = keys.length - MAX_PRE_PLAN_PERMISSION_MODES;
+  for (const k of keys) {
+    if (excess <= 0) break;
+    if (k === key || k === PRE_PLAN_DRAFT_KEY) continue;
+    delete next[k];
+    excess--;
+  }
+  return next;
+}
+
+function clearPrePlanMode(
+  current: Record<string, PlanExitMode>,
+  key: string,
+): Record<string, PlanExitMode> {
+  if (!key || !Object.prototype.hasOwnProperty.call(current, key)) return current;
+  const next = { ...current };
+  delete next[key];
+  return next;
+}
+
 function readDraftPermissionMode(): PermissionModeValue {
   return normalizePermissionMode(safeStorageGet('nex.permissionMode')) || 'interactive';
 }
@@ -1419,6 +1476,8 @@ export interface AppState {
   permissionMode: 'full_access' | 'interactive' | 'read_only' | 'plan';
   /** Default mode applied to brand-new sessions (persisted in localStorage). */
   defaultPermissionMode: 'full_access' | 'interactive' | 'read_only' | 'plan';
+  /** Remembers each session's pre-plan execution mode so approving a plan restores it instead of always dropping to interactive. */
+  prePlanPermissionModes: Record<string, 'interactive' | 'full_access'>;
   /** Draft ACP permission mode id for new ACP conversations. */
   acpMode: string;
   activeSessionId: string;
@@ -1429,6 +1488,7 @@ export interface AppState {
   editingMessage: { sessionId: string; seq: number; originalText: string } | null;
   forkingSessionId: string;
   archivingSessionIds: Record<string, boolean>;
+  aiRenamingSessionIds: Record<string, boolean>;
 
   streams: Record<string, SessionStreamState>;
   followUpQueues: Record<string, QueuedFollowUp[]>;
@@ -1562,6 +1622,7 @@ export interface AppState {
   startNewSessionWithModel: (providerId: string, modelId: string) => void;
   togglePinRecentModel: (providerId: string, modelId: string) => void;
   renameSession: (sessionId: string, newTitle: string) => Promise<void>;
+  aiRenameSession: (sessionId: string) => Promise<{ title?: string; error?: string }>;
   detachSession: (sessionId: string) => Promise<SessionRecord | null>;
   renameRunner: (runnerId: string, name: string) => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
@@ -1804,6 +1865,7 @@ const DEFAULT_PREFS: UserPreferences = {
   show_live_process: false,
   auto_archive_after_days: 30,
   memory_auto_extract: true,
+  title_auto_rename: true,
   memory_auto_dream: true,
   notify_enabled: true,
   notify_on_complete: true,
@@ -2010,6 +2072,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     return 'interactive';
   })(),
   defaultPermissionMode: readDraftPermissionMode(),
+  prePlanPermissionModes: readStoredPrePlanModes(),
   acpMode: safeStorageGet(DRAFT_ACP_MODE_STORAGE_KEY) || '',
   activeSessionId: '',
   composerText: readPersistedComposerDraft(''),
@@ -2019,6 +2082,7 @@ export const useNexStore = create<AppState>((set, get) => ({
   editingMessage: null,
   forkingSessionId: '',
   archivingSessionIds: {},
+  aiRenamingSessionIds: {},
 
   streams: {},
   followUpQueues: readPersistedFollowUpQueues(),
@@ -2628,13 +2692,30 @@ export const useNexStore = create<AppState>((set, get) => ({
     const cur = get();
     if (!cur.activeSessionId) {
       safeStorageSet('nex.permissionMode', mode);
-      set({ permissionMode: mode, defaultPermissionMode: mode });
+      let nextPrePlan = cur.prePlanPermissionModes;
+      if (mode === 'plan') {
+        nextPrePlan = recordPrePlanMode(nextPrePlan, PRE_PLAN_DRAFT_KEY, cur.permissionMode);
+      } else {
+        nextPrePlan = clearPrePlanMode(nextPrePlan, PRE_PLAN_DRAFT_KEY);
+      }
+      if (nextPrePlan !== cur.prePlanPermissionModes) persistPrePlanModes(nextPrePlan);
+      set({ permissionMode: mode, defaultPermissionMode: mode, prePlanPermissionModes: nextPrePlan });
       return;
     }
     const sid = cur.activeSessionId;
     const hasSession = cur.sessions.some((sess) => sess.id === sid);
+    let nextPrePlan = cur.prePlanPermissionModes;
+    if (mode === 'plan') {
+      const prevMode =
+        normalizePermissionMode(cur.sessions.find((sess) => sess.id === sid)?.permission_mode) || cur.permissionMode;
+      nextPrePlan = recordPrePlanMode(nextPrePlan, sid, prevMode);
+    } else {
+      nextPrePlan = clearPrePlanMode(nextPrePlan, sid);
+    }
+    if (nextPrePlan !== cur.prePlanPermissionModes) persistPrePlanModes(nextPrePlan);
     set((s) => ({
       permissionMode: mode,
+      prePlanPermissionModes: nextPrePlan,
       sessions: hasSession
         ? s.sessions.map((sess) => (sess.id === sid ? { ...sess, permission_mode: mode } : sess))
         : s.sessions,
@@ -3520,6 +3601,7 @@ export const useNexStore = create<AppState>((set, get) => ({
           let nextChildSessions = state.childSessionsByParent;
           let nextUnread = state.unreadSessionIds;
           let nextPermissionMode = state.permissionMode;
+          let nextPrePlanModes = state.prePlanPermissionModes;
 
           const ensureChildSessionMap = () => {
             if (nextChildSessions === state.childSessionsByParent) {
@@ -3584,6 +3666,14 @@ export const useNexStore = create<AppState>((set, get) => ({
                   (raw.payload as { permission_mode?: string } | undefined)?.permission_mode,
                 );
                 if (mode) {
+                  if (mode === 'plan') {
+                    const prevSessMode =
+                      normalizePermissionMode(nextSessions.find((s) => s.id === sid)?.permission_mode) ||
+                      (sid === state.activeSessionId ? nextPermissionMode : undefined);
+                    nextPrePlanModes = recordPrePlanMode(nextPrePlanModes, sid, prevSessMode);
+                  } else {
+                    nextPrePlanModes = clearPrePlanMode(nextPrePlanModes, sid);
+                  }
                   nextSessions = nextSessions.map((s) => (s.id === sid ? { ...s, permission_mode: mode } : s));
                   if (sid === state.activeSessionId) nextPermissionMode = mode;
                 }
@@ -3635,6 +3725,9 @@ export const useNexStore = create<AppState>((set, get) => ({
           if (nextUnread !== state.unreadSessionIds) {
             persistUnreadSessions(nextUnread);
           }
+          if (nextPrePlanModes !== state.prePlanPermissionModes) {
+            persistPrePlanModes(nextPrePlanModes);
+          }
           return {
             streams: pruneSessionStreams(
               nextStreams,
@@ -3648,6 +3741,7 @@ export const useNexStore = create<AppState>((set, get) => ({
               : {}),
             ...(nextUnread !== state.unreadSessionIds ? { unreadSessionIds: nextUnread } : {}),
             ...(nextPermissionMode !== state.permissionMode ? { permissionMode: nextPermissionMode } : {}),
+            ...(nextPrePlanModes !== state.prePlanPermissionModes ? { prePlanPermissionModes: nextPrePlanModes } : {}),
           };
         });
 
@@ -4926,6 +5020,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         editingMessage: null,
   forkingSessionId: '',
   archivingSessionIds: {},
+  aiRenamingSessionIds: {},
         selectedRunnerId: nextRunnerId,
         selectedWorkspacePath: canonicalNextWorkspace,
         draftWorktreeMode: 'local',
@@ -4985,6 +5080,51 @@ export const useNexStore = create<AppState>((set, get) => ({
       }
       return { sessions: nextSessions, childSessionsByParent: nextChildren };
     });
+  },
+
+  aiRenameSession: async (sessionId) => {
+    const sid = (sessionId || '').trim();
+    if (!sid) return { error: 'session id is required' };
+    if (get().aiRenamingSessionIds[sid]) return {};
+    set((s) => ({
+      aiRenamingSessionIds: { ...s.aiRenamingSessionIds, [sid]: true },
+    }));
+    try {
+      const res = await apiFetch<{ session_id?: string; title?: string }>(
+        `/api/v1/sessions/${encodeURIComponent(sid)}/ai-rename`,
+        { method: 'POST', body: JSON.stringify({}) },
+      );
+      const nextTitle = (res?.title || '').trim();
+      if (nextTitle) {
+        set((s) => {
+          const nextSessions = s.sessions.map((it) => (it.id === sid ? { ...it, title: nextTitle } : it));
+          let nextChildren = s.childSessionsByParent;
+          for (const [pid, list] of Object.entries(s.childSessionsByParent)) {
+            if (list.some((it) => it.id === sid)) {
+              if (nextChildren === s.childSessionsByParent) nextChildren = { ...s.childSessionsByParent };
+              nextChildren[pid] = list.map((it) => (it.id === sid ? { ...it, title: nextTitle } : it));
+            }
+          }
+          return { sessions: nextSessions, childSessionsByParent: nextChildren };
+        });
+      }
+      return { title: nextTitle || undefined };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().pushNotificationToast({
+        kind: 'task_completed',
+        sessionId: sid,
+        title: formatMsg(get().locale, 'taskList.aiRenameFailed'),
+        body: msg,
+      });
+      return { error: msg };
+    } finally {
+      set((s) => {
+        const next = { ...s.aiRenamingSessionIds };
+        delete next[sid];
+        return { aiRenamingSessionIds: next };
+      });
+    }
   },
 
   detachSession: async (sessionId) => {
@@ -5386,6 +5526,16 @@ export const useNexStore = create<AppState>((set, get) => ({
         updated_at: nowMs,
         last_active_at: nowMs,
       };
+      let nextPrePlanDraft = s.prePlanPermissionModes;
+      if (effectivePermMode === 'plan') {
+        const prevDraftMode =
+          s.permissionMode === 'full_access' || s.permissionMode === 'interactive'
+            ? s.permissionMode
+            : s.prePlanPermissionModes[PRE_PLAN_DRAFT_KEY] ||
+              (s.defaultPermissionMode === 'full_access' ? 'full_access' : undefined);
+        nextPrePlanDraft = recordPrePlanMode(nextPrePlanDraft, sessionId, prevDraftMode);
+        if (nextPrePlanDraft !== s.prePlanPermissionModes) persistPrePlanModes(nextPrePlanDraft);
+      }
       set((prev) => {
         const nextEfforts = { ...prev.sessionEfforts, [sessionId]: s.thinkingEffort };
         persistSessionEfforts(nextEfforts);
@@ -5404,6 +5554,7 @@ export const useNexStore = create<AppState>((set, get) => ({
           draftWorktreeBaseRef: '',
           draftWorktreeCarryDirty: false,
           permissionMode: effectivePermMode,
+          ...(nextPrePlanDraft !== s.prePlanPermissionModes ? { prePlanPermissionModes: nextPrePlanDraft } : {}),
           acpMode: effectiveAcpMode || s.acpMode,
           draftProviderId: activeModel.provider_id,
           draftModelId: activeModel.id,
@@ -5439,6 +5590,15 @@ export const useNexStore = create<AppState>((set, get) => ({
           body: JSON.stringify(nextPrefsExisting),
         }).catch(() => {});
       }
+      let nextPrePlanExisting = s.prePlanPermissionModes;
+      if (effectivePermMode === 'plan' && s.permissionMode !== 'plan') {
+        const prevExistingMode =
+          normalizePermissionMode(existingSess?.permission_mode) || s.permissionMode;
+        nextPrePlanExisting = recordPrePlanMode(nextPrePlanExisting, sessionId, prevExistingMode);
+      } else if (isApprovePlan || effectivePermMode !== 'plan') {
+        nextPrePlanExisting = clearPrePlanMode(nextPrePlanExisting, sessionId);
+      }
+      if (nextPrePlanExisting !== s.prePlanPermissionModes) persistPrePlanModes(nextPrePlanExisting);
       set((prev) => {
         let nextUnread = prev.unreadSessionIds;
         if (prev.unreadSessionIds[sessionId]) {
@@ -5450,6 +5610,9 @@ export const useNexStore = create<AppState>((set, get) => ({
         persistSessionEfforts(nextEfforts);
         return {
           permissionMode: effectivePermMode,
+          ...(nextPrePlanExisting !== s.prePlanPermissionModes
+            ? { prePlanPermissionModes: nextPrePlanExisting }
+            : {}),
           acpMode: effectiveAcpMode || prev.acpMode,
           recentModels: nextRecentExisting,
           preferences: nextPrefsExisting,

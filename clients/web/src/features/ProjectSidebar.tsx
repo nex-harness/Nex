@@ -17,6 +17,7 @@ import {
   FolderOpen,
   GitBranch,
   ListTodo,
+  LoaderCircle,
   MessageSquare,
   PanelLeftClose,
   Pencil,

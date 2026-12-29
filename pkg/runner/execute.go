@@ -1187,7 +1187,9 @@ func (n *Node) ExecutePrompt(
 		if reply != nil {
 			assistantSummary = reply.PlainText()
 		}
-		if len(history) == 0 && len([]rune(strings.TrimSpace(p.Text))) > 16 {
+		// When online, the Central Server owns AI session title generation (honoring user
+		// preferences, dedicated lightweight title model, and ACP sessions uniformly).
+		if !n.IsOnline() && len(history) == 0 && len([]rune(strings.TrimSpace(p.Text))) > 16 {
 			go n.generateSessionTitleAsync(sessRec.ID, prov, modelID, p.Text, assistantSummary)
 		}
 		go n.extractMemoriesAsync(sessRec.ID, workDir, p.Text, assistantSummary, provID, modelID)

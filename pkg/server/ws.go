@@ -681,6 +681,9 @@ func (s *Server) ingestRunnerSessionEvent(ctx context.Context, rc *runnerConn, e
 		s.maybeBubbleChildInteraction(ctx, rc.id, savedEv)
 	}
 	s.maybeEmitSessionNotification(ctx, rc.id, savedEv)
+	if savedEv.EventType == "agent_end" {
+		s.maybeAutoRenameSessionAsync(savedEv.SessionID, rc.id)
+	}
 }
 
 // bubbleChildSessionMeta forwards a lightweight child-session metadata snapshot to clients

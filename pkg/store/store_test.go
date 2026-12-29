@@ -54,6 +54,9 @@ func TestStoreBlobsRegistriesArchiveAndStats(t *testing.T) {
 		{ProviderID: "mp", ModelID: "deepseek-chat", LastUsedAt: 2000, Pinned: true},
 		{ProviderID: "acp:agy", ModelID: "gemini-neon", LastUsedAt: 3000},
 	}
+	prefs.TitleAutoRename = false
+	prefs.TitleProviderID = "mp"
+	prefs.TitleModelID = "deepseek-chat"
 	if err := st.SaveUserPreferences(ctx, prefs); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +74,8 @@ func TestStoreBlobsRegistriesArchiveAndStats(t *testing.T) {
 		gotPrefs.DraftModelsByScope["runner::run_linux"] != "openai::gpt-5-codex" ||
 		len(gotPrefs.RecentModels) != 2 ||
 		gotPrefs.RecentModels[0].ProviderID != "mp" || gotPrefs.RecentModels[0].ModelID != "deepseek-chat" || !gotPrefs.RecentModels[0].Pinned ||
-		gotPrefs.RecentModels[1].ProviderID != "acp:agy" || gotPrefs.RecentModels[1].ModelID != "gemini-neon" {
+		gotPrefs.RecentModels[1].ProviderID != "acp:agy" || gotPrefs.RecentModels[1].ModelID != "gemini-neon" ||
+		gotPrefs.TitleAutoRename != false || gotPrefs.TitleProviderID != "mp" || gotPrefs.TitleModelID != "deepseek-chat" {
 		t.Fatalf("prefs mismatch: %+v err=%v", gotPrefs, err)
 	}
 

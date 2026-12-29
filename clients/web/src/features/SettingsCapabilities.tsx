@@ -373,9 +373,15 @@ export function AgentsSettingsSection({ onFlash }: { onFlash: (msg: string) => v
   };
 
   const enabledProviderIds = new Set(providers.filter((p) => p.enabled).map((p) => p.id));
+  const providerNameById = new Map(providers.map((p) => [p.id, p.name || p.id]));
   const selectableGoalVerifierModels = models.filter(
     (m) => enabledProviderIds.size === 0 || enabledProviderIds.has(m.provider_id),
   );
+  const titleAutoRename = preferences.title_auto_rename !== false;
+  const titleModelValue =
+    preferences.title_provider_id && preferences.title_model_id
+      ? `${preferences.title_provider_id}::${preferences.title_model_id}`
+      : '';
   const chatMaxTurns = preferences.chat_max_turns ?? 0;
   const subagentMaxTurns = preferences.subagent_max_turns ?? 40;
   const cronMaxTurns = preferences.cron_max_turns ?? 40;
@@ -610,6 +616,53 @@ export function AgentsSettingsSection({ onFlash }: { onFlash: (msg: string) => v
               {formatMsg(locale, 'common.edit')}
             </button>
           </div>
+        </SettingsGroupCard>
+      </div>
+
+      <div className="space-y-3" data-testid="settings-session-title-section">
+        <SectionHeading
+          title={formatMsg(locale, 'settings.sessionTitle.title')}
+          description={formatMsg(locale, 'settings.sessionTitle.desc')}
+        />
+        <SettingsGroupCard>
+          <SettingsRow
+            label={formatMsg(locale, 'settings.sessionTitle.autoRename')}
+            description={formatMsg(locale, 'settings.sessionTitle.autoRenameDesc')}
+          >
+            <Toggle
+              testId="settings-title-auto-rename-toggle"
+              checked={titleAutoRename}
+              label={formatMsg(locale, 'settings.sessionTitle.autoRename')}
+              onChange={(next) => void savePreferences({ title_auto_rename: next })}
+            />
+          </SettingsRow>
+
+          <SettingsRow
+            label={formatMsg(locale, 'settings.sessionTitle.model')}
+            description={formatMsg(locale, 'settings.sessionTitle.modelDesc')}
+          >
+            <select
+              data-testid="settings-title-model-select"
+              value={titleModelValue}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (!val) {
+                  void savePreferences({ title_provider_id: '', title_model_id: '' });
+                } else {
+                  const [pid, mid] = val.split('::');
+                  void savePreferences({ title_provider_id: pid, title_model_id: mid });
+                }
+              }}
+              className={settingsSelectClass}
+            >
+              <option value="">{formatMsg(locale, 'settings.sessionTitle.modelAuto')}</option>
+              {selectableGoalVerifierModels.map((m) => (
+                <option key={`${m.provider_id}::${m.id}`} value={`${m.provider_id}::${m.id}`}>
+                  {m.display_name || m.id} ({providerNameById.get(m.provider_id) || m.provider_id})
+                </option>
+              ))}
+            </select>
+          </SettingsRow>
         </SettingsGroupCard>
       </div>
 

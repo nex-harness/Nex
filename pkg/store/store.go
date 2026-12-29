@@ -407,6 +407,9 @@ type UserPreferences struct {
 	MemoryArchiveRetentionDays   int                         `json:"memory_archive_retention_days"`           // Days to retain archived memories before tombstone GC (0 = forever)
 	MemoryProviderID             string                      `json:"memory_provider_id"`                      // Optional dedicated provider for extract/dream
 	MemoryModelID                string                      `json:"memory_model_id"`                         // Optional dedicated fast model for extract/dream
+	TitleAutoRename              bool                        `json:"title_auto_rename"`                       // Auto-generate concise session titles after first turn
+	TitleProviderID              string                      `json:"title_provider_id,omitempty"`             // Optional dedicated provider for AI session title generation
+	TitleModelID                 string                      `json:"title_model_id,omitempty"`                // Optional dedicated lightweight model for AI session title generation
 	BrowserEnabled               bool                        `json:"browser_enabled"`                         // Enable Browser Use capability
 	BrowserMode                  string                      `json:"browser_mode"`                            // "managed_cdp" | "attach_cdp"
 	BrowserHeadless              bool                        `json:"browser_headless"`                        // Launch Chromium headless (default true)
@@ -514,6 +517,9 @@ func DefaultUserPreferences() UserPreferences {
 		MemoryArchiveRetentionDays:   60,
 		MemoryProviderID:             "",
 		MemoryModelID:                "",
+		TitleAutoRename:              true,
+		TitleProviderID:              "",
+		TitleModelID:                 "",
 		BrowserEnabled:               true,
 		BrowserMode:                  "managed_cdp",
 		BrowserHeadless:              true,

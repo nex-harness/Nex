@@ -5516,6 +5516,8 @@ export function ConversationPane() {
   const selectedModelId = useNexStore((s) => s.selectedModelId);
   const thinkingEffort = useNexStore((s) => s.thinkingEffort);
   const permissionMode = useNexStore((s) => s.permissionMode);
+  const defaultPermissionMode = useNexStore((s) => s.defaultPermissionMode);
+  const prePlanPermissionModes = useNexStore((s) => s.prePlanPermissionModes);
   const activeSessionId = useNexStore((s) => s.activeSessionId);
   const composerText = useNexStore((s) => s.composerText);
   const pinnedSessionIds = useNexStore((s) => s.pinnedSessionIds);
@@ -5535,6 +5537,8 @@ export function ConversationPane() {
   const abortActiveSession = useNexStore((s) => s.abortActiveSession);
   const togglePinSession = useNexStore((s) => s.togglePinSession);
   const renameSession = useNexStore((s) => s.renameSession);
+  const aiRenameSession = useNexStore((s) => s.aiRenameSession);
+  const aiRenamingSessionIds = useNexStore((s) => s.aiRenamingSessionIds);
   const archiveSession = useNexStore((s) => s.archiveSession);
   const exportSessionMarkdown = useNexStore((s) => s.exportSessionMarkdown);
   const exportSessionBundle = useNexStore((s) => s.exportSessionBundle);
@@ -5564,6 +5568,11 @@ export function ConversationPane() {
     [activeSessionId, currentStream, permissionMode],
   );
   const planApprovalDismissed = Boolean(pendingPlanApproval && dismissedPlanKey === pendingPlanApproval.key);
+  const prePlanMode = activeSessionId ? prePlanPermissionModes[activeSessionId] : undefined;
+  const defaultPlanApproveMode: 'interactive' | 'full_access' =
+    prePlanMode === 'full_access' || (!prePlanMode && defaultPermissionMode === 'full_access')
+      ? 'full_access'
+      : 'interactive';
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const scrollViewportRef = useRef<HTMLDivElement | null>(null);
@@ -6355,7 +6364,11 @@ export function ConversationPane() {
                 }}
                 className="flex size-7 shrink-0 items-center justify-center rounded-lg text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
               >
-                <Ellipsis className="size-4" />
+                {activeSessionId && aiRenamingSessionIds[activeSessionId] ? (
+                  <LoaderCircle className="size-3.5 animate-spin text-accent" />
+                ) : (
+                  <Ellipsis className="size-4" />
+                )}
               </button>
 
               {headerMenu === 'session' && (
@@ -6386,6 +6399,31 @@ export function ConversationPane() {
                       >
                         <Pencil className="size-3.5 shrink-0 text-foreground-subtle" />
                         <span>{formatMsg(locale, 'taskList.rename')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="ai-rename-session-btn"
+                        disabled={!activeSessionId || Boolean(aiRenamingSessionIds[activeSessionId])}
+                        onClick={() => {
+                          if (!activeSessionId) return;
+                          setHeaderMenu(null);
+                          void aiRenameSession(activeSessionId);
+                        }}
+                        className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-ui-sm text-foreground hover:bg-menu-hover disabled:opacity-50"
+                      >
+                        {activeSessionId && aiRenamingSessionIds[activeSessionId] ? (
+                          <LoaderCircle className="size-3.5 shrink-0 animate-spin text-foreground-subtle" />
+                        ) : (
+                          <Sparkles className="size-3.5 shrink-0 text-foreground-subtle" />
+                        )}
+                        <span>
+                          {formatMsg(
+                            locale,
+                            activeSessionId && aiRenamingSessionIds[activeSessionId]
+                              ? 'taskList.aiRenaming'
+                              : 'taskList.aiRename',
+                          )}
+                        </span>
                       </button>
                       <button
                         type="button"
@@ -6913,6 +6951,7 @@ export function ConversationPane() {
             <InlinePlanApprovalCard
               key={pendingPlanApproval.key}
               plan={pendingPlanApproval}
+              defaultApproveMode={defaultPlanApproveMode}
               onApprove={(targetMode) => {
                 setDismissedPlanKey('');
                 handleSendPromptOrSteer(
