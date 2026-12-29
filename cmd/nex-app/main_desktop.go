@@ -39,6 +39,8 @@ func main() {
 	openWindow := flag.Bool("open", true, "Launch native mygo desktop window (false runs headless all-in-one daemon)")
 	serverURL := flag.String("server", "", "Connect to an explicit remote nex-server URL (http:// or https://)")
 	forceLocal := flag.Bool("local", false, "Start in Local All-in-One mode")
+	debugMode := flag.Bool("debug", false, "Enable localhost Desktop Debug Bridge (or set NEX_DEBUG=1)")
+	debugAddr := flag.String("debug-addr", "", "Loopback listen address for Desktop Debug Bridge (default 127.0.0.1:0)")
 	flag.Parse()
 
 	if !*openWindow && os.Getenv("MYGO_GENERATE") == "" {
@@ -67,6 +69,8 @@ func main() {
 		LocalAddr:    "",
 		ServerURL:    *serverURL,
 		ForceLocal:   *forceLocal,
+		DebugMode:    *debugMode,
+		DebugAddr:    *debugAddr,
 	}); err != nil {
 		log.Fatalf("nex-app exited with error: %v", err)
 	}

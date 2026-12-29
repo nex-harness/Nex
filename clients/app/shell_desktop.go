@@ -5,6 +5,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,6 +28,13 @@ type DesktopRunOptions struct {
 	LocalAddr    string
 	ServerURL    string
 	ForceLocal   bool
+	DebugMode    bool
+	DebugAddr    string
+}
+
+func envTruthy(key string) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	return v == "1" || v == "true" || v == "yes" || v == "on"
 }
 
 // RunDesktop launches the cross-platform mygo Desktop application (macOS, Linux, Windows).
@@ -34,14 +43,22 @@ func RunDesktop(opts DesktopRunOptions) error {
 
 	generating := os.Getenv("MYGO_GENERATE") != ""
 	var (
-		mu      sync.Mutex
-		mainWin *mygo.Window
+		mu        sync.Mutex
+		mainWin   *mygo.Window
+		dbgBridge *DesktopDebugBridge
 	)
 
 	getOrCreateWindow := func() *mygo.Window {
 		mu.Lock()
 		defer mu.Unlock()
 		if mainWin == nil || mainWin.IsDestroyed() {
+			pageOpts := mygo.PageOptions{
+				DevTools: mygo.DevToolsEnabled,
+			}
+			if dbgBridge != nil && dbgBridge.IsRunning() {
+				pageOpts.PreloadScript = dbgBridge.PreloadScript()
+				pageOpts.PreloadAllFrames = true
+			}
 			winOpts := mygo.WindowOptions{
 				Title:           "Nex",
 				Width:           1320,
@@ -50,6 +67,7 @@ func RunDesktop(opts DesktopRunOptions) error {
 				MinHeight:       520,
 				BackgroundColor: "light-dark(#f8f8f8, #161616)",
 				URL:             "/",
+				Page:            pageOpts,
 			}
 			if runtime.GOOS == "darwin" {
 				winOpts.TitleBarStyle = mygo.TitleBarHidden
@@ -63,6 +81,17 @@ func RunDesktop(opts DesktopRunOptions) error {
 		mainWin.Show()
 		mainWin.Focus()
 		return mainWin
+	}
+
+	recreateMainWindow := func() {
+		mu.Lock()
+		old := mainWin
+		mainWin = nil
+		mu.Unlock()
+		if old != nil && !old.IsDestroyed() {
+			old.Close()
+		}
+		getOrCreateWindow()
 	}
 
 	if !generating {
@@ -94,6 +123,33 @@ func RunDesktop(opts DesktopRunOptions) error {
 		WorkspaceDir: opts.WorkspaceDir,
 		LocalAddr:    localAddr,
 	})
+
+	debugAddr := strings.TrimSpace(opts.DebugAddr)
+	if debugAddr == "" {
+		debugAddr = strings.TrimSpace(os.Getenv("NEX_DEBUG_ADDR"))
+	}
+	debugEnabledAtStart := opts.DebugMode || envTruthy("NEX_DEBUG") || envTruthy("NEX_DEVTOOLS") || svc.debugModeEnabled()
+
+	dbgBridge = NewDesktopDebugBridge(dataDir, svc, func() debugPageDriver {
+		mu.Lock()
+		w := mainWin
+		mu.Unlock()
+		if w == nil || w.IsDestroyed() {
+			return nil
+		}
+		p := w.Page()
+		if p == nil {
+			return nil
+		}
+		return &mygoPageDriver{page: p}
+	})
+	if !generating && debugEnabledAtStart {
+		if info, err := dbgBridge.Start(debugAddr); err != nil {
+			log.Printf("nex-app debug bridge failed to start: %v", err)
+		} else {
+			log.Printf("nex-app debug bridge ready at %s (info: %s)", info.URL, info.InfoFile)
+		}
+	}
 
 	if !generating {
 		if opts.ServerURL != "" {
@@ -143,12 +199,70 @@ func RunDesktop(opts DesktopRunOptions) error {
 	})
 
 	mygo.App.OnQuit(func() {
+		if dbgBridge != nil {
+			dbgBridge.Stop()
+		}
 		svc.closeHost()
 	})
 
 	mygo.App.WhenReady(func() {
 		svc.setAppReady(true)
 		svc.ensureStartupConnected(context.Background())
+
+		var debugCopyItem *mygo.MenuItem
+		var debugToggleItem *mygo.MenuItem
+		syncDebugMenuItems := func() {
+			info := dbgBridge.Info()
+			running := info != nil
+			if debugToggleItem != nil {
+				debugToggleItem.SetChecked(running)
+				if running {
+					debugToggleItem.SetSubtitle(info.Addr)
+				} else {
+					debugToggleItem.SetSubtitle("Off")
+				}
+			}
+			if debugCopyItem != nil {
+				debugCopyItem.SetEnabled(running)
+			}
+		}
+
+		debugToggleItem = &mygo.MenuItem{
+			ID:      "nex-debug-bridge-toggle",
+			Label:   "Debug Bridge (Localhost)",
+			Type:    mygo.MenuItemCheckbox,
+			Checked: dbgBridge.IsRunning(),
+			Click: func(item *mygo.MenuItem, _ *mygo.Window) {
+				want := item.IsChecked()
+				if want {
+					if _, err := dbgBridge.Start(debugAddr); err != nil {
+						log.Printf("nex-app debug bridge start failed: %v", err)
+						item.SetChecked(false)
+						return
+					}
+					_ = svc.setDebugMode(true)
+					syncDebugMenuItems()
+					recreateMainWindow()
+				} else {
+					dbgBridge.Stop()
+					_ = svc.setDebugMode(false)
+					syncDebugMenuItems()
+				}
+			},
+		}
+		debugCopyItem = &mygo.MenuItem{
+			ID:       "nex-debug-bridge-copy",
+			Label:    "Copy Debug Bridge Info",
+			Disabled: !dbgBridge.IsRunning(),
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				info := dbgBridge.Info()
+				if info == nil {
+					return
+				}
+				raw, _ := json.MarshalIndent(info, "", "  ")
+				mygo.Clipboard.WriteText(string(raw))
+			},
+		}
 
 		mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 			{Label: "Nex", Submenu: []*mygo.MenuItem{
@@ -182,9 +296,23 @@ func RunDesktop(opts DesktopRunOptions) error {
 				{Role: mygo.RoleClose},
 			}},
 			{Role: mygo.RoleEditMenu},
-			{Role: mygo.RoleViewMenu},
+			{Label: "View", Submenu: []*mygo.MenuItem{
+				{Role: mygo.RoleReload},
+				{Role: mygo.RoleForceReload},
+				{Role: mygo.RoleToggleDevTools},
+				mygo.Separator(),
+				debugToggleItem,
+				debugCopyItem,
+				mygo.Separator(),
+				{Role: mygo.RoleResetZoom},
+				{Role: mygo.RoleZoomIn},
+				{Role: mygo.RoleZoomOut},
+				mygo.Separator(),
+				{Role: mygo.RoleToggleFullScreen},
+			}},
 			{Role: mygo.RoleWindowMenu},
 		}))
+		syncDebugMenuItems()
 
 		if _, err := mygo.NewTray(mygo.TrayOptions{
 			Icon:           desktopTrayIcon(),

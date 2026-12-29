@@ -89,6 +89,7 @@ type persistedHostConfig struct {
 	ActiveNodeID   string                     `json:"active_node_id,omitempty"`
 	PairedHosts    []remote.PairedHostProfile `json:"paired_hosts,omitempty"`
 	RecentServers  []string                   `json:"recent_servers,omitempty"`
+	DebugMode      bool                       `json:"debug_mode,omitempty"`
 }
 
 const maxRecentServers = 8
@@ -228,6 +229,19 @@ func (h *HostService) startupMode() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.cfg.ConnectionMode
+}
+
+func (h *HostService) debugModeEnabled() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.cfg.DebugMode
+}
+
+func (h *HostService) setDebugMode(enabled bool) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.cfg.DebugMode = enabled
+	return h.saveConfigLocked()
 }
 
 // ensureStartupConnected boots the embedded local mode or auto-connects the active paired remote host.
