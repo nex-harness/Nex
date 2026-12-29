@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.3] - 2026-12-29
+
+### Fixed
+- **Workspace-Override MCP Enablement When Globally Disabled**: removed premature `!rec.Enabled` / `!srv.Enabled` skips in `HasExposureServers`, `HydrateLocalExposure`, and `hasCodemodeExposureServers` so MCP servers disabled globally but explicitly enabled via `WorkspaceOverrides` stay visible and hydrated in those workspaces (while remaining hidden in other and empty workspaces) across `codemode`, `direct`, and `deferred` exposure modes (`pkg/harness/codemode/direct_tools.go`, `pkg/harness/codemode/direct_tools_test.go`, `pkg/runner/execute.go`).
+- **Sidebar Conversation Title Weight**: used a consistent regular font weight for sidebar conversation titles (`clients/web/src/features/ProjectSidebar.tsx`).
+
 ## [0.16.2] - 2026-12-29
 
 ### Fixed
