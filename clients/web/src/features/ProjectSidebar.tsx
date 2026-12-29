@@ -63,17 +63,14 @@ function projectLeaf(workspacePath: string, fallback: string): string {
 }
 
 function sessionRowStyle(active: boolean, indicator: SessionIndicatorState) {
-  const titleWeight = active
-    ? 'font-semibold dark:font-medium'
-    : indicator === 'idle' ? 'font-[450] dark:font-normal' : '';
   const rowSurfaceClass = active
-    ? 'bg-accent/[0.12] text-foreground dark:bg-accent-soft dark:font-medium'
+    ? 'bg-accent/[0.12] text-foreground dark:bg-accent-soft'
     : indicator === 'awaiting'
       ? 'bg-warning-surface/55 text-foreground hover:bg-warning-surface/80'
       : indicator === 'unread'
-      ? 'font-medium text-foreground hover:bg-hover'
-      : 'text-foreground-subtle hover:bg-hover hover:text-foreground';
-  return { rowSurfaceClass, titleWeight };
+        ? 'text-foreground hover:bg-hover'
+        : 'text-foreground-subtle hover:bg-hover hover:text-foreground';
+  return { rowSurfaceClass, titleWeight: 'font-normal' };
 }
 
 const TASKS_PER_PROJECT = 8;
@@ -1208,7 +1205,7 @@ export function ProjectSidebar({ railOnly = false }: { railOnly?: boolean } = {}
                         onClick={() => handleSelectSession(child.id)}
                         className={`group flex min-h-8 cursor-pointer items-center justify-between gap-1.5 rounded-lg px-2 py-1 transition-colors ${
                           childActive
-                            ? 'bg-selected font-medium text-foreground'
+                            ? 'bg-selected text-foreground'
                             : 'text-foreground-subtle hover:bg-hover hover:text-foreground'
                         }`}
                       >
