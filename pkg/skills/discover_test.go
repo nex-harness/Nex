@@ -161,15 +161,30 @@ func TestDiscoverBuiltinHookCreatorSkill(t *testing.T) {
 		IncludeContent: true,
 	})
 
-	var hc *DiscoveredSkill
+	var hc, pc *DiscoveredSkill
 	for i := range found {
-		if found[i].Name == "hook-creator" {
+		switch found[i].Name {
+		case "hook-creator":
 			hc = &found[i]
-			break
+		case "plugin-creator":
+			pc = &found[i]
 		}
 	}
 	if hc == nil {
 		t.Fatalf("expected built-in hook-creator skill to be discovered, got %+v", found)
+	}
+	if pc == nil {
+		t.Fatalf("expected built-in plugin-creator skill to be discovered, got %+v", found)
+	}
+	if pc.Scope != "builtin" || pc.SourceKind != "builtin" || !pc.WorkspaceEnabled || !pc.GlobalEnabled {
+		t.Fatalf("unexpected builtin plugin-creator skill metadata: %+v", pc)
+	}
+	wantPluginPath := filepath.Join(dataDir, "builtin-skills", "plugin-creator", "SKILL.md")
+	if pc.FilePath != wantPluginPath {
+		t.Fatalf("expected plugin-creator materialized path %q, got %q", wantPluginPath, pc.FilePath)
+	}
+	if rawPC, rErr := os.ReadFile(wantPluginPath); rErr != nil || len(rawPC) == 0 {
+		t.Fatalf("expected plugin-creator SKILL.md to be readable, err=%v len=%d", rErr, len(rawPC))
 	}
 	if hc.Scope != "builtin" || hc.SourceKind != "builtin" {
 		t.Fatalf("unexpected builtin scope/sourceKind: %+v", hc)
