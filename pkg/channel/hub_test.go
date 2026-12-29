@@ -641,3 +641,115 @@ func TestChannelDynamicPolicyDefaultInheritanceAndChatOverrides(t *testing.T) {
 		t.Fatalf("prompt 3 override/inherit mismatch: %+v", p3)
 	}
 }
+
+func TestChannelApprovalScopeAndWarning(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	_ = st.UpsertRunner(ctx, store.RunnerRecord{
+		ID:               "runner-1",
+		Name:             "Local Dev",
+		Status:           "online",
+		WorkspaceDefault: "/repo/demo",
+	})
+
+	var sentMu sync.Mutex
+	var sent []OutboundMessage
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var msg OutboundMessage
+		_ = json.NewDecoder(r.Body).Decode(&msg)
+		sentMu.Lock()
+		sent = append(sent, msg)
+		sentMu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"message_id": "m_scope"})
+	}))
+	defer mockSrv.Close()
+
+	pluginHost := appplugin.NewHost(st, mockSrv.Client())
+	installMockChannelPlugin(t, pluginHost, mockSrv.URL)
+
+	bridge := newMockBridge()
+	hub := NewHub(st, pluginHost, bridge, mockSrv.Client())
+	defer hub.Close()
+
+	inst := store.ChannelInstanceRecord{
+		ID:       "bot_scope",
+		PluginID: "mock-im-driver",
+		Name:     "Scope Bot",
+		Enabled:  true,
+		Config:   map[string]any{"transport": "webhook", "api_base_url": mockSrv.URL},
+		Policy: store.ChannelInstancePolicy{
+			AllowedRunners:        []string{"runner-1"},
+			MaxPermissionMode:     "interactive",
+			DefaultPermissionMode: "interactive",
+			ReplyMode:             "streaming",
+		},
+	}
+	secs := map[string]string{"bot_token": "tok1", "webhook_secret": "sec1"}
+	if err := st.UpsertChannelInstance(ctx, inst, secs); err != nil {
+		t.Fatalf("upsert instance: %v", err)
+	}
+	_, m, _ := pluginHost.LoadPluginAndManifest(ctx, "mock-im-driver")
+
+	bc, err := hub.CreateBindCode(ctx, "bot_scope")
+	if err != nil {
+		t.Fatalf("create bind code: %v", err)
+	}
+	if err := hub.HandleInbound(ctx, inst, m, secs, InboundEvent{
+		EventID: "ev0", ChatType: "private", ChatID: "u1", UserID: "u1", DisplayName: "alice", Text: "/bind " + bc.Code,
+	}); err != nil {
+		t.Fatalf("bind inbound: %v", err)
+	}
+
+	if err := hub.HandleInbound(ctx, inst, m, secs, InboundEvent{
+		EventID: "ev1", Kind: "message", ChatType: "private", ChatID: "u1", UserID: "u1", Text: "run tests",
+	}); err != nil {
+		t.Fatalf("inbound: %v", err)
+	}
+	sessID := bridge.prompts[0].SessionID
+
+	bridge.emit(sessID, string(agent.EventApprovalRequested), agent.Event{
+		Type:               agent.EventApprovalRequested,
+		ApprovalID:         "apr_scope_1",
+		ToolName:           "bash",
+		ToolArgs:           json.RawMessage(`{"command":"go test ./..."}`),
+		ApprovalScopeKind:  "command_prefix",
+		ApprovalScopeLabel: "go test",
+		ApprovalWarning:    "Example risk note",
+	})
+
+	sentMu.Lock()
+	var scopeCB string
+	var bodyText string
+	for _, msg := range sent {
+		if msg.Selection != nil && msg.Selection.Action == "approval" {
+			bodyText = msg.Text
+			for _, opt := range msg.Selection.Options {
+				if opt.ID == "approve_scope" {
+					scopeCB = opt.CallbackData
+				}
+			}
+		}
+	}
+	sentMu.Unlock()
+	if scopeCB == "" {
+		t.Fatalf("expected approve_scope inline button, sent=%+v", sent)
+	}
+	if !strings.Contains(bodyText, "Example risk note") {
+		t.Fatalf("expected warning in channel body, got %q", bodyText)
+	}
+
+	if err := hub.HandleInbound(ctx, inst, m, secs, InboundEvent{
+		EventID: "ev2", Kind: "callback", ChatType: "private", ChatID: "u1", UserID: "u1",
+		MessageID: "m_scope", CallbackData: scopeCB,
+	}); err != nil {
+		t.Fatalf("callback: %v", err)
+	}
+	if len(bridge.approvals) != 1 || !bridge.approvals[0].Approved || !bridge.approvals[0].ApproveScope || bridge.approvals[0].ApproveDirectory {
+		t.Fatalf("expected ApproveScope=true, got %+v", bridge.approvals)
+	}
+}

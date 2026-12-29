@@ -11,6 +11,7 @@ import {
   Minimize2,
   ShieldAlert,
   ShieldCheck,
+  Terminal,
   TriangleAlert,
   X,
 } from 'lucide-react';
@@ -20,15 +21,77 @@ import { PendingApproval, PendingUIPrompt, UIPromptOption } from '../core/types'
 import { formatMsg, type LocaleCode } from '../i18n/messages';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
+function approvalScopeCopy(
+  locale: LocaleCode,
+  kind?: PendingApproval['approvalScopeKind'],
+  label?: string,
+): { button: string; hint: string } | null {
+  if (!kind || !label) return null;
+  switch (kind) {
+    case 'command_prefix':
+      return {
+        button: formatMsg(locale, 'chat.permission.allowCommandPrefix', { scope: label }),
+        hint: formatMsg(locale, 'chat.permission.commandPrefixScope', { scope: label }),
+      };
+    case 'workspace_edits':
+      return {
+        button: formatMsg(locale, 'chat.permission.allowWorkspaceEdits'),
+        hint: formatMsg(locale, 'chat.permission.workspaceEditsScope', { dir: label }),
+      };
+    case 'acp_always':
+      return {
+        button: formatMsg(locale, 'chat.permission.allowAcpAlways', { scope: label }),
+        hint: formatMsg(locale, 'chat.permission.acpAlwaysScope', { scope: label }),
+      };
+    case 'tool':
+      return {
+        button: formatMsg(locale, 'chat.permission.allowTool', { scope: label }),
+        hint: formatMsg(locale, 'chat.permission.toolScope', { scope: label }),
+      };
+    default:
+      return null;
+  }
+}
+
+function parseBashApprovalPreview(toolName: string, argsJson: string): { command: string; cwd?: string; description?: string } | null {
+  if (toolName !== 'bash') return null;
+  try {
+    const parsed = JSON.parse(argsJson || '{}') as Record<string, unknown>;
+    if (typeof parsed.command === 'string' && parsed.command.trim()) {
+      return {
+        command: parsed.command,
+        cwd: typeof parsed.cwd === 'string' && parsed.cwd.trim() ? parsed.cwd.trim() : undefined,
+        description:
+          typeof parsed.description === 'string' && parsed.description.trim()
+            ? parsed.description.trim()
+            : undefined,
+      };
+    }
+  } catch {
+    // fall back to raw JSON
+  }
+  return null;
+}
+
 export function ApprovalModal({ approval }: { approval: PendingApproval }) {
   const locale = useNexStore((s) => s.locale);
   const resolveApproval = useNexStore((s) => s.resolveApproval);
 
   const argsPreview = approval.argsJson || '{}';
+  const bashPreview = useMemo(
+    () => parseBashApprovalPreview(approval.toolName, argsPreview),
+    [approval.toolName, argsPreview],
+  );
   const approvalDirectory = approval.approvalDirectory || '';
+  const scopeCopy = useMemo(
+    () => approvalScopeCopy(locale, approval.approvalScopeKind, approval.approvalScopeLabel),
+    [locale, approval.approvalScopeKind, approval.approvalScopeLabel],
+  );
+  const approvalWarning = approval.approvalWarning || '';
   // The Runner only offers the in-flight full-access switch when it can honour it; ACP and
   // legacy runners omit the flag entirely, so the button stays hidden by default.
   const canSwitchToFullAccess = approval.canSwitchToFullAccess === true;
+  const secondaryGrantCount = (approvalDirectory ? 1 : 0) + (scopeCopy ? 1 : 0);
 
   return (
     <div className="nex-dialog-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[1px]">
@@ -69,9 +132,37 @@ export function ApprovalModal({ approval }: { approval: PendingApproval }) {
           </div>
         </div>
 
-        <pre className="mt-3 max-h-56 overflow-auto rounded-xl border border-border bg-surface p-3 font-mono text-ui-sm whitespace-pre-wrap text-foreground-subtle">
-          {argsPreview}
-        </pre>
+        {approvalWarning && (
+          <div
+            data-testid="approval-warning"
+            className="mt-3 flex items-start gap-2 rounded-xl border border-destructive/40 bg-destructive-surface px-3 py-2.5 text-ui-sm text-destructive-surface-fg"
+          >
+            <ShieldAlert className="mt-0.5 size-4 shrink-0" />
+            <span className="min-w-0 break-words">
+              {formatMsg(locale, 'chat.permission.highRiskWarning', { reason: approvalWarning })}
+            </span>
+          </div>
+        )}
+
+        {bashPreview ? (
+          <div className="mt-3 space-y-1.5 rounded-xl border border-border bg-surface p-3">
+            {bashPreview.description && (
+              <div className="text-ui-xs text-foreground-subtlest">{bashPreview.description}</div>
+            )}
+            <pre className="max-h-56 overflow-auto font-mono text-ui-sm whitespace-pre-wrap text-foreground">
+              {bashPreview.command}
+            </pre>
+            {bashPreview.cwd && (
+              <div className="font-mono text-ui-xs text-foreground-subtlest">
+                {formatMsg(locale, 'chat.permission.workingDirectory', { cwd: bashPreview.cwd })}
+              </div>
+            )}
+          </div>
+        ) : (
+          <pre className="mt-3 max-h-56 overflow-auto rounded-xl border border-border bg-surface p-3 font-mono text-ui-sm whitespace-pre-wrap text-foreground-subtle">
+            {argsPreview}
+          </pre>
+        )}
 
         {approvalDirectory && (
           <div
@@ -79,6 +170,15 @@ export function ApprovalModal({ approval }: { approval: PendingApproval }) {
             className="mt-3 break-words whitespace-pre-wrap rounded-xl border border-border bg-surface px-3 py-2.5 text-ui-sm text-foreground-subtle"
           >
             {formatMsg(locale, 'chat.permission.directoryScope', { dir: approvalDirectory })}
+          </div>
+        )}
+
+        {scopeCopy && (
+          <div
+            data-testid="approval-scope-hint"
+            className="mt-2 break-words whitespace-pre-wrap rounded-xl border border-border bg-surface px-3 py-2.5 text-ui-sm text-foreground-subtle"
+          >
+            {scopeCopy.hint}
           </div>
         )}
 
@@ -111,12 +211,27 @@ export function ApprovalModal({ approval }: { approval: PendingApproval }) {
               <span>{formatMsg(locale, 'chat.permission.allowDirectory')}</span>
             </button>
           )}
+          {scopeCopy && (
+            <button
+              type="button"
+              data-testid="approval-scope-btn"
+              onClick={() => resolveApproval(approval.approvalId, true, { approveScope: true })}
+              className={`flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-surface-hover ${secondaryGrantCount === 1 && !canSwitchToFullAccess ? 'sm:col-span-2' : ''}`}
+            >
+              {approval.approvalScopeKind === 'command_prefix' ? (
+                <Terminal className="size-3.5 shrink-0 text-success" />
+              ) : (
+                <FolderCheck className="size-3.5 shrink-0 text-success" />
+              )}
+              <span className="truncate">{scopeCopy.button}</span>
+            </button>
+          )}
           {canSwitchToFullAccess && (
             <button
               type="button"
               data-testid="approval-full-access-btn"
               onClick={() => resolveApproval(approval.approvalId, true, { switchToFullAccess: true })}
-              className={`flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-surface-hover ${approvalDirectory ? '' : 'sm:col-span-2'}`}
+              className={`flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-ui-sm font-medium text-foreground transition-colors hover:bg-surface-hover ${secondaryGrantCount === 1 ? '' : 'sm:col-span-2'}`}
             >
               <ShieldCheck className="size-3.5 text-success" />
               <span>{formatMsg(locale, 'modal.allowAndSwitchToFull')}</span>

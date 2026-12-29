@@ -447,6 +447,19 @@ func (p *sessionProjection) handleApprovalRequested(parsed agent.Event) {
 		values = append(values, "approve_dir")
 		labels = append(labels, "📁 Approve directory")
 	}
+	if parsed.ApprovalScopeKind != "" && parsed.ApprovalScopeLabel != "" {
+		values = append(values, "approve_scope")
+		switch parsed.ApprovalScopeKind {
+		case "command_prefix":
+			labels = append(labels, fmt.Sprintf("⚡ Allow `%s` (session)", parsed.ApprovalScopeLabel))
+		case "workspace_edits":
+			labels = append(labels, "🗂️ Allow workspace edits")
+		case "acp_always":
+			labels = append(labels, "✅ "+parsed.ApprovalScopeLabel)
+		default:
+			labels = append(labels, fmt.Sprintf("🔧 Allow %s (session)", parsed.ApprovalScopeLabel))
+		}
+	}
 	if parsed.CanSwitchToFullAccess && permRank("full_access") <= permRank(inst.Policy.MaxPermissionMode) {
 		values = append(values, "approve_full")
 		labels = append(labels, "⚡ Approve & Full Access")
@@ -458,6 +471,7 @@ func (p *sessionProjection) handleApprovalRequested(parsed agent.Event) {
 		"approval_id": parsed.ApprovalID,
 		"session_id":  sessID,
 		"tool_name":   parsed.ToolName,
+		"scope_label": parsed.ApprovalScopeLabel,
 	})
 	opts := make([]SelectionOption, 0, len(values))
 	for i, val := range values {
@@ -473,6 +487,9 @@ func (p *sessionProjection) handleApprovalRequested(parsed agent.Event) {
 		argsPreview = argsPreview[:500] + "…"
 	}
 	body := fmt.Sprintf("🔐 **Approval Required**\nTool: `%s`", parsed.ToolName)
+	if parsed.ApprovalWarning != "" {
+		body += fmt.Sprintf("\n⚠️ **High-risk:** %s", parsed.ApprovalWarning)
+	}
 	if parsed.ApprovalDirectory != "" {
 		body += fmt.Sprintf("\nDirectory: `%s`", parsed.ApprovalDirectory)
 	}

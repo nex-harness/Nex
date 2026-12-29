@@ -858,6 +858,7 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 
 	// 1. Mount MCP `codemode` sandbox tool (enforcing plugin hooks + interactive approvals on every inner call!)
 	approver := &runnerApprover{node: node, sessionID: sess.ID, hasUI: hasUI}
+	grants := node.getOrCreateApprovalGrants(sess.ID, sess.WorkspacePath)
 	cmTool := codemode.NewTool(pool, codemode.NewSessionKV(), func(callCtx context.Context, fullName string, readOnly bool, args json.RawMessage) error {
 		if ns, _, ok := strings.Cut(fullName, "."); ok && ns != "" {
 			if !pool.IsNamespaceVisibleInWorkspace(ns, sess.WorkspacePath) {
@@ -883,18 +884,32 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 			return nil
 		case permMode == agent.PermissionInteractive:
 			aprID := "apr_" + uuid.NewString()
-			approved, reason, err := approver.RequestApproval(callCtx, agent.ApprovalRequest{
+			req := agent.ApprovalRequest{
 				ApprovalID: aprID,
 				SessionID:  sess.ID,
 				ToolCallID: "cm_" + aprID,
 				ToolName:   "codemode -> " + fullName,
 				Arguments:  args,
-			})
+			}
+			if grants != nil {
+				if grants.AutoApproved(req) {
+					return nil
+				}
+				scope := grants.ApprovalScope(req)
+				req.ApprovalScopeKind = scope.Kind
+				req.ApprovalScopeValue = scope.Value
+				req.ApprovalScopeLabel = scope.Label
+				req.ApprovalWarning = scope.Warning
+			}
+			decision, err := approver.RequestApprovalDecision(callCtx, req)
 			if err != nil {
 				return err
 			}
-			if !approved {
-				return fmt.Errorf("permission denied for %s: %s", fullName, reason)
+			if !decision.Approved {
+				return fmt.Errorf("permission denied for %s: %s", fullName, decision.Reason)
+			}
+			if decision.ApproveScope && grants != nil {
+				grants.RecordScopeApproval(req)
 			}
 			return nil
 		default:
@@ -917,6 +932,73 @@ func (w *DefaultRuntimeWiring) PrepareSession(
 			rawArgs, err := json.Marshal(payload)
 			if err != nil {
 				return "", err
+			}
+			dec, err := reg.OnToolCall(callCtx, "browser", rawArgs)
+			if err != nil {
+				return "", err
+			}
+			if dec.Block {
+				reason := dec.Reason
+				if reason == "" {
+					reason = "blocked by extension policy"
+				}
+				return "", fmt.Errorf("blocked by plugin: %s", reason)
+			}
+			if len(dec.UpdatedArgs) > 0 {
+				rawArgs = dec.UpdatedArgs
+			}
+			if !bTool.IsReadOnly(rawArgs) {
+				permMode := node.liveSessionPermissionMode(sess.ID)
+				if permMode == "" {
+					permMode = agent.PermissionMode(sess.PermissionMode)
+				}
+				switch {
+				case permMode == agent.PermissionReadOnly:
+					return "", fmt.Errorf("permission denied: session is in read-only mode")
+				case permMode == agent.PermissionPlan:
+					return "", fmt.Errorf("permission denied: session is in plan mode")
+				case permMode.AllowsUnattendedWrites():
+					// authorized
+				case permMode == agent.PermissionInteractive:
+					safeArgs := rawArgs
+					if san, ok := bTool.(tools.ArgSanitizer); ok {
+						safeArgs = san.SanitizeArgs(rawArgs)
+					}
+					aprID := "apr_" + uuid.NewString()
+					req := agent.ApprovalRequest{
+						ApprovalID: aprID,
+						SessionID:  sess.ID,
+						ToolCallID: "cm_browser_" + aprID,
+						ToolName:   "browser",
+						Arguments:  safeArgs,
+					}
+					if grants != nil && grants.AutoApproved(req) {
+						break
+					}
+					if grants != nil {
+						scope := grants.ApprovalScope(req)
+						req.ApprovalScopeKind = scope.Kind
+						req.ApprovalScopeValue = scope.Value
+						req.ApprovalScopeLabel = scope.Label
+						req.ApprovalWarning = scope.Warning
+					}
+					decision, err := approver.RequestApprovalDecision(callCtx, req)
+					if err != nil {
+						return "", err
+					}
+					if !decision.Approved {
+						reason := decision.Reason
+						if reason == "" {
+							reason = "user rejected tool execution"
+						}
+						return "", fmt.Errorf("permission denied for browser.%s: %s", action, reason)
+					}
+					if decision.ApproveScope && grants != nil {
+						grants.RecordScopeApproval(req)
+					}
+				default:
+					return "", fmt.Errorf("permission denied: unsupported permission mode %q", permMode)
+				}
 			}
 			res, err := bTool.Execute(callCtx, sess.WorkspacePath, rawArgs, nil)
 			if err != nil {

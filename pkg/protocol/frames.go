@@ -904,7 +904,8 @@ type ApprovalResolvePayload struct {
 	// button: approve this call and let the in-flight run continue without further prompts.
 	// A composer switch never sets it — that one only applies to the next prompt or steer.
 	SwitchToFullAccess bool `json:"switch_to_full_access,omitempty"`
-	ApproveDirectory bool `json:"approve_directory,omitempty"`
+	ApproveDirectory   bool `json:"approve_directory,omitempty"`
+	ApproveScope       bool `json:"approve_scope,omitempty"`
 }
 
 // UIPromptOption represents a structured selectable option with bold label and muted description.

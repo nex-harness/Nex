@@ -117,3 +117,78 @@ func TestOneTimeApprovalDoesNotGrantDirectory(t *testing.T) {
 		t.Fatalf("one-time approval: result=%+v error=%v grants=%d calls=%d", res, err, grants.recorded, approver.calls)
 	}
 }
+
+type fakeScopeGrants struct {
+	scope       ApprovalScope
+	approved    bool
+	scopeRecord int32
+}
+
+func (g *fakeScopeGrants) AutoApproved(ApprovalRequest) bool       { return g.approved }
+func (*fakeScopeGrants) ApprovalDirectory(ApprovalRequest) string  { return "" }
+func (*fakeScopeGrants) RecordApproval(ApprovalRequest)            {}
+func (g *fakeScopeGrants) ApprovalScope(ApprovalRequest) ApprovalScope { return g.scope }
+func (g *fakeScopeGrants) RecordScopeApproval(req ApprovalRequest) {
+	if req.ApprovalScopeKind == g.scope.Kind && req.ApprovalScopeValue == g.scope.Value {
+		g.approved = true
+		atomic.AddInt32(&g.scopeRecord, 1)
+	}
+}
+
+type scopeApprover struct {
+	mockApprover
+	approveScope bool
+}
+
+func (a *scopeApprover) RequestApprovalWhenReady(ctx context.Context, req ApprovalRequest, publish func(bool)) (ApprovalDecision, error) {
+	publish(true)
+	ok, reason, err := a.RequestApproval(ctx, req)
+	return ApprovalDecision{Approved: ok, Reason: reason, ApproveScope: a.approveScope}, err
+}
+
+func TestInteractiveApprovalScopePropagatesAndCaches(t *testing.T) {
+	grants := &fakeScopeGrants{
+		scope: ApprovalScope{Kind: "command_prefix", Value: "go test", Label: "go test"},
+	}
+	approver := &scopeApprover{mockApprover: mockApprover{approve: true}, approveScope: true}
+	tool := &funcTool{
+		name:     "bash",
+		readOnly: false,
+		fn: func(_ context.Context, _ json.RawMessage) (tools.Result, error) {
+			return tools.Result{Output: "ok"}, nil
+		},
+	}
+	var requestedEvs []Event
+	loop := NewLoop(LoopConfig{
+		SessionID:      "sess_scope",
+		PermissionMode: PermissionInteractive,
+		Tools:          []tools.Tool{tool},
+		Approver:       approver,
+		ApprovalGrants: grants,
+		OnEvent: func(ev Event) {
+			if ev.Type == EventApprovalRequested {
+				requestedEvs = append(requestedEvs, ev)
+			}
+		},
+	}, nil)
+
+	first := ai.ToolCallBlock("tc_1", "bash", json.RawMessage(`{"command":"go test ./a"}`))
+	if res, err := loop.ExecuteTool(context.Background(), 1, first); err != nil || res.IsError {
+		t.Fatalf("first ExecuteTool: res=%+v err=%v", res, err)
+	}
+	if len(requestedEvs) != 1 || requestedEvs[0].ApprovalScopeKind != "command_prefix" || requestedEvs[0].ApprovalScopeLabel != "go test" {
+		t.Fatalf("expected scope metadata in EventApprovalRequested, got %+v", requestedEvs)
+	}
+	if got := atomic.LoadInt32(&grants.scopeRecord); got != 1 {
+		t.Fatalf("expected RecordScopeApproval once, got %d", got)
+	}
+
+	// Second call is auto-approved without prompting again.
+	second := ai.ToolCallBlock("tc_2", "bash", json.RawMessage(`{"command":"go test ./b"}`))
+	if res, err := loop.ExecuteTool(context.Background(), 1, second); err != nil || res.IsError {
+		t.Fatalf("second ExecuteTool: res=%+v err=%v", res, err)
+	}
+	if got := atomic.LoadInt32(&approver.calls); got != 1 {
+		t.Fatalf("expected second call to skip approval prompt, got %d prompts", got)
+	}
+}

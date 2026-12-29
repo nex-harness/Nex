@@ -600,9 +600,15 @@ export default function ChatScreen() {
                   })()}
                   onApprove={() => resolveApproval(stream.pendingApproval!.approvalId, true)}
                   approvalDirectory={stream.pendingApproval.approvalDirectory}
+                  approvalScopeKind={stream.pendingApproval.approvalScopeKind}
+                  approvalScopeLabel={stream.pendingApproval.approvalScopeLabel}
+                  approvalWarning={stream.pendingApproval.approvalWarning}
                   canSwitchToFullAccess={stream.pendingApproval.canSwitchToFullAccess}
                   onApproveDirectory={() =>
                     resolveApproval(stream.pendingApproval!.approvalId, true, { approveDirectory: true })
+                  }
+                  onApproveScope={() =>
+                    resolveApproval(stream.pendingApproval!.approvalId, true, { approveScope: true })
                   }
                   onApproveFullAccess={() =>
                     resolveApproval(stream.pendingApproval!.approvalId, true, { switchToFullAccess: true })

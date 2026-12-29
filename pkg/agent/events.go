@@ -88,7 +88,10 @@ type Event struct {
 	Approved          *bool                `json:"approved,omitempty"`
 	Reason            string               `json:"reason,omitempty"`
 	ApprovalDirectory     string `json:"approval_directory,omitempty"`
-	CanSwitchToFullAccess bool `json:"can_switch_to_full_access,omitempty"`
+	ApprovalScopeKind     string `json:"approval_scope_kind,omitempty"`
+	ApprovalScopeLabel    string `json:"approval_scope_label,omitempty"`
+	ApprovalWarning       string `json:"approval_warning,omitempty"`
+	CanSwitchToFullAccess bool   `json:"can_switch_to_full_access,omitempty"`
 	// PermissionMode reflects a confirmed change in the running session.
 	PermissionMode string `json:"permission_mode,omitempty"`
 	Compaction            *CompactionInfo      `json:"compaction,omitempty"`
@@ -132,19 +135,41 @@ func (m PermissionMode) AllowsUnattendedWrites() bool {
 
 // ApprovalRequest describes a sensitive tool execution awaiting authorization.
 type ApprovalRequest struct {
-	ApprovalID        string          `json:"approval_id"`
-	SessionID         string          `json:"session_id"`
-	ToolCallID        string          `json:"tool_call_id"`
-	ToolName          string          `json:"tool_name"`
-	Arguments         json.RawMessage `json:"arguments"`
-	ApprovalDirectory string          `json:"approval_directory,omitempty"`
+	ApprovalID         string          `json:"approval_id"`
+	SessionID          string          `json:"session_id"`
+	ToolCallID         string          `json:"tool_call_id"`
+	ToolName           string          `json:"tool_name"`
+	Arguments          json.RawMessage `json:"arguments"`
+	ApprovalDirectory  string          `json:"approval_directory,omitempty"`
+	ApprovalScopeKind  string          `json:"approval_scope_kind,omitempty"`
+	ApprovalScopeValue string          `json:"-"`
+	ApprovalScopeLabel string          `json:"approval_scope_label,omitempty"`
+	ApprovalWarning    string          `json:"approval_warning,omitempty"`
 }
 
-// ApprovalDecision keeps a one-time approval distinct from a directory grant.
+// ApprovalDecision keeps a one-time approval distinct from session-scoped grants.
 type ApprovalDecision struct {
 	Approved         bool
 	Reason           string
 	ApproveDirectory bool
+	ApproveScope     bool
+}
+
+// ApprovalScope describes an optional Runner-computed session grant scope (e.g.
+// workspace edits, bash command prefix, or tool scope) and optional high-risk warning.
+type ApprovalScope struct {
+	Kind    string // "workspace_edits" | "command_prefix" | "tool" | "acp_always"
+	Value   string // Runner-internal canonical grant key; never accepted from clients
+	Label   string // Human-readable scope displayed in the approval UI
+	Warning string // Optional high-risk warning shown in the approval UI
+}
+
+// ApprovalScopeGrants is an optional extension to ApprovalGrants that provides
+// richer session-scoped grants (workspace edits, bash command prefixes, tools)
+// and high-risk warnings without breaking simpler ApprovalGrants implementations.
+type ApprovalScopeGrants interface {
+	ApprovalScope(req ApprovalRequest) ApprovalScope
+	RecordScopeApproval(req ApprovalRequest)
 }
 
 // Approver resolves interactive tool approval prompts (e.g., via Server -> Web/Mobile UI).

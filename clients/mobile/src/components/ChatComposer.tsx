@@ -614,9 +614,13 @@ export function ApprovalBanner({
   reason,
   command,
   approvalDirectory,
+  approvalScopeKind,
+  approvalScopeLabel,
+  approvalWarning,
   canSwitchToFullAccess,
   onApprove,
   onApproveDirectory,
+  onApproveScope,
   onApproveFullAccess,
   onDeny,
 }: {
@@ -626,30 +630,71 @@ export function ApprovalBanner({
   command?: string;
   /** Real directory write/edit calls may inherit for this session; empty hides the directory grant. */
   approvalDirectory?: string;
+  /** Optional Runner-computed session scope grant (workspace edits, bash command prefix, tool, or ACP always). */
+  approvalScopeKind?: 'workspace_edits' | 'command_prefix' | 'tool' | 'acp_always';
+  approvalScopeLabel?: string;
+  /** Optional high-risk warning produced by the Runner deterministic bash policy. */
+  approvalWarning?: string;
   /** Only true when the Runner can honour an in-flight switch to full access. */
   canSwitchToFullAccess?: boolean;
   onApprove: () => void;
   /** Optional: approve this call and allow write/edit inside the directory for the session. */
   onApproveDirectory?: () => void;
+  /** Optional: approve this call and grant the Runner-computed session scope. */
+  onApproveScope?: () => void;
   /** Optional: approve this call and switch the session to full access (web parity). */
   onApproveFullAccess?: () => void;
   onDeny: () => void;
 }) {
   const colors = useTheme();
   const directory = approvalDirectory || '';
+  const warning = approvalWarning || '';
+  const scopeCopy = (() => {
+    if (!approvalScopeKind || !approvalScopeLabel) return null;
+    switch (approvalScopeKind) {
+      case 'command_prefix':
+        return {
+          button: formatMsg(locale, 'chat.permission.allowCommandPrefix', { scope: approvalScopeLabel }),
+          hint: formatMsg(locale, 'chat.permission.commandPrefixScope', { scope: approvalScopeLabel }),
+        };
+      case 'workspace_edits':
+        return {
+          button: formatMsg(locale, 'chat.permission.allowWorkspaceEdits'),
+          hint: formatMsg(locale, 'chat.permission.workspaceEditsScope', { dir: approvalScopeLabel }),
+        };
+      case 'acp_always':
+        return {
+          button: formatMsg(locale, 'chat.permission.allowAcpAlways', { scope: approvalScopeLabel }),
+          hint: formatMsg(locale, 'chat.permission.acpAlwaysScope', { scope: approvalScopeLabel }),
+        };
+      case 'tool':
+        return {
+          button: formatMsg(locale, 'chat.permission.allowTool', { scope: approvalScopeLabel }),
+          hint: formatMsg(locale, 'chat.permission.toolScope', { scope: approvalScopeLabel }),
+        };
+      default:
+        return null;
+    }
+  })();
+
   return (
     <View
       style={[
         styles.approvalCard,
-        { backgroundColor: colors.card, borderColor: colors.warning },
+        { backgroundColor: colors.card, borderColor: warning ? colors.destructive : colors.warning },
       ]}
     >
       <View style={styles.approvalHead}>
-        <ShieldAlert size={16} color={colors.warning} />
+        <ShieldAlert size={16} color={warning ? colors.destructive : colors.warning} />
         <Text style={[styles.approvalTitle, { color: colors.foreground }]}>
           {formatMsg(locale, 'mobile.chat.approvalRequired', { tool: toolName })}
         </Text>
       </View>
+      {Boolean(warning) && (
+        <Text testID="approval-warning" style={[styles.approvalReason, { color: colors.destructive }]}>
+          {formatMsg(locale, 'chat.permission.highRiskWarning', { reason: warning })}
+        </Text>
+      )}
       {Boolean(reason) && (
         <Text style={[styles.approvalReason, { color: colors.foregroundSubtle }]}>{reason}</Text>
       )}
@@ -661,6 +706,11 @@ export function ApprovalBanner({
       {Boolean(directory) && (
         <Text style={[styles.approvalReason, { color: colors.foregroundSubtle }]}>
           {formatMsg(locale, 'chat.permission.directoryScope', { dir: directory })}
+        </Text>
+      )}
+      {Boolean(scopeCopy) && (
+        <Text testID="approval-scope-hint" style={[styles.approvalReason, { color: colors.foregroundSubtle }]}>
+          {scopeCopy!.hint}
         </Text>
       )}
       <View style={styles.approvalBtns}>
@@ -700,6 +750,20 @@ export function ApprovalBanner({
         >
           <Text style={[styles.approvalBtnText, { color: colors.foreground }]}>
             {formatMsg(locale, 'chat.permission.allowDirectory')}
+          </Text>
+        </Pressable>
+      )}
+      {Boolean(scopeCopy) && onApproveScope && (
+        <Pressable
+          testID="approval-scope-btn"
+          onPress={() => {
+            void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+            onApproveScope();
+          }}
+          style={[styles.approvalBtn, { flex: 0, marginTop: 8, borderColor: colors.borderStrong, backgroundColor: colors.surface }]}
+        >
+          <Text style={[styles.approvalBtnText, { color: colors.foreground }]}>
+            {scopeCopy!.button}
           </Text>
         </Pressable>
       )}

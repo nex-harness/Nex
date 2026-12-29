@@ -1,4 +1,5 @@
 import {
+  ApprovalScopeKind,
   AssistantTimelinePart,
   BackgroundNoticeCard,
   BackgroundTaskItem,
@@ -1203,7 +1204,23 @@ export function applySessionEvent(
       break;
     }
 
-    case 'approval_requested':
+    case 'approval_requested': {
+      const rawScopeKind = typeof p.approval_scope_kind === 'string' ? p.approval_scope_kind.trim() : '';
+      const validScopeKind: ApprovalScopeKind | undefined =
+        rawScopeKind === 'workspace_edits' ||
+        rawScopeKind === 'command_prefix' ||
+        rawScopeKind === 'tool' ||
+        rawScopeKind === 'acp_always'
+          ? rawScopeKind
+          : undefined;
+      const scopeLabel =
+        typeof p.approval_scope_label === 'string' && p.approval_scope_label.trim()
+          ? p.approval_scope_label.trim()
+          : undefined;
+      const warning =
+        typeof p.approval_warning === 'string' && p.approval_warning.trim()
+          ? p.approval_warning.trim()
+          : undefined;
       pendingApproval = {
         approvalId: String(p.approval_id || ''),
         sessionId: ev.session_id,
@@ -1215,9 +1232,13 @@ export function applySessionEvent(
         targetRunnerId: p.target_runner_id ? String(p.target_runner_id) : undefined,
         targetRunnerName: p.target_runner_name ? String(p.target_runner_name) : undefined,
         approvalDirectory: typeof p.approval_directory === 'string' && p.approval_directory.trim() ? p.approval_directory : undefined,
+        approvalScopeKind: validScopeKind && scopeLabel ? validScopeKind : undefined,
+        approvalScopeLabel: validScopeKind && scopeLabel ? scopeLabel : undefined,
+        approvalWarning: warning,
         canSwitchToFullAccess: p.can_switch_to_full_access === true ? true : undefined,
       };
       break;
+    }
 
     case 'approval_resolved':
       pendingApproval = null;
@@ -2412,7 +2433,23 @@ export function applySessionEvents(
         break;
       }
 
-      case 'approval_requested':
+      case 'approval_requested': {
+        const rawScopeKind = typeof p.approval_scope_kind === 'string' ? p.approval_scope_kind.trim() : '';
+        const validScopeKind: ApprovalScopeKind | undefined =
+          rawScopeKind === 'workspace_edits' ||
+          rawScopeKind === 'command_prefix' ||
+          rawScopeKind === 'tool' ||
+          rawScopeKind === 'acp_always'
+            ? rawScopeKind
+            : undefined;
+        const scopeLabel =
+          typeof p.approval_scope_label === 'string' && p.approval_scope_label.trim()
+            ? p.approval_scope_label.trim()
+            : undefined;
+        const warning =
+          typeof p.approval_warning === 'string' && p.approval_warning.trim()
+            ? p.approval_warning.trim()
+            : undefined;
         pendingApproval = {
           approvalId: String(p.approval_id || ''),
           sessionId: ev.session_id,
@@ -2424,9 +2461,13 @@ export function applySessionEvents(
           targetRunnerId: p.target_runner_id ? String(p.target_runner_id) : undefined,
           targetRunnerName: p.target_runner_name ? String(p.target_runner_name) : undefined,
           approvalDirectory: typeof p.approval_directory === 'string' && p.approval_directory.trim() ? p.approval_directory : undefined,
+          approvalScopeKind: validScopeKind && scopeLabel ? validScopeKind : undefined,
+          approvalScopeLabel: validScopeKind && scopeLabel ? scopeLabel : undefined,
+          approvalWarning: warning,
           canSwitchToFullAccess: p.can_switch_to_full_access === true ? true : undefined,
         };
         break;
+      }
 
       case 'approval_resolved':
         pendingApproval = null;

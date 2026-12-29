@@ -22,33 +22,57 @@ function approvalEvent(seq: number, payload: Record<string, unknown>) {
 }
 
 describe('approval payload reduction (shared reducer, both paths)', () => {
-  it('keeps approval_directory and can_switch_to_full_access on the single-event path', () => {
+  it('keeps approval_directory, scope, warning, and can_switch_to_full_access on the single-event path', () => {
     const st = applySessionEvent(
       emptyStreamState(),
       'run_1',
       approvalEvent(1, {
         approval_directory: '/ws/src',
+        approval_scope_kind: 'command_prefix',
+        approval_scope_label: 'go test',
+        approval_warning: 'Destructive git reset',
         can_switch_to_full_access: true,
       }),
     );
     expect(st.pendingApproval?.approvalDirectory).toBe('/ws/src');
+    expect(st.pendingApproval?.approvalScopeKind).toBe('command_prefix');
+    expect(st.pendingApproval?.approvalScopeLabel).toBe('go test');
+    expect(st.pendingApproval?.approvalWarning).toBe('Destructive git reset');
     expect(st.pendingApproval?.canSwitchToFullAccess).toBe(true);
   });
 
-  it('keeps approval_directory and can_switch_to_full_access on the batch path', () => {
+  it('keeps approval_directory, scope, warning, and can_switch_to_full_access on the batch path', () => {
     const st = applySessionEvents(emptyStreamState(), 'run_1', [
-      approvalEvent(1, { approval_directory: '/ws/src', can_switch_to_full_access: true }),
+      approvalEvent(1, {
+        approval_directory: '/ws/src',
+        approval_scope_kind: 'workspace_edits',
+        approval_scope_label: '/ws',
+        approval_warning: 'High risk',
+        can_switch_to_full_access: true,
+      }),
     ]);
     expect(st.pendingApproval?.approvalDirectory).toBe('/ws/src');
+    expect(st.pendingApproval?.approvalScopeKind).toBe('workspace_edits');
+    expect(st.pendingApproval?.approvalScopeLabel).toBe('/ws');
+    expect(st.pendingApproval?.approvalWarning).toBe('High risk');
     expect(st.pendingApproval?.canSwitchToFullAccess).toBe(true);
   });
 
-  it('treats blank directory and non-true switch flag as absent on both paths', () => {
-    const payload = { approval_directory: '   ', can_switch_to_full_access: false };
+  it('treats blank directory, invalid scope, and non-true switch flag as absent on both paths', () => {
+    const payload = {
+      approval_directory: '   ',
+      approval_scope_kind: 'bogus',
+      approval_scope_label: 'go test',
+      approval_warning: '   ',
+      can_switch_to_full_access: false,
+    };
     const single = applySessionEvent(emptyStreamState(), 'run_1', approvalEvent(1, payload));
     const batch = applySessionEvents(emptyStreamState(), 'run_1', [approvalEvent(1, payload)]);
     for (const st of [single, batch]) {
       expect(st.pendingApproval?.approvalDirectory).toBeUndefined();
+      expect(st.pendingApproval?.approvalScopeKind).toBeUndefined();
+      expect(st.pendingApproval?.approvalScopeLabel).toBeUndefined();
+      expect(st.pendingApproval?.approvalWarning).toBeUndefined();
       expect(st.pendingApproval?.canSwitchToFullAccess).toBeUndefined();
     }
   });
@@ -137,6 +161,35 @@ describe('ApprovalModal button behaviour', () => {
     fireEvent.click(screen.getByTestId('approval-deny-btn'));
     expect(resolvePayload(3)).toMatchObject({ approval_id: 'apr_1', approved: false });
     expect(resolvePayload(3)).not.toHaveProperty('approve_directory');
+    expect(resolvePayload(3)).not.toHaveProperty('approve_scope');
     expect(resolvePayload(3)).not.toHaveProperty('switch_to_full_access');
+  });
+
+  it('renders command-prefix scope button, high-risk warning, and sends approve_scope', () => {
+    const sendSpy = vi.spyOn(wsClient, 'sendEnvelope').mockImplementation(() => 'env_scope');
+    renderModal(
+      baseApproval({
+        toolName: 'bash',
+        argsJson: JSON.stringify({ command: 'npm --prefix clients/web test', cwd: 'clients/web' }),
+        approvalScopeKind: 'command_prefix',
+        approvalScopeLabel: 'npm test',
+        approvalWarning: 'Example warning',
+        canSwitchToFullAccess: true,
+      }),
+    );
+
+    expect(screen.getByTestId('approval-warning').textContent).toContain('Example warning');
+    expect(screen.getByTestId('approval-scope-hint').textContent).toContain('npm test');
+    expect(screen.getByTestId('approval-scope-btn').textContent).toContain('npm test');
+
+    fireEvent.click(screen.getByTestId('approval-scope-btn'));
+    const payload = sendSpy.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload).toMatchObject({
+      approval_id: 'apr_1',
+      approved: true,
+      approve_scope: true,
+    });
+    expect(payload).not.toHaveProperty('approve_directory');
+    expect(payload).not.toHaveProperty('switch_to_full_access');
   });
 });

@@ -1654,7 +1654,7 @@ export interface AppState {
   resolveApproval: (
     approvalId: string,
     approved: boolean,
-    opts?: { switchToFullAccess?: boolean; approveDirectory?: boolean },
+    opts?: { switchToFullAccess?: boolean; approveDirectory?: boolean; approveScope?: boolean },
   ) => void;
   resolveUIPrompt: (requestId: string, confirmed: boolean, value: string, canceled?: boolean) => void;
 
@@ -5856,6 +5856,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         approved,
         ...(approved && opts?.switchToFullAccess ? { switch_to_full_access: true } : {}),
         ...(approved && opts?.approveDirectory ? { approve_directory: true } : {}),
+        ...(approved && opts?.approveScope ? { approve_scope: true } : {}),
         ...(targetApproval?.childSessionId ? { child_session_id: targetApproval.childSessionId } : {}),
         ...(targetApproval?.targetRunnerId ? { target_runner_id: targetApproval.targetRunnerId } : {}),
       },

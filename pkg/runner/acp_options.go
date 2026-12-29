@@ -395,10 +395,20 @@ func acpContent(msg ai.Message, allowImage bool) ([]map[string]any, error) {
 	return blocks, nil
 }
 
-// acpApproval decodes a session/request_permission request. Only one-shot
-// options are honoured: permanent grants (allow_always / reject_always) are
-// never offered to the user.
-func acpApproval(params json.RawMessage) (req agent.ApprovalRequest, allowID, denyID string, err error) {
+// acpApprovalOptions captures the selectable option IDs extracted from an ACP
+// session/request_permission payload. AllowOnce and AllowAlways are kept strictly
+// separate so a one-shot allow never silently upgrades into a permanent grant.
+type acpApprovalOptions struct {
+	AllowOnce        string
+	AllowAlways      string
+	AllowAlwaysLabel string
+	DenyOnce         string
+}
+
+// acpApproval decodes a session/request_permission request. One-shot allow_once
+// is required to surface a permission prompt; when allow_always is also advertised,
+// it is exposed as an explicit opt-in approval scope ("acp_always").
+func acpApproval(params json.RawMessage) (req agent.ApprovalRequest, opts acpApprovalOptions, err error) {
 	var payload struct {
 		SessionID string `json:"sessionId"`
 		ToolCall  struct {
@@ -413,7 +423,7 @@ func acpApproval(params json.RawMessage) (req agent.ApprovalRequest, allowID, de
 		} `json:"options"`
 	}
 	if err = json.Unmarshal(params, &payload); err != nil {
-		return agent.ApprovalRequest{}, "", "", fmt.Errorf("ACP: invalid permission request: %w", err)
+		return agent.ApprovalRequest{}, acpApprovalOptions{}, fmt.Errorf("ACP: invalid permission request: %w", err)
 	}
 	for _, opt := range payload.Options {
 		if opt.OptionID == "" {
@@ -421,12 +431,17 @@ func acpApproval(params json.RawMessage) (req agent.ApprovalRequest, allowID, de
 		}
 		switch opt.Kind {
 		case "allow_once":
-			if allowID == "" {
-				allowID = opt.OptionID
+			if opts.AllowOnce == "" {
+				opts.AllowOnce = opt.OptionID
+			}
+		case "allow_always":
+			if opts.AllowAlways == "" {
+				opts.AllowAlways = opt.OptionID
+				opts.AllowAlwaysLabel = strings.TrimSpace(opt.Name)
 			}
 		case "reject_once":
-			if denyID == "" {
-				denyID = opt.OptionID
+			if opts.DenyOnce == "" {
+				opts.DenyOnce = opt.OptionID
 			}
 		}
 	}
@@ -441,7 +456,12 @@ func acpApproval(params json.RawMessage) (req agent.ApprovalRequest, allowID, de
 		ToolName:   firstNonEmpty(payload.ToolCall.Title, payload.ToolCall.ToolCallID, "acp_tool"),
 		Arguments:  args,
 	}
-	return req, allowID, denyID, nil
+	if opts.AllowOnce != "" && opts.AllowAlways != "" {
+		req.ApprovalScopeKind = "acp_always"
+		req.ApprovalScopeValue = opts.AllowAlways
+		req.ApprovalScopeLabel = firstNonEmpty(opts.AllowAlwaysLabel, "Always allow")
+	}
+	return req, opts, nil
 }
 
 // acpDecision builds the session/request_permission response payload.

@@ -1592,13 +1592,20 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 				ToolName:   call.ToolName,
 				Arguments:  safeArgs,
 			}
-			// Directory-scoped inheritance: once the user allowed a folder, new files and
-			// subdirectories inside it must not re-prompt on every single call.
+			// Session-scoped grants: once the user allowed a folder, workspace edits,
+			// bash command prefix, or tool in this session, skip repeat prompts.
 			if grants := l.cfg.ApprovalGrants; grants != nil {
 				if grants.AutoApproved(req) {
 					break
 				}
 				req.ApprovalDirectory = grants.ApprovalDirectory(req)
+				if sg, ok := grants.(ApprovalScopeGrants); ok {
+					scope := sg.ApprovalScope(req)
+					req.ApprovalScopeKind = scope.Kind
+					req.ApprovalScopeValue = scope.Value
+					req.ApprovalScopeLabel = scope.Label
+					req.ApprovalWarning = scope.Warning
+				}
 			}
 			decision, err := requestToolApproval(ctx, l.cfg.Approver, req, turnNo, l.emit)
 			if err != nil {
@@ -1615,8 +1622,13 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 				l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
 				return res, nil
 			}
-			if decision.ApproveDirectory && req.ApprovalDirectory != "" {
+			if decision.ApproveDirectory && req.ApprovalDirectory != "" && l.cfg.ApprovalGrants != nil {
 				l.cfg.ApprovalGrants.RecordApproval(req)
+			}
+			if decision.ApproveScope && req.ApprovalScopeKind != "" && req.ApprovalScopeValue != "" {
+				if sg, ok := l.cfg.ApprovalGrants.(ApprovalScopeGrants); ok {
+					sg.RecordScopeApproval(req)
+				}
 			}
 
 		default:

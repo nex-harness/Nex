@@ -471,19 +471,22 @@ func (r *acpRun) handle(ctx context.Context, method string, params json.RawMessa
 	if !active {
 		return acpDecision(""), nil
 	}
-	req, allow, deny, err := acpApproval(params)
-	if err != nil || allow == "" {
-		return acpDecision(deny), nil
+	req, opts, err := acpApproval(params)
+	if err != nil || opts.AllowOnce == "" {
+		return acpDecision(opts.DenyOnce), nil
 	}
 	req.SessionID = r.approver.sessionID
-	ok, _, err := r.approver.RequestApproval(ctx, req)
+	decision, err := r.approver.RequestApprovalDecision(ctx, req)
 	if err != nil || ctx.Err() != nil {
 		return acpDecision(""), nil
 	}
-	if ok {
-		return acpDecision(allow), nil
+	if decision.Approved {
+		if decision.ApproveScope && opts.AllowAlways != "" {
+			return acpDecision(opts.AllowAlways), nil
+		}
+		return acpDecision(opts.AllowOnce), nil
 	}
-	return acpDecision(deny), nil
+	return acpDecision(opts.DenyOnce), nil
 }
 
 func (n *Node) executeACPPrompt(ctx context.Context, p protocol.PromptPayload, dir, triggerSource string, hasUI bool, old *store.SessionRecord, lookupErr error) (reply *ai.Message, runErr error) {

@@ -46,6 +46,10 @@ func (ra *runnerApprover) RequestApproval(ctx context.Context, req agent.Approva
 	return agent.RequestToolApproval(ctx, ra, req, 0, ra.emit)
 }
 
+func (ra *runnerApprover) RequestApprovalDecision(ctx context.Context, req agent.ApprovalRequest) (agent.ApprovalDecision, error) {
+	return agent.RequestToolApprovalDecision(ctx, ra, req, 0, ra.emit)
+}
+
 func (ra *runnerApprover) RequestApprovalWhenReady(ctx context.Context, req agent.ApprovalRequest, publish func(bool)) (agent.ApprovalDecision, error) {
 	if !ra.hasUI || !ra.node.IsOnline() {
 		return agent.ApprovalDecision{Reason: "permission denied: runner is in headless/offline mode"}, nil
@@ -86,7 +90,12 @@ func (ra *runnerApprover) RequestApprovalWhenReady(ctx context.Context, req agen
 				ra.emit(agent.Event{Type: agent.EventPermissionModeChanged, ApprovalID: req.ApprovalID, PermissionMode: string(agent.PermissionFullAccess)})
 			}
 		}
-		return agent.ApprovalDecision{Approved: res.Approved, Reason: res.Reason, ApproveDirectory: res.ApproveDirectory && !res.SwitchToFullAccess}, nil
+		return agent.ApprovalDecision{
+			Approved:         res.Approved,
+			Reason:           res.Reason,
+			ApproveDirectory: res.ApproveDirectory && !res.SwitchToFullAccess,
+			ApproveScope:     res.ApproveScope && !res.SwitchToFullAccess && !res.ApproveDirectory,
+		}, nil
 	case <-ctx.Done():
 		return agent.ApprovalDecision{Reason: "approval canceled"}, ctx.Err()
 	}
@@ -913,7 +922,8 @@ func (n *Node) ExecutePrompt(
 					wfTools := agent.NewLoop(agent.LoopConfig{
 						SessionID: sessRec.ID, WorkDir: workDir, PermissionMode: permMode,
 						Tools: sessionTools, Hooks: hooks,
-						Approver: &runnerApprover{node: n, sessionID: sessRec.ID, hasUI: hasUI},
+						Approver:       &runnerApprover{node: n, sessionID: sessRec.ID, hasUI: hasUI},
+						ApprovalGrants: n.getOrCreateApprovalGrants(sessRec.ID, workDir),
 						OnEvent: func(ev agent.Event) {
 							if ev.Type == agent.EventApprovalRequested || ev.Type == agent.EventApprovalResolved {
 								emitRaw(ev)

@@ -86,15 +86,17 @@ func TestSessionConfigFrameUpdatesStoredModeOnly(t *testing.T) {
 
 func TestApprovalSwitchRequiresMatchingLiveRequest(t *testing.T) {
 	for _, tc := range []struct {
-		name                                     string
-		approved, full, directory, canceled, acp bool
+		name                                            string
+		approved, full, directory, scope, canceled, acp bool
 	}{
 		{name: "switch", approved: true, full: true},
 		{name: "once", approved: true},
 		{name: "directory", approved: true, directory: true},
+		{name: "scope", approved: true, scope: true},
 		{name: "denied", full: true},
 		{name: "canceled", approved: true, full: true, canceled: true},
 		{name: "acp", approved: true, full: true, acp: true},
+		{name: "acp_scope", approved: true, scope: true, acp: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const sid = "approval_session"
@@ -107,7 +109,13 @@ func TestApprovalSwitchRequiresMatchingLiveRequest(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
 			resolve := func(session, id string, approved, full bool) {
-				env, _ := protocol.NewEnvelope(protocol.TypeApprovalResolve, protocol.ApprovalResolvePayload{ApprovalID: id, Approved: approved, SwitchToFullAccess: full, ApproveDirectory: tc.directory})
+				env, _ := protocol.NewEnvelope(protocol.TypeApprovalResolve, protocol.ApprovalResolvePayload{
+					ApprovalID:         id,
+					Approved:           approved,
+					SwitchToFullAccess: full,
+					ApproveDirectory:   tc.directory,
+					ApproveScope:       tc.scope,
+				})
 				env.SessionID = session
 				n.handleServerFrame(ctx, env)
 			}
@@ -124,7 +132,7 @@ func TestApprovalSwitchRequiresMatchingLiveRequest(t *testing.T) {
 				resolve(sid, "req", tc.approved, tc.full)
 				resolve(sid, "req", true, true)
 			})
-			if (err != nil) != tc.canceled || decision.Approved != (tc.approved && !tc.canceled) || decision.ApproveDirectory != tc.directory {
+			if (err != nil) != tc.canceled || decision.Approved != (tc.approved && !tc.canceled) || decision.ApproveDirectory != tc.directory || decision.ApproveScope != tc.scope {
 				t.Fatalf("decision=%+v err=%v", decision, err)
 			}
 			want := agent.PermissionInteractive

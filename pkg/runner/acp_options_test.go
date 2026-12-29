@@ -238,13 +238,16 @@ func TestACPContent(t *testing.T) {
 }
 
 func TestACPApproval(t *testing.T) {
-	params := json.RawMessage(`{"sessionId":"remote-1","toolCall":{"toolCallId":"tc1","title":"rm -rf","rawInput":{"cmd":"rm -rf /"}},"options":[{"optionId":"o-allow","name":"Allow","kind":"allow_once"},{"optionId":"o-always","name":"Always","kind":"allow_always"},{"optionId":"o-deny","name":"Reject","kind":"reject_once"},{"optionId":"o-never","name":"Never","kind":"reject_always"}]}`)
-	req, allow, deny, err := acpApproval(params)
+	params := json.RawMessage(`{"sessionId":"remote-1","toolCall":{"toolCallId":"tc1","title":"rm -rf","rawInput":{"cmd":"rm -rf /"}},"options":[{"optionId":"o-allow","name":"Allow","kind":"allow_once"},{"optionId":"o-always","name":"Always allow go test","kind":"allow_always"},{"optionId":"o-deny","name":"Reject","kind":"reject_once"},{"optionId":"o-never","name":"Never","kind":"reject_always"}]}`)
+	req, opts, err := acpApproval(params)
 	if err != nil {
 		t.Fatalf("acpApproval: %v", err)
 	}
-	if allow != "o-allow" || deny != "o-deny" {
-		t.Fatalf("allow=%q deny=%q, want o-allow/o-deny (no permanent options)", allow, deny)
+	if opts.AllowOnce != "o-allow" || opts.AllowAlways != "o-always" || opts.DenyOnce != "o-deny" {
+		t.Fatalf("opts=%+v, want o-allow/o-always/o-deny", opts)
+	}
+	if req.ApprovalScopeKind != "acp_always" || req.ApprovalScopeValue != "o-always" || req.ApprovalScopeLabel != "Always allow go test" {
+		t.Fatalf("expected acp_always scope metadata, got %+v", req)
 	}
 	if req.ApprovalID == "" || len(req.ApprovalID) < 32 {
 		t.Fatalf("expected uuid approval id, got %q", req.ApprovalID)
@@ -257,21 +260,21 @@ func TestACPApproval(t *testing.T) {
 		t.Fatalf("arguments = %s (%v)", req.Arguments, err)
 	}
 
-	req2, _, _, err := acpApproval(params)
+	req2, _, err := acpApproval(params)
 	if err != nil || req2.ApprovalID == req.ApprovalID {
 		t.Fatalf("approval ids must be unique per request: %q vs %q (%v)", req.ApprovalID, req2.ApprovalID, err)
 	}
 
-	// Permanent-only options must never produce an allow id.
-	_, allow, deny, err = acpApproval(json.RawMessage(`{"sessionId":"s","toolCall":{"toolCallId":"t"},"options":[{"optionId":"a","kind":"allow_always"},{"optionId":"b","kind":"reject_always"}]}`))
-	if err != nil || allow != "" || deny != "" {
-		t.Fatalf("permanent options leaked: allow=%q deny=%q err=%v", allow, deny, err)
+	// Permanent-only options (without allow_once) must never produce an allow_once id or scope.
+	reqPermOnly, optsPermOnly, err := acpApproval(json.RawMessage(`{"sessionId":"s","toolCall":{"toolCallId":"t"},"options":[{"optionId":"a","kind":"allow_always"},{"optionId":"b","kind":"reject_always"}]}`))
+	if err != nil || optsPermOnly.AllowOnce != "" || optsPermOnly.DenyOnce != "" || reqPermOnly.ApprovalScopeKind != "" {
+		t.Fatalf("permanent-only options leaked: req=%+v opts=%+v err=%v", reqPermOnly, optsPermOnly, err)
 	}
-	if _, _, _, err := acpApproval(json.RawMessage(`{`)); err == nil {
+	if _, _, err := acpApproval(json.RawMessage(`{`)); err == nil {
 		t.Fatal("expected decode error")
 	}
 	// Missing rawInput falls back to an empty JSON object.
-	req3, _, _, err := acpApproval(json.RawMessage(`{"sessionId":"s","toolCall":{"toolCallId":"t"}}`))
+	req3, _, err := acpApproval(json.RawMessage(`{"sessionId":"s","toolCall":{"toolCallId":"t"}}`))
 	if err != nil || string(req3.Arguments) != "{}" || req3.ToolName != "t" {
 		t.Fatalf("fallback = %+v (%v)", req3, err)
 	}

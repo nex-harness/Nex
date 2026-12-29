@@ -1022,6 +1022,15 @@ func (h *Hub) resolveApprovalChoice(
 		payload.Approved = true
 		payload.ApproveDirectory = true
 		statusText = fmt.Sprintf("✅ Approved `%s` (directory granted).", toolName)
+	case "approve_scope":
+		payload.Approved = true
+		payload.ApproveScope = true
+		scopeLabel, _ := entry.meta["scope_label"].(string)
+		if scopeLabel != "" {
+			statusText = fmt.Sprintf("✅ Approved `%s` (session scope `%s` granted).", toolName, scopeLabel)
+		} else {
+			statusText = fmt.Sprintf("✅ Approved `%s` (session scope granted).", toolName)
+		}
 	case "approve_full":
 		if permRank("full_access") > permRank(inst.Policy.MaxPermissionMode) {
 			reply("🔒 Full access mode is disabled by this bot instance policy.", nil)

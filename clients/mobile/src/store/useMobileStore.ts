@@ -142,7 +142,7 @@ export interface MobileState {
   resolveApproval: (
     approvalId: string,
     approved: boolean,
-    opts?: { switchToFullAccess?: boolean; approveDirectory?: boolean },
+    opts?: { switchToFullAccess?: boolean; approveDirectory?: boolean; approveScope?: boolean },
   ) => void;
   resolveUIPrompt: (requestId: string, confirmed: boolean, value: string, canceled?: boolean) => void;
   onAppForeground: () => Promise<void>;
@@ -1286,6 +1286,7 @@ export const useMobileStore = create<MobileState>((set, get) => ({
         approved,
         ...(approved && opts?.switchToFullAccess ? { switch_to_full_access: true } : {}),
         ...(approved && opts?.approveDirectory ? { approve_directory: true } : {}),
+        ...(approved && opts?.approveScope ? { approve_scope: true } : {}),
       },
       { session_id: activeSessionId, runner_id: sess?.runner_id || selectedRunnerId },
     );

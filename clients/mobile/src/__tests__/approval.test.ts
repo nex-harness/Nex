@@ -108,14 +108,21 @@ describe('mobile store approval + permission-mode defaults', () => {
       approve_directory: true,
     });
 
-    useMobileStore.getState().resolveApproval('apr_1', true, { switchToFullAccess: true });
+    useMobileStore.getState().resolveApproval('apr_1', true, { approveScope: true });
     expect(sendSpy.mock.calls[2][1]).toEqual({
+      approval_id: 'apr_1',
+      approved: true,
+      approve_scope: true,
+    });
+
+    useMobileStore.getState().resolveApproval('apr_1', true, { switchToFullAccess: true });
+    expect(sendSpy.mock.calls[3][1]).toEqual({
       approval_id: 'apr_1',
       approved: true,
       switch_to_full_access: true,
     });
 
-    useMobileStore.getState().resolveApproval('apr_1', false, { approveDirectory: true });
-    expect(sendSpy.mock.calls[3][1]).toEqual({ approval_id: 'apr_1', approved: false });
+    useMobileStore.getState().resolveApproval('apr_1', false, { approveDirectory: true, approveScope: true });
+    expect(sendSpy.mock.calls[4][1]).toEqual({ approval_id: 'apr_1', approved: false });
   });
 });

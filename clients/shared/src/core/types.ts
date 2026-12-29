@@ -743,6 +743,8 @@ export interface ChatTurnItem {
   optimistic?: boolean;
 }
 
+export type ApprovalScopeKind = 'workspace_edits' | 'command_prefix' | 'tool' | 'acp_always';
+
 export interface PendingApproval {
   approvalId: string;
   sessionId: string;
@@ -755,6 +757,11 @@ export interface PendingApproval {
   targetRunnerName?: string;
   /** Real directory that write/edit calls may inherit for the rest of the session (empty = not eligible). */
   approvalDirectory?: string;
+  /** Optional Runner-computed session scope grant (workspace edits, bash command prefix, tool, or ACP always). */
+  approvalScopeKind?: ApprovalScopeKind;
+  approvalScopeLabel?: string;
+  /** Optional high-risk warning produced by the Runner deterministic bash policy. */
+  approvalWarning?: string;
   /** Only true when the Runner can switch this in-flight run to full access (ACP/legacy runners omit it). */
   canSwitchToFullAccess?: boolean;
 }
