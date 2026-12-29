@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-29
+
+### Added
+- **Command-Prefix & Scope Session Grants, Bash Risk Checks & Codemode Browser Guard**: added deterministic `AssessBashCommand` risk warnings and normalized workspace-scoped command prefixes (allowing workspace `cd` chains and safe null/fd redirections while blocking credential/env/fd/`git -c` escapes in `pkg/harness/tools/bash_policy.go`), Runner-computed `ApprovalScope` (`command_prefix`, `workspace_edits`, `tool`, `acp_always`) and `ApprovalWarning` with explicit `approve_scope` resolution (`pkg/runner/approval_grants.go`, `pkg/protocol/frames.go`), permission enforcement on codemode browser calls, shared session grants across codemode/direct MCP and code workflows, opt-in ACP `allow_always` without silently upgrading one-shot approvals, and high-risk warnings / formatted bash previews / scope grant buttons across Web, Mobile, and IM channels (en-US / zh-CN).
+- **AI Session Title Rename & Pre-Plan Permission Restore**: added AI-powered session title generation with a dedicated model setting (`pkg/server/session_title.go`, `pkg/server/api.go`, Web UI) and restored the previous permission mode after exiting Plan Mode (`98181bbc`).
+
+### Changed
+- **Conversation Row & Pagination Polish**: simplified sidebar conversation rows, restored compact status dots, tightened desktop row spacing while preserving touch targets, and defaulted to showing 8 conversations per project.
+
+### Fixed
+- **ACP Session Fork & Fork/Archive Performance**: supported forking ACP sessions and optimized fork/archive database and WebSocket paths (`pkg/runner/acp_runtime.go`, `pkg/store/archive.go`, `pkg/store/entities.go`, `pkg/store/store.go`, `pkg/server/ws.go`).
+- **Active Plan & Terminal Auto-Expand**: automatically expanded active plans and terminals regardless of available docking space (`f7504710`).
+- **Plugin Theme Sync & Mount Persistence**: synced live Nex palettes into plugin frames and kept plugin frames mounted while navigating Settings (`0d87501b`).
+
 ## [0.16.0] - 2026-12-28
 
 ### Added
