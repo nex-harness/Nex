@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.2] - 2026-12-29
+
+### Fixed
+- **AI Session Title Rename with Reasoning Models**: stripped inline `<think>…</think>` blocks from generated titles, selected the lowest declared reasoning effort (`off` / `none` / `minimal` / `low`) via `resolveTitleThinkingEffort`, raised `MaxOutputTokens` from `48` to `2048` so reasoning models do not exhaust the output cap before emitting the title text, extended manual/auto-rename timeouts (`20s → 30s` / `15s → 25s`), and logged stop reason and thinking bytes on empty-title errors (`pkg/server/session_title.go`, `pkg/server/session_title_test.go`).
+
 ## [0.16.1] - 2026-12-29
 
 ### Added
