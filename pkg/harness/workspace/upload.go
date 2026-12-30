@@ -35,6 +35,7 @@ type uploadState struct {
 type UploadResult struct {
 	UploadID string `json:"upload_id"`
 	RelPath  string `json:"rel_path,omitempty"`
+	AbsPath  string `json:"abs_path,omitempty"`
 	Name     string `json:"name,omitempty"`
 	Size     int64  `json:"size"`
 	Done     bool   `json:"done"`
@@ -207,6 +208,7 @@ func (s *Service) UploadFile(_ context.Context, rootDir string, req Request) (*U
 	result := &UploadResult{
 		UploadID: uploadID,
 		RelPath:  st.relPath,
+		AbsPath:  st.absPath,
 		Name:     filepath.Base(st.relPath),
 		Size:     st.written,
 	}

@@ -47,6 +47,11 @@ func TestUploadFileSingleAndMultiChunk(t *testing.T) {
 	if !res.Done || res.RelPath != "notes.txt" || res.Size != int64(len(content)) {
 		t.Fatalf("unexpected single-chunk result: %+v", res)
 	}
+	wantAbs, _ := filepath.EvalSymlinks(filepath.Join(dir, "notes.txt"))
+	gotAbs, _ := filepath.EvalSymlinks(res.AbsPath)
+	if res.AbsPath == "" || (wantAbs != "" && gotAbs != wantAbs) {
+		t.Fatalf("unexpected abs_path: got %q want %q", res.AbsPath, filepath.Join(dir, "notes.txt"))
+	}
 	got, err := os.ReadFile(filepath.Join(dir, "notes.txt"))
 	if err != nil || string(got) != string(content) {
 		t.Fatalf("file content mismatch: %q err=%v", string(got), err)

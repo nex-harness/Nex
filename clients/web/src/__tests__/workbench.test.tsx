@@ -1024,9 +1024,15 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
     }
   });
 
-  it('uploads pasted non-image files into the workspace and references them by path', async () => {
+  it('uploads pasted non-image files into the workspace and pins them above the composer', async () => {
     const origBootstrap = useNexStore.getState().bootstrap;
-    const uploadSpy = vi.fn(async () => ({ relPath: 'report.pdf', name: 'report.pdf', size: 5 }));
+    const origUpload = useNexStore.getState().uploadWorkspaceFile;
+    const uploadSpy = vi.fn(async () => ({
+      relPath: 'report.pdf',
+      absPath: '/repo/report.pdf',
+      name: 'report.pdf',
+      size: 5,
+    }));
     try {
       useNexStore.setState({
         bootstrap: vi.fn().mockResolvedValue(undefined),
@@ -1044,21 +1050,24 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
         selectedWorkspacePath: '/repo',
         composerText: '',
         composerAttachments: [],
+        composerFileAttachments: [],
+        composerFileAttachmentsBySession: {},
         uploadWorkspaceFile: uploadSpy,
       });
 
       render(<App />);
       const input = screen.getByTestId('composer-input') as HTMLTextAreaElement;
 
-      // 1. Pasting a non-image file uploads it and inserts an `@rel_path` reference
+      // 1. Pasting a non-image file uploads it and keeps a persistent file chip above the composer
       const pdf = new File(['hello'], 'report.pdf', { type: 'application/pdf' });
       fireEvent.paste(input, {
         clipboardData: { items: [{ kind: 'file', type: 'application/pdf', getAsFile: () => pdf }] },
       });
       await waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(1));
-      await waitFor(() => expect(useNexStore.getState().composerText).toBe('@report.pdf '));
+      await waitFor(() => expect(screen.getByTestId('composer-file-upload-done').textContent).toContain('report.pdf'));
       expect(screen.getByTestId('composer-file-uploads')).toBeTruthy();
-      expect(screen.getByTestId('composer-file-upload-done').textContent).toContain('report.pdf');
+      expect(useNexStore.getState().composerText).toBe('');
+      expect(useNexStore.getState().composerFileAttachments[0]?.absPath).toBe('/repo/report.pdf');
 
       // 2. Failed uploads surface an error chip and leave the composer text untouched
       uploadSpy.mockRejectedValueOnce(new Error('boom'));
@@ -1069,7 +1078,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       await waitFor(() =>
         expect(screen.getByTestId('composer-file-upload-error').textContent).toContain('boom'),
       );
-      expect(useNexStore.getState().composerText).toBe('@report.pdf ');
+      expect(useNexStore.getState().composerText).toBe('');
 
       // 2b. Runners predating fs_upload get an actionable message instead of the raw RPC error
       uploadSpy.mockRejectedValueOnce(new Error('unknown workspace action "fs_upload"'));
@@ -1081,7 +1090,7 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       const unsupportedChip = screen.getAllByTestId('composer-file-upload-error')[1];
       expect(unsupportedChip.textContent).toContain('当前 Runner 版本不支持工作区上传');
       expect(unsupportedChip.textContent).not.toContain('unknown workspace action');
-      expect(useNexStore.getState().composerText).toBe('@report.pdf ');
+      expect(useNexStore.getState().composerText).toBe('');
 
       // 3. Pasted images keep going to the multimodal attachment strip (no workspace upload)
       const png = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' });
@@ -1091,7 +1100,14 @@ describe('Nex-v3 Workbench Layout, Blocks, i18n & On-Demand Side Pane', () => {
       await waitFor(() => expect(useNexStore.getState().composerAttachments.length).toBe(1));
       expect(uploadSpy).toHaveBeenCalledTimes(3);
     } finally {
-      useNexStore.setState({ bootstrap: origBootstrap, composerText: '', composerAttachments: [] });
+      useNexStore.setState({
+        bootstrap: origBootstrap,
+        uploadWorkspaceFile: origUpload,
+        composerText: '',
+        composerAttachments: [],
+        composerFileAttachments: [],
+        composerFileAttachmentsBySession: {},
+      });
     }
   });
 

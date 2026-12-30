@@ -1,6 +1,7 @@
 import { isMyGo } from 'mygo-runtime';
 import { installDesktopThemeColorSync } from './desktopTheme';
 import {
+  type ClipboardFileEntry,
   type DesktopRuntimeMetrics,
   events,
   type HostInfo,
@@ -13,7 +14,7 @@ import {
 export type HostKind = 'browser' | 'mygo-desktop' | 'mygo-mobile';
 export type HostPlatform = 'web' | 'darwin' | 'linux' | 'win32' | 'ios' | 'android';
 
-export type { DesktopRuntimeMetrics, HostInfo, PairedHostProfile, TransportStatus, UpdateDownloadProgress };
+export type { ClipboardFileEntry, DesktopRuntimeMetrics, HostInfo, PairedHostProfile, TransportStatus, UpdateDownloadProgress };
 
 export interface ApprovalNotification {
   sessionId: string;
@@ -65,6 +66,7 @@ export interface HostBridge {
   notifyApprovalRequested(payload: ApprovalNotification): Promise<void>;
   haptic(style: 'selection' | 'light' | 'medium' | 'heavy' | 'success' | 'warning' | 'error'): void;
   pickDirectory(): Promise<string | null>;
+  getClipboardFilePaths(): Promise<ClipboardFileEntry[]>;
   saveTextFile(defaultFilename: string, content: string): Promise<boolean>;
   exportBackupToFile(
     defaultFilename: string,
@@ -456,6 +458,16 @@ export function createHostBridge(): HostBridge {
         return picked || null;
       } catch {
         return null;
+      }
+    },
+
+    async getClipboardFilePaths(): Promise<ClipboardFileEntry[]> {
+      if (!hasNativeMyGo) return [];
+      try {
+        const entries = await NexHost.clipboardFilePaths();
+        return Array.isArray(entries) ? entries : [];
+      } catch {
+        return [];
       }
     },
 

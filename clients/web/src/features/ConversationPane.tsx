@@ -60,6 +60,14 @@ import {
 } from 'lucide-react';
 import { type PointerEvent as ReactPointerEvent, type ReactNode, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clampEffortIndex, formatEffortLabel, resolveEffortLevels } from '../core/effort';
+import {
+  extractPathsFromUriList,
+  formatFileSize,
+  isLikelyLocalPath,
+  isUnreadableDirectoryFile,
+  splitAttachedFilesFromUserText,
+} from '../core/fileAttachments';
+import { hostBridge } from '../host/bridge';
 import { acpCatalog, acpModeTone, acpSupportsUsage, acpUsageKey, changesRuntime, isACP, localizeACPMode, resolveACPMode, runnerSupportsACP, sortACPModeOptions } from '../core/acp';
 import { emptyStreamState, type SessionStreamState } from '../core/reducer';
 import { getRunnerTint, hideLocalRunnerLabel } from '../core/runnerColors';
@@ -1122,7 +1130,7 @@ function cleanUserDisplayText(raw: string): string {
 // Shared tokenizer for `/command`, `@file`, and `#session` tokens in both Composer and UserBubble.
 // Matches delimited display session tokens (`\u2060#Title\u2060`) and `#sess_...` anywhere (including after CJK text
 // without spaces), as well as whitespace-delimited `/command`, `@file`, and `#tag`.
-const SPECIAL_TOKEN_RE = /(\u2060#[^\u2060\n]+\u2060|#(?:sess|session)_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)|(^|[\s\n])(\/[a-zA-Z][a-zA-Z0-9:_-]*(?=$|[\s\n])|@[a-zA-Z0-9._/~:-]+|#[a-zA-Z][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*)/g;
+const SPECIAL_TOKEN_RE = /(\u2060#[^\u2060\n]+\u2060|#(?:sess|session)_[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)|(^|[\s\n])(\/[a-zA-Z][a-zA-Z0-9:_-]*(?=$|[\s\n])|@[\p{L}\p{N}._/~:-]+|#[a-zA-Z][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*)/gu;
 
 const BUILTIN_SLASH_COMMAND_SET = new Set([
   '/compact',
@@ -1280,6 +1288,10 @@ function UserBubble({
   const [copied, setCopied] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const displayText = cleanUserDisplayText(text);
+  const { bodyText, attachedFiles } = useMemo(
+    () => splitAttachedFilesFromUserText(displayText),
+    [displayText],
+  );
 
   const renderRichUserText = (raw: string) =>
     renderHighlightedSpecialTokens(raw, {
@@ -1319,9 +1331,27 @@ function UserBubble({
           })}
         </div>
       )}
-      {displayText && (
+      {attachedFiles.length > 0 && (
+        <div
+          data-testid="user-attached-files"
+          className="mb-1.5 flex max-w-full flex-wrap justify-end gap-1.5 @min-[624px]/conversation:max-w-xl"
+        >
+          {attachedFiles.map((file, idx) => (
+            <div
+              key={`${file.path}-${idx}`}
+              data-testid={`user-attached-file-${idx}`}
+              title={file.path}
+              className="flex max-w-[260px] items-center gap-1.5 rounded-xl border border-border/70 bg-surface/80 px-2.5 py-1.5 text-ui-xs text-foreground shadow-xs"
+            >
+              <FileText className="size-3.5 shrink-0 text-foreground-subtle" />
+              <span className="truncate font-medium">{file.name}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {bodyText && (
         <div className="max-w-full whitespace-pre-wrap break-words rounded-2xl rounded-tr-sm border border-border/50 bg-user-bubble px-4 py-3 text-ui-base leading-[1.55] text-foreground @min-[624px]/conversation:max-w-xl">
-          {renderRichUserText(displayText)}
+          {renderRichUserText(bodyText)}
         </div>
       )}
       <div className="mt-0.5 flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100" data-nex-find-ignore="true">
@@ -2179,12 +2209,61 @@ function detectAutocomplete(text: string, cursor: number): AutocompleteTrigger |
   return null;
 }
 
-interface ComposerFileUpload {
-  id: string;
-  name: string;
-  status: 'uploading' | 'done' | 'error';
-  relPath?: string;
-  error?: string;
+interface DataTransferFileRecord {
+  file: File | null;
+  isDirectoryEntry: boolean;
+  entryFullPath: string;
+  entryName: string;
+}
+
+function safeGetTransferData(dt: DataTransfer | null | undefined, format: string): string {
+  if (!dt || typeof dt.getData !== 'function') return '';
+  try {
+    return dt.getData(format) || '';
+  } catch {
+    return '';
+  }
+}
+
+function extractDataTransferFileRecords(dt: DataTransfer | null | undefined): DataTransferFileRecord[] {
+  if (!dt) return [];
+  const records: DataTransferFileRecord[] = [];
+  if (dt.items && dt.items.length > 0) {
+    for (let i = 0; i < dt.items.length; i++) {
+      const item = dt.items[i];
+      if (!item || item.kind !== 'file') continue;
+      let entry: { isDirectory?: boolean; fullPath?: string; name?: string } | null = null;
+      const getEntry = (item as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory?: boolean; fullPath?: string; name?: string } | null }).webkitGetAsEntry;
+      if (typeof getEntry === 'function') {
+        try {
+          entry = getEntry.call(item);
+        } catch {
+          entry = null;
+        }
+      }
+      const file = item.getAsFile();
+      if (!file && !entry) continue;
+      records.push({
+        file,
+        isDirectoryEntry: Boolean(entry?.isDirectory),
+        entryFullPath: entry?.fullPath || '',
+        entryName: entry?.name || file?.name || '',
+      });
+    }
+  }
+  if (records.length === 0 && dt.files && dt.files.length > 0) {
+    for (let i = 0; i < dt.files.length; i++) {
+      const file = dt.files[i];
+      if (!file) continue;
+      records.push({
+        file,
+        isDirectoryEntry: false,
+        entryFullPath: '',
+        entryName: file.name || '',
+      });
+    }
+  }
+  return records;
 }
 
 function readImageFileAsAttachment(file: File): Promise<import('../core/types').ComposerAttachment | null> {
@@ -2311,7 +2390,6 @@ function Composer({
   composerTextRef.current = composerText;
   const cursorPosRef = useRef(cursorPos);
   cursorPosRef.current = cursorPos;
-  const [fileUploads, setFileUploads] = useState<ComposerFileUpload[]>([]);
   const [mentionFiles, setMentionFiles] = useState<string[]>([]);
   const [mentionLoading, setMentionLoading] = useState(false);
   const [acDismissed, setAcDismissed] = useState(false);
@@ -2501,6 +2579,10 @@ function Composer({
   const startNewSessionWithModel = useNexStore((s) => s.startNewSessionWithModel);
   const composerAttachments = useNexStore((s) => s.composerAttachments);
   const addComposerAttachment = useNexStore((s) => s.addComposerAttachment);
+  const composerFileAttachments = useNexStore((s) => s.composerFileAttachments);
+  const addComposerFileAttachment = useNexStore((s) => s.addComposerFileAttachment);
+  const updateComposerFileAttachment = useNexStore((s) => s.updateComposerFileAttachment);
+  const removeComposerFileAttachment = useNexStore((s) => s.removeComposerFileAttachment);
   const uploadWorkspaceFile = useNexStore((s) => s.uploadWorkspaceFile);
   const editingMessage = useNexStore((s) => s.editingMessage);
   const cancelEditingMessage = useNexStore((s) => s.cancelEditingMessage);
@@ -2792,8 +2874,11 @@ function Composer({
 
   const templates = useMemo(() => PROMPT_TEMPLATE_KEYS.map((k) => formatMsg(locale, k)), [locale]);
   const isRunning = stream.running;
+  const hasUploadingFiles = composerFileAttachments.some((f) => f.status === 'uploading');
+  const hasReadyFiles = composerFileAttachments.some((f) => f.status === 'done');
   const canSend =
-    (Boolean(composerText.trim()) || composerAttachments.length > 0) &&
+    (Boolean(composerText.trim()) || composerAttachments.length > 0 || hasReadyFiles) &&
+    !hasUploadingFiles &&
     Boolean(selectedRunnerId) &&
     hasValidModel &&
     !isRunnerIncompatible &&
@@ -3124,15 +3209,7 @@ function Composer({
     }
   }, [activeAcIdx, acTrigger?.kind, acTrigger?.query]);
 
-  const updateFileUpload = (id: string, patch: Partial<ComposerFileUpload>) => {
-    setFileUploads((prev) => prev.map((u) => (u.id === id ? { ...u, ...patch } : u)));
-  };
-
-  const dismissFileUpload = (id: string) => {
-    setFileUploads((prev) => prev.filter((u) => u.id !== id));
-  };
-
-  // Insert a snippet (e.g. an uploaded file's `@rel_path`) at the current caret position.
+  // Insert a snippet (e.g. a pasted directory path) at the current caret position.
   const insertComposerSnippet = (snippet: string) => {
     const prev = composerTextRef.current;
     const start = Math.min(Math.max(cursorPosRef.current, 0), prev.length);
@@ -3151,17 +3228,26 @@ function Composer({
     });
   };
 
-  // Non-image files are chunk-uploaded into the runner workspace root and referenced by path.
+  // Non-image files are chunk-uploaded into the runner workspace and pinned above the composer
+  // (just like image attachments) until the message is sent or the user removes them.
   const uploadFilesToWorkspace = async (files: File[]) => {
+    const targetSessionId = activeSessionId;
     for (const file of files) {
       const uploadId = `upl_${crypto.randomUUID().slice(0, 8)}`;
       const name = file.name || 'upload.bin';
-      setFileUploads((prev) => [...prev, { id: uploadId, name, status: 'uploading' }]);
+      addComposerFileAttachment(
+        { id: uploadId, name, size: file.size, status: 'uploading' },
+        targetSessionId,
+      );
       try {
         const res = await uploadWorkspaceFile(file);
-        updateFileUpload(uploadId, { status: 'done', relPath: res.relPath, name: res.name });
-        insertComposerSnippet(`@${res.relPath} `);
-        window.setTimeout(() => dismissFileUpload(uploadId), 4000);
+        updateComposerFileAttachment(uploadId, {
+          status: 'done',
+          relPath: res.relPath,
+          absPath: res.absPath,
+          name: res.name,
+          size: res.size,
+        });
       } catch (err) {
         // Runners older than the fs_upload action answer with `unknown workspace action "fs_upload"`.
         const raw = err instanceof Error ? err.message : String(err || 'Upload failed');
@@ -3169,7 +3255,7 @@ function Composer({
           /unknown workspace action/i.test(raw) && raw.includes('fs_upload')
             ? formatMsg(locale, 'chat.fileUploadRunnerUnsupported')
             : raw;
-        updateFileUpload(uploadId, { status: 'error', error: message });
+        updateComposerFileAttachment(uploadId, { status: 'error', error: message });
       }
     }
   };
@@ -3187,6 +3273,78 @@ function Composer({
     }
     if (otherFiles.length > 0) {
       void uploadFilesToWorkspace(otherFiles);
+    }
+  };
+
+  const processDataTransferFiles = async (opts: {
+    fileRecords: DataTransferFileRecord[];
+    uriList: string;
+    plainText: string;
+    source: 'paste' | 'drop';
+  }) => {
+    const { fileRecords, uriList, plainText, source } = opts;
+    if (fileRecords.length === 0) return;
+
+    const nativeEntries =
+      source === 'paste'
+        ? await hostBridge.getClipboardFilePaths().catch(() => [])
+        : [];
+    const uriPaths = extractPathsFromUriList(uriList);
+    const dirPaths: string[] = [];
+    const regularFiles: File[] = [];
+
+    for (let i = 0; i < fileRecords.length; i++) {
+      const rec = fileRecords[i];
+      const baseName = rec.file?.name || rec.entryName;
+
+      // Match native OS clipboard entry by position (when counts match) or by basename.
+      const nativeMatch =
+        nativeEntries.length === fileRecords.length
+          ? nativeEntries[i]
+          : nativeEntries.find((entry) => {
+              const seg = entry.path.split(/[\\/]/).filter(Boolean).pop() || '';
+              return Boolean(baseName) && seg === baseName;
+            });
+
+      const isDir =
+        rec.isDirectoryEntry ||
+        Boolean(nativeMatch?.is_dir) ||
+        (rec.file ? await isUnreadableDirectoryFile(rec.file) : false);
+
+      if (isDir) {
+        const uriMatch =
+          uriPaths.length === fileRecords.length
+            ? uriPaths[i]
+            : uriPaths.find((p) => {
+                const seg = p.split(/[\\/]/).filter(Boolean).pop() || '';
+                return Boolean(baseName) && seg === baseName;
+              });
+        const fileWithPath = rec.file as (File & { path?: string }) | null;
+        const plainTrimmed = plainText.trim().replace(/^["']|["']$/g, '');
+        const resolvedPath =
+          nativeMatch?.path ||
+          uriMatch ||
+          (typeof fileWithPath?.path === 'string' && fileWithPath.path.trim() ? fileWithPath.path.trim() : '') ||
+          (isLikelyLocalPath(plainTrimmed) ? plainTrimmed : '') ||
+          rec.entryFullPath.replace(/^\/+/, '') ||
+          baseName;
+        if (resolvedPath) {
+          dirPaths.push(resolvedPath);
+        }
+        continue;
+      }
+
+      if (rec.file) {
+        regularFiles.push(rec.file);
+      }
+    }
+
+    if (dirPaths.length > 0) {
+      const snippet = dirPaths.length === 1 ? `${dirPaths[0]} ` : `${dirPaths.join('\n')}\n`;
+      insertComposerSnippet(snippet);
+    }
+    if (regularFiles.length > 0) {
+      await handleAttachFiles(regularFiles);
     }
   };
 
@@ -3473,48 +3631,66 @@ function Composer({
     </div>
   ) : null;
 
-  const fileUploadStrip = fileUploads.length > 0 ? (
+  const fileUploadStrip = composerFileAttachments.length > 0 ? (
     <div data-testid="composer-file-uploads" className="mb-2 flex flex-wrap gap-2">
-      {fileUploads.map((u) => (
-        <div
-          key={u.id}
-          data-testid={`composer-file-upload-${u.status}`}
-          title={u.error || u.relPath || u.name}
-          className={`group relative flex items-center gap-1.5 rounded-xl border p-1.5 pr-2 text-ui-xs ${
-            u.status === 'error'
-              ? 'border-destructive/50 bg-destructive/8 text-destructive'
-              : 'border-border bg-surface/80 text-foreground'
-          }`}
-        >
-          {u.status === 'uploading' ? (
-            <LoaderCircle className="size-3.5 shrink-0 animate-spin text-foreground-subtle" />
-          ) : u.status === 'done' ? (
-            <Check className="size-3.5 shrink-0 text-emerald-500" />
-          ) : (
-            <AlertCircle className="size-3.5 shrink-0" />
-          )}
-          <div className="min-w-0 max-w-[180px]">
-            <div className="truncate font-medium">{u.name}</div>
-            <div className="truncate text-[10px] text-foreground-subtlest">
-              {u.status === 'uploading'
-                ? formatMsg(locale, 'chat.fileUploading')
-                : u.status === 'done'
-                  ? formatMsg(locale, 'chat.fileUploadedTo', { path: u.relPath || u.name })
-                  : u.error || formatMsg(locale, 'chat.fileUploadFailed')}
+      {composerFileAttachments.map((u) => {
+        const sizeLabel = formatFileSize(u.size);
+        const pathLabel = u.relPath || u.absPath || '';
+        const doneSubtitle =
+          sizeLabel && pathLabel && pathLabel !== u.name
+            ? `${sizeLabel} · ${pathLabel}`
+            : sizeLabel || formatMsg(locale, 'chat.fileUploadedTo', { path: pathLabel || u.name });
+        return (
+          <div
+            key={u.id}
+            data-testid={`composer-file-upload-${u.status}`}
+            title={u.error || u.absPath || u.relPath || u.name}
+            className={`group relative flex items-center gap-2 rounded-xl border p-1 pr-2.5 text-ui-xs ${
+              u.status === 'error'
+                ? 'border-destructive/50 bg-destructive/8 text-destructive'
+                : 'border-border bg-surface/80 text-foreground'
+            }`}
+          >
+            <div
+              className={`flex size-10 shrink-0 items-center justify-center rounded-lg ${
+                u.status === 'error'
+                  ? 'bg-destructive/12 text-destructive'
+                  : 'bg-hover/70 text-foreground-subtle'
+              }`}
+            >
+              {u.status === 'uploading' ? (
+                <LoaderCircle className="size-4 animate-spin" />
+              ) : u.status === 'done' ? (
+                <FileText className="size-4 text-brand-blue" />
+              ) : (
+                <AlertCircle className="size-4" />
+              )}
             </div>
-          </div>
-          {u.status === 'error' && (
+            <div className="min-w-0 max-w-[180px]">
+              <div className="truncate font-medium">{u.name}</div>
+              <div
+                className={`truncate text-[10px] ${
+                  u.status === 'error' ? 'text-destructive/90' : 'text-foreground-subtlest'
+                }`}
+              >
+                {u.status === 'uploading'
+                  ? formatMsg(locale, 'chat.fileUploading')
+                  : u.status === 'done'
+                    ? doneSubtitle
+                    : u.error || formatMsg(locale, 'chat.fileUploadFailed')}
+              </div>
+            </div>
             <button
               type="button"
-              aria-label={formatMsg(locale, 'notify.dismiss')}
-              onClick={() => dismissFileUpload(u.id)}
-              className="flex size-4 shrink-0 items-center justify-center rounded-full text-foreground-subtle transition-colors hover:bg-hover hover:text-foreground"
+              aria-label={formatMsg(locale, 'chat.removeFile')}
+              onClick={() => removeComposerFileAttachment(u.id)}
+              className="absolute -right-1.5 -top-1.5 flex size-4 items-center justify-center rounded-full border border-border bg-popover text-foreground-subtle shadow-xs transition-colors hover:bg-destructive hover:text-white"
             >
               <X className="size-2.5" />
             </button>
-          )}
-        </div>
-      ))}
+          </div>
+        );
+      })}
     </div>
   ) : null;
 
@@ -3619,18 +3795,18 @@ function Composer({
         onClick={(e) => setCursorPos(e.currentTarget.selectionStart ?? composerText.length)}
         onKeyUp={(e) => setCursorPos(e.currentTarget.selectionStart ?? composerText.length)}
         onPaste={(e) => {
-          const items = e.clipboardData?.items;
-          if (!items) return;
-          const pastedFiles: File[] = [];
-          for (let i = 0; i < items.length; i++) {
-            const it = items[i];
-            if (it.kind !== 'file') continue;
-            const f = it.getAsFile();
-            if (f) pastedFiles.push(f);
-          }
-          if (pastedFiles.length > 0) {
+          const dt = e.clipboardData;
+          const fileRecords = extractDataTransferFileRecords(dt);
+          if (fileRecords.length > 0) {
             e.preventDefault();
-            void handleAttachFiles(pastedFiles);
+            const uriList = safeGetTransferData(dt, 'text/uri-list');
+            const plainText = safeGetTransferData(dt, 'text/plain');
+            void processDataTransferFiles({
+              fileRecords,
+              uriList,
+              plainText,
+              source: 'paste',
+            });
           }
         }}
         onCompositionStart={() => {
@@ -4517,9 +4693,18 @@ function Composer({
     onDragLeave: () => setIsDraggingImage(false),
     onDrop: (e: React.DragEvent) => {
       setIsDraggingImage(false);
-      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      const dt = e.dataTransfer;
+      const fileRecords = extractDataTransferFileRecords(dt);
+      if (fileRecords.length > 0) {
         e.preventDefault();
-        void handleAttachFiles(e.dataTransfer.files);
+        const uriList = safeGetTransferData(dt, 'text/uri-list');
+        const plainText = safeGetTransferData(dt, 'text/plain');
+        void processDataTransferFiles({
+          fileRecords,
+          uriList,
+          plainText,
+          source: 'drop',
+        });
       }
     },
   };
@@ -4553,11 +4738,27 @@ function Composer({
               ))}
             </div>
           )}
+          {qItem.files && qItem.files.length > 0 && (
+            <div className="flex shrink-0 items-center gap-1" data-testid={`followup-files-${idx}`}>
+              {qItem.files.map((f) => (
+                <span
+                  key={f.id}
+                  title={f.absPath || f.relPath || f.name}
+                  className="inline-flex max-w-[110px] items-center gap-1 rounded border border-border/70 bg-surface px-1.5 py-0.5 text-[10px] text-foreground-subtle"
+                >
+                  <FileText className="size-3 shrink-0" />
+                  <span className="truncate">{f.name}</span>
+                </span>
+              ))}
+            </div>
+          )}
           <span className="min-w-0 flex-1 truncate text-foreground">
             {qItem.text ||
               (qItem.attachments && qItem.attachments.length > 0
                 ? formatMsg(locale, 'chat.queuedImagesCount', { count: qItem.attachments.length })
-                : '')}
+                : qItem.files && qItem.files.length > 0
+                  ? formatMsg(locale, 'chat.queuedFilesCount', { count: qItem.files.length })
+                  : '')}
           </span>
           <button
             type="button"
@@ -4571,6 +4772,11 @@ function Composer({
               if (qItem.attachments && qItem.attachments.length > 0) {
                 for (const att of qItem.attachments) {
                   addComposerAttachment(att);
+                }
+              }
+              if (qItem.files && qItem.files.length > 0) {
+                for (const f of qItem.files) {
+                  addComposerFileAttachment(f, activeSessionId);
                 }
               }
               window.requestAnimationFrame(() => textareaRef.current?.focus());
@@ -5814,7 +6020,7 @@ export function ConversationPane() {
     if (!el) return;
     followingRef.current = true;
     setScrolledUp(false);
-    if (behavior === 'auto') {
+    if (behavior === 'auto' || typeof el.scrollTo !== 'function') {
       el.scrollTop = el.scrollHeight;
     } else {
       el.scrollTo({ top: el.scrollHeight, behavior });

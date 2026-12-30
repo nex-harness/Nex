@@ -26,6 +26,7 @@ import {
 } from './protocol';
 import { applySessionEvents, emptyStreamState, mergeCompactedTelemetry, RawSessionEventRow, sealRunningItems, SessionStreamState } from './reducer';
 import { composerDisplayToWireText, formatModelDisplayName, resolveSubagentChildSession, wireTextToComposerDisplay } from './sessionRefs';
+import { formatPromptWithAttachedFiles, joinWorkspacePath } from './fileAttachments';
 import {
   AgentProfile,
   AppPluginRecord,
@@ -41,6 +42,7 @@ import {
   ChatImageBlock,
   ClientNotificationPayload,
   ComposerAttachment,
+  ComposerFileAttachment,
   CredentialRecord,
   CronJobRecord,
   RecentModelEntry,
@@ -862,6 +864,21 @@ function sanitizeFollowUpAttachments(raw: unknown): ComposerAttachment[] | undef
   return valid.length > 0 ? valid : undefined;
 }
 
+function sanitizeFollowUpFiles(raw: unknown): ComposerFileAttachment[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const valid = raw.filter(
+    (f): f is ComposerFileAttachment =>
+      Boolean(f) &&
+      typeof f === 'object' &&
+      typeof (f as ComposerFileAttachment).id === 'string' &&
+      typeof (f as ComposerFileAttachment).name === 'string' &&
+      (f as ComposerFileAttachment).status === 'done' &&
+      (typeof (f as ComposerFileAttachment).absPath === 'string' ||
+        typeof (f as ComposerFileAttachment).relPath === 'string'),
+  );
+  return valid.length > 0 ? valid : undefined;
+}
+
 function attachmentsToWireImages(attachments?: ComposerAttachment[]) {
   if (!attachments || attachments.length === 0) return undefined;
   return attachments.map((a) => ({
@@ -879,6 +896,7 @@ const WORKSPACE_UPLOAD_MAX_BYTES = 512 * 1024 * 1024;
 interface WorkspaceUploadPayload {
   upload_id?: string;
   rel_path?: string;
+  abs_path?: string;
   name?: string;
   size?: number;
   done?: boolean;
@@ -914,11 +932,21 @@ function readPersistedFollowUpQueues(): Record<string, QueuedFollowUp[]> {
           .filter((it) => it && typeof it.id === 'string' && typeof it.text === 'string')
           .map((it): QueuedFollowUp => {
             const attachments = sanitizeFollowUpAttachments(it.attachments);
-            return attachments
-              ? { id: it.id, text: it.text, attachments, createdAt: it.createdAt }
-              : { id: it.id, text: it.text, createdAt: it.createdAt };
+            const files = sanitizeFollowUpFiles(it.files);
+            return {
+              id: it.id,
+              text: it.text,
+              ...(attachments ? { attachments } : {}),
+              ...(files ? { files } : {}),
+              createdAt: it.createdAt,
+            };
           })
-          .filter((it) => it.text.trim().length > 0 || (it.attachments && it.attachments.length > 0));
+          .filter(
+            (it) =>
+              it.text.trim().length > 0 ||
+              (it.attachments && it.attachments.length > 0) ||
+              (it.files && it.files.length > 0),
+          );
         if (cleaned.length > 0) {
           out[sid] = cleaned;
         }
@@ -1485,6 +1513,8 @@ export interface AppState {
   composerSessionRefs: Record<string, string>;
   composerAttachments: ComposerAttachment[];
   composerAttachmentsBySession: Record<string, ComposerAttachment[]>;
+  composerFileAttachments: ComposerFileAttachment[];
+  composerFileAttachmentsBySession: Record<string, ComposerFileAttachment[]>;
   editingMessage: { sessionId: string; seq: number; originalText: string } | null;
   forkingSessionId: string;
   archivingSessionIds: Record<string, boolean>;
@@ -1548,6 +1578,10 @@ export interface AppState {
   addComposerAttachment: (att: ComposerAttachment) => void;
   removeComposerAttachment: (id: string) => void;
   clearComposerAttachments: () => void;
+  addComposerFileAttachment: (att: ComposerFileAttachment, sessionId?: string) => void;
+  updateComposerFileAttachment: (id: string, patch: Partial<ComposerFileAttachment>) => void;
+  removeComposerFileAttachment: (id: string) => void;
+  clearComposerFileAttachments: () => void;
   appendComposerRef: (refText: string) => void;
   setSelectedRunner: (id: string, workspacePath?: string) => void;
   setSelectedProvider: (providerId: string) => void;
@@ -1642,6 +1676,7 @@ export interface AppState {
     overrideText?: string,
     mode?: 'follow_up' | 'steer' | 'approve_plan' | 'approve_plan_full',
     overrideAttachments?: ComposerAttachment[],
+    overrideFiles?: ComposerFileAttachment[],
   ) => void;
   resumeGoal: (goalId: string, objective: string) => void;
   editAndResendMessage: (sessionId: string, fromSeq: number, newText: string) => Promise<void>;
@@ -1670,7 +1705,9 @@ export interface AppState {
   focusRightTab: (tabId: string) => void;
   openFileInPreviewTab: (relPath: string, line?: number) => Promise<void>;
   listWorkspaceDir: (relPath: string) => Promise<DirEntry[]>;
-  uploadWorkspaceFile: (file: File) => Promise<{ relPath: string; name: string; size: number }>;
+  uploadWorkspaceFile: (
+    file: File,
+  ) => Promise<{ relPath: string; absPath: string; name: string; size: number }>;
   browseRunnerDirs: (runnerId: string, dirPath?: string, includeHidden?: boolean) => Promise<BrowseDirsResult>;
   searchWorkspaceFiles: (query: string) => Promise<string[]>;
   listWorkspaceWorkflows: () => Promise<WorkflowRecord[]>;
@@ -2079,6 +2116,8 @@ export const useNexStore = create<AppState>((set, get) => ({
   composerSessionRefs: {},
   composerAttachments: [],
   composerAttachmentsBySession: {},
+  composerFileAttachments: [],
+  composerFileAttachmentsBySession: {},
   editingMessage: null,
   forkingSessionId: '',
   archivingSessionIds: {},
@@ -2275,6 +2314,69 @@ export const useNexStore = create<AppState>((set, get) => ({
       return {
         composerAttachments: [],
         composerAttachmentsBySession: nextMap,
+      };
+    }),
+  addComposerFileAttachment: (att, sessionId) =>
+    set((s) => {
+      const targetSid = sessionId !== undefined ? sessionId : s.activeSessionId;
+      const key = composerDraftKey(targetSid);
+      const currentKey = composerDraftKey(s.activeSessionId);
+      const existing = s.composerFileAttachmentsBySession[key] || [];
+      const next = [...existing, att];
+      return {
+        composerFileAttachments: key === currentKey ? next : s.composerFileAttachments,
+        composerFileAttachmentsBySession: { ...s.composerFileAttachmentsBySession, [key]: next },
+      };
+    }),
+  updateComposerFileAttachment: (id, patch) =>
+    set((s) => {
+      const currentKey = composerDraftKey(s.activeSessionId);
+      let found = false;
+      const nextMap: Record<string, ComposerFileAttachment[]> = { ...s.composerFileAttachmentsBySession };
+      for (const [key, list] of Object.entries(nextMap)) {
+        if (list.some((item) => item.id === id)) {
+          found = true;
+          nextMap[key] = list.map((item) => (item.id === id ? { ...item, ...patch } : item));
+        }
+      }
+      if (!found) {
+        return {};
+      }
+      return {
+        composerFileAttachments: nextMap[currentKey] || [],
+        composerFileAttachmentsBySession: nextMap,
+      };
+    }),
+  removeComposerFileAttachment: (id) =>
+    set((s) => {
+      const currentKey = composerDraftKey(s.activeSessionId);
+      const nextMap: Record<string, ComposerFileAttachment[]> = { ...s.composerFileAttachmentsBySession };
+      let changed = false;
+      for (const [key, list] of Object.entries(nextMap)) {
+        const filtered = list.filter((item) => item.id !== id);
+        if (filtered.length !== list.length) {
+          changed = true;
+          if (filtered.length > 0) {
+            nextMap[key] = filtered;
+          } else {
+            delete nextMap[key];
+          }
+        }
+      }
+      if (!changed) return {};
+      return {
+        composerFileAttachments: nextMap[currentKey] || [],
+        composerFileAttachmentsBySession: nextMap,
+      };
+    }),
+  clearComposerFileAttachments: () =>
+    set((s) => {
+      const key = composerDraftKey(s.activeSessionId);
+      const nextMap = { ...s.composerFileAttachmentsBySession };
+      delete nextMap[key];
+      return {
+        composerFileAttachments: [],
+        composerFileAttachmentsBySession: nextMap,
       };
     }),
   appendComposerRef: (refText) =>
@@ -3752,6 +3854,7 @@ export const useNexStore = create<AppState>((set, get) => ({
           if (q && q.length > 0) {
             const [nextItem, ...rest] = q;
             const nextImages = attachmentsToWireImages(nextItem.attachments);
+            const nextPromptText = formatPromptWithAttachedFiles(nextItem.text, nextItem.files);
             set((st) => {
               const nextQueues = {
                 ...st.followUpQueues,
@@ -3762,11 +3865,11 @@ export const useNexStore = create<AppState>((set, get) => ({
                 followUpQueues: nextQueues,
                 streams: {
                   ...st.streams,
-                  [sid]: appendOptimisticUserPrompt(st.streams[sid], nextItem.text, nextImages),
+                  [sid]: appendOptimisticUserPrompt(st.streams[sid], nextPromptText, nextImages),
                 },
               };
             });
-            setPendingUserPrompt(sid, nextItem.text);
+            setPendingUserPrompt(sid, nextPromptText);
             const stNow = get();
             const sessMeta = stNow.sessions.find((it) => it.id === sid);
             const boundModel = stNow.sessionModels[sid];
@@ -3791,7 +3894,7 @@ export const useNexStore = create<AppState>((set, get) => ({
               acp_mode: isACP(targetProviderId)
                 ? resolveCurrentAcpMode(stNow, targetProviderId, sid, sessMeta?.runner_id) || undefined
                 : undefined,
-              text: nextItem.text,
+              text: nextPromptText,
               images: nextImages,
             };
             setPendingPromptPayload(sid, followUpPayload, targetRunnerId);
@@ -4703,6 +4806,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         composerText: restoredDraft.text,
         composerSessionRefs: restoredDraft.refMap,
         composerAttachments: s.composerAttachmentsBySession[nextKey] || [],
+        composerFileAttachments: s.composerFileAttachmentsBySession[nextKey] || [],
         editingMessage: s.editingMessage?.sessionId === sessionId ? s.editingMessage : null,
         selectedProviderId: resolvedBefore.providerId,
         selectedModelId: resolvedBefore.modelId,
@@ -5017,6 +5121,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         composerText: restoredDraft.text,
         composerSessionRefs: restoredDraft.refMap,
         composerAttachments: s.composerAttachmentsBySession[nextKey] || [],
+        composerFileAttachments: s.composerFileAttachmentsBySession[nextKey] || [],
         editingMessage: null,
   forkingSessionId: '',
   archivingSessionIds: {},
@@ -5190,6 +5295,8 @@ export const useNexStore = create<AppState>((set, get) => ({
       }
       const nextAttachMap = { ...s.composerAttachmentsBySession };
       delete nextAttachMap[doomedKey];
+      const nextFileAttachMap = { ...s.composerFileAttachmentsBySession };
+      delete nextFileAttachMap[doomedKey];
       const nextBottomMap = { ...s.bottomTerminalBySession };
       delete nextBottomMap[doomedKey];
       updates.bottomTerminalBySession = nextBottomMap;
@@ -5201,11 +5308,13 @@ export const useNexStore = create<AppState>((set, get) => ({
         updates.composerText = restoredDraft.text;
         updates.composerSessionRefs = restoredDraft.refMap;
         updates.composerAttachments = nextAttachMap[composerDraftKey('')] || [];
+        updates.composerFileAttachments = nextFileAttachMap[composerDraftKey('')] || [];
         updates.showBottomPanel = restoredBottom.showBottomPanel;
         updates.bottomTerminals = restoredBottom.bottomTerminals;
         updates.activeBottomTermId = restoredBottom.activeBottomTermId;
       }
       updates.composerAttachmentsBySession = nextAttachMap;
+      updates.composerFileAttachmentsBySession = nextFileAttachMap;
       if (s.unreadSessionIds[sessionId]) {
         const nextUnread = { ...s.unreadSessionIds };
         delete nextUnread[sessionId];
@@ -5302,7 +5411,7 @@ export const useNexStore = create<AppState>((set, get) => ({
     await get().selectSession(sessionId);
   },
 
-  sendPromptOrSteer: (overrideText, mode = 'follow_up', overrideAttachments) => {
+  sendPromptOrSteer: (overrideText, mode = 'follow_up', overrideAttachments, overrideFiles) => {
     const s = get();
     if (isSessionRunnerOffline(s, s.activeSessionId)) return;
     const rawText = (overrideText ?? s.composerText).trim();
@@ -5326,10 +5435,17 @@ export const useNexStore = create<AppState>((set, get) => ({
         : overrideText === undefined
           ? s.composerAttachments
           : [];
+    const fileAttachments = (
+      overrideFiles !== undefined
+        ? overrideFiles
+        : overrideText === undefined
+          ? s.composerFileAttachments
+          : []
+    ).filter((f) => f.status === 'done' && Boolean((f.absPath || f.relPath || '').trim()));
     const activeModel = (isACP(s.selectedProviderId) ? acpCatalog(s.acpAgents, s.selectedRunnerId).models : s.models).find(
       (m) => m.provider_id === s.selectedProviderId && m.id === s.selectedModelId,
     );
-    if ((!text && attachments.length === 0) || !s.selectedRunnerId || !activeModel) return;
+    if ((!text && attachments.length === 0 && fileAttachments.length === 0) || !s.selectedRunnerId || !activeModel) return;
 
     const wasDraft = !s.activeSessionId;
     let sessionId = s.activeSessionId;
@@ -5344,8 +5460,9 @@ export const useNexStore = create<AppState>((set, get) => ({
         const sessObj = s.sessions.find((it) => it.id === sessionId);
         const targetRunnerId = sessObj?.runner_id || s.selectedRunnerId;
         const steerImages = attachmentsToWireImages(attachments);
+        const steerText = formatPromptWithAttachedFiles(text, fileAttachments);
         const steerPayload = {
-          text,
+          text: steerText,
           images: steerImages,
           provider_id: activeModel.provider_id,
           model_id: activeModel.id,
@@ -5359,7 +5476,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         set((prev) => ({
           streams: {
             ...prev.streams,
-            [sessionId]: appendOptimisticUserPrompt(prev.streams[sessionId], text, steerImages),
+            [sessionId]: appendOptimisticUserPrompt(prev.streams[sessionId], steerText, steerImages),
           },
         }));
         if (wsClient.connected) {
@@ -5378,6 +5495,7 @@ export const useNexStore = create<AppState>((set, get) => ({
           id: `fu_${crypto.randomUUID().slice(0, 8)}`,
           text,
           attachments: attachments.length > 0 ? attachments.slice() : undefined,
+          files: fileAttachments.length > 0 ? fileAttachments.slice() : undefined,
           createdAt: Date.now(),
         };
         set((prev) => {
@@ -5394,11 +5512,15 @@ export const useNexStore = create<AppState>((set, get) => ({
         set((prev) => {
           const nextMap = { ...prev.composerAttachmentsBySession };
           delete nextMap[composerDraftKey(sessionId)];
+          const nextFileMap = { ...prev.composerFileAttachmentsBySession };
+          delete nextFileMap[composerDraftKey(sessionId)];
           return {
             composerText: '',
             composerSessionRefs: {},
             composerAttachments: [],
             composerAttachmentsBySession: nextMap,
+            composerFileAttachments: [],
+            composerFileAttachmentsBySession: nextFileMap,
           };
         });
       }
@@ -5414,11 +5536,12 @@ export const useNexStore = create<AppState>((set, get) => ({
     const effectiveAcpMode = isACP(s.selectedProviderId)
       ? resolveCurrentAcpMode(s, s.selectedProviderId, sessionId)
       : '';
-    let promptText = text;
+    let basePromptText = text;
     if (!isACP(s.selectedProviderId) && /^\/plan(?:\s+|$)/i.test(text)) {
       effectivePermMode = 'plan';
-      promptText = text.replace(/^\/plan\s*/i, '').trim() || text;
+      basePromptText = text.replace(/^\/plan\s*/i, '').trim() || text;
     }
+    const promptText = formatPromptWithAttachedFiles(basePromptText, fileAttachments);
 
     const effectiveThinkingEffort = resolveEffectiveEffort(activeModel, s.thinkingEffort);
     const storedEffort = encodeStoredEffort(effectiveThinkingEffort);
@@ -5444,7 +5567,7 @@ export const useNexStore = create<AppState>((set, get) => ({
               draftWorktreeId: wt.id,
               selectedWorkspacePath: wt.worktree_path,
             });
-            get().sendPromptOrSteer(overrideText, mode, overrideAttachments);
+            get().sendPromptOrSteer(overrideText, mode, overrideAttachments, overrideFiles);
           })
           .catch(() => {
             set({ draftWorktreeCreating: false });
@@ -5504,7 +5627,10 @@ export const useNexStore = create<AppState>((set, get) => ({
         }).catch(() => {});
       }
       const optimisticTitle =
-        (promptText || text || attachments[0]?.name || 'New task').replace(/\s+/g, ' ').trim().slice(0, 60);
+        (basePromptText || text || fileAttachments[0]?.name || attachments[0]?.name || 'New task')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 60);
       const optimisticSession: SessionRecord = {
         id: sessionId,
         runner_id: s.selectedRunnerId,
@@ -5683,13 +5809,20 @@ export const useNexStore = create<AppState>((set, get) => ({
       persistComposerDraft(sessionId, '');
       set((prev) => {
         const nextMap = { ...prev.composerAttachmentsBySession };
-        if (wasDraft) delete nextMap[composerDraftKey('')];
+        const nextFileMap = { ...prev.composerFileAttachmentsBySession };
+        if (wasDraft) {
+          delete nextMap[composerDraftKey('')];
+          delete nextFileMap[composerDraftKey('')];
+        }
         delete nextMap[composerDraftKey(sessionId)];
+        delete nextFileMap[composerDraftKey(sessionId)];
         return {
           composerText: '',
           composerSessionRefs: {},
           composerAttachments: [],
           composerAttachmentsBySession: nextMap,
+          composerFileAttachments: [],
+          composerFileAttachmentsBySession: nextFileMap,
         };
       });
     }
@@ -5778,6 +5911,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       return { followUpQueues: nextQueues };
     });
     const targetImages = attachmentsToWireImages(target.attachments);
+    const targetText = formatPromptWithAttachedFiles(target.text, target.files);
     const cur = s.streams[sessionId];
     if (cur?.running) {
       const sessObj = s.sessions.find((it) => it.id === sessionId);
@@ -5786,7 +5920,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         (m) => m.provider_id === s.selectedProviderId && m.id === s.selectedModelId,
       );
       const steerPayload = {
-        text: target.text,
+        text: targetText,
         images: targetImages,
         provider_id: activeModel?.provider_id || sessObj?.provider_id || '',
         model_id: activeModel?.id || sessObj?.model_id || '',
@@ -5800,7 +5934,7 @@ export const useNexStore = create<AppState>((set, get) => ({
       set((prev) => ({
         streams: {
           ...prev.streams,
-          [sessionId]: appendOptimisticUserPrompt(prev.streams[sessionId], target.text, targetImages),
+          [sessionId]: appendOptimisticUserPrompt(prev.streams[sessionId], targetText, targetImages),
         },
       }));
       if (wsClient.connected) {
@@ -5815,7 +5949,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         }).catch(() => {});
       }
     } else {
-      get().sendPromptOrSteer(target.text, 'steer', target.attachments);
+      get().sendPromptOrSteer(target.text, 'steer', target.attachments, target.files);
     }
   },
 
@@ -5908,6 +6042,9 @@ export const useNexStore = create<AppState>((set, get) => ({
       const nextAttachMap = { ...s.composerAttachmentsBySession };
       delete nextAttachMap[archivedKey];
       updates.composerAttachmentsBySession = nextAttachMap;
+      const nextFileAttachMap = { ...s.composerFileAttachmentsBySession };
+      delete nextFileAttachMap[archivedKey];
+      updates.composerFileAttachmentsBySession = nextFileAttachMap;
       if (s.activeSessionId === sessionId) {
         persistActiveSessionId('');
         const nextBottomMap = saveBottomTerminalForSession(s.bottomTerminalBySession, archivedKey, {
@@ -5921,6 +6058,7 @@ export const useNexStore = create<AppState>((set, get) => ({
         updates.composerText = restoredDraft.text;
         updates.composerSessionRefs = restoredDraft.refMap;
         updates.composerAttachments = nextAttachMap[composerDraftKey('')] || [];
+        updates.composerFileAttachments = nextFileAttachMap[composerDraftKey('')] || [];
         updates.bottomTerminalBySession = nextBottomMap;
         updates.showBottomPanel = restoredBottom.showBottomPanel;
         updates.bottomTerminals = restoredBottom.bottomTerminals;
@@ -6379,14 +6517,20 @@ export const useNexStore = create<AppState>((set, get) => ({
   },
 
   uploadWorkspaceFile: async (file) => {
-    const rid = get().selectedRunnerId;
+    const st = get();
+    const activeSess = st.activeSessionId
+      ? st.sessions.find((sess) => sess.id === st.activeSessionId)
+      : undefined;
+    const rid = activeSess?.runner_id || st.selectedRunnerId;
     if (!rid || !wsClient.connected) {
       throw new Error('No connected runner');
     }
     if (file.size > WORKSPACE_UPLOAD_MAX_BYTES) {
       throw new Error(`File exceeds the ${WORKSPACE_UPLOAD_MAX_BYTES / (1024 * 1024)} MiB upload limit`);
     }
-    const workspacePath = get().selectedWorkspacePath || undefined;
+    const runnerObj = st.runners.find((r) => r.id === rid);
+    const workspacePath =
+      activeSess?.workspace_path || st.selectedWorkspacePath || runnerObj?.workspace_default || undefined;
     const fileName = file.name || 'upload.bin';
     let uploadId = '';
     let offset = 0;
@@ -6425,8 +6569,11 @@ export const useNexStore = create<AppState>((set, get) => ({
       }
       uploadId = payload.upload_id || uploadId;
       if (final) {
+        const relPath = payload.rel_path;
+        const absPath = payload.abs_path || joinWorkspacePath(workspacePath, relPath);
         return {
-          relPath: payload.rel_path,
+          relPath,
+          absPath,
           name: payload.name || fileName,
           size: payload.size ?? file.size,
         };

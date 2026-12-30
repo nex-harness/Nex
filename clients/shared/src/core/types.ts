@@ -670,6 +670,16 @@ export interface ComposerAttachment {
   size: number;
 }
 
+export interface ComposerFileAttachment {
+  id: string;
+  name: string;
+  relPath?: string;
+  absPath?: string;
+  size?: number;
+  status: 'uploading' | 'done' | 'error';
+  error?: string;
+}
+
 export interface CompactionCard {
   status: 'compacting' | 'completed' | 'skipped' | 'failed';
   reason?: string;
@@ -1038,6 +1048,7 @@ export interface QueuedFollowUp {
   id: string;
   text: string;
   attachments?: ComposerAttachment[];
+  files?: ComposerFileAttachment[];
   createdAt: number;
 }
 

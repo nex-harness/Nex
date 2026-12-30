@@ -4,6 +4,12 @@ import { bind, event } from "mygo-runtime";
 
 // ---- Types ----
 
+/** ClipboardFileEntry describes a local file or directory currently copied on the OS clipboard. */
+export interface ClipboardFileEntry {
+  path: string;
+  is_dir: boolean;
+}
+
 /** HostInfo describes the active mygo runtime container and connection target. */
 export interface HostInfo {
   platform: string;
@@ -157,6 +163,8 @@ export const NexHost = {
    * saves the paired profile + device token in Keychain, and connects the local E2EE tunnel proxy.
    */
   pairWithURI: bind<[string, string], HostInfo>("NexHost.PairWithURI", (rawURI: string, deviceName: string) => [rawURI, deviceName]),
+  /** ClipboardFilePaths returns local file/directory paths currently copied on the OS clipboard. */
+  clipboardFilePaths: bind<[], ClipboardFileEntry[]>("NexHost.ClipboardFilePaths", () => []),
   /** PickDirectory opens a native OS folder picker and returns the chosen path, or "" if canceled. */
   pickDirectory: bind<[], string>("NexHost.PickDirectory", () => []),
   /** SaveTextFile opens a native OS save dialog and writes text content to the chosen path. */

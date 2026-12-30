@@ -35,6 +35,12 @@ var (
 	EventPairInvite    = mygo.NewEvent[string]("nex:pair-invite")
 )
 
+// ClipboardFileEntry describes a local file or directory currently copied on the OS clipboard.
+type ClipboardFileEntry struct {
+	Path  string `json:"path"`
+	IsDir bool   `json:"is_dir"`
+}
+
 // HostInfo describes the active mygo runtime container and connection target.
 type HostInfo struct {
 	Platform               string                     `json:"platform"`
@@ -596,6 +602,16 @@ func (h *HostService) Haptic(style string) {
 	default:
 		mygo.Haptics.Light()
 	}
+}
+
+// ClipboardFilePaths returns local file/directory paths currently copied on the OS clipboard
+// (e.g. Finder Cmd+C on macOS) so the composer can paste exact directory paths instead of
+// uploading empty placeholder files.
+func (h *HostService) ClipboardFilePaths() []ClipboardFileEntry {
+	if FormFactorName() == "mobile" {
+		return nil
+	}
+	return readNativeClipboardFilePaths()
 }
 
 // PickDirectory opens a native OS folder picker and returns the chosen path, or "" if canceled.
