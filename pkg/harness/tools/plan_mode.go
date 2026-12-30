@@ -90,12 +90,10 @@ func (t *enterPlanModeTool) Definition() ai.ToolDefinition {
 	return ai.ToolDefinition{
 		Name:     "enter_plan_mode",
 		Category: "system",
-		Description: "Switch this session into read-only Plan Mode to explore, align on design, and get user approval before modifying files. " +
-			"Use proactively before editing whenever a task is non-trivial: new features, multi-file or architectural changes, " +
-			"tasks with multiple valid approaches or trade-offs, unclear requirements, or when the user asks for a plan first. " +
-			"Skip it for small, localized, unambiguous edits (e.g., typo or single-function fixes), pure read-only questions, or autonomous runs (such as /goal or scheduled tasks). " +
-			"In Plan Mode mutating tools are blocked: inspect the codebase with read-only tools, clarify key ambiguities or trade-offs " +
-			"with ask_user_question, then call exit_plan_mode with a concrete plan and wait for user approval before editing. " +
+		Description: "Switch this session into read-only Plan Mode to align on design and obtain user approval before making edits. " +
+			"Call this only when the user asks for a plan first or after reading relevant code you confirm the task involves major architectural choices, high-risk refactors, or substantial ambiguity that warrants explicit plan approval. " +
+			"Do not call it for straightforward features or bug fixes (even multi-file ones), work the user has already approved or specified clearly, pure Q&A, or autonomous runs (/goal, cron). " +
+			"In Plan Mode mutating tools are blocked until the user approves the plan submitted via exit_plan_mode. " +
 			"Only tightens permissions — never grants write access.",
 		InputSchema: json.RawMessage(`{
 			"type": "object",

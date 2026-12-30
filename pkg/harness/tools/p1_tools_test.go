@@ -449,7 +449,18 @@ func TestWebSearchPDFExitPlanAndMemoryTools(t *testing.T) {
 		t.Fatalf("unexpected PDF read result: %+v err=%v", pdfRes, err)
 	}
 
-	// 3. exit_plan_mode tool
+	// 3. enter_plan_mode & exit_plan_mode tools
+	enterPlan := NewEnterPlanModeTool()
+	enterDesc := enterPlan.Definition().Description
+	if strings.Contains(enterDesc, "Use proactively") {
+		t.Fatalf("enter_plan_mode description should not aggressively push proactive entry: %s", enterDesc)
+	}
+	for _, want := range []string{"after reading relevant code", "even multi-file ones", "already approved"} {
+		if !strings.Contains(enterDesc, want) {
+			t.Fatalf("enter_plan_mode description missing %q: %s", want, enterDesc)
+		}
+	}
+
 	ep := NewExitPlanModeTool()
 	epRes, err := ep.Execute(context.Background(), dir, json.RawMessage(`{"title":"Auth Plan","plan_markdown":"## Steps\n1. Add JWT"}`), nil)
 	if err != nil || epRes.IsError || epRes.Metadata["kind"] != "plan_proposal" {

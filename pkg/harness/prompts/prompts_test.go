@@ -453,11 +453,26 @@ func TestStableCorePromptIncludesWorkspaceFilePlacementGuidance(t *testing.T) {
 	}
 }
 
-func TestStableCorePromptIncludesProactivePlanModeGuidance(t *testing.T) {
+func TestStableCorePromptIncludesHighBarPlanModeGuidance(t *testing.T) {
 	core := StableCorePrompt()
-	for _, want := range []string{"enter_plan_mode", "exit_plan_mode", "ask_user_question", "non-trivial"} {
+	for _, want := range []string{
+		"enter_plan_mode",
+		"exit_plan_mode",
+		"ask_user_question",
+		"Inspect the relevant code with read-only tools before deciding",
+		"even across multiple files",
+		"already-approved",
+	} {
 		if !strings.Contains(core, want) {
-			t.Fatalf("StableCorePrompt missing proactive plan mode guidance %q:\n%s", want, core)
+			t.Fatalf("StableCorePrompt missing plan mode guidance %q:\n%s", want, core)
+		}
+	}
+	for _, unwanted := range []string{
+		"For non-trivial implementation tasks",
+		"call `enter_plan_mode` first",
+	} {
+		if strings.Contains(core, unwanted) {
+			t.Fatalf("StableCorePrompt should not contain over-eager plan trigger %q:\n%s", unwanted, core)
 		}
 	}
 }

@@ -1642,7 +1642,7 @@ func (l *Loop) ExecuteTool(ctx context.Context, turnNo int, call ai.ContentBlock
 	// exit_plan_mode only makes sense while the session is in plan mode; in other modes it
 	// would pop a plan approval bar for a plan the user never asked for.
 	if call.ToolName == "exit_plan_mode" && l.PermissionMode() != PermissionPlan {
-		res := tools.Result{Output: "exit_plan_mode is only available in plan mode; call enter_plan_mode first if you need to present a plan for user approval.", IsError: true}
+		res := tools.Result{Output: "exit_plan_mode is only available while in plan mode. Proceed directly if the task does not require formal plan approval, or call enter_plan_mode only if a major plan needs explicit user sign-off.", IsError: true}
 		l.emit(Event{Type: EventToolExecutionEnd, TurnIdx: turnNo, ToolCallID: call.ToolCallID, ToolName: call.ToolName, ToolResult: &res})
 		return res, nil
 	}
